@@ -331,6 +331,7 @@ impl Lowerer {
         o.push_str("    zz_arena _func_arena __attribute__((cleanup(zz_arena_destroy)));\n");
         o.push_str("    zz_arena_init(&_func_arena, 65536);\n");
         let mut names = NameCtx::new();
+        names.in_monomorphized_body = true;
         names.current_scope = fname.to_string();
         self.seed_globals(&mut names);
         self.seed_scalar_fns(&mut names);
@@ -573,5 +574,155 @@ impl Lowerer {
             }
         }
         None
+    }
+
+    /// Emit a monomorphized version of a generic function with concrete
+    /// scalar type arguments. The function body is lowered with type
+    /// variables replaced by concrete types, producing raw C code that
+    /// operates directly on `int64_t`/`double`/`bool` values without
+    /// `zz_value` boxing.
+    ///
+    /// Returns `Some(C source)` on success, `None` if the function cannot
+    /// be monomorphized (e.g. return type is not scalar).
+    pub(crate) fn emit_monomorphized_function(
+        &self,
+        fname: &str,
+        concrete_tys: &[zz_checker::Type],
+    ) -> Option<String> {
+        let (params, body) = self.find_body(fname)?;
+        let sig = self.tp.funcs.get(fname)?;
+
+        // Build substitution: Named(generic_name) → concrete type.
+        let sub_map: Vec<(String, zz_checker::Type)> = sig
+            .generics
+            .iter()
+            .zip(concrete_tys.iter())
+            .map(|(name, ty)| (name.clone(), ty.clone()))
+            .collect();
+
+        // Substitute in param types and return type.
+        let substituted_params: Vec<(String, zz_checker::Type)> = sig
+            .params
+            .iter()
+            .map(|(name, ty)| (name.clone(), substitute_type(ty, &sub_map)))
+            .collect();
+        let substituted_ret = substitute_type(&sig.ret, &sub_map);
+
+        // All params and return must be scalar.
+        let mut ptypes: Vec<&'static str> = Vec::with_capacity(substituted_params.len());
+        for (_, t) in &substituted_params {
+            ptypes.push(Self::scalar_ctype(t)?);
+        }
+        let ret_c = Self::scalar_ctype(&substituted_ret)?;
+
+        let cname = format!("zz_fn_{}", mangle(fname));
+        let mono_name = format!(
+            "{}_T_{}",
+            cname,
+            concrete_tys
+                .iter()
+                .map(|t| type_name_short(t))
+                .collect::<Vec<_>>()
+                .join("_")
+        );
+
+        let mut o = String::new();
+        let pdecls: Vec<String> = ptypes
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("{t} __p{i}"))
+            .collect();
+        let psig = if pdecls.is_empty() {
+            "void".to_string()
+        } else {
+            pdecls.join(", ")
+        };
+        o.push_str(&format!("static {ret_c} {mono_name}({psig}) {{\n",));
+        o.push_str("    zz_arena _func_arena __attribute__((cleanup(zz_arena_destroy)));\n");
+        o.push_str("    zz_arena_init(&_func_arena, 65536);\n");
+        let mut names = NameCtx::new();
+        names.in_monomorphized_body = true;
+        names.current_scope = fname.to_string();
+        self.seed_globals(&mut names);
+        self.seed_scalar_fns(&mut names);
+        {
+            let param_names: Vec<String> = params.iter().map(|p| p.name.name.clone()).collect();
+            names.capture_set = self.body_capture_set(&param_names, body);
+        }
+        for (i, p) in params.iter().enumerate() {
+            let ctype = ptypes[i];
+            let pt = &substituted_params[i].1;
+            names.checker_types.insert(p.name.name.clone(), pt.clone());
+            let cid = names.enter_with_type(&p.name.name, ctype);
+            o.push_str(&format!("    {ctype} {cid} = __p{i};\n"));
+        }
+        let zero = match ret_c {
+            "double" => "0.0",
+            "bool" => "false",
+            _ => "0",
+        };
+        *self.unboxed_ret.borrow_mut() = Some(ret_c);
+        self.emit_body_tail(body, &mut names, &mut o, zero);
+        *self.unboxed_ret.borrow_mut() = None;
+        names.in_monomorphized_body = false;
+        Some(o)
+    }
+}
+
+/// Short type name for monomorphized function mangling.
+fn type_name_short(ty: &zz_checker::Type) -> &'static str {
+    match ty {
+        zz_checker::Type::Int => "int",
+        zz_checker::Type::Float => "float",
+        zz_checker::Type::Bool => "bool",
+        _ => "unknown",
+    }
+}
+
+/// Substitute type variables in a type according to a substitution map.
+fn substitute_type(ty: &zz_checker::Type, sub: &[(String, zz_checker::Type)]) -> zz_checker::Type {
+    let sub_map: std::collections::HashMap<&str, &zz_checker::Type> =
+        sub.iter().map(|(name, ty)| (name.as_str(), ty)).collect();
+    substitute_type_rec(ty, &sub_map)
+}
+
+fn substitute_type_rec(
+    ty: &zz_checker::Type,
+    sub: &std::collections::HashMap<&str, &zz_checker::Type>,
+) -> zz_checker::Type {
+    match ty {
+        zz_checker::Type::Named(name) => {
+            if let Some(replacement) = sub.get(name.as_str()) {
+                (*replacement).clone()
+            } else {
+                ty.clone()
+            }
+        }
+        zz_checker::Type::Array(inner) => {
+            zz_checker::Type::Array(Box::new(substitute_type_rec(inner, sub)))
+        }
+        zz_checker::Type::Option(inner) => {
+            zz_checker::Type::Option(Box::new(substitute_type_rec(inner, sub)))
+        }
+        zz_checker::Type::Result(ok, err) => zz_checker::Type::Result(
+            Box::new(substitute_type_rec(ok, sub)),
+            Box::new(substitute_type_rec(err, sub)),
+        ),
+        zz_checker::Type::Struct(name, args) => zz_checker::Type::Struct(
+            name.clone(),
+            args.iter().map(|t| substitute_type_rec(t, sub)).collect(),
+        ),
+        zz_checker::Type::Enum(name, args) => zz_checker::Type::Enum(
+            name.clone(),
+            args.iter().map(|t| substitute_type_rec(t, sub)).collect(),
+        ),
+        zz_checker::Type::Dict(k, v) => zz_checker::Type::Dict(
+            Box::new(substitute_type_rec(k, sub)),
+            Box::new(substitute_type_rec(v, sub)),
+        ),
+        zz_checker::Type::Range(inner) => {
+            zz_checker::Type::Range(Box::new(substitute_type_rec(inner, sub)))
+        }
+        other => other.clone(),
     }
 }
