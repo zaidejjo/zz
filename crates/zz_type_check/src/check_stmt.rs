@@ -4,7 +4,7 @@
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
 use zz_checker_core::Checker;
-use zz_diag_core::{error_at, ErrorCode};
+use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::{contains_var, default_variant_vars, InferOps};
 use zz_lints::http_lint::HttpLintOps;
 use zz_scope::ScopeOps;
@@ -101,10 +101,17 @@ fn check_stmt_decl(
     // The initializer is checked before the new binding exists, so
     // a read of `name` below resolves to the shadowed binding.
     let probe = checker.begin_shadow_probe(name.name.clone(), name.span);
+    // Track const declarations at module level for unused-const warnings.
+    if is_const && checker.env.len() == 1 {
+        checker.local_consts.insert(name.name.clone());
+    }
     // Pre-bind closures so recursive references resolve.
     if matches!(value, Expr::Closure { .. }) {
         let fv = checker.unifier.fresh_var();
         checker.define_var_at(&name.name, fv, name.span, is_const);
+        if is_const && checker.env.len() == 1 {
+            checker.local_consts.insert(name.name.clone());
+        }
     }
     let vt = checker.check_expr(value);
     // Z0013: read of `state` inside its own initializer.
@@ -251,9 +258,21 @@ fn check_stmt_decl(
                 checker
                     .deferred_type_errors
                     .push((name.name.clone(), name.span));
+            } else {
+                // Empty collections like `[]` or `{}`: the fresh element/key/value
+                // var is intentionally deferred — it may be resolved later by
+                // usage context. Define the binding but do not error here.
+                checker.define_var_at(&name.name, rt.clone(), name.span, is_const);
+                if checker.env.len() == 1 {
+                    checker.new_bindings.insert(name.name.clone(), vt.clone());
+                }
+                return rt;
             }
         } else {
             checker.define_var_at(&name.name, d.clone(), name.span, is_const);
+            if is_const && checker.env.len() == 1 {
+                checker.local_consts.insert(name.name.clone());
+            }
             if checker.env.len() == 1 {
                 checker.new_bindings.insert(name.name.clone(), d.clone());
             }
@@ -264,6 +283,34 @@ fn check_stmt_decl(
         checker.new_bindings.insert(name.name.clone(), vt.clone());
     }
     checker.define_var_at(&name.name, rt.clone(), name.span, is_const);
+    // Type inference hint: if the inferred type is still a variable,
+    // suggest a type annotation based on the value expression.
+    // Use deep resolution so nested vars (e.g. `Array(Option(Var))` where the
+    // var was bound during merge) are resolved, avoiding false positives.
+    if contains_var(&checker.unifier.resolve_deep(&vt)) {
+        let suggested_type = suggest_type_for_expr(value);
+        checker.errors.push(
+            error_at(format!("cannot infer type of `{}`", name.name), name.span)
+                .with_code(ErrorCode(28))
+                .with_note(format!(
+                    "write `{} := {}` or add a type annotation",
+                    name.name, suggested_type
+                ))
+                .with_fixit(FixIt::safe(
+                    name.span,
+                    format!(
+                        "{}: {} = {}",
+                        name.name,
+                        suggested_type,
+                        value_to_string(value)
+                    ),
+                    "add type annotation",
+                )),
+        );
+    }
+    if is_const && checker.env.len() == 1 {
+        checker.local_consts.insert(name.name.clone());
+    }
     rt
 }
 
@@ -380,6 +427,10 @@ fn check_stmt_impl(checker: &mut Checker, name: &[String], methods: &[Stmt]) -> 
         if let Stmt::Func { .. } = method {
             let method_name = Checker::func_name(method);
             let full_name = format!("{}.{}", type_name, method_name);
+            // Declaring a method is not using it; the method is marked used
+            // only at a call site (check_call). Tracking declarations here
+            // previously made every impl method look "used", suppressing the
+            // unused-impl-method warning entirely.
             let sig = zz_checker_core::lookup_std(&checker.funcs, &full_name)
                 .unwrap()
                 .clone();
@@ -2046,5 +2097,36 @@ fn z0019_stmt_expr(checker: &Checker, e: &Expr, errors: &mut Vec<zz_diag_core::R
         }
         Expr::Block(b) => z0019_block(checker, b, errors),
         _ => z0019_exprs(checker, &[e], e.span(), errors),
+    }
+}
+
+/// Suggest a type annotation for an expression whose type could not be inferred.
+/// Returns a type annotation string like `int`, `[int]`, or `func(...) -> ...`.
+fn suggest_type_for_expr(expr: &Expr) -> String {
+    match expr {
+        Expr::Array { .. } => "[int]".to_string(),
+        Expr::Dict { .. } => "{}: {}".to_string(),
+        Expr::Closure { .. } => "func(...) -> ...".to_string(),
+        Expr::Int { .. } => "int".to_string(),
+        Expr::Float { .. } => "float".to_string(),
+        Expr::Str { .. } => "str".to_string(),
+        Expr::Bool { .. } => "bool".to_string(),
+        _ => "int".to_string(),
+    }
+}
+
+/// Convert an expression to a string representation for use in diagnostics.
+fn value_to_string(expr: &Expr) -> String {
+    match expr {
+        Expr::Int { value, .. } => value.to_string(),
+        Expr::Float { value, .. } => value.to_string(),
+        Expr::Str { value, .. } => format!("\"{}\"", value),
+        Expr::Bool { value, .. } => value.to_string(),
+        Expr::Array { .. } => "[]".to_string(),
+        Expr::Dict { .. } => "{}".to_string(),
+        Expr::Closure { .. } => "func() { ... }".to_string(),
+        Expr::Ident { name, .. } => name.clone(),
+        Expr::Path { parts, .. } => parts.join("."),
+        _ => "expr".to_string(),
     }
 }

@@ -1,7 +1,7 @@
 //! Type inference helpers: unification, type variables, generics.
 
 use zz_checker_core::{AliasSig, Checker};
-use zz_diag_core::error_at;
+use zz_diag_core::{error_at, ErrorCode};
 use zz_span_ast::ast::Ty;
 use zz_span_ast::span::Span;
 use zz_suggest::suggest_confident;
@@ -142,8 +142,28 @@ impl InferOps for Checker {
         known.sort();
         for (_, bs) in bounds {
             for b in bs {
+                if let B::Deprecated(name, span, _replacement) = b {
+                    self.errors.push(
+                        error_at(format!("deprecated trait bound `{name}`"), *span)
+                            .with_code(ErrorCode(29))
+                            .with_note(format!("`{name}` is deprecated",)),
+                    );
+                    continue;
+                }
                 let B::User(name, _) = b else { continue };
                 if self.traits.contains_key(name) {
+                    self.used_trait_names.insert(name.clone());
+                    // Check if the trait is deprecated
+                    if let Some(trait_sig) = self.traits.get(name) {
+                        if let Some(_replacement) = &trait_sig.deprecated {
+                            self.errors.push(
+                                error_at(format!("deprecated trait bound `{name}`"), span)
+                                    .with_code(ErrorCode(29))
+                                    .with_note(format!("`{name}` is deprecated",)),
+                            );
+                            continue;
+                        }
+                    }
                     continue;
                 }
                 // A bare bound naming an imported trait resolves through the
@@ -207,6 +227,7 @@ impl InferOps for Checker {
                         .unwrap_or_else(|| trait_name.to_string());
                     self.implements_trait(ty, &name)
                 }
+                B::Deprecated(_, _, _) => true,
             },
         }
     }
@@ -384,6 +405,7 @@ impl InferOps for Checker {
                         if cname != *name {
                             self.used_names.insert(name.clone());
                         }
+                        self.used_enum_names.insert(name.clone());
                         let want = self
                             .enums
                             .get(&cname)
@@ -433,6 +455,7 @@ impl InferOps for Checker {
                         if cname != *name {
                             self.used_names.insert(name.clone());
                         }
+                        self.used_struct_names.insert(name.clone());
                         let want = self
                             .structs
                             .get(&cname)

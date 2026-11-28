@@ -25,6 +25,9 @@ pub enum TraitBound {
     /// table — and the checker validates the name (with a suggestion)
     /// against its registered traits.
     User(String, Span),
+    /// A deprecated trait bound: `TraitBound::User` with a deprecation message.
+    /// Used when a trait is deprecated and should no longer be used.
+    Deprecated(String, Span, Option<String>),
 }
 
 impl TraitBound {
@@ -35,13 +38,17 @@ impl TraitBound {
             TraitBound::Eq => "Eq",
             TraitBound::Display => "Display",
             TraitBound::User(n, _) => n,
+            TraitBound::Deprecated(n, _, _) => n,
         }
     }
 
     /// True for the four built-in operator bounds (`Num`, `Ord`, `Eq`,
     /// `Display`); false for a user-declared trait.
     pub fn is_builtin(&self) -> bool {
-        !matches!(self, TraitBound::User(_, _))
+        !matches!(
+            self,
+            TraitBound::User(_, _) | TraitBound::Deprecated(_, _, _)
+        )
     }
 }
 
@@ -193,6 +200,9 @@ pub enum Stmt {
         methods: Vec<TraitMethod>,
         span: Span,
         pub_: bool,
+        /// Optional `#[deprecated]` span — when set, using this trait as
+        /// a bound emits a deprecation warning.
+        deprecated: Option<Span>,
     },
     /// `impl Point { func dist(self) -> int { ... } }` — method block.
     /// Methods inside are registered as `TypeName.method_name` functions.
