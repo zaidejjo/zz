@@ -688,15 +688,15 @@ impl Lowerer {
         // checked (a free function taking a struct first is NOT a method).
         let mut forward_decls = String::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // Iterate over all functions defined in the program (tp.funcs), not
-        // just reachable ones. A function like `str.shout` (an impl method on
-        // a builtin type) may be callable via method-call syntax
-        // (`"hi".shout()`) even though the callgraph doesn't edge to it from
-        // `TOP` (resolve_methods doesn't add edges for method calls on
-        // literal receivers). Iterating over tp.funcs ensures every
-        // user-defined function gets a forward declaration so call sites
-        // can reference it.
+        // Iterate over all functions defined in the program (tp.funcs). Only
+        // reachable functions get a forward declaration: unreachable ones have
+        // no emitted body and no call sites, so declaring them would leave a
+        // dangling `zz_fn_<unused>` symbol in the output (prune_program keeps
+        // all of tp.funcs, so we must filter here on reach.funcs).
         for fname in self.tp.funcs.keys() {
+            if !self.reachable_funcs.contains(fname) {
+                continue;
+            }
             if !seen.insert(fname.clone()) {
                 continue;
             }

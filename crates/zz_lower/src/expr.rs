@@ -4993,13 +4993,17 @@ impl Lowerer {
                 }
             }
             // ── Len native inlining: raw C field access ──────────────────
-            // Bypass zz_call_native1(zz_len, ...) box/unbox round-trip for
-            // `len(arr)`, `len(s)`, `len(d)`, `len(bytes)` where the argument
-            // type is known at compile time.
-            if matches!(
-                effective_name,
-                "zz_len" | "zz_vec_len" | "std.vec.len" | "std.len"
-            ) && args.len() == 1
+            // Bypass zz_call_native1(zz_vec_len, ...) box/unbox round-trip for
+            // `vec.len(arr)` / `std.vec.len(arr)` / `std.len(arr)` where the
+            // argument type is known at compile time.
+            //
+            // `len()` (zz_len) is deliberately NOT inlined here: a dynamic
+            // `len(local)` must emit `zz_call_native1(zz_len, local)` so the
+            // borrowed-arg fast path above applies (no `zz_clone` temporary,
+            // no leaked share) and so post-control-flow reads (post-if/join)
+            // stay a live native call rather than a baked field read (#1941d709
+            // repaired the tests to assert exactly that shape).
+            if matches!(effective_name, "zz_vec_len" | "std.vec.len" | "std.len") && args.len() == 1
             {
                 if let Some(c_expr) = self.try_emit_len_raw(&args[0], names) {
                     return c_expr;
