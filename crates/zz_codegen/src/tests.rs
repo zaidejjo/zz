@@ -430,7 +430,7 @@ fn units_header_declares_all_init_functions() {
         "main".into(),
         pruned.clone(),
     );
-    let units = lowerer.lower_units("main");
+    let units = lowerer.lower_units("main", &HashMap::new());
     assert!(
         units.header.contains("void zz_init_z__prelude(void);"),
         "header must declare prelude init:\n--- header ---\n{}\n--- end ---",
