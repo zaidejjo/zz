@@ -3188,6 +3188,27 @@ impl Lowerer {
             return None;
         }
 
+        // --- math.floor/ceil → (int64_t)floor/ceil(x) -----------------------
+        // ZZ floor/ceil return Int (int64_t). Emit raw C cast so the result
+        // stays unboxed; emit_binop casts int64_t→double when adding to a
+        // double accumulator, keeping the whole chain raw.
+        if effective_name == "zz_math_floor" || effective_name == "zz_math_ceil" {
+            if args.len() != 1 {
+                return None;
+            }
+            let t = scalar_operand_type(&args[0], names)?;
+            if t != "double" {
+                return None;
+            }
+            let c = scalar_operand_c(&args[0], names)?;
+            let c_func = if effective_name == "zz_math_floor" {
+                "floor"
+            } else {
+                "ceil"
+            };
+            return Some(format!("(int64_t){c_func}({c})"));
+        }
+
         // --- math.clamp(val, min, max) → ternary --------------------------
         if effective_name == "zz_math_clamp" && args.len() == 3 {
             let mut c_args = Vec::with_capacity(3);

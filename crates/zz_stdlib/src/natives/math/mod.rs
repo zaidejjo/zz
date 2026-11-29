@@ -86,6 +86,32 @@ fn math_pow(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<V
     Ok(Value::Float(x.powf(y)))
 }
 
+// math.floor(x) → floor(x) as Int, matching libm floor (double → int64_t).
+fn math_floor(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.floor", span))?;
+    let x = match v.to_float() {
+        Some(x) => x,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    Ok(Value::Int(x.floor() as i64))
+}
+
+// math.ceil(x) → ceil(x) as Int, matching libm ceil (double → int64_t).
+fn math_ceil(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.ceil", span))?;
+    let x = match v.to_float() {
+        Some(x) => x,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    Ok(Value::Int(x.ceil() as i64))
+}
+
 /// All std.math native implementations registered for the VM.
 pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
     // Only canonical `std.math.*` names: bare `math.*` spellings resolve
@@ -167,6 +193,20 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
         NativeEntry {
             arity: 2,
             f: math_pow,
+        },
+    ),
+    (
+        "std.math.floor",
+        NativeEntry {
+            arity: 1,
+            f: math_floor,
+        },
+    ),
+    (
+        "std.math.ceil",
+        NativeEntry {
+            arity: 1,
+            f: math_ceil,
         },
     ),
 ];
