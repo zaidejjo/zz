@@ -248,14 +248,27 @@ pub(crate) fn check_filled_slots(
                     _ => at,
                 };
                 if let Err(mut e) = checker.unifier.unify(&at, &expected) {
-                    if let Some(name) = param_names.get(i) {
+                    // Int→Float coercion: allow passing Int literal/value
+                    // to a Float param; codegen inserts `(double)` cast at
+                    // monomorphized call sites. For named params, keep
+                    // context info before falling through.
+                    let allow_coerce = matches!((&at, &expected), (Type::Int, Type::Float));
+                    if allow_coerce {
+                        // treated as matched; skip error reporting
+                    } else if let Some(name) = param_names.get(i) {
                         e.context = Some(name.clone());
+                        checker.report_mismatch_with_notes(
+                            e,
+                            arg.span(),
+                            Checker::param_mismatch_notes(param_names, ps, i),
+                        );
+                    } else {
+                        checker.report_mismatch_with_notes(
+                            e,
+                            arg.span(),
+                            Checker::param_mismatch_notes(param_names, ps, i),
+                        );
                     }
-                    checker.report_mismatch_with_notes(
-                        e,
-                        arg.span(),
-                        Checker::param_mismatch_notes(param_names, ps, i),
-                    );
                 } else if let Some((member, expected)) =
                     find_union_violation(checker, &at, &expected)
                 {

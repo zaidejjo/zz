@@ -26,4 +26,10 @@ warning: unused struct field `try_ambiguous_convert.ErrB.msg`, consider prefixin
 warning: unused struct `try_ambiguous_convert.ErrA`, consider prefixing with `_try_ambiguous_convert.ErrA` or removing it
 
 = struct is never used
+warning: unused impl method `try_ambiguous_convert.ErrA.convert_to_ErrB`, consider prefixing with `_convert_to_ErrB` or removing it
+
+= method is never called
+warning: unused impl method `try_ambiguous_convert.ErrA.convert_to_ErrB2`, consider prefixing with `_convert_to_ErrB2` or removing it
+
+= method is never called
 zz: 1 file(s) failed type-check

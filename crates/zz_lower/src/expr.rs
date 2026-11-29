@@ -38,6 +38,21 @@ fn closure_ignores_param(params: &[Param], body: &Expr) -> bool {
     !mentions_ident(body, &p.name.name)
 }
 
+/// True when a call argument of type `Int` should be coerced to `Float` at the
+/// monomorphized call site. Returns true when:
+/// 1. `param_ty` is concrete `Type::Float` (e.g. `root(x: float, ...)`).
+/// 2. `param_ty` is `Named(T)` generic AND `ret_ty` is concrete `Type::Float`
+///    (e.g. `root(x: T, n: T) -> float` whose body does float C math — passing
+///    `Int` args would otherwise monomorphize to `int64_t` params doing float
+///    arithmetic on integer bits, causing garbage/infinite loops).
+fn is_floatish_param(param_ty: Option<&zz_checker::Type>, ret_ty: &zz_checker::Type) -> bool {
+    match param_ty {
+        Some(zz_checker::Type::Float) => true,
+        Some(zz_checker::Type::Named(_)) => matches!(ret_ty, zz_checker::Type::Float),
+        _ => false,
+    }
+}
+
 pub(crate) fn mentions_ident(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Int { .. }
@@ -5033,11 +5048,15 @@ impl Lowerer {
                         let mut concrete_tys: Vec<zz_checker::Type> =
                             Vec::with_capacity(args.len());
                         let mut all_scalar = true;
-                        for arg in args.iter() {
+                        for (i, arg) in args.iter().enumerate() {
+                            let param_ty = sig.params.get(i).map(|(_, t)| t);
                             let zz_ty = match arg {
                                 Expr::Ident { name, .. } => names.checker_types.get(name).cloned(),
                                 Expr::Path { parts, .. } => {
                                     names.checker_types.get(&parts.join(".")).cloned()
+                                }
+                                Expr::Int { .. } if is_floatish_param(param_ty, &sig.ret) => {
+                                    Some(zz_checker::Type::Float)
                                 }
                                 Expr::Int { .. } => Some(zz_checker::Type::Int),
                                 Expr::Float { .. } => Some(zz_checker::Type::Float),
@@ -5078,8 +5097,16 @@ impl Lowerer {
                             let ret_c = Self::scalar_ctype(&sig.ret).unwrap_or("zz_value");
                             let mcf = mono_name;
                             let mut raws: Vec<String> = Vec::with_capacity(args.len());
-                            for arg in args.iter() {
+                            for (i, arg) in args.iter().enumerate() {
+                                let param_ty = sig.params.get(i).map(|(_, t)| t);
                                 if let Some(raw) = scalar_operand_c(arg, names) {
+                                    let raw = if is_floatish_param(param_ty, &sig.ret) {
+                                        matches!(arg, Expr::Int { .. })
+                                            .then(|| format!("(double){raw}"))
+                                            .unwrap_or(raw)
+                                    } else {
+                                        raw
+                                    };
                                     raws.push(raw);
                                 } else {
                                     break;
@@ -5497,11 +5524,15 @@ impl Lowerer {
                         let mut concrete_tys: Vec<zz_checker::Type> =
                             Vec::with_capacity(ordered_args.len());
                         let mut all_scalar = true;
-                        for arg in ordered_args.iter() {
+                        for (i, arg) in ordered_args.iter().enumerate() {
+                            let param_ty = sig.params.get(i).map(|(_, t)| t);
                             let zz_ty = match arg {
                                 Expr::Ident { name, .. } => names.checker_types.get(name).cloned(),
                                 Expr::Path { parts, .. } => {
                                     names.checker_types.get(&parts.join(".")).cloned()
+                                }
+                                Expr::Int { .. } if is_floatish_param(param_ty, &sig.ret) => {
+                                    Some(zz_checker::Type::Float)
                                 }
                                 Expr::Int { .. } => Some(zz_checker::Type::Int),
                                 Expr::Float { .. } => Some(zz_checker::Type::Float),
@@ -5557,16 +5588,28 @@ impl Lowerer {
                             // generic boxed entry point below.
                             let mut raws: Vec<String> = Vec::with_capacity(ordered_args.len());
                             let mut all_raw = true;
-                            for (arg, emitted) in ordered_args.iter().zip(arg_items.iter()) {
-                                match crate::context::raw_scalar_text(arg, emitted, names) {
-                                    Some((raw, _)) => raws.push(raw),
+                            for (i, (arg, emitted)) in
+                                ordered_args.iter().zip(arg_items.iter()).enumerate()
+                            {
+                                let param_ty = sig.params.get(i).map(|(_, t)| t);
+                                let raw = match crate::context::raw_scalar_text(arg, emitted, names)
+                                {
+                                    Some((raw, _)) => raw,
                                     None => {
                                         all_raw = false;
                                         break;
                                     }
-                                }
+                                };
+                                let raw = if is_floatish_param(param_ty, &sig.ret) {
+                                    matches!(arg, Expr::Int { .. })
+                                        .then(|| format!("(double){raw}"))
+                                        .unwrap_or(raw)
+                                } else {
+                                    raw
+                                };
+                                raws.push(raw);
                             }
-                            if all_raw {
+                            if all_raw && ret_c != "zz_value" {
                                 let cname_for_key = cname_for_native.clone();
                                 self.monomorphizations_needed
                                     .borrow_mut()
