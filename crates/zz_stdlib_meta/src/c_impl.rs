@@ -130,16 +130,10 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         // PNSA: math.sqrt/log/log10/exp/pow/hypot/root/is_nan/is_inf/random/rand_range moved to pure-Zz (log.zz).
         // PNSA: math.sin/cos/tan/asin/acos/atan/sin_deg/cos_deg/tan_deg/to_radians/to_degrees moved to pure-Zz (trig.zz).
         // All pure-ZZ bodies are lowered to C directly by the AOT codegen; no libzz_stdlib.a symbol exists.
-        // The transcendentals below additionally get a libm C twin (math.c) for the AOT fast-path.
-        "math.sin" | "std.math.sin" => Some("zz_math_sin"),
-        "math.cos" | "std.math.cos" => Some("zz_math_cos"),
-        "math.tan" | "std.math.tan" => Some("zz_math_tan"),
-        "math.asin" | "std.math.asin" => Some("zz_math_asin"),
-        "math.acos" | "std.math.acos" => Some("zz_math_acos"),
-        "math.atan" | "std.math.atan" => Some("zz_math_atan"),
-        "math.log" | "std.math.log" => Some("zz_math_log"),
-        "math.log10" | "std.math.log10" => Some("zz_math_log10"),
-        "math.exp" | "std.math.exp" => Some("zz_math_exp"),
+        // NOTE: libm C twins exist in crates/zz_codegen_runtime/src/runtime/math.c but are NOT wired into
+        // native_impl yet: activating them unilaterally would make AOT use libm while the VM uses pure-ZZ
+        // Taylor bodies, breaking bit-identity (~1 ulp). Wire them once VM-side libm natives are added so
+        // both engines compute identically.
         "math.PI" | "std.math.PI" => Some("zz_math_pi"),
         "math.E" | "std.math.E" => Some("zz_math_e"),
         "math.TAU" | "std.math.TAU" => Some("zz_math_tau"),
