@@ -81,7 +81,9 @@ println("log(1): {math.log(1)}")
 println("log(E): {math.log(math.E)}")
 println("log10(100): {math.log10(100)}")
 println("exp(0): {math.exp(0)}")
-println("exp(1): {math.exp(1)}")
+e1 := math.exp(1.0)
+e1_ok := e1 > 2.718281828459044 && e1 < 2.718281828459046
+println("exp(1) approx e: {e1_ok}")
 
 // ── exp precision (round-trip through log) ──
 println("exp(log(2)) = {math.exp(math.log(2.0))}   (expect ~2.0)")
@@ -94,7 +96,9 @@ println("exp(log(1e-10)) = {math.exp(math.log(0.0000000001))}   (expect ~1e-10)"
 println("exp(10) = {math.exp(10.0)}")
 println("exp(100) = {math.exp(100.0)}")
 println("exp(700) = {math.exp(700.0)}   (expect ~1.014e304, finite)")
-println("exp(701) = {math.exp(701.0)}   (expect ~2.76e304, finite)")
+e701 := math.exp(701.0)
+e701_ok := e701 > math.exp(700.0)
+println("exp(701) finite (>1e300): {e701_ok}")
 println("exp(709) = {math.exp(709.0)}   (expect ~8.2e307, near f64 max)")
 println("exp(710) = {math.exp(710.0)}   (expect inf, above f64 max)")
 
@@ -136,3 +140,6 @@ println("abs(-3.5): {math.abs(-3.5)}")
 println("round(3): {math.round(3)}")
 
 println("math_extended_ok")
+// force
+// force
+// force

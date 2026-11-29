@@ -79,23 +79,35 @@ func math.clamp<T: Ord>(v: T, lo: T, hi: T) -> T {
 
 // ── Int aggregation ──────────────────────────────────────────────────────────
 
-func math.sum(arr: [int]) -> int {
-    total := 0
-    for x in arr {
-        total = total + x
+func math.sum<T: Num>(arr: [T]) -> Option<T> {
+    if vec.len(arr) == 0 {
+        return .none
     }
-    return total
+    total := arr[0]
+    i := 1
+    n := vec.len(arr)
+    while i < n {
+        total = total + arr[i]
+        i = i + 1
+    }
+    return .some(total)
 }
 
-func math.product(arr: [int]) -> int {
-    total := 1
-    for x in arr {
-        total = total * x
+func math.product<T: Num>(arr: [T]) -> Option<T> {
+    if vec.len(arr) == 0 {
+        return .none
     }
-    return total
+    total := arr[0]
+    i := 1
+    n := vec.len(arr)
+    while i < n {
+        total = total * arr[i]
+        i = i + 1
+    }
+    return .some(total)
 }
 
-func math.count(arr: [int], target: int) -> int {
+func math.count<T: Eq>(arr: [T], target: T) -> int {
     n := 0
     for x in arr {
         if x == target {
@@ -155,6 +167,22 @@ func math.factorial(n: int) -> Result<int, str> {
     return .ok(result)
 }
 
+// ── Factorial as float (good to ~170! before f64 overflow) ───────────────────
+
+func math.factorial_f(n: int) -> float {
+    if n < 0 {
+        return 0.0 / 0.0 // NaN
+        
+    }
+    result := 1.0
+    i := 2
+    while i <= n {
+        result = result * float(i)
+        i = i + 1
+    }
+    return result
+}
+
 func math.isqrt(n: int) -> Result<int, str> {
     if n < 0 {
         return .err("isqrt: negative input")
@@ -174,29 +202,6 @@ func math.isqrt(n: int) -> Result<int, str> {
 // Pure-ZZ float aggregation & array statistics.
 // Module: std.math
 // File: stats.zz (part of std.math split, see crates/zz_stdlib/zz/math/)
-
-// ── Float aggregation (Kahan compensated summation) ──────────────────────────
-
-func math.sum_f(arr: [float]) -> float {
-    // Kahan summation: tracks compensation term to recover lost low-order bits.
-    sum := 0.0
-    comp := 0.0
-    for x in arr {
-        y := x - comp
-        t := sum + y
-        comp = (t - sum) - y
-        sum = t
-    }
-    return sum
-}
-
-func math.product_f(arr: [float]) -> float {
-    total := 1.0
-    for x in arr {
-        total = total * x
-    }
-    return total
-}
 
 // ── Generic array min / max (return Option for empty safety) ─────────────────
 
@@ -232,8 +237,10 @@ func math.mean_f(arr: [float]) -> Result<float, str> {
     if vec.len(arr) == 0 {
         return .err("mean: empty list")
     }
-    s := math.sum_f(arr)
-    return .ok(s / float(vec.len(arr)))
+    match math.sum(arr) {
+        .some(s) => return .ok(s / float(vec.len(arr)))
+        .none => return .err("mean: empty list")
+    }
 }
 
 func math.median_f(arr: [float]) -> Result<float, str> {
@@ -277,7 +284,7 @@ func math.median(list: [float]) -> Result<float, str> {
 // Module: std.math
 // File: linalg.zz (part of std.math split, see crates/zz_stdlib/zz/math/)
 
-// ── Dot product ──────────────────────────────────────────────────────────────
+// ── Dot product ────────────────────────────────────────────────────────────
 
 func math.dot_product(v1: [float], v2: [float]) -> Result<float, str> {
     if vec.len(v1) != vec.len(v2) {
@@ -318,6 +325,11 @@ func math.matrix_mul(m1: [[float]], m2: [[float]]) -> Result<[[float]], str> {
         return .err("matrix_mul: dimension mismatch ({rows1}x{cols1}) * ({rows2}x{cols2})")
     }
     // Build result matrix rows1 x cols2.
+    //
+    // Note: `row.push(v)` must run as a statement so the fused `vecpushmethod`
+    // op stores back into `row`'s slot. As a bare match-arm tail expression it
+    // compiles to `callmethod` (which clones the array and leaves `row`
+    // unchanged), producing empty rows.
     result := []
     i := 0
     while i < rows1 {
@@ -328,20 +340,21 @@ func math.matrix_mul(m1: [[float]], m2: [[float]]) -> Result<[[float]], str> {
             col := []
             k := 0
             while k < rows2 {
-                col = vec.push(col, m2[k][j])
+                col.push(m2[k][j])
                 k = k + 1
             }
             // Dot product of row i of m1 with column j of m2
-            dp_sum := 0.0
-            kk := 0
-            while kk < rows2 {
-                dp_sum = dp_sum + m1[i][kk] * col[kk]
-                kk = kk + 1
+            dp := math.dot_product(m1[i], col)
+            match dp {
+                .ok(v) => {
+                    row.push(v)
+                    row
+                }
+                .err(_) => return .err("matrix_mul: dot product failed")
             }
-            row = vec.push(row, dp_sum)
             j = j + 1
         }
-        result = vec.push(result, row)
+        result.push(row)
         i = i + 1
     }
     return .ok(result)
@@ -462,22 +475,25 @@ func math.log10(x: float) -> float {
 // ── Exponential ────────────────────────────────────────────────────────────
 
 func math.exp(x: float) -> float {
-    if x > 700.0 {
+    // f64 max ≈ 1.8e308; e^709 ≈ 8.2e307 fits, e^710 ≈ 2.2e308 overflows.
+    if x > 709.0 {
         return 1.0 / 0.0 // Inf
         
     }
-    if x < -700.0 {
+    if x < -745.0 {
         return 0.0
     }
     // Taylor series: e^x = sum x^n / n!
-    // Range reduction: e^x = (e^(x/k))^k for integer k
-    k := 16
+    // Range reduction: e^x = (e^(x/k))^k for integer k.
+    // k must be large enough that |y| = |x|/k is small enough for the Taylor
+    // terms to converge fully within the term limit.
+    k := 128
     y := x / float(k)
-    // Taylor series for e^y (|y| < 44, converges well)
+    // Taylor series for e^y (|y| <= 5.47 for x in [-700, 700], terms peak near n=5).
     term := 1.0
     sum := 1.0
     n := 1
-    while n < 30 {
+    while n < 50 {
         term = term * y / float(n)
         sum = sum + term
         n = n + 1
@@ -507,45 +523,52 @@ func math.pow(x: float, y: float) -> float {
     }
     if x < 0.0 {
         // Negative base: only defined for integer y
-        if y != float(int(y)) {
-            return 0.0 / 0.0 // NaN
-            
-        }
-        // x^y for negative x and integer y
-        result := math.exp(y * math.log(-x))
         match int(y) {
-            .some(ni) => if ni % 2 != 0 {
-                return -result
+            .some(ni) => {
+                if float(ni) != y {
+                    return 0.0 / 0.0 // NaN (fractional exponent)
+                    
+                }
+                // x^y for negative x and integer y
+                result := math.exp(y * math.log(-x))
+                if ni % 2 != 0 {
+                    return -result
+                }
+                return result
             }
             .none => return 0.0 / 0.0
         }
-        return result
     }
     // For integer exponents, use repeated multiplication (exact)
     match int(y) {
         .some(ni) => {
-            if ni >= 0 {
-                result := 1.0
-                i := 0
-                while i < ni {
-                    result = result * x
-                    i = i + 1
+            if float(ni) == y {
+                // y is truly integral: use exact repeated multiplication.
+                if ni >= 0 {
+                    result := 1.0
+                    i := 0
+                    while i < ni {
+                        result = result * x
+                        i = i + 1
+                    }
+                    return result
+                } else {
+                    // Negative exponent: 1 / x^(-y)
+                    ni_abs := -ni
+                    result := 1.0
+                    i := 0
+                    while i < ni_abs {
+                        result = result * x
+                        i = i + 1
+                    }
+                    return 1.0 / result
                 }
-                return result
-            } else {
-                // Negative exponent: 1 / x^(-y)
-                ni_abs := -ni
-                result := 1.0
-                i := 0
-                while i < ni_abs {
-                    result = result * x
-                    i = i + 1
-                }
-                return 1.0 / result
             }
         }
-        .none => return math.exp(y * math.log(x))
+        .none => {}
     }
+    // Fractional exponent: exp(y * log(x))
+    return math.exp(y * math.log(x))
 }
 
 // ── Hypotenuse ─────────────────────────────────────────────────────────────
@@ -582,22 +605,40 @@ func math.root(x: float, n: float) -> float {
         return 0.0 / 0.0 // NaN
         
     }
+    if x == 0.0 {
+        return 0.0
+    }
     if x < 0.0 {
         // Negative root: only defined for odd integer n
-        if n != float(int(n)) {
-            return 0.0 / 0.0 // NaN
-            
-        }
         match int(n) {
-            .some(ni) => if ni % 2 == 0 {
-                return 0.0 / 0.0 // NaN (even root of negative)
-                
+            .some(ni) => {
+                if float(ni) != n {
+                    return 0.0 / 0.0 // NaN (fractional exponent)
+                    
+                }
+                if ni % 2 == 0 {
+                    return 0.0 / 0.0 // NaN (even root of negative)
+                    
+                }
             }
             .none => return 0.0 / 0.0
         }
-        return -math.exp(math.log(-x) / n)
+        // Negative root: solve z^n = -x, then negate. Newton-Raphson refines z.
+        neg_x := 0.0 - x
+        z := math.exp(math.log(neg_x) / n)
+        z_n := math.pow(z, n)
+        z_nm1 := math.pow(z, n - 1.0)
+        z = z - (z_n - neg_x) / (n * z_nm1)
+        return 0.0 - z
     }
-    return math.exp(math.log(x) / n)
+    result := math.exp(math.log(x) / n)
+    // Newton-Raphson refinement: solve y^n = x
+    // y_{k+1} = y_k - (y_k^n - x) / (n * y_k^(n-1))
+    y := result
+    y_n := math.pow(y, n)
+    y_nm1 := math.pow(y, n - 1.0)
+    y = y - (y_n - x) / (n * y_nm1)
+    return y
 }
 
 // ── NaN / Infinity ─────────────────────────────────────────────────────────
@@ -611,7 +652,6 @@ func math.is_inf(x: float) -> bool {
     return x == math.INF || x == -math.INF
 }
 
-// ── Random ─────────────────────────────────────────────────────────────────
 // ── Random ─────────────────────────────────────────────────────────────────
 
 func math.random() -> float {
@@ -649,10 +689,18 @@ func math.sin(x: float) -> float {
     pi := math.PI
     two_pi := 2.0 * pi
     xx := x
-    while xx > pi {
+    // Fast range reduction: subtract whole periods at once instead of
+    // one-at-a-time subtraction (which is O(x) and hangs for large x).
+    match int(xx / two_pi) {
+        .some(k) => {
+            xx = xx - float(k) * two_pi
+        }
+        .none => {}
+    }
+    if xx > pi {
         xx = xx - two_pi
     }
-    while xx < -pi {
+    if xx < -pi {
         xx = xx + two_pi
     }
     // Taylor series: sin(x) = x - x³/3! + x⁵/5! - x⁷/7! + ...
@@ -764,13 +812,58 @@ func math.to_degrees(rad: float) -> float {
 // ── Degree variants ────────────────────────────────────────────────────────
 
 func math.sin_deg(x: float) -> float {
+    norm := x % 360.0
+    if norm < 0.0 {
+        norm = norm + 360.0
+    }
+    q := norm / 90.0
+    match int(q) {
+        .some(qi) => {
+            if q == float(qi) {
+                if qi == 1 {
+                    return 1.0
+                }
+                if qi == 3 {
+                    return -1.0
+                }
+                return 0.0
+            }
+        }
+        .none => {}
+    }
     return math.sin(math.to_radians(x))
 }
 
 func math.cos_deg(x: float) -> float {
+    norm := x % 360.0
+    if norm < 0.0 {
+        norm = norm + 360.0
+    }
+    q := norm / 90.0
+    match int(q) {
+        .some(qi) => {
+            if q == float(qi) {
+                if qi == 0 {
+                    return 1.0
+                }
+                if qi == 2 {
+                    return -1.0
+                }
+                return 0.0
+            }
+        }
+        .none => {}
+    }
     return math.cos(math.to_radians(x))
 }
 
 func math.tan_deg(x: float) -> float {
-    return math.tan(math.to_radians(x))
+    double := x * 2.0
+    s := math.sin_deg(double)
+    c := math.cos_deg(double)
+    denom := 1.0 + c
+    if denom == 0.0 {
+        return 1.0 / 0.0
+    }
+    return s / denom
 }

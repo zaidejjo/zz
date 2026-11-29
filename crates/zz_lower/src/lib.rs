@@ -569,6 +569,39 @@ impl Lowerer {
                 }
             }
         }
+        // ---- Emit monomorphized generic functions -----------------------
+        // Generic functions called with concrete scalar args were recorded
+        // during `emit_call`. Emit their monomorphized bodies here. Loop
+        // until stable: emitting one monomorphized function may require
+        // another (calls from its body to other generic functions).
+        loop {
+            let needed: Vec<(String, Vec<zz_checker::Type>)> = self
+                .monomorphizations_needed
+                .borrow()
+                .iter()
+                .cloned()
+                .collect();
+            let mut any_new = false;
+            for (fname, concrete_tys) in needed {
+                if self
+                    .monomorphized_emitted
+                    .borrow()
+                    .contains(&(fname.clone(), concrete_tys.clone()))
+                {
+                    continue;
+                }
+                if let Some(mono_src) = self.emit_monomorphized_function(&fname, &concrete_tys) {
+                    funcs.push_str(&mono_src);
+                    self.monomorphized_emitted
+                        .borrow_mut()
+                        .insert((fname.clone(), concrete_tys));
+                    any_new = true;
+                }
+            }
+            if !any_new {
+                break;
+            }
+        }
         // ---- `state` initialization under the lock ----------------------
         // State init must run BEFORE any top-level statement that reads it,
         // so it is prepended to body. The checker guarantees init order
@@ -655,15 +688,15 @@ impl Lowerer {
         // checked (a free function taking a struct first is NOT a method).
         let mut forward_decls = String::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // Iterate over all functions defined in the program (tp.funcs), not
-        // just reachable ones. A function like `str.shout` (an impl method on
-        // a builtin type) may be callable via method-call syntax
-        // (`"hi".shout()`) even though the callgraph doesn't edge to it from
-        // `TOP` (resolve_methods doesn't add edges for method calls on
-        // literal receivers). Iterating over tp.funcs ensures every
-        // user-defined function gets a forward declaration so call sites
-        // can reference it.
+        // Iterate over all functions defined in the program (tp.funcs). Only
+        // reachable functions get a forward declaration: unreachable ones have
+        // no emitted body and no call sites, so declaring them would leave a
+        // dangling `zz_fn_<unused>` symbol in the output (prune_program keeps
+        // all of tp.funcs, so we must filter here on reach.funcs).
         for fname in self.tp.funcs.keys() {
+            if !self.reachable_funcs.contains(fname) {
+                continue;
+            }
             if !seen.insert(fname.clone()) {
                 continue;
             }
@@ -720,6 +753,61 @@ impl Lowerer {
                 }
             }
         }
+
+        // Monomorphized generic functions: forward declarations so call sites
+        // earlier in the TU can reference `_T_<types>` symbols before their
+        // definitions trail `funcs`. C requires a declaration before first use.
+        let mut mono_decls = String::new();
+        let mut seen_mono: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (fname, concrete_tys) in self.monomorphizations_needed.borrow().iter() {
+            if !seen_mono.insert(format!("{fname}:{concrete_tys:?}")) {
+                continue;
+            }
+            let Some(sig) = self.tp.funcs.get(fname) else {
+                continue;
+            };
+            // Substitute the return type: if it names a generic parameter,
+            // use the concrete type from concrete_tys.
+            let ret_ty = if let zz_checker::Type::Named(ret_name) = &sig.ret {
+                sig.generics
+                    .iter()
+                    .position(|g| g == ret_name)
+                    .map(|i| concrete_tys[i].clone())
+                    .unwrap_or_else(|| sig.ret.clone())
+            } else {
+                sig.ret.clone()
+            };
+            let ret_c = match Self::scalar_ctype(&ret_ty) {
+                Some(c) => c.to_string(),
+                None => continue,
+            };
+            let params: Vec<String> = concrete_tys
+                .iter()
+                .map(|t| Self::scalar_ctype(t).unwrap_or("zz_value").to_string())
+                .collect();
+            let psig = if params.is_empty() {
+                "void".to_string()
+            } else {
+                params.join(", ")
+            };
+            let mangled = mangle(fname);
+            let mono_name = format!(
+                "zz_fn_{}_T_{}",
+                mangled,
+                concrete_tys
+                    .iter()
+                    .map(|t| match t {
+                        zz_checker::Type::Int => "int",
+                        zz_checker::Type::Float => "float",
+                        zz_checker::Type::Bool => "bool",
+                        _ => "unknown",
+                    })
+                    .collect::<Vec<_>>()
+                    .join("_")
+            );
+            mono_decls.push_str(&format!("static {ret_c} {mono_name}({psig});\n"));
+        }
+        forward_decls.push_str(&mono_decls);
 
         let closure_fwd = self.closure_forward_decls.borrow().join("");
         // Trait dispatchers: prototypes join the forward declarations (any

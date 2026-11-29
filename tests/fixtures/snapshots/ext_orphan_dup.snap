@@ -12,4 +12,7 @@ error: previous definition here
 |
 4 | func shout(self) -> str {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+warning: unused impl method `str.shout`, consider prefixing with `_shout` or removing it
+
+= method is never called
 zz: 1 file(s) failed type-check

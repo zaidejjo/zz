@@ -17,6 +17,7 @@ pub const RUNTIME_H: &str = concat!(
     include_str!("runtime/platform.h"),
     include_str!("runtime/socket.h"),
     include_str!("runtime/core.h"),
+    include_str!("runtime/math.h"),
     include_str!("runtime/memory.h"),
     include_str!("runtime/strings.h"),
     include_str!("runtime/collections.h"),
@@ -31,6 +32,7 @@ pub const RUNTIME_C: &str = concat!(
     include_str!("runtime/collections.c"),
     include_str!("runtime/json.c"),
     include_str!("runtime/core.c"),
+    include_str!("runtime/math.c"),
 );
 
 /// Version marker for generated binaries.

@@ -75,6 +75,19 @@ Contracts for search/byte natives: byte offsets (O(1)), backend-identical,
 matching Rust `str::find` edge semantics. New compiler work needs
 `cargo install --path crates/zz_cli` before dogfooding.
 
+## Pure-ZZ stdlib functions (e.g. std.math)
+
+Not every stdlib function follows the native + C twin lockstep above. `std.math`
+is fully pure-ZZ: its bodies live under `crates/zz_stdlib/zz/math/` (reconciled
+into `zz/math/mod.zz`), there are no Rust native bodies and no C twins for most
+functions, and they are lowered to C directly by the AOT codegen. The VM
+interprets the pure-ZZ bodies. Libm C twins exist in
+`crates/zz_codegen_runtime/src/runtime/math.c` but are intentionally not wired
+into `native_impl` until VM-side libm natives are added (otherwise VM and AOT
+would diverge by ~1 ulp on transcendentals). When adding a pure-ZZ stdlib
+function, only steps 1 (checker signature) and 5 (fixture + parity registration)
+apply; there is no Rust native or C twin to add.
+
 ## Testing Conventions
 
 - Unit: `zz_frontend/src/tests/`, `zz_checker/tests/type_check_tests.rs`

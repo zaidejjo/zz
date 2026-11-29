@@ -848,14 +848,14 @@ impl Interp {
         if let Some(v) = self.env.get(&name) {
             return Ok(v);
         }
-        if let Some(fv) = zz_checker::lookup_std(&self.funcs, &name) {
-            return Ok(Value::Func(std::rc::Rc::clone(fv)));
-        }
         if let Some(entry) = zz_checker::lookup_std(&self.natives, &name) {
             return Ok(Value::Native(Box::new(NativeFunc {
                 name,
                 arity: entry.arity,
             })));
+        }
+        if let Some(fv) = zz_checker::lookup_std(&self.funcs, &name) {
+            return Ok(Value::Func(std::rc::Rc::clone(fv)));
         }
         // C-only plugins (direct dlsym, no Rust shim): same lazy value.
         if let Some(nv) = crate::c_abi::native_value(&name) {
@@ -893,14 +893,14 @@ impl Interp {
         if let Some(v) = self.env.get(name) {
             return Ok(v);
         }
-        if let Some(fv) = zz_checker::lookup_std(&self.funcs, name) {
-            return Ok(Value::Func(std::rc::Rc::clone(fv)));
-        }
         if let Some(entry) = zz_checker::lookup_std(&self.natives, name) {
             return Ok(Value::Native(Box::new(NativeFunc {
                 name: name.to_string(),
                 arity: entry.arity,
             })));
+        }
+        if let Some(fv) = zz_checker::lookup_std(&self.funcs, name) {
+            return Ok(Value::Func(std::rc::Rc::clone(fv)));
         }
         // C-only plugins (direct dlsym, no Rust shim): same lazy value.
         if let Some(nv) = crate::c_abi::native_value(name) {
