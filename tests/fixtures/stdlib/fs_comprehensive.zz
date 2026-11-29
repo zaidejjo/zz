@@ -14,7 +14,7 @@ import std.task
 
 func main() {
     sweep_tok := env.get("ZZ_SWEEP_TOKEN") ?? "0"
-    base := "{env.temp_dir()}/zz_fs_comprehensive_{pid()}_{sweep_tok}"
+    base := "{env.tmp_dir()}/zz_fs_comprehensive_{pid()}_{sweep_tok}"
     // Clean slate (missing dir is a tolerated .err).
     fs.remove_dir_all(base)
     match fs.mkdir_all("{base}/sub/nested") {
@@ -75,7 +75,7 @@ func main() {
     }
     // Streaming write handle (free-function form `fs.*(f, …)` keeps AOT
     // dispatch unambiguous — see lower/expr.rs method fallback notes).
-    match File.open("{base}/stream.txt", "w") {
+    match fs.open("{base}/stream.txt", "w") {
         .ok(f) => {
             match fs.write_chunk(f, "chunk1-") {
                 .ok(n) => println("wchunk: {n}")
@@ -97,7 +97,7 @@ func main() {
         .err(e) => println("open_err: {e}")
     }
     // Streaming read handle with seek.
-    match File.open("{base}/stream.txt", "r") {
+    match fs.open("{base}/stream.txt", "r") {
         .ok(f) => {
             match fs.read_chunk(f, 100) {
                 .ok(c) => println("rchunk: {c}")
@@ -121,7 +121,7 @@ func main() {
         .ok(_) => println("unexpected_ok")
         .err(e) => println("notfound: {e}")
     }
-    match File.open("{base}/missing.txt", "r") {
+    match fs.open("{base}/missing.txt", "r") {
         .ok(_) => println("unexpected_open_ok")
         .err(e) => println("open_missing: {e}")
     }
@@ -129,11 +129,11 @@ func main() {
         .ok(_) => println("unexpected_remove_ok")
         .err(e) => println("remove_missing: {e}")
     }
-    match File.open("{base}/a.txt", "bogus") {
+    match fs.open("{base}/a.txt", "bogus") {
         .ok(_) => println("unexpected_mode_ok")
         .err(e) => println("bad_mode: {e}")
     }
-    match File.open("{base}/closed.txt", "w") {
+    match fs.open("{base}/closed.txt", "w") {
         .ok(f) => {
             fs.close(f)
             match fs.read_chunk(f, 4) {

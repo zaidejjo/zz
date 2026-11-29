@@ -7,7 +7,7 @@ import std.fs
 import std.http
 
 func main() -> Result<int, str> {
-    root := "{env.temp_dir()}/zz_mw_p2"
+    root := "{env.tmp_dir()}/zz_mw_p2"
     fs.mkdir_all("{root}/assets")?
     fs.write("{root}/assets/logo.txt", "logo-bytes")?
     fs.write("{root}/top.txt", "top-level")?
@@ -37,7 +37,7 @@ func main() -> Result<int, str> {
     r6 := http.test(s, "GET", "/top.txt", "")
     println("unscoped: {r6.status()}")
     // longest prefix wins regardless of registration order
-    pub2 := "{env.temp_dir()}/zz_mw_p2b"
+    pub2 := "{env.tmp_dir()}/zz_mw_p2b"
     fs.mkdir_all("{pub2}/assets")?
     fs.write("{pub2}/assets/logo.txt", "wrong-root")?
     s = http.serve_dir(s, pub2)

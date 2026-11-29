@@ -1,6 +1,6 @@
 // features: error-case, import-alias, imports, locals, print, string-literal
-// E2E: pg.connect to a closed port must fail cleanly (no live server needed).
+// E2E: std.sqlz.postgres.connect to a closed port must fail cleanly (no live server needed).
 import std.sqlz.postgres as pg
 
-mydb := pg.connect("host=127.0.0.1 port=1 dbname=x user=u connect_timeout=1")
+mydb := std.sqlz.postgres.connect("host=127.0.0.1 port=1 dbname=x user=u connect_timeout=1")
 print("unreachable")

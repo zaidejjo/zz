@@ -13,7 +13,7 @@ import std.str(length)
 
 func main() {
     println(sin(0.0))
-    p := "{env.temp_dir()}/zz_import_alias_{pid()}.txt"
+    p := "{env.tmp_dir()}/zz_import_alias_{pid()}.txt"
     f.write(p, "alias-data")
     println(rts(p))
     println(f.exists(p))

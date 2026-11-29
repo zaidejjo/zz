@@ -9,7 +9,7 @@ import std.process(pid)
 
 func main() {
     os_scratch_tok := env.get("ZZ_SWEEP_TOKEN") ?? "0"
-    os_path := "{env.temp_dir()}/zz_vfs_os_{pid()}_{os_scratch_tok}.txt"
+    os_path := "{env.tmp_dir()}/zz_vfs_os_{pid()}_{os_scratch_tok}.txt"
     // memfs: write/read/append/predicates/listing.
     match fs.memfs() {
         .ok(m) => {
@@ -99,7 +99,7 @@ func main() {
         .err(e) => println("embedfs_err: {e}")
     }
     // read_chunk_bytes: binary-safe streaming (byte-exact on archives).
-    match File.open("tests/fixtures/stdlib/data/sample.tar", "r") {
+    match fs.open("tests/fixtures/stdlib/data/sample.tar", "r") {
         .ok(f) => {
             match fs.read_chunk_bytes(f, 5) {
                 .ok(b) => println("chunk5: {b[0]},{b[1]},{b[2]},{b[3]},{b[4]}")

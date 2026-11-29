@@ -6,7 +6,7 @@ import std.fs
 import std.http
 
 func main() -> Result<int, str> {
-    root := "{env.temp_dir()}/zz_static_p2"
+    root := "{env.tmp_dir()}/zz_static_p2"
     fs.mkdir_all(root)?
     fs.write("{root}/hello.txt", "hello static")?
     fs.write("{root}/app.js", "console.log(1)")?

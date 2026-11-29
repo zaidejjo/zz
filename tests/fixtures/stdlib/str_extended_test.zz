@@ -47,8 +47,8 @@ println("contains: {str.contains(s, "World")}")
 println("starts_with: {str.starts_with(s, "Hello")}")
 println("ends_with: {str.ends_with(s, "!")}")
 println("replace: {str.replace(s, "World", "ZZ")}")
-println("to_upper: {str.to_upper(s)}")
-println("to_lower: {str.to_lower(s)}")
+println("to_upper: {std.str.to_upper(s)}")
+println("to_lower: {std.str.to_lower(s)}")
 
 parts := str.split("a,b,c", ",")
 split_third := parts[2]

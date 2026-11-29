@@ -41,7 +41,7 @@ func main() {
     // OS identity + directories (projections only).
     println(env.os())
     println(env.arch())
-    println(len(env.temp_dir()) > 0)
+    println(len(env.tmp_dir()) > 0)
     match env.cwd() {
         .ok(c) => println(len(c) > 0)
         .err(e) => println("cwd_err")
@@ -61,10 +61,10 @@ func main() {
     // set_cwd roundtrip (restored immediately).
     match env.cwd() {
         .ok(before) => {
-            match env.set_cwd(env.temp_dir()) {
+            match env.set_cwd(env.tmp_dir()) {
                 .ok(_) => {
                     match env.cwd() {
-                        .ok(after) => println(after == env.temp_dir())
+                        .ok(after) => println(after == env.tmp_dir())
                         .err(e) => println("cwd2_err")
                     }
                     _u1 := env.set_cwd(before)
