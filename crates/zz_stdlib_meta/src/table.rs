@@ -3723,9 +3723,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert"] {
-        m.insert(name.into(), assert_sig.clone());
-    }
+    m.insert("assert".into(), assert_sig.clone());
     let t_eq = Type::Named("T".to_string());
     let assert_eq_sig = FuncSig {
         generics: vec!["T".to_string()],
@@ -3740,9 +3738,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_eq"] {
-        m.insert(name.into(), assert_eq_sig.clone());
-    }
+    m.insert("assert_eq".into(), assert_eq_sig.clone());
     let assert_ne_sig = FuncSig {
         generics: vec!["T".to_string()],
         bounds: Vec::new(),
@@ -3756,9 +3752,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_ne"] {
-        m.insert(name.into(), assert_ne_sig.clone());
-    }
+    m.insert("assert_ne".into(), assert_ne_sig.clone());
     let approx_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3773,9 +3767,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_approx_eq"] {
-        m.insert(name.into(), approx_sig.clone());
-    }
+    m.insert("assert_approx_eq".into(), approx_sig.clone());
     // ── std.test pro assertions (P1) ─────────────────────────────
     // Top-level builtins available without import.
     let str_pair_sig = FuncSig {
@@ -3819,15 +3811,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_contains"] {
-        m.insert(name.into(), str_pair_sig.clone());
-    }
-    for name in ["assert_starts_with"] {
-        m.insert(name.into(), starts_sig.clone());
-    }
-    for name in ["assert_ends_with"] {
-        m.insert(name.into(), ends_sig.clone());
-    }
+    m.insert("assert_contains".into(), str_pair_sig.clone());
+    m.insert("assert_starts_with".into(), starts_sig.clone());
+    m.insert("assert_ends_with".into(), ends_sig.clone());
     // assert_len accepts any value (array/str/dict/bytes); runtime validates.
     // Generic `T` keeps the checker permissive, mirrors `len`.
     let len_sig = FuncSig {
@@ -3843,9 +3829,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_len"] {
-        m.insert(name.into(), len_sig.clone());
-    }
+    m.insert("assert_len".into(), len_sig.clone());
     // Numeric comparisons accept int|float (mixed ok); runtime uses to_float.
     let cmp_sig = FuncSig {
         generics: vec!["T".to_string(), "U".to_string()],
@@ -3860,12 +3844,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_gt"] {
-        m.insert(name.into(), cmp_sig.clone());
-    }
-    for name in ["assert_lt"] {
-        m.insert(name.into(), cmp_sig.clone());
-    }
+    m.insert("assert_gt".into(), cmp_sig.clone());
+    m.insert("assert_lt".into(), cmp_sig.clone());
     let opt_t = Type::Named("T".to_string());
     let is_some_sig = FuncSig {
         generics: vec!["T".to_string()],
@@ -3877,12 +3857,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_is_some"] {
-        m.insert(name.into(), is_some_sig.clone());
-    }
-    for name in ["assert_is_none"] {
-        m.insert(name.into(), is_some_sig.clone());
-    }
+    m.insert("assert_is_some".into(), is_some_sig.clone());
+    m.insert("assert_is_none".into(), is_some_sig.clone());
     let res_t = Type::Named("T".to_string());
     let res_e = Type::Named("E".to_string());
     let is_ok_sig = FuncSig {
@@ -3898,12 +3874,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_is_ok"] {
-        m.insert(name.into(), is_ok_sig.clone());
-    }
-    for name in ["assert_is_err"] {
-        m.insert(name.into(), is_ok_sig.clone());
-    }
+    m.insert("assert_is_ok".into(), is_ok_sig.clone());
+    m.insert("assert_is_err".into(), is_ok_sig.clone());
     // ── std.test pro helpers (P2) ──────────────────────────────
     // Bare builtins (lockstep with `natives/test_helpers`,
     // `runtime/core.c` `zz_test_*`, `lower/native_impl`).
@@ -3917,9 +3889,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["tmp_dir"] {
-        m.insert(name.into(), temp_dir_sig.clone());
-    }
+    m.insert("tmp_dir".into(), temp_dir_sig.clone());
     let free_port_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3930,9 +3900,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["free_port"] {
-        m.insert(name.into(), free_port_sig.clone());
-    }
+    m.insert("free_port".into(), free_port_sig.clone());
     // Optimization barrier for benchmarks: identity function the AOT C
     // compiler cannot see through (lockstep with `natives/test_helpers`
     // + `zz_black_box` C twin, which escapes the value via asm).
@@ -3946,9 +3914,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["black_box"] {
-        m.insert(name.into(), black_box_sig.clone());
-    }
+    m.insert("black_box".into(), black_box_sig.clone());
     // Snapshot assertion: file-backed golden values under a snapshots dir.
     // Lockstep with `natives/assert::assert_snapshot_fn` + C twin.
     let snapshot_sig = FuncSig {
@@ -3964,9 +3930,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_snapshot"] {
-        m.insert(name.into(), snapshot_sig.clone());
-    }
+    m.insert("assert_snapshot".into(), snapshot_sig.clone());
     let fail_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3977,9 +3941,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["fail"] {
-        m.insert(name.into(), fail_sig.clone());
-    }
+    m.insert("fail".into(), fail_sig.clone());
 
     m.into_rows()
 }
