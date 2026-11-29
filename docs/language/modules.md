@@ -58,8 +58,16 @@ import std.math
 
 A full std import (`import std.str`) binds the head name `str` in your module,
 so you can call its functions directly: `str.trim("  x  ")`, `str.length("hi")`.
-That's just how the language works — `str` refers to the std module here, no
-alias or type annotation required.
+
+Canonical `std.*` spellings also require the import — `std.str.trim()` without
+`import std.str` is an error. The checker emits a smart hint with a fixit to
+add the missing import at the top of the file.
+
+```zz
+import std.math
+println(math.abs(-5))
+println(std.str.to_upper("hi"))   // canonical spelling, still needs import
+```
 
 Selective imports (`import std.str(split)`) bind only the named items and never
 the head, so they can't collide with a `str` binding you define yourself.

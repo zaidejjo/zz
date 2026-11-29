@@ -76,7 +76,7 @@ func test_all() {
 | `assert_gt/lt(a, b)` | numeric, mixed int+float ok |
 | `assert_is_some/none/opt` | Option |
 | `assert_is_ok/err(res)` | Result |
-| `fail(msg)` / `panic(msg)` | abort test |
+| `fail(msg)` | abort test |
 | `assert_snapshot(actual, name)` | golden files |
 
 ## `std.test` helpers
@@ -90,9 +90,9 @@ import std.fs
 @test
 func test_export() {
     d := ""
-    match test.temp_dir("export") {
+    match std.test.tmp_dir("export") {
         .ok(v) => d = v,
-        .err(_) => fail("temp_dir failed"),
+        .err(_) => fail("tmp_dir failed"),
     }
     f := "{d}/out.txt"
     assert_is_ok(fs.write(f, "hi"))

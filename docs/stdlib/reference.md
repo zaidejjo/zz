@@ -4,8 +4,7 @@ Exhaustive signature index: **711 entries across 44 groups**.
 Generated from compiled `FuncSig` data (`crates/zz_stdlib/src/funcs.rs`
 via `dump_sigs`) — do not hand-edit. Regenerate with
 `python3 scripts/gen-stdlib-ref.py`. Semantics: per-module guides linked below.
-A `= …` param has a default and may be omitted. Bare names (`print`,
-`assert_eq`, `map`) need no import; `std.*` names need their module import.
+A `= …` param has a default and may be omitted. Bare names (`print`, `assert_eq`) need no import; `std.*` names need their module import.
 
 ## `args` — 14 entries ([guide](args.md))
 
@@ -52,29 +51,21 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `assert_snapshot` | `assert_snapshot(actual: str, name: str) -> unit` |
 | `assert_starts_with` | `assert_starts_with(s: str, prefix: str) -> unit` |
 | `black_box` | `black_box<T>(val: T) -> T` |
-| `chr` | `chr(cp: int) -> str` |
 | `clone` | `clone<T>(v: T) -> T` |
 | `dbg` | `dbg<T>(v: T) -> T` |
-| `enumerate` | `enumerate<T>(arr: [T] | T..) -> [(int, T)]` |
 | `fail` | `fail(msg: str) -> unit` |
 | `filter` | `filter<T>(arr: [T] | T.., f: func(T) -> bool) -> [T]` |
 | `float` | `float<T>(v: T) -> float` |
-| `free_port` | `free_port() -> Result<int, str>` |
 | `input` | `input<T>(prompt: str) -> str` |
 | `int` | `int<T>(v: T) -> Option<int>` |
 | `len` | `len<T>(v: T) -> int` |
-| `map` | `map<T,U>(arr: [T] | T.., f: func(T) -> U) -> [U]` |
-| `ord` | `ord(ch: str) -> int` |
-| `panic` | `panic(msg: str) -> unit` |
 | `print` | `print<T>(v: T) -> unit` |
 | `println` | `println<T>(v: T) -> unit` |
 | `range` | `range(start: int, stop: int, step: int) -> int..` |
 | `str` | `str<T>(v: T) -> str` |
-| `temp_dir` | `temp_dir(prefix: str) -> Result<str, str>` |
 | `typeof` | `typeof<T>(v: T) -> str` |
 | `upgrade` | `upgrade<T>(v: T) -> T` |
 | `weak` | `weak<T>(v: T) -> T` |
-| `zip` | `zip<T,U>(a: [T] | T.., b: [U] | U..) -> [(T, U)]` |
 
 ## `bytes` — 9 entries ([guide](bytes.md))
 
@@ -254,22 +245,10 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `std.env.remove` | `remove(key: str) -> unit` |
 | `std.env.set` | `set(key: str, val: str) -> Result<unit, str>` |
 | `std.env.set_cwd` | `set_cwd(path: str) -> Result<unit, str>` |
-| `std.env.temp_dir` | `temp_dir() -> str` |
+| `std.env.tmp_dir` | `tmp_dir() -> str` |
 | `std.env.user` | `user() -> Option<str>` |
 | `std.env.var` | `var(name: str) -> Result<str, str>` |
 | `std.env.vars` | `vars() -> {str: str}` |
-
-## `file` — 7 entries ([guide](overview.md))
-
-| Function | Signature |
-|---|---|
-| `File.open` | `open(path: str, mode: str) -> Result<file, str>` |
-| `file.close` | `close(f: file) -> Result<unit, str>` |
-| `file.flush` | `flush(f: file) -> Result<unit, str>` |
-| `file.read_chunk` | `read_chunk(f: file, n: int) -> Result<str, str>` |
-| `file.read_chunk_bytes` | `read_chunk_bytes(f: file, n: int) -> Result<bytes, str>` |
-| `file.seek` | `seek(f: file, pos: int) -> Result<int, str>` |
-| `file.write_chunk` | `write_chunk(f: file, data: str) -> Result<int, str>` |
 
 ## `fs` — 45 entries ([guide](fs.md))
 
@@ -814,8 +793,7 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `std.test.black_box` | `black_box<T>(val: T) -> T` |
 | `std.test.fail` | `fail(msg: str) -> unit` |
 | `std.test.free_port` | `free_port() -> Result<int, str>` |
-| `std.test.panic` | `panic(msg: str) -> unit` |
-| `std.test.temp_dir` | `temp_dir(prefix: str) -> Result<str, str>` |
+| `std.test.tmp_dir` | `tmp_dir(prefix: str) -> Result<str, str>` |
 
 ## `time` — 28 entries ([guide](time.md))
 
