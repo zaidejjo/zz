@@ -3184,11 +3184,18 @@ impl Lowerer {
         // ZZ abs<T: Num + Ord> returns T. For int input, the pure-ZZ body
         // returns int; fabs() returns double, so abs must NOT use the fast
         // path for int args (would change return type). Only float abs is
-        // eligible, but since abs is generic we can't know the type here
-        // without deeper type tracking — keep abs on the boxed path to
-        // preserve bit-identity between VM (int) and AOT (float).
+        // eligible — when the argument is a known double, fabs() matches the
+        // float return type exactly.
         if effective_name == "zz_math_abs" {
-            return None;
+            if args.len() != 1 {
+                return None;
+            }
+            let t = scalar_operand_type(&args[0], names)?;
+            if t != "double" {
+                return None;
+            }
+            let c = scalar_operand_c(&args[0], names)?;
+            return Some(format!("(double)(fabs({c}))"));
         }
 
         // --- math.floor/ceil → (int64_t)floor/ceil(x) -----------------------
@@ -5107,8 +5114,15 @@ impl Lowerer {
             }
             // Math native inlining: raw libm calls on unboxed doubles,
             // bypassing the zz_value box/unbox round-trip through zz_call_nativeN.
+            // try_emit_math_native_raw returns raw C expressions (e.g.
+            // "(double)(sin(v))" or "(int64_t)(floor(v))"), so wrap them in
+            // zz_float()/zz_int() to produce valid zz_value expressions.
             if let Some(c_expr) = Self::try_emit_math_native_raw(effective_name, args, names) {
-                return c_expr;
+                let wrapped = match effective_name {
+                    "zz_math_floor" | "zz_math_ceil" => format!("zz_int({c_expr})"),
+                    _ => format!("zz_float({c_expr})"),
+                };
+                return wrapped;
             }
             // Boxed-argument variant: unbox zz_value args based on ZZ type,
             // call libm directly, rebox as zz_float.

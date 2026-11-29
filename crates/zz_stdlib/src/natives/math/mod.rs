@@ -112,6 +112,35 @@ fn math_ceil(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<
     Ok(Value::Int(x.ceil() as i64))
 }
 
+// math.clamp(v, lo, hi) → clamp(v, lo, hi) as Float, matching libm fmin/fmax.
+fn math_clamp(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.clamp", span))?;
+    let lo = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.clamp", span))?;
+    let hi = args
+        .get(2)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.clamp", span))?;
+    let v = match v.to_float() {
+        Some(x) => x,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    let lo = match lo.to_float() {
+        Some(x) => x,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    let hi = match hi.to_float() {
+        Some(x) => x,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    Ok(Value::Float(v.clamp(lo, hi)))
+}
+
 /// All std.math native implementations registered for the VM.
 pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
     // Only canonical `std.math.*` names: bare `math.*` spellings resolve
@@ -207,6 +236,13 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
         NativeEntry {
             arity: 1,
             f: math_ceil,
+        },
+    ),
+    (
+        "std.math.clamp",
+        NativeEntry {
+            arity: 3,
+            f: math_clamp,
         },
     ),
 ];

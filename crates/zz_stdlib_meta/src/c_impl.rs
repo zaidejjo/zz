@@ -143,10 +143,14 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "math.exp" | "std.math.exp" => Some("zz_math_exp"),
         "math.sqrt" | "std.math.sqrt" => Some("zz_math_sqrt"),
         "math.pow" | "std.math.pow" => Some("zz_math_pow"),
-        // math.floor/ceil return Int in ZZ. C twin returns double but the
-        // lowerer casts to (int64_t), so the ZZ-level type is preserved.
+        // math.abs is generic <T: Num + Ord> — returns int for int input,
+        // float for float input. The C twin fabs() always returns double,
+        // so abs must NOT use the AOT fast-path (would change return type
+        // for int args, breaking VM/AOT bit-identity). Keep abs on the
+        // pure-ZZ lowered body for AOT.
         "math.floor" | "std.math.floor" => Some("zz_math_floor"),
         "math.ceil" | "std.math.ceil" => Some("zz_math_ceil"),
+        "math.clamp" | "std.math.clamp" => Some("zz_math_clamp"),
         // math.abs is generic <T: Num + Ord> — returns int for int input,
         // float for float input. The C twin fabs() always returns double,
         // so abs must NOT use the AOT fast-path (would change return type

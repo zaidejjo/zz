@@ -34,6 +34,7 @@ zz_value zz_math_pow(zz_value x, zz_value y, int *err);
 zz_value zz_math_abs(zz_value x, int *err);
 zz_value zz_math_floor(zz_value x, int *err);
 zz_value zz_math_ceil(zz_value x, int *err);
+zz_value zz_math_clamp(zz_value x, zz_value lo, zz_value hi, int *err);
 
 #ifdef __cplusplus
 }

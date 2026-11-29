@@ -46,7 +46,7 @@ pub(crate) mod vec_mod;
 
 /// All standard library native functions, keyed by qualified name.
 ///
-/// Built once per process and cloned per call (455 `Copy` entries — the
+/// Built once per process and cloned per call (456 `Copy` entries — the
 /// clone is `memcpy`-cheap; the build is not). Hot paths should prefer
 /// [`stdlib_natives_cached`] to skip even the clone.
 pub fn stdlib_natives() -> HashMap<String, NativeEntry> {
@@ -2423,7 +2423,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        455,
+        456,
         "natives registry count drifted; update this assertion"
     );
 

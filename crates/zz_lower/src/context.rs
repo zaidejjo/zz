@@ -12,7 +12,6 @@ use std::collections::HashSet;
 
 use zz_frontend::ast::{Expr, ImportItem, Pattern, Stmt};
 
-use zz_codegen_ffi::native_impl;
 use zz_codegen_types::{demangle, mangle};
 
 /// Extract the creation counter from a C identifier for scope tracking.
@@ -4431,42 +4430,6 @@ pub(crate) fn scalar_operand_c(e: &Expr, names: &NameCtx) -> Option<String> {
                 }
             }
             None
-        }
-        // Math native fast-path: emit raw libm calls (e.g. sin(v2),
-        // floor(v2)) as raw C expressions so they can participate in
-        // scalar arithmetic without box/unbox round-trips.
-        Expr::Call { callee, args, .. } => {
-            let callee_name = match callee.as_ref() {
-                Expr::Path { parts, .. } => parts.join("."),
-                _ => return None,
-            };
-            let impl_name = match native_impl(&callee_name) {
-                Some(s) => s,
-                None => return None,
-            };
-            let mut c_args = Vec::with_capacity(args.len());
-            for arg in args {
-                let c = scalar_operand_c(arg, names)?;
-                c_args.push(c);
-            }
-            let c_expr = match impl_name {
-                "zz_math_sin" => format!("(double)(sin({}))", c_args.join(", ")),
-                "zz_math_cos" => format!("(double)(cos({}))", c_args.join(", ")),
-                "zz_math_tan" => format!("(double)(tan({}))", c_args.join(", ")),
-                "zz_math_asin" => format!("(double)(asin({}))", c_args.join(", ")),
-                "zz_math_acos" => format!("(double)(acos({}))", c_args.join(", ")),
-                "zz_math_atan" => format!("(double)(atan({}))", c_args.join(", ")),
-                "zz_math_log" => format!("(double)(log({}))", c_args.join(", ")),
-                "zz_math_log10" => format!("(double)(log10({}))", c_args.join(", ")),
-                "zz_math_exp" => format!("(double)(exp({}))", c_args.join(", ")),
-                "zz_math_sqrt" => format!("(double)(sqrt({}))", c_args.join(", ")),
-                "zz_math_pow" => format!("(double)(pow({}))", c_args.join(", ")),
-                "zz_math_abs" => format!("(double)(fabs({}))", c_args.join(", ")),
-                "zz_math_floor" => format!("(int64_t)(floor({}))", c_args.join(", ")),
-                "zz_math_ceil" => format!("(int64_t)(ceil({}))", c_args.join(", ")),
-                _ => return None,
-            };
-            Some(c_expr)
         }
         _ => None,
     }

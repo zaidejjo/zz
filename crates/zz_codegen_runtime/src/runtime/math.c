@@ -121,3 +121,12 @@ zz_value zz_math_ceil(zz_value x, int *err) {
     (void)err;
     return zz_float(ceil(zz_val_to_double(x)));
 }
+
+// math.clamp(v, lo, hi) → clamp(v, lo, hi), returns double.
+zz_value zz_math_clamp(zz_value v, zz_value lo, zz_value hi, int *err) {
+    (void)err;
+    double dv = zz_val_to_double(v);
+    double dlo = zz_val_to_double(lo);
+    double dhi = zz_val_to_double(hi);
+    return zz_float(dv < dlo ? dlo : (dv > dhi ? dhi : dv));
+}
