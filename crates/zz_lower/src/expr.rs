@@ -5103,6 +5103,34 @@ impl Lowerer {
                     return c_expr;
                 }
             }
+            // ── Flat-array push for function-form `vec.push(arr, x)` ─────────
+            // Bypass zz_call_native2(zz_vec_push/append, ...) box/unbox
+            // round-trip when the receiver is a contiguous flat buffer.
+            // Emits an inline grow + store instead, avoiding zz_value boxing
+            // of both the array and the element on every push. Only fires in
+            // void context; expression-context calls fall through to the
+            // boxed native call (which correctly returns the array).
+            if *self.void_context.borrow()
+                && matches!(effective_name, "zz_vec_push" | "zz_vec_append")
+                && ordered_args.len() == 2
+            {
+                if let Some(Expr::Ident { name: arr_name, .. }) = ordered_args.first() {
+                    let ctype_opt = names.lookup_type(arr_name).map(str::to_string);
+                    if let Some(ctype) = ctype_opt {
+                        if Self::is_flat_array_ctype(&ctype) {
+                            if let Some(arg) = ordered_args.get(1) {
+                                let cid = names
+                                    .lookup(arr_name)
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| arr_name.clone());
+                                if self.emit_flat_push(&cid, arr_name, &ctype, arg, names, out) {
+                                    return "zz_unit()".to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Math native inlining: raw libm calls on unboxed doubles,
             // bypassing the zz_value box/unbox round-trip through zz_call_nativeN.
             // try_emit_math_native_raw returns raw C expressions (e.g.
