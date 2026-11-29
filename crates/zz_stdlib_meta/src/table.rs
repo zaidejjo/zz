@@ -2547,21 +2547,6 @@ pub fn build() -> HashMap<String, FuncSig> {
             result_unit(),
         ),
         (
-            "File.open",
-            vec![("path", Type::Str), ("mode", Type::Str)],
-            result_file(),
-        ),
-        (
-            "file.read_chunk",
-            vec![("f", file_t.clone()), ("n", Type::Int)],
-            result_str(),
-        ),
-        (
-            "file.read_chunk_bytes",
-            vec![("f", file_t.clone()), ("n", Type::Int)],
-            result_bytes(),
-        ),
-        (
             "file.write_chunk",
             vec![("f", file_t.clone()), ("data", Type::Str)],
             result_int(),
@@ -2638,7 +2623,7 @@ pub fn build() -> HashMap<String, FuncSig> {
     );
     m.insert("std.env.exe_path".into(), sig(vec![], res_str()));
     m.insert("std.env.home_dir".into(), sig(vec![], opt_str()));
-    m.insert("std.env.temp_dir".into(), sig(vec![], Type::Str));
+    m.insert("std.env.tmp_dir".into(), sig(vec![], Type::Str));
     m.insert("std.env.user".into(), sig(vec![], opt_str()));
     m.insert("std.env.os".into(), sig(vec![], Type::Str));
     m.insert("std.env.arch".into(), sig(vec![], Type::Str));
@@ -3727,7 +3712,7 @@ pub fn build() -> HashMap<String, FuncSig> {
     );
 
     // ── Test assertions (lockstep with natives/assert) ──────────────
-    // Top-level builtins available without import; also `std.test.*`.
+    // Top-level builtins available without import.
     let assert_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3738,7 +3723,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert", "std.test.assert"] {
+    for name in ["assert"] {
         m.insert(name.into(), assert_sig.clone());
     }
     let t_eq = Type::Named("T".to_string());
@@ -3755,7 +3740,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_eq", "std.test.assert_eq"] {
+    for name in ["assert_eq"] {
         m.insert(name.into(), assert_eq_sig.clone());
     }
     let assert_ne_sig = FuncSig {
@@ -3771,7 +3756,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_ne", "std.test.assert_ne"] {
+    for name in ["assert_ne"] {
         m.insert(name.into(), assert_ne_sig.clone());
     }
     let approx_sig = FuncSig {
@@ -3788,12 +3773,11 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_approx_eq", "std.test.assert_approx_eq"] {
+    for name in ["assert_approx_eq"] {
         m.insert(name.into(), approx_sig.clone());
     }
     // ── std.test pro assertions (P1) ─────────────────────────────
-    // All dual-spelling (bare + `std.test.*`), lockstep with
-    // `natives/assert`, `runtime/core.c`, `lower/native_impl`.
+    // Top-level builtins available without import.
     let str_pair_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3835,13 +3819,13 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_contains", "std.test.assert_contains"] {
+    for name in ["assert_contains"] {
         m.insert(name.into(), str_pair_sig.clone());
     }
-    for name in ["assert_starts_with", "std.test.assert_starts_with"] {
+    for name in ["assert_starts_with"] {
         m.insert(name.into(), starts_sig.clone());
     }
-    for name in ["assert_ends_with", "std.test.assert_ends_with"] {
+    for name in ["assert_ends_with"] {
         m.insert(name.into(), ends_sig.clone());
     }
     // assert_len accepts any value (array/str/dict/bytes); runtime validates.
@@ -3859,7 +3843,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_len", "std.test.assert_len"] {
+    for name in ["assert_len"] {
         m.insert(name.into(), len_sig.clone());
     }
     // Numeric comparisons accept int|float (mixed ok); runtime uses to_float.
@@ -3876,10 +3860,10 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_gt", "std.test.assert_gt"] {
+    for name in ["assert_gt"] {
         m.insert(name.into(), cmp_sig.clone());
     }
-    for name in ["assert_lt", "std.test.assert_lt"] {
+    for name in ["assert_lt"] {
         m.insert(name.into(), cmp_sig.clone());
     }
     let opt_t = Type::Named("T".to_string());
@@ -3893,10 +3877,10 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_is_some", "std.test.assert_is_some"] {
+    for name in ["assert_is_some"] {
         m.insert(name.into(), is_some_sig.clone());
     }
-    for name in ["assert_is_none", "std.test.assert_is_none"] {
+    for name in ["assert_is_none"] {
         m.insert(name.into(), is_some_sig.clone());
     }
     let res_t = Type::Named("T".to_string());
@@ -3914,14 +3898,14 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_is_ok", "std.test.assert_is_ok"] {
+    for name in ["assert_is_ok"] {
         m.insert(name.into(), is_ok_sig.clone());
     }
-    for name in ["assert_is_err", "std.test.assert_is_err"] {
+    for name in ["assert_is_err"] {
         m.insert(name.into(), is_ok_sig.clone());
     }
     // ── std.test pro helpers (P2) ──────────────────────────────
-    // Bare builtins + `std.test.*` (lockstep with `natives/test_helpers`,
+    // Bare builtins (lockstep with `natives/test_helpers`,
     // `runtime/core.c` `zz_test_*`, `lower/native_impl`).
     let temp_dir_sig = FuncSig {
         generics: Vec::new(),
@@ -3933,7 +3917,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["temp_dir", "std.test.temp_dir"] {
+    for name in ["tmp_dir"] {
         m.insert(name.into(), temp_dir_sig.clone());
     }
     let free_port_sig = FuncSig {
@@ -3946,7 +3930,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["free_port", "std.test.free_port"] {
+    for name in ["free_port"] {
         m.insert(name.into(), free_port_sig.clone());
     }
     // Optimization barrier for benchmarks: identity function the AOT C
@@ -3962,7 +3946,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["black_box", "std.test.black_box"] {
+    for name in ["black_box"] {
         m.insert(name.into(), black_box_sig.clone());
     }
     // Snapshot assertion: file-backed golden values under a snapshots dir.
@@ -3980,7 +3964,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_snapshot", "std.test.assert_snapshot"] {
+    for name in ["assert_snapshot"] {
         m.insert(name.into(), snapshot_sig.clone());
     }
     let fail_sig = FuncSig {
@@ -3993,7 +3977,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["fail", "panic", "std.test.fail", "std.test.panic"] {
+    for name in ["fail"] {
         m.insert(name.into(), fail_sig.clone());
     }
 
