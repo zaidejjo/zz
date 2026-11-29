@@ -64,15 +64,12 @@ fn math_log10(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result
 
 /// All std.math native implementations registered for the VM.
 pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
+    // Only canonical `std.math.*` names: bare `math.*` spellings resolve
+    // through the VM's canonical-std-alias lookup (`lookup_callable` in
+    // tree_walker.rs) which rewrites bare names to their `std.*`
+    // equivalent when a `std.*` native/signature exists.
     (
         "std.math.sin",
-        NativeEntry {
-            arity: 1,
-            f: math_sin,
-        },
-    ),
-    (
-        "math.sin",
         NativeEntry {
             arity: 1,
             f: math_sin,
@@ -86,21 +83,7 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
         },
     ),
     (
-        "math.cos",
-        NativeEntry {
-            arity: 1,
-            f: math_cos,
-        },
-    ),
-    (
         "std.math.tan",
-        NativeEntry {
-            arity: 1,
-            f: math_tan,
-        },
-    ),
-    (
-        "math.tan",
         NativeEntry {
             arity: 1,
             f: math_tan,
@@ -114,21 +97,7 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
         },
     ),
     (
-        "math.asin",
-        NativeEntry {
-            arity: 1,
-            f: math_asin,
-        },
-    ),
-    (
         "std.math.acos",
-        NativeEntry {
-            arity: 1,
-            f: math_acos,
-        },
-    ),
-    (
-        "math.acos",
         NativeEntry {
             arity: 1,
             f: math_acos,
@@ -142,21 +111,7 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
         },
     ),
     (
-        "math.atan",
-        NativeEntry {
-            arity: 1,
-            f: math_atan,
-        },
-    ),
-    (
         "std.math.log",
-        NativeEntry {
-            arity: 1,
-            f: math_log,
-        },
-    ),
-    (
-        "math.log",
         NativeEntry {
             arity: 1,
             f: math_log,
@@ -170,21 +125,7 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
         },
     ),
     (
-        "math.log10",
-        NativeEntry {
-            arity: 1,
-            f: math_log10,
-        },
-    ),
-    (
         "std.math.exp",
-        NativeEntry {
-            arity: 1,
-            f: math_exp,
-        },
-    ),
-    (
-        "math.exp",
         NativeEntry {
             arity: 1,
             f: math_exp,
