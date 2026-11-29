@@ -49,6 +49,9 @@ math_unary!(math_acos, acos, "missing argument for math.acos");
 // log(x) = ln(x); returns NaN for x <= 0, matching libm.
 math_unary!(math_log, ln, "missing argument for math.log");
 
+// math.sqrt(x) → sqrt(x), matching libm sqrt (double → double).
+math_unary!(math_sqrt, sqrt, "missing argument for math.sqrt");
+
 // log10(x) = ln(x) / ln(10); returns NaN for x <= 0, matching libm.
 fn math_log10(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
     let v = args
@@ -60,6 +63,27 @@ fn math_log10(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result
         None => return Ok(Value::Float(f64::NAN)),
     };
     Ok(Value::Float(x.ln() / 10_f64.ln()))
+}
+
+// math.pow(x, y) → x^y, matching libm pow (double, double → double).
+fn math_pow(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
+    let base = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.pow", span))?;
+    let exp = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.pow", span))?;
+    let x = match base.to_float() {
+        Some(x) => x,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    let y = match exp.to_float() {
+        Some(y) => y,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    Ok(Value::Float(x.powf(y)))
 }
 
 /// All std.math native implementations registered for the VM.
@@ -129,6 +153,20 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
         NativeEntry {
             arity: 1,
             f: math_exp,
+        },
+    ),
+    (
+        "std.math.sqrt",
+        NativeEntry {
+            arity: 1,
+            f: math_sqrt,
+        },
+    ),
+    (
+        "std.math.pow",
+        NativeEntry {
+            arity: 2,
+            f: math_pow,
         },
     ),
 ];

@@ -2423,7 +2423,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        451,
+        453,
         "natives registry count drifted; update this assertion"
     );
 

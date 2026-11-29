@@ -29,6 +29,11 @@ zz_value zz_math_atan(zz_value x, int *err);
 zz_value zz_math_log(zz_value x, int *err);
 zz_value zz_math_log10(zz_value x, int *err);
 zz_value zz_math_exp(zz_value x, int *err);
+zz_value zz_math_sqrt(zz_value x, int *err);
+zz_value zz_math_pow(zz_value x, zz_value y, int *err);
+zz_value zz_math_abs(zz_value x, int *err);
+zz_value zz_math_floor(zz_value x, int *err);
+zz_value zz_math_ceil(zz_value x, int *err);
 
 #ifdef __cplusplus
 }

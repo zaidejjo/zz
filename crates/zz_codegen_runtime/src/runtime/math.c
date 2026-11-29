@@ -85,3 +85,39 @@ zz_value zz_math_exp(zz_value x, int *err) {
     (void)err;
     return zz_float(exp(zz_val_to_double(x)));
 }
+
+// math.sqrt(x) → sqrt(x), domain [0, ∞)
+zz_value zz_math_sqrt(zz_value x, int *err) {
+    double v = zz_val_to_double(x);
+    if (v < 0.0) {
+        math_domain_err(err, 1);
+        return zz_float(0.0 / 0.0); // NaN
+    }
+    return zz_float(sqrt(v));
+}
+
+// math.pow(x, y) → x^y
+zz_value zz_math_pow(zz_value x, zz_value y, int *err) {
+    (void)err;
+    double base = zz_val_to_double(x);
+    double exp = zz_val_to_double(y);
+    return zz_float(pow(base, exp));
+}
+
+// math.abs(x) → |x|, matching libm fabs for float input.
+zz_value zz_math_abs(zz_value x, int *err) {
+    (void)err;
+    return zz_float(fabs(zz_val_to_double(x)));
+}
+
+// math.floor(x) → floor(x), returns Int in ZZ (double in C twin).
+zz_value zz_math_floor(zz_value x, int *err) {
+    (void)err;
+    return zz_float(floor(zz_val_to_double(x)));
+}
+
+// math.ceil(x) → ceil(x), returns Int in ZZ (double in C twin).
+zz_value zz_math_ceil(zz_value x, int *err) {
+    (void)err;
+    return zz_float(ceil(zz_val_to_double(x)));
+}

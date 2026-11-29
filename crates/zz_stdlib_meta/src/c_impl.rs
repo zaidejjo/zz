@@ -141,6 +141,13 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "math.log" | "std.math.log" => Some("zz_math_log"),
         "math.log10" | "std.math.log10" => Some("zz_math_log10"),
         "math.exp" | "std.math.exp" => Some("zz_math_exp"),
+        "math.sqrt" | "std.math.sqrt" => Some("zz_math_sqrt"),
+        "math.pow" | "std.math.pow" => Some("zz_math_pow"),
+        // math.abs is generic <T: Num + Ord> — returns int for int input,
+        // float for float input. The C twin fabs() always returns double,
+        // so abs must NOT use the AOT fast-path (would change return type
+        // for int args, breaking VM/AOT bit-identity). Keep abs on the
+        // pure-ZZ lowered body for AOT.
         "math.PI" | "std.math.PI" => Some("zz_math_pi"),
         "math.E" | "std.math.E" => Some("zz_math_e"),
         "math.TAU" | "std.math.TAU" => Some("zz_math_tau"),
