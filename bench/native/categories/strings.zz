@@ -1,0 +1,12 @@
+// Strings: 1M string concat iterations
+
+@bench(iters: 1, warmup: 1)
+func main() {
+    acc := ""
+    i := 0
+    while i < 1000000 {
+        acc = acc + "a" + "b" + "c"
+        i = i + 1
+    }
+    println(len(acc))
+}

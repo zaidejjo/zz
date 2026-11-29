@@ -1,0 +1,14 @@
+// features: float-arith, imports, locals, print, std-math, while-loop
+// E2E: std.math — scalar loop box elimination validation
+import std.math
+
+func main() {
+    acc := 0.0
+    i := 0
+    while i < 1000000 {
+        x := float(i) * 0.001
+        acc = acc + math.sin(x) + math.cos(x) + math.log(x + 1.0) + math.sqrt(x + 1.0) + math.pow(x + 1.0, 2.0)
+        i = i + 1
+    }
+    println(acc)
+}
