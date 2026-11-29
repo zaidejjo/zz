@@ -601,16 +601,16 @@ impl Lowerer {
             .collect();
 
         // Substitute in param types and return type.
-        let substituted_params: Vec<(String, zz_checker::Type)> = sig
-            .params
-            .iter()
-            .map(|(name, ty)| (name.clone(), substitute_type(ty, &sub_map)))
-            .collect();
         let substituted_ret = substitute_type(&sig.ret, &sub_map);
 
-        // All params and return must be scalar.
-        let mut ptypes: Vec<&'static str> = Vec::with_capacity(substituted_params.len());
-        for (_, t) in &substituted_params {
+        // All params and return must be scalar. Use concrete_tys (the actual
+        // call-site types) for param types so the definition signature matches
+        // the forward declaration exactly. For genuinely generic functions
+        // this equals the substituted types; for functions registered as
+        // generic but defined with concrete types (e.g. math.root), it uses
+        // the call-site types and the body coerces as needed.
+        let mut ptypes: Vec<&'static str> = Vec::with_capacity(concrete_tys.len());
+        for t in concrete_tys {
             ptypes.push(Self::scalar_ctype(t)?);
         }
         let ret_c = Self::scalar_ctype(&substituted_ret)?;
@@ -651,7 +651,7 @@ impl Lowerer {
         }
         for (i, p) in params.iter().enumerate() {
             let ctype = ptypes[i];
-            let pt = &substituted_params[i].1;
+            let pt = &concrete_tys[i];
             names.checker_types.insert(p.name.name.clone(), pt.clone());
             let cid = names.enter_with_type(&p.name.name, ctype);
             o.push_str(&format!("    {ctype} {cid} = __p{i};\n"));

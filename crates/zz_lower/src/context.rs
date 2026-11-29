@@ -4012,7 +4012,27 @@ pub(crate) fn raw_scalar_text(
         } else {
             "int64_t"
         };
-        return Some((emitted.to_string(), t));
+        // Unbox a `zz_int(raw)`/`zz_float(raw)`/`zz_bool(raw)` emission
+        // produced by `auto_box` so callers (e.g. the scalar-specialized
+        // `_u` fast path, which needs a true raw `int64_t`/`double`/`bool`
+        // argument) receive the real scalar instead of a boxed `zz_value`.
+        // Cast-form emissions like `(int64_t)(2 * 3)` are already raw and
+        // pass through unchanged.
+        let raw = emitted
+            .strip_prefix("zz_int(")
+            .and_then(|s| s.strip_suffix(')'))
+            .or_else(|| {
+                emitted
+                    .strip_prefix("zz_float(")
+                    .and_then(|s| s.strip_suffix(')'))
+            })
+            .or_else(|| {
+                emitted
+                    .strip_prefix("zz_bool(")
+                    .and_then(|s| s.strip_suffix(')'))
+            })
+            .unwrap_or(emitted);
+        return Some((raw.to_string(), t));
     }
     None
 }
@@ -4141,41 +4161,29 @@ pub(crate) fn emit_guard_expr(
                 if names.flat_locals.contains(name) {
                     return cid.to_string();
                 }
-                let ty = names.lookup_type(name);
-                match ty {
+                // `lookup_type` reports the storage ctype (`zz_value` for
+                // boxed locals, `int64_t`/`double`/`bool` for raw scalar
+                // locals). `checker_types` reports the logical ZZ type
+                // (`Int`/`Float`/`Bool`) used to pick `.i`/`.f`/`.b` when
+                // unboxing a `zz_value`. The two can differ: guard-hoisted
+                // payload bindings are declared `zz_value {cid}` but are
+                // logically scalars, so storage is `zz_value` while the
+                // logical type is `Int` — they must unbox, not emit raw.
+                let storage_ty = names.lookup_type(name);
+                let logical_ty = names.checker_types.get(name).cloned();
+                match storage_ty {
                     Some("int64_t") | Some("double") | Some("bool") => {
-                        // Distinguish boxed zz_value locals (need .i/.f/.b
-                        // extraction) from raw scalar locals (emit CID
-                        // directly). `names.stack` stores the C type; only
-                        // "zz_value" entries are boxed.
-                        if cid.starts_with("zz_global_") {
-                            cid.to_string()
-                        } else if let Some((_, ctype)) =
-                            names.stack.get(name).and_then(|v| v.last())
-                        {
-                            match ctype.as_str() {
-                                "zz_value" => {
-                                    // Boxed local: extract scalar from zz_value.
-                                    match ty {
-                                        Some("int64_t") => format!("({cid}).i"),
-                                        Some("double") => format!("({cid}).f"),
-                                        Some("bool") => format!("({cid}).b"),
-                                        _ => scrut_tmp.to_string(),
-                                    }
-                                }
-                                // Raw scalar local (e.g. inside a
-                                // monomorphized body): emit CID directly.
-                                "int64_t" | "double" | "bool" => cid.to_string(),
-                                _ => scrut_tmp.to_string(),
-                            }
-                        } else if let Some((_, t)) = names.cap_deref.get(name) {
-                            // Closure capture: scalar captures already read raw.
-                            match t.as_str() {
-                                "int64_t" | "double" | "bool" => cid.to_string(),
-                                _ => scrut_tmp.to_string(),
-                            }
-                        } else {
-                            cid.to_string()
+                        // Raw scalar storage: emit CID directly.
+                        cid.to_string()
+                    }
+                    Some("zz_value") => {
+                        // Boxed zz_value storage: extract the scalar before
+                        // comparing in the guard.
+                        match logical_ty.as_ref() {
+                            Some(zz_checker::Type::Int) => format!("({cid}).i"),
+                            Some(zz_checker::Type::Float) => format!("({cid}).f"),
+                            Some(zz_checker::Type::Bool) => format!("({cid}).b"),
+                            _ => scrut_tmp.to_string(),
                         }
                     }
                     _ => scrut_tmp.to_string(),
