@@ -1189,10 +1189,22 @@ impl Lowerer {
                                 // zz_binop. Only falls back to zz_binop when one
                                 // side is boxed (non-scalar) and the other is scalar.
                                 if left_type.is_some() && right_type.is_some() {
-                                    let Some(lc) = scalar_operand_c(left, names) else {
-                                        // Fall back to boxed path if we can't
-                                        // emit a raw C expression for the left
-                                        // operand.
+                                    // left_raw/right_raw already hold the raw C
+                                    // text from try_emit_math_native_raw or
+                                    // scalar_operand_c; don't re-emit (which
+                                    // would double-wrap calls like floor()).
+                                    let lc =
+                                        left_raw.as_ref().map(|(c, _)| c.clone()).unwrap_or_else(
+                                            || scalar_operand_c(left, names).unwrap_or_default(),
+                                        );
+                                    let rc =
+                                        right_raw.as_ref().map(|(c, _)| c.clone()).unwrap_or_else(
+                                            || scalar_operand_c(right, names).unwrap_or_default(),
+                                        );
+                                    // If either side couldn't be emitted as raw C
+                                    // (e.g. math.abs which stays boxed), fall
+                                    // through to the boxed zz_binop path below.
+                                    if lc.is_empty() || rc.is_empty() {
                                         let boxed_l = box_scalar_operand(left, names, &l);
                                         let boxed_l =
                                             self.box_struct_operand(left, boxed_l, &l, names, out);
@@ -1200,16 +1212,7 @@ impl Lowerer {
                                         let boxed_r =
                                             self.box_struct_operand(right, boxed_r, &r, names, out);
                                         return format!("zz_binop({cop}, {boxed_l}, {boxed_r})");
-                                    };
-                                    let Some(rc) = scalar_operand_c(right, names) else {
-                                        let boxed_l = box_scalar_operand(left, names, &l);
-                                        let boxed_l =
-                                            self.box_struct_operand(left, boxed_l, &l, names, out);
-                                        let boxed_r = box_scalar_operand(right, names, &r);
-                                        let boxed_r =
-                                            self.box_struct_operand(right, boxed_r, &r, names, out);
-                                        return format!("zz_binop({cop}, {boxed_l}, {boxed_r})");
-                                    };
+                                    }
                                     let lc = if left_type == Some("int64_t") {
                                         format!("(double)({lc})")
                                     } else {
