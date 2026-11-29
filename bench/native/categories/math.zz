@@ -1,10 +1,13 @@
-
-// Math: 1M pow + sqrt iterations
+// Math: 1M transcendental iterations (std.math.sin/cos/log/sqrt/pow)
+import std.math
 
 func main() {
-    acc := 0
-    for i in 0..1000000 {
-        acc = acc + (2 ** 10) % 7
+    acc := 0.0
+    i := 0
+    while i < 1000000 {
+        x := float(i) * 0.001
+        acc = acc + math.sin(x) + math.cos(x) + math.log(x + 1.0) + math.sqrt(x + 1.0) + math.pow(x + 1.0, 2.0)
+        i = i + 1
     }
     println(acc)
 }

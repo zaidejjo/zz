@@ -1,64 +1,23 @@
-// ── Utilities & Rounding ────────────────────────────────────────────────────
-
-// PNSA: math.abs moved to pure-Zz (scalar.zz, T: Num + Ord).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.floor/ceil/trunc/round moved to pure-Zz (rounding.zz).
-// PNSA: math.abs/signum moved to pure-Zz (scalar.zz, T: Num + Ord).
-// Rust bodies removed; symbols resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.floor/ceil/trunc/round moved to pure-Zz (rounding.zz).
-// Rust bodies removed; symbols resolved from libzz_stdlib.a in AOT.
-
-// ── PNSA: clamp moved to pure-ZZ (generic <T: Ord> -> T) ────────────────────
-// math.clamp is now PureZz in scalar.zz — handles int, float, str.
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.signum moved to pure-Zz (scalar.zz, T: Num + Ord).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.hypot moved to pure-Zz (log.zz).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.is_nan / math.is_inf moved to pure-Zz (log.zz).
-// is_nan(x) = x != x ; is_inf(x) = x == INF || x == -INF.
-// Rust bodies removed; symbols resolved from libzz_stdlib.a in AOT.
-
-// ── Number Theory & Integer Math ────────────────────────────────────────────
-
-// PNSA: math.root moved to pure-Zz (log.zz).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// ── PNSA: isqrt moved to pure-Zz (int.zz) ────────────────────────────────────
-// math.isqrt uses Newton's method in ZZ (int.zz).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// ── PNSA: factorial/gcd/lcm moved to pure-Zz (int.zz) ────────────────────────
-// Rust bodies removed; symbols resolved from libzz_stdlib.a in AOT.
-// VM uses Rust bodies above (still present during transition).
-
-// ── Trigonometry ────────────────────────────────────────────────────────────
-
-// ── Logarithms & Exponents ──────────────────────────────────────────────────
-
-// PNSA: math.log moved to pure-Zz (log.zz, Taylor series).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.log10 moved to pure-Zz (log.zz).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.exp moved to pure-Zz (log.zz, Taylor series).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// ── Square root (existing, kept for compat) ─────────────────────────────────
-
-// PNSA: math.sqrt moved to pure-Zz (log.zz, Newton's method).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// PNSA: math.pow moved to pure-Zz (log.zz, exp(y*log(x))).
-// Rust body removed; symbol resolved from libzz_stdlib.a in AOT.
-
-// ── PNSA: math.random/rand_range moved to pure-Zz (log.zz).
-// Rust bodies removed; symbol resolved from libzz_stdlib.a in AOT.
-// Note: ZZ has no mutable global state, so random() returns 0.5.
-// A future ZZ feature (mutable globals) could implement a proper LCG.
+// std.math — pure-ZZ implementations.
+//
+// Every std.math function (abs, signum, sin/cos/tan/asin/acos/atan,
+// log/log10/exp, sqrt, pow, round/floor/ceil/trunc, gcd/lcm/factorial/isqrt,
+// sum/product, min/max, dot_product/magnitude/matrix_mul, mean/median, random,
+// is_nan/is_inf, ...) is implemented in Pure-ZZ under
+// crates/zz_stdlib/zz/math/{scalar,int,stats,linalg,rounding,log,trig}.zz
+// (reconciled into zz/math/mod.zz).
+//
+// There are NO Rust native bodies for std.math functions, and NO
+// `libzz_stdlib.a` symbol exists for them. This file intentionally contains
+// only this note.
+//
+// The VM interprets the pure-ZZ bodies. The AOT codegen lowers them to C
+// directly (no `native_impl` entry, no C twin required), so math calls emit
+// calls to the lowered `zz_fn_math_*` functions.
+//
+// Libm C twins exist in crates/zz_codegen_runtime/src/runtime/math.c
+// (zz_math_sin/cos/tan/asin/acos/atan/log/log10/exp) but are intentionally
+// NOT wired into `native_impl` yet: activating them unilaterally would make
+// AOT use libm while the VM uses pure-ZZ Taylor bodies, breaking bit-identity
+// (~1 ulp). Wire them once VM-side libm natives are added so both engines
+// compute identically.
