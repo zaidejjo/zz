@@ -3181,21 +3181,12 @@ impl Lowerer {
         }
 
         // --- math.abs → fabs(x) for float args ------------------------------
-        // ZZ abs<T: Num + Ord> returns T. For int input, the pure-ZZ body
+        // math.abs<T: Num + Ord> returns T. For int input, the pure-ZZ body
         // returns int; fabs() returns double, so abs must NOT use the fast
-        // path for int args (would change return type). Only float abs is
-        // eligible — when the argument is a known double, fabs() matches the
-        // float return type exactly.
+        // path (would change return type for int args, breaking VM/AOT
+        // bit-identity). Keep abs on the pure-ZZ lowered body for AOT.
         if effective_name == "zz_math_abs" {
-            if args.len() != 1 {
-                return None;
-            }
-            let t = scalar_operand_type(&args[0], names)?;
-            if t != "double" {
-                return None;
-            }
-            let c = scalar_operand_c(&args[0], names)?;
-            return Some(format!("(double)(fabs({c}))"));
+            return None;
         }
 
         // --- math.floor/ceil → (int64_t)floor/ceil(x) -----------------------
