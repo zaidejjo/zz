@@ -11,9 +11,31 @@ use zz_types::Type;
 // `super::STD_MODULES` source (see `is_std_module_head`) — no parallel
 // list to drift.
 
+/// Extract the std module from a dotted name.
+/// `math.sin` → `Some("math")`, `std.math.sin` → `Some("math")`,
+/// `std.fs.read` → `Some("fs")`. Bare names or non-std names → `None`.
+fn std_module_of(name: &str) -> Option<&str> {
+    let dotted = name.strip_prefix("std.").unwrap_or(name);
+    let head = dotted.split('.').next().unwrap_or("");
+    if zz_checker_core::is_std_module_head(head) {
+        Some(head)
+    } else {
+        None
+    }
+}
+
+/// True when `module` is bound by a full or aliased import
+/// (`import std.math`, `import std.math as m`).
+fn is_std_module_imported(
+    imports: &[(String, Span)],
+    module_aliases: &std::collections::HashMap<String, String>,
+    module: &str,
+) -> bool {
+    imports.iter().any(|(alias, _)| alias == module) || module_aliases.contains_key(module)
+}
+
 pub trait ScopeOps {
     fn push_scope(&mut self);
-
     /// Strip the module prefix from a name for display.
     /// `"diag-typo.area"` → `"area"`, `"area"` → `"area"`.
     fn display_name(name: &str) -> &str;
@@ -361,16 +383,28 @@ impl ScopeOps for Checker {
                 t
             }
             None => {
-                if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
-                    if !sig.generics.is_empty() {
-                        self.errors.push(error_at(
-                            format!(
-                                "cannot use generic function `{name}` as a value; call it with arguments"
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(2)));
-                        return Type::Error;
+                // Stdlib lookup: bare names (builtins) are always available.
+                // Dotted names (`math.sin`, `std.math.sin`) only resolve via
+                // the `std.*` canonical seed when the module is imported.
+                let std_lookup_ok = if name.contains('.') {
+                    std_module_of(name).is_some_and(|m| {
+                        is_std_module_imported(&self.imports, &self.module_aliases, m)
+                    })
+                } else {
+                    true
+                };
+                if std_lookup_ok {
+                    if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
+                        if !sig.generics.is_empty() {
+                            self.errors.push(error_at(
+                                format!(
+                                    "cannot use generic function `{name}` as a value; call it with arguments"
+                                ),
+                                span,
+                            )
+                            .with_code(ErrorCode(2)));
+                            return Type::Error;
+                        }
                     }
                 }
                 // Build candidate list for typo suggestions.
@@ -608,22 +642,36 @@ impl ScopeOps for Checker {
                 return Some(t);
             }
         }
-        if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
-            self.used_names.insert(name.to_string());
-            if !sig.generics.is_empty() {
-                return None;
+        // Stdlib lookup: bare names (builtins like `assert`, `len`) are
+        // always available. Dotted names (`math.sin`, `std.math.sin`) only
+        // resolve via the `std.*` canonical seed when the corresponding
+        // module has been imported (strict gating).
+        let std_lookup_ok = if name.contains('.') {
+            std_module_of(name)
+                .is_some_and(|m| is_std_module_imported(&self.imports, &self.module_aliases, m))
+        } else {
+            true
+        };
+        if std_lookup_ok {
+            if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
+                self.used_names.insert(name.to_string());
+                if !sig.generics.is_empty() {
+                    return None;
+                }
+                // Math constants (`math.PI`, `std.math.PI`, bare `PI` via a
+                // selective import) are true `Float` values, not function
+                // values — `println(math.PI)` must not suggest `()`.
+                if sig.params.is_empty()
+                    && matches!(sig.ret, Type::Float)
+                    && self.is_math_const(name)
+                {
+                    return Some(Type::Float);
+                }
+                // Function used as a value: give its (uninstantiated) type. Call
+                // sites handle generic instantiation via the Named path below.
+                return Some(Type::Named(name.to_string()));
             }
-            // Math constants (`math.PI`, `std.math.PI`, bare `PI` via a
-            // selective import) are true `Float` values, not function
-            // values — `println(math.PI)` must not suggest `()`.
-            if sig.params.is_empty() && matches!(sig.ret, Type::Float) && self.is_math_const(name) {
-                return Some(Type::Float);
-            }
-            // Function used as a value: give its (uninstantiated) type. Call
-            // sites handle generic instantiation via the Named path below.
-            return Some(Type::Named(name.to_string()));
         }
-        // State bindings (module-level `state`) live in the shared registry,
         // not in env scopes. If a state name was not found in env (e.g. inside
         // an `atomic { }` block where env scopes are nested), fall back to
         // `state_names` with a fresh inference variable; the type will be
