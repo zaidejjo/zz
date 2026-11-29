@@ -28,8 +28,8 @@ use zz_frontend::span::Span;
 use zz_pm::manifest::FeatureSelection;
 use zz_runtime::NativeEntry;
 use zz_stdlib::{
-    register_module_namespace, register_selective_namespace, register_wildcard_namespace,
-    stdlib_funcs, stdlib_natives, STDLIB_MODULES,
+    register_selective_namespace, register_wildcard_namespace, stdlib_funcs, stdlib_natives,
+    STDLIB_MODULES,
 };
 
 pub mod cache;
@@ -1510,18 +1510,17 @@ impl Loader {
                     self.selective_imports
                         .push((canon.clone(), imp.clone(), imp_items, true));
                 } else {
-                    // Full module import: copy all symbols under namespace.
+                    // Full stdlib import: no symbol table copy needed.
+                    // The checker resolves `ns.fn` → `std.module.fn` via
+                    // gated `lookup_std` when the module is imported.
                     // Default namespace is the last component:
                     // `import std.sqlz.postgres` -> `postgres.*`.
                     let ns = imp_alias
                         .clone()
                         .unwrap_or_else(|| imp.last().cloned().unwrap_or_else(|| module.clone()));
-                    // Same (module, ns) pair already copied by an earlier
-                    // importer (#233): the std tables are immutable, so the
-                    // entries are byte-identical — skip the re-copy. The
-                    // namespace claim + alias/module bookkeeping below
-                    // still run (idempotent for repeats, and they own
-                    // collision diagnostics).
+                    // Same (module, ns) pair already claimed by an earlier
+                    // importer: skip re-registration. Namespace collision
+                    // detection still runs below.
                     let std_canon = PathBuf::from(format!("std:{module}"));
                     let fresh_copy = self
                         .namespaces
@@ -1529,29 +1528,7 @@ impl Loader {
                         .map(|owner| *owner != std_canon)
                         .unwrap_or(true);
                     if fresh_copy {
-                        match register_module_namespace(
-                            &module,
-                            &ns,
-                            &mut self.funcs,
-                            &mut self.natives,
-                        ) {
-                            Err(msg) => {
-                                self.errors.push(LoadError {
-                                     name: path.display().to_string(),
-                                     source: source.clone(),
-                                     diags: vec![error_at(
-                                         format!("{msg}\n\
-                                                  hint: this may occur if the stdlib module exports a conflicting name"),
-                                         Span::new(0, 0),
-                                     )],
-                                 });
-                                continue;
-                            }
-                            // Seed-owned: the per-module check partition
-                            // restores (rather than consumes) these keys,
-                            // so every importer resolves identically (#214).
-                            Ok(inserted) => self.seed_func_keys.extend(inserted),
-                        }
+                        // No symbol copy: just claim the namespace.
                     }
                     self.register_std_ns(&ns, &module, path, &source);
                     self.stdlib_aliases.push((module.clone(), ns.clone()));
