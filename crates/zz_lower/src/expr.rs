@@ -1183,10 +1183,54 @@ impl Lowerer {
                                 || right_type == Some("int64_t"))
                                 || (left_type == Some("double") || right_type == Some("double"))
                             {
-                                // Mixed: one scalar, one boxed. Box both
-                                // sides and dispatch through zz_binop.
-                                // Struct operands (never scalar-typed) box
-                                // from raw structs to runtime objects here.
+                                // Both operands are scalar (int64_t and/or double).
+                                // Emit raw C arithmetic with casts to double,
+                                // avoiding the zz_value box/unbox round-trip through
+                                // zz_binop. Only falls back to zz_binop when one
+                                // side is boxed (non-scalar) and the other is scalar.
+                                if left_type.is_some() && right_type.is_some() {
+                                    let Some(lc) = scalar_operand_c(left, names) else {
+                                        // Fall back to boxed path if we can't
+                                        // emit a raw C expression for the left
+                                        // operand.
+                                        let boxed_l = box_scalar_operand(left, names, &l);
+                                        let boxed_l =
+                                            self.box_struct_operand(left, boxed_l, &l, names, out);
+                                        let boxed_r = box_scalar_operand(right, names, &r);
+                                        let boxed_r =
+                                            self.box_struct_operand(right, boxed_r, &r, names, out);
+                                        return format!("zz_binop({cop}, {boxed_l}, {boxed_r})");
+                                    };
+                                    let Some(rc) = scalar_operand_c(right, names) else {
+                                        let boxed_l = box_scalar_operand(left, names, &l);
+                                        let boxed_l =
+                                            self.box_struct_operand(left, boxed_l, &l, names, out);
+                                        let boxed_r = box_scalar_operand(right, names, &r);
+                                        let boxed_r =
+                                            self.box_struct_operand(right, boxed_r, &r, names, out);
+                                        return format!("zz_binop({cop}, {boxed_l}, {boxed_r})");
+                                    };
+                                    let lc = if left_type == Some("int64_t") {
+                                        format!("(double)({lc})")
+                                    } else {
+                                        lc
+                                    };
+                                    let rc = if right_type == Some("int64_t") {
+                                        format!("(double)({rc})")
+                                    } else {
+                                        rc
+                                    };
+                                    let c_op = match op {
+                                        zz_frontend::ast::BinOp::Add => "+",
+                                        zz_frontend::ast::BinOp::Sub => "-",
+                                        zz_frontend::ast::BinOp::Mul => "*",
+                                        zz_frontend::ast::BinOp::Div => "/",
+                                        _ => "+",
+                                    };
+                                    return format!("(double)({lc} {c_op} {rc})");
+                                }
+                                // One scalar, one boxed: box both sides and
+                                // dispatch through zz_binop.
                                 let boxed_l = box_scalar_operand(left, names, &l);
                                 let boxed_l =
                                     self.box_struct_operand(left, boxed_l, &l, names, out);
@@ -3092,6 +3136,8 @@ impl Lowerer {
         ("zz_math_log", "log", 1),
         ("zz_math_log10", "log10", 1),
         ("zz_math_exp", "exp", 1),
+        ("zz_math_sqrt", "sqrt", 1),
+        ("zz_math_pow", "pow", 2),
     ];
 
     /// Try to emit a math native call as raw C on unboxed `double`s, bypassing
@@ -3129,6 +3175,17 @@ impl Lowerer {
                 c_args.push(c);
             }
             return Some(format!("(double)({c_func}({}))", c_args.join(", ")));
+        }
+
+        // --- math.abs → fabs(x) for float args ------------------------------
+        // ZZ abs<T: Num + Ord> returns T. For int input, the pure-ZZ body
+        // returns int; fabs() returns double, so abs must NOT use the fast
+        // path for int args (would change return type). Only float abs is
+        // eligible, but since abs is generic we can't know the type here
+        // without deeper type tracking — keep abs on the boxed path to
+        // preserve bit-identity between VM (int) and AOT (float).
+        if effective_name == "zz_math_abs" {
+            return None;
         }
 
         // --- math.clamp(val, min, max) → ternary --------------------------

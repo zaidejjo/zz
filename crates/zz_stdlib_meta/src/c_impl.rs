@@ -122,21 +122,37 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "cell.drop" | "std.cell.drop" => Some("zz_cell_drop"),
         "bytes.finish" | "std.bytes.finish" => Some("zz_bytes_finish"),
         // math
-        // PNSA: math.abs moved to pure-Zz (scalar.zz).
-        // Symbol resolved from libzz_stdlib.a in AOT.
-        // PNSA: math.sqrt moved to pure-Zz (log.zz).
-        // Symbol resolved from libzz_stdlib.a in AOT.
+        // PNSA: math.abs/signum/is_even/is_odd/min/max/clamp moved to pure-Zz (scalar.zz).
+        // PNSA: math.sum/product/count/gcd/lcm/factorial/isqrt moved to pure-Zz (int.zz).
+        // PNSA: math.min_arr/max_arr/mean/median/mean_f/median_f/sum_f/product_f moved to pure-Zz (stats.zz).
+        // PNSA: math.dot_product/magnitude/matrix_mul moved to pure-Zz (linalg.zz).
         // PNSA: math.floor/ceil/trunc/round moved to pure-Zz (rounding.zz).
-        // Symbols resolved from libzz_stdlib.a in AOT.
-        // PNSA: math.signum moved to pure-Zz (scalar.zz).
-        // Symbol resolved from libzz_stdlib.a in AOT.
+        // PNSA: math.sqrt/log/log10/exp/pow/hypot/root/is_nan/is_inf/random/rand_range moved to pure-Zz (log.zz).
+        // PNSA: math.sin/cos/tan/asin/acos/atan/sin_deg/cos_deg/tan_deg/to_radians/to_degrees moved to pure-Zz (trig.zz).
+        // All pure-ZZ bodies are lowered to C directly by the AOT codegen.
+        // The transcendentals below additionally get libm C twins (math.c) for the AOT fast-path;
+        // VM-side Rust natives call the same system libm, keeping VM and AOT bit-identical.
+        "math.sin" | "std.math.sin" => Some("zz_math_sin"),
+        "math.cos" | "std.math.cos" => Some("zz_math_cos"),
+        "math.tan" | "std.math.tan" => Some("zz_math_tan"),
+        "math.asin" | "std.math.asin" => Some("zz_math_asin"),
+        "math.acos" | "std.math.acos" => Some("zz_math_acos"),
+        "math.atan" | "std.math.atan" => Some("zz_math_atan"),
+        "math.log" | "std.math.log" => Some("zz_math_log"),
+        "math.log10" | "std.math.log10" => Some("zz_math_log10"),
+        "math.exp" | "std.math.exp" => Some("zz_math_exp"),
+        "math.sqrt" | "std.math.sqrt" => Some("zz_math_sqrt"),
+        "math.pow" | "std.math.pow" => Some("zz_math_pow"),
+        // math.abs is generic <T: Num + Ord> — returns int for int input,
+        // float for float input. The C twin fabs() always returns double,
+        // so abs must NOT use the AOT fast-path (would change return type
+        // for int args, breaking VM/AOT bit-identity). Keep abs on the
+        // pure-ZZ lowered body for AOT.
         "math.PI" | "std.math.PI" => Some("zz_math_pi"),
         "math.E" | "std.math.E" => Some("zz_math_e"),
         "math.TAU" | "std.math.TAU" => Some("zz_math_tau"),
         "math.INF" | "std.math.INF" => Some("zz_math_inf"),
         "math.NAN" | "std.math.NAN" => Some("zz_math_nan"),
-        // PNSA: math.isqrt/math.mean/math.median/math.dot_product/math.magnitude/math.matrix_mul moved to pure-Zz.
-        // Symbols resolved from libzz_stdlib.a in AOT.
         // json
         "json.parse" | "std.json.parse" => Some("zz_json_parse"),
         "json.stringify" | "std.json.stringify" => Some("zz_json_stringify"),
