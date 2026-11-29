@@ -4,6 +4,8 @@
 
 // ── Int aggregation ──────────────────────────────────────────────────────────
 
+import std.math
+
 func math.sum<T: Num>(arr: [T]) -> Option<T> {
     if vec.len(arr) == 0 {
         return .none

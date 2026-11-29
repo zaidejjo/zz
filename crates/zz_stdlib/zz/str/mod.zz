@@ -6,6 +6,9 @@
 // native Rust in src/natives/str_mod/mod.rs. Everything below is
 // pure computation and can run in both the bytecode VM and AOT codegen.
 // 
+
+import std.str
+
 // Performance notes:
 //   - str.repeat uses doubling strategy: O(n log n) instead of O(n^2).
 //   - str.pad_left/right build padding once, concat once: O(k) not O(k^2).
@@ -30,7 +33,6 @@ func str.repeat(s: str, n: int) -> str {
     }
     return result
 }
-
 
 // ── Queries ──────────────────────────────────────────────────────────────────
 

@@ -190,7 +190,10 @@ fn snap_str(s: &str) -> Value {
 }
 
 fn snap_call(actual: &str, name: &str) -> Result<Value, EvalError> {
-    call("assert_snapshot", vec![snap_str(actual), snap_str(name)])
+    call(
+        "std.test.assert_snapshot",
+        vec![snap_str(actual), snap_str(name)],
+    )
 }
 
 fn unique_snap_dir(tag: &str) -> std::path::PathBuf {

@@ -4,6 +4,8 @@
 
 // ── Generic array min / max (return Option for empty safety) ─────────────────
 
+import std.math
+
 func math.min_arr<T: Ord>(arr: [T]) -> Option<T> {
     if vec.len(arr) == 0 {
         return .none

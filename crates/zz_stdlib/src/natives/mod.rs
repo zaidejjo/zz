@@ -139,8 +139,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         ("assert_is_none", 1, assert::assert_is_none_fn),
         ("assert_is_ok", 1, assert::assert_is_ok_fn),
         ("assert_is_err", 1, assert::assert_is_err_fn),
-        ("assert_snapshot", 2, assert::assert_snapshot_fn),
-        ("black_box", 1, test_helpers::test_black_box),
     ] {
         m.insert(name.into(), NativeEntry { arity, f: func });
     }
@@ -157,6 +155,90 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         NativeEntry {
             arity: 0,
             f: test_helpers::test_free_port,
+        },
+    );
+    m.insert(
+        "std.test.assert_contains".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_contains_fn as zz_runtime::NativeFn,
+        },
+    );
+    m.insert(
+        "std.test.assert_starts_with".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_starts_with_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_ends_with".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_ends_with_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_len".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_len_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_gt".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_gt_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_lt".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_lt_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_some".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_some_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_none".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_none_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_ok".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_ok_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_err".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_err_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_snapshot".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_snapshot_fn,
+        },
+    );
+    m.insert(
+        "std.test.black_box".into(),
+        NativeEntry {
+            arity: 1,
+            f: test_helpers::test_black_box,
         },
     );
     m.insert(
@@ -217,6 +299,13 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         NativeEntry {
             arity: 6,
             f: str_mod::str_classify,
+        },
+    );
+    m.insert(
+        "std.bytes.len".into(),
+        NativeEntry {
+            arity: 1,
+            f: iterators::len,
         },
     );
     m.insert(
@@ -2360,7 +2449,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        410,
+        421,
         "natives registry count drifted; update this assertion"
     );
 

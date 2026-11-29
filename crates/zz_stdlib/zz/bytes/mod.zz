@@ -7,6 +7,9 @@
 // Handles are plain arrays (no custom structs) so callers never
 // need a struct definition: `b := str.builder()` is `[str]`.
 
+import std.bytes
+import std.str
+
 func str.builder() -> [str] {
     return []
 }
@@ -33,6 +36,7 @@ func str.join_parts(parts: [str], sep: str) -> str {
 
 // Byte assembly collects ints 0-255; callers convert at the
 // boundary via existing `fs`/`net` byte natives.
+
 func bytes.builder() -> [int] {
     return []
 }
@@ -58,7 +62,7 @@ func bytes.len_of(vs: [int]) -> int {
 }
 
 func bytes.from_ints(vs: [int]) -> [int] {
-    out: [int] = []
+    out:[int] = []
     for v in vs {
         out = bytes.push_byte(out, v)
     }

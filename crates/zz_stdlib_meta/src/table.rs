@@ -2526,18 +2526,6 @@ pub fn build() -> HashMap<String, FuncSig> {
             vec![("fsys", fs_t.clone()), ("path", Type::Str)],
             result_unit(),
         ),
-        (
-            "file.write_chunk",
-            vec![("f", file_t.clone()), ("data", Type::Str)],
-            result_int(),
-        ),
-        (
-            "file.seek",
-            vec![("f", file_t.clone()), ("pos", Type::Int)],
-            result_int(),
-        ),
-        ("file.flush", vec![("f", file_t.clone())], result_unit()),
-        ("file.close", vec![("f", file_t.clone())], result_unit()),
     ] {
         m.insert(name.into(), sig(params, ret));
     }
@@ -3792,8 +3780,11 @@ pub fn build() -> HashMap<String, FuncSig> {
         extern_c_symbol: None,
     };
     m.insert("assert_contains".into(), str_pair_sig.clone());
+    m.insert("std.test.assert_contains".into(), str_pair_sig.clone());
     m.insert("assert_starts_with".into(), starts_sig.clone());
+    m.insert("std.test.assert_starts_with".into(), starts_sig.clone());
     m.insert("assert_ends_with".into(), ends_sig.clone());
+    m.insert("std.test.assert_ends_with".into(), ends_sig.clone());
     // assert_len accepts any value (array/str/dict/bytes); runtime validates.
     // Generic `T` keeps the checker permissive, mirrors `len`.
     let len_sig = FuncSig {
@@ -3810,6 +3801,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         extern_c_symbol: None,
     };
     m.insert("assert_len".into(), len_sig.clone());
+    m.insert("std.test.assert_len".into(), len_sig.clone());
     // Numeric comparisons accept int|float (mixed ok); runtime uses to_float.
     let cmp_sig = FuncSig {
         generics: vec!["T".to_string(), "U".to_string()],
@@ -3825,7 +3817,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         extern_c_symbol: None,
     };
     m.insert("assert_gt".into(), cmp_sig.clone());
+    m.insert("std.test.assert_gt".into(), cmp_sig.clone());
     m.insert("assert_lt".into(), cmp_sig.clone());
+    m.insert("std.test.assert_lt".into(), cmp_sig.clone());
     let opt_t = Type::Named("T".to_string());
     let is_some_sig = FuncSig {
         generics: vec!["T".to_string()],
@@ -3838,7 +3832,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         extern_c_symbol: None,
     };
     m.insert("assert_is_some".into(), is_some_sig.clone());
+    m.insert("std.test.assert_is_some".into(), is_some_sig.clone());
     m.insert("assert_is_none".into(), is_some_sig.clone());
+    m.insert("std.test.assert_is_none".into(), is_some_sig.clone());
     let res_t = Type::Named("T".to_string());
     let res_e = Type::Named("E".to_string());
     let is_ok_sig = FuncSig {
@@ -3855,7 +3851,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         extern_c_symbol: None,
     };
     m.insert("assert_is_ok".into(), is_ok_sig.clone());
+    m.insert("std.test.assert_is_ok".into(), is_ok_sig.clone());
     m.insert("assert_is_err".into(), is_ok_sig.clone());
+    m.insert("std.test.assert_is_err".into(), is_ok_sig.clone());
     // ── std.test pro helpers (P2) ──────────────────────────────
     // `std.test.*` canonical spellings (lockstep with `natives/test_helpers`,
     // `runtime/core.c` `zz_test_*`, `lower/native_impl`).

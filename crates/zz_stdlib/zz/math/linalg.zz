@@ -4,6 +4,8 @@
 
 // ── Dot product ────────────────────────────────────────────────────────────
 
+import std.math
+
 func math.dot_product(v1: [float], v2: [float]) -> Result<float, str> {
     if vec.len(v1) != vec.len(v2) {
         return .err("dot_product: length mismatch")

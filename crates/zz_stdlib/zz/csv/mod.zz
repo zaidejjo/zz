@@ -6,6 +6,9 @@
 // `csv.parse` uses comma, `csv.parse_delim` takes one char.
 // Self-contained: no imports from other pure-ZZ modules.
 // Unterminated trailing quote is treated as end-of-field.
+
+import std.csv
+
 // Fields assemble by repeated concat (O(n^2) worst case on huge
 // single fields); split giant cells upstream if that matters.
 
@@ -30,8 +33,8 @@ func csv.parse(src: str) -> [[str]] {
 
 func csv.parse_delim(src: str, delimiter: str) -> [[str]] {
     d := csv.delim_first(delimiter)
-    rows: [[str]] = []
-    row: [str] = []
+    rows:[[str]] = []
+    row:[str] = []
     field := ""
     in_q := false
     i := 0
@@ -111,7 +114,7 @@ func csv.parse_delim(src: str, delimiter: str) -> [[str]] {
         only := rows[0]
         if vec.len(only) == 1 {
             if only[0] == "" {
-                empty: [[str]] = []
+                empty:[[str]] = []
                 return empty
             }
         }
@@ -124,7 +127,7 @@ func csv.parse_delim(src: str, delimiter: str) -> [[str]] {
             if last[0] == "" {
                 ends_nl := str.ends_with(src, "\n")
                 if ends_nl {
-                    out: [[str]] = []
+                    out:[[str]] = []
                     i := 0
                     while i < vec.len(rows) - 1 {
                         out = vec.push(out, rows[i])
@@ -133,7 +136,7 @@ func csv.parse_delim(src: str, delimiter: str) -> [[str]] {
                     return out
                 }
                 if str.ends_with(src, "\r") {
-                    out: [[str]] = []
+                    out:[[str]] = []
                     i := 0
                     while i < vec.len(rows) - 1 {
                         out = vec.push(out, rows[i])
@@ -202,14 +205,14 @@ func csv.stringify_delim(rows: [[str]], delimiter: str) -> str {
 
 func csv.header(rows: [[str]]) -> [str] {
     if vec.len(rows) == 0 {
-        empty: [str] = []
+        empty:[str] = []
         return empty
     }
     return rows[0]
 }
 
 func csv.records(rows: [[str]]) -> [[str]] {
-    out: [[str]] = []
+    out:[[str]] = []
     i := 1
     while i < vec.len(rows) {
         out = vec.push(out, rows[i])
@@ -281,7 +284,7 @@ func csv.to_json(rows: [[str]]) -> json {
     obj = obj + "]"
     r := json.parse(obj)
     return match r {
-        .ok(j) => j,
-        .err(e) => json.parse_or_null("[]"),
+        .ok(j) => j
+        .err(e) => json.parse_or_null("[]")
     }
 }

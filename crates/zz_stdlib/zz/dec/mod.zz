@@ -5,6 +5,8 @@
 // `dec.add("0.1","0.2") == "0.3"`. Scale capped at 18 places;
 // extra digits truncate (bankers round later, not now).
 
+import std.dec
+
 func dec.is_valid(s: str) -> bool {
     t := str.trim(s)
     if t == "" {

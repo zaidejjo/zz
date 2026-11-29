@@ -6,6 +6,8 @@
 // shrink toward minimal ones before the failure aborts with the seed for
 // replay. No engine support needed: plain loops calling plain functions.
 
+import std.property
+
 // LCG state range is [1, 2147483646] (2^31 - 1 prime modulus);
 // products stay far below i64 range, so wrapping never skews the stream.
 
