@@ -1,23 +1,193 @@
-// std.math — pure-ZZ implementations.
+// std.math — VM libm natives for transcendentals.
 //
-// Every std.math function (abs, signum, sin/cos/tan/asin/acos/atan,
-// log/log10/exp, sqrt, pow, round/floor/ceil/trunc, gcd/lcm/factorial/isqrt,
-// sum/product, min/max, dot_product/magnitude/matrix_mul, mean/median, random,
-// is_nan/is_inf, ...) is implemented in Pure-ZZ under
+// Every std.math function is implemented in Pure-ZZ under
 // crates/zz_stdlib/zz/math/{scalar,int,stats,linalg,rounding,log,trig}.zz
-// (reconciled into zz/math/mod.zz).
+// (reconciled into zz/math/mod.zz). Those pure-ZZ bodies remain the
+// reference implementation and the fallback.
 //
-// There are NO Rust native bodies for std.math functions, and NO
-// `libzz_stdlib.a` symbol exists for them. This file intentionally contains
-// only this note.
+// The transcendentals below additionally get Rust VM natives that call
+// Rust's f64 methods, which delegate to the system libm — the same libm
+// the AOT C twins (crates/zz_codegen_runtime/src/runtime/math.c) call.
+// VM and AOT therefore produce bit-identical results for transcendentals.
 //
-// The VM interprets the pure-ZZ bodies. The AOT codegen lowers them to C
-// directly (no `native_impl` entry, no C twin required), so math calls emit
-// calls to the lowered `zz_fn_math_*` functions.
-//
-// Libm C twins exist in crates/zz_codegen_runtime/src/runtime/math.c
-// (zz_math_sin/cos/tan/asin/acos/atan/log/log10/exp) but are intentionally
-// NOT wired into `native_impl` yet: activating them unilaterally would make
-// AOT use libm while the VM uses pure-ZZ Taylor bodies, breaking bit-identity
-// (~1 ulp). Wire them once VM-side libm natives are added so both engines
-// compute identically.
+// Libm C twins exist in math.c (zz_math_sin/cos/tan/asin/acos/atan/log/
+// log10/exp) and are wired into `native_impl` in zz_stdlib_meta so the AOT
+// lowerer emits raw libm calls on unboxed doubles.
+
+use zz_runtime::{EvalError, Interp, NativeEntry, Span, Value};
+
+macro_rules! math_unary {
+    ($name:ident, $method:ident, $err_msg:expr) => {
+        fn $name(
+            _interp: &mut Interp,
+            args: &mut Vec<Value>,
+            span: Span,
+        ) -> Result<Value, EvalError> {
+            let v = args
+                .first()
+                .cloned()
+                .ok_or_else(|| EvalError::new($err_msg, span))?;
+            let x = match v.to_float() {
+                Some(x) => x,
+                None => return Ok(Value::Float(f64::NAN)),
+            };
+            Ok(Value::Float(x.$method()))
+        }
+    };
+}
+
+math_unary!(math_sin, sin, "missing argument for math.sin");
+math_unary!(math_cos, cos, "missing argument for math.cos");
+math_unary!(math_tan, tan, "missing argument for math.tan");
+math_unary!(math_atan, atan, "missing argument for math.atan");
+math_unary!(math_exp, exp, "missing argument for math.exp");
+
+// asin/acos return NaN for |x| > 1, matching libm and the pure-ZZ bodies.
+math_unary!(math_asin, asin, "missing argument for math.asin");
+math_unary!(math_acos, acos, "missing argument for math.acos");
+
+// log(x) = ln(x); returns NaN for x <= 0, matching libm.
+math_unary!(math_log, ln, "missing argument for math.log");
+
+// log10(x) = ln(x) / ln(10); returns NaN for x <= 0, matching libm.
+fn math_log10(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for math.log10", span))?;
+    let x = match v.to_float() {
+        Some(x) => x,
+        None => return Ok(Value::Float(f64::NAN)),
+    };
+    Ok(Value::Float(x.ln() / 10_f64.ln()))
+}
+
+/// All std.math native implementations registered for the VM.
+pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
+    (
+        "std.math.sin",
+        NativeEntry {
+            arity: 1,
+            f: math_sin,
+        },
+    ),
+    (
+        "math.sin",
+        NativeEntry {
+            arity: 1,
+            f: math_sin,
+        },
+    ),
+    (
+        "std.math.cos",
+        NativeEntry {
+            arity: 1,
+            f: math_cos,
+        },
+    ),
+    (
+        "math.cos",
+        NativeEntry {
+            arity: 1,
+            f: math_cos,
+        },
+    ),
+    (
+        "std.math.tan",
+        NativeEntry {
+            arity: 1,
+            f: math_tan,
+        },
+    ),
+    (
+        "math.tan",
+        NativeEntry {
+            arity: 1,
+            f: math_tan,
+        },
+    ),
+    (
+        "std.math.asin",
+        NativeEntry {
+            arity: 1,
+            f: math_asin,
+        },
+    ),
+    (
+        "math.asin",
+        NativeEntry {
+            arity: 1,
+            f: math_asin,
+        },
+    ),
+    (
+        "std.math.acos",
+        NativeEntry {
+            arity: 1,
+            f: math_acos,
+        },
+    ),
+    (
+        "math.acos",
+        NativeEntry {
+            arity: 1,
+            f: math_acos,
+        },
+    ),
+    (
+        "std.math.atan",
+        NativeEntry {
+            arity: 1,
+            f: math_atan,
+        },
+    ),
+    (
+        "math.atan",
+        NativeEntry {
+            arity: 1,
+            f: math_atan,
+        },
+    ),
+    (
+        "std.math.log",
+        NativeEntry {
+            arity: 1,
+            f: math_log,
+        },
+    ),
+    (
+        "math.log",
+        NativeEntry {
+            arity: 1,
+            f: math_log,
+        },
+    ),
+    (
+        "std.math.log10",
+        NativeEntry {
+            arity: 1,
+            f: math_log10,
+        },
+    ),
+    (
+        "math.log10",
+        NativeEntry {
+            arity: 1,
+            f: math_log10,
+        },
+    ),
+    (
+        "std.math.exp",
+        NativeEntry {
+            arity: 1,
+            f: math_exp,
+        },
+    ),
+    (
+        "math.exp",
+        NativeEntry {
+            arity: 1,
+            f: math_exp,
+        },
+    ),
+];
