@@ -89,14 +89,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: io::read_line,
         },
     );
-    // `spawn` — top-level concurrency primitive, always available.
-    m.insert(
-        "spawn".into(),
-        NativeEntry {
-            arity: 2,
-            f: concurrency::spawn,
-        },
-    );
     // Test assertions — top-level builtins available without import.
     // `assert(cond)` = arity 1; `assert(cond, msg)` not supported at VM level
     // (arity is fixed for natives). The 2-arg form is via `std.test.assert`
@@ -147,13 +139,26 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         ("assert_is_none", 1, assert::assert_is_none_fn),
         ("assert_is_ok", 1, assert::assert_is_ok_fn),
         ("assert_is_err", 1, assert::assert_is_err_fn),
-        ("tmp_dir", 1, test_helpers::test_temp_dir),
-        ("free_port", 0, test_helpers::test_free_port),
         ("assert_snapshot", 2, assert::assert_snapshot_fn),
         ("black_box", 1, test_helpers::test_black_box),
     ] {
         m.insert(name.into(), NativeEntry { arity, f: func });
     }
+    // `std.test` namespace — canonical spellings only.
+    m.insert(
+        "std.test.tmp_dir".into(),
+        NativeEntry {
+            arity: 1,
+            f: test_helpers::test_temp_dir,
+        },
+    );
+    m.insert(
+        "std.test.free_port".into(),
+        NativeEntry {
+            arity: 0,
+            f: test_helpers::test_free_port,
+        },
+    );
     m.insert(
         "fail".into(),
         NativeEntry {
@@ -179,14 +184,14 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     );
     // Unicode scalar conversions (#276, #263) — bare like `len`.
     m.insert(
-        "ord".into(),
+        "std.str.ord".into(),
         NativeEntry {
             arity: 1,
             f: str_mod::str_ord,
         },
     );
     m.insert(
-        "chr".into(),
+        "std.str.chr".into(),
         NativeEntry {
             arity: 1,
             f: str_mod::str_chr,
@@ -267,28 +272,28 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // NOTE: no bare `cell.*` natives — `std.cell.*` is canonical;
     // the bare spellings resolve via fallback.
     m.insert(
-        "map".into(),
+        "std.vec.map".into(),
         NativeEntry {
             arity: 2,
             f: iterators::map,
         },
     );
     m.insert(
-        "filter".into(),
+        "std.vec.filter".into(),
         NativeEntry {
             arity: 2,
             f: iterators::filter,
         },
     );
     m.insert(
-        "enumerate".into(),
+        "std.vec.enumerate".into(),
         NativeEntry {
             arity: 1,
             f: iterators::enumerate,
         },
     );
     m.insert(
-        "zip".into(),
+        "std.vec.zip".into(),
         NativeEntry {
             arity: 2,
             f: iterators::zip,
@@ -1826,6 +1831,13 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     );
 
     // std.task — spawn and join
+    m.insert(
+        "std.task.spawn".into(),
+        NativeEntry {
+            arity: 1,
+            f: concurrency::spawn,
+        },
+    );
     m.insert(
         "std.task.join".into(),
         NativeEntry {

@@ -58,12 +58,6 @@ fn has_all_modules() {
     assert!(funcs.contains_key("std.fs.seek"));
     assert!(funcs.contains_key("std.fs.flush"));
     assert!(funcs.contains_key("std.fs.close"));
-    assert!(funcs.contains_key("File.open"));
-    assert!(funcs.contains_key("file.read_chunk"));
-    assert!(funcs.contains_key("file.write_chunk"));
-    assert!(funcs.contains_key("file.seek"));
-    assert!(funcs.contains_key("file.flush"));
-    assert!(funcs.contains_key("file.close"));
     assert!(funcs.contains_key("std.env.var"));
     assert!(funcs.contains_key("std.env.args"));
     assert!(funcs.contains_key("std.math.abs"));
@@ -151,12 +145,11 @@ fn has_all_modules() {
     assert!(funcs.contains_key("std.colors.color256"));
     assert!(funcs.contains_key("std.colors.bg_256"));
     assert!(funcs.contains_key("dbg"));
-    // net method aliases + binary transfers + shutdown.
+    // net method aliases + binary transfers + close.
     for name in [
         "std.net.tcp_read_bytes",
         "std.net.tcp_write_bytes",
-        "std.net.tcp_shutdown",
-        "std.net.shutdown",
+        "std.net.close",
         "std.net.accept",
         "std.net.read",
         "std.net.read_line",
@@ -274,11 +267,10 @@ fn has_all_modules() {
         "std.net.unix_set_read_timeout",
         "std.net.unix_set_write_timeout",
         "std.net.unix_close",
-        "std.net.unix_shutdown",
         "std.unix_listener.accept",
         "std.unix_listener.close",
         "std.net.tls_readline",
-        "std.net.tls_shutdown",
+        "std.net.tls_close",
         "std.bytes.push_byte",
         "std.csv.parse",
         "std.csv.stringify",
@@ -305,9 +297,7 @@ fn has_all_modules() {
         "std.fs.is_generated",
         "std.str.find",
         "std.str.rfind",
-        "ord",
         "std.str.ord",
-        "chr",
         "std.str.chr",
         "assert_contains",
         "std.test.assert_contains",
@@ -329,13 +319,9 @@ fn has_all_modules() {
         "std.test.assert_is_ok",
         "assert_is_err",
         "std.test.assert_is_err",
-        "temp_dir",
-        "std.test.temp_dir",
-        "free_port",
+        "std.test.tmp_dir",
         "std.test.free_port",
-        "assert_snapshot",
         "std.test.assert_snapshot",
-        "black_box",
         "std.test.black_box",
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
