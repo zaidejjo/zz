@@ -669,13 +669,14 @@ fn native_range_call_loop_and_bare_println() {
     // Mirrors the performance-check fixture: `range(n)` loop + bare
     // `println` (no io. prefix) + time.now_ms for elapsed timing.
     let src = r#"
+import std.time
 func main() {
     result := 0
     for i in range(1000) {
         result = result + i
     }
     println(result)
-    start := time.now_ms()
+    start := std.time.now_ms()
     println(start - 0)
 }
 "#;
