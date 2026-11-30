@@ -195,6 +195,14 @@ pub struct NameCtx {
     /// element ctype). Set by ListComp lowering, consumed by Decl handler to
     /// declare the target variable as a flat local instead of zz_value.
     pub(crate) last_flat_comp: Option<(String, String)>,
+    /// Fresh dict locals: `d := {}` declarations whose only uses are
+    /// `d[k] = v` inserts and `len(d)` reads in the current scope.
+    /// Computed once per function/closure body by
+    /// [`crate::param_escape::fresh_dict_locals`]. These lower to a
+    /// pre-sized arena dict with direct `entries[]` writes instead of
+    /// `zz_index_set`. Populated in `emit_func_block`; cleared by
+    /// `push_scope`/`pop_scope` like other per-body state.
+    pub(crate) fresh_dict_locals: HashSet<String>,
     /// True while lowering inside a monomorphized `_u` function body. Args
     /// are already raw C scalars there — box_scalar_operand must not re-box
     /// them (would produce `zz_int(1)` where `int64_t` is expected).
@@ -230,6 +238,7 @@ impl NameCtx {
             flat_struct_loop_vars: HashMap::new(),
             flat_backing: HashMap::new(),
             last_flat_comp: None,
+            fresh_dict_locals: HashSet::new(),
             in_monomorphized_body: false,
         }
     }
