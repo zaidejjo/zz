@@ -831,6 +831,10 @@ pub struct Lowerer {
     /// per-module translation units link together. Off = single-TU
     /// `static` (byte-identical legacy output).
     pub(crate) unit_mode: std::cell::Cell<bool>,
+    /// Skip entry glue (`zz_main`/`zz_call_main`) when true. Used by
+    /// `zz_stdlib_native` so stdlib modules don't define entry points
+    /// that conflict with user programs.
+    pub(crate) skip_entry_glue: std::cell::Cell<bool>,
     /// Reachable stdlib natives that lack a C runtime implementation and
     /// were lowered to the `zz_unimplemented_native("name")` shim during
     /// this lowering pass. Collected so the build can fail before clang
@@ -885,6 +889,7 @@ impl Lowerer {
             readonly_params,
             trait_impl_types,
             unit_mode: std::cell::Cell::new(false),
+            skip_entry_glue: std::cell::Cell::new(false),
             impl_self_lvalue: std::cell::RefCell::new(None),
             impl_self_writeback: std::cell::RefCell::new(None),
             unimplemented_natives: std::cell::RefCell::new(Vec::new()),
@@ -1089,6 +1094,13 @@ impl Lowerer {
     /// units. Used by `zz_stdlib_native` to build `libzz_stdlib.a`.
     pub fn set_unit_mode(&mut self, v: bool) {
         self.unit_mode.set(v);
+    }
+
+    /// Set skip-entry-glue mode: when true, the generated C omits `zz_main`
+    /// and `zz_call_main`. Used by `zz_stdlib_native` so stdlib modules
+    /// don't define entry points that conflict with user programs.
+    pub fn set_skip_entry_glue(&mut self, v: bool) {
+        self.skip_entry_glue.set(v);
     }
 
     /// True when the program may run task threads: loop-top
