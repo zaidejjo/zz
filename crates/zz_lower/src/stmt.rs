@@ -1425,13 +1425,19 @@ impl Lowerer {
                                     out.push_str(&cid);
                                     out.push_str(".dict->has_heap_keys = 1;\n      ");
                                     out.push_str(&cid);
-                                    out.push_str(".dict->has_heap_values = 1;
-      ");
+                                    out.push_str(
+                                        ".dict->has_heap_values = 1;
+      ",
+                                    );
                                     out.push_str(&cid);
-                                    out.push_str(".dict->len++;
-      ");
-                                    out.push_str("} else {
-      zz_index_set(&");
+                                    out.push_str(
+                                        ".dict->len++;
+      ",
+                                    );
+                                    out.push_str(
+                                        "} else {
+      zz_index_set(&",
+                                    );
                                     out.push_str(&cid);
                                     out.push_str(", ");
                                     out.push_str(&key);
