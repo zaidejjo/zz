@@ -578,9 +578,8 @@ fn stdlib_import_needs_no_file() {
     assert!(no_errors(&result), "errors: {:?}", result.errors);
     assert_eq!(result.programs.len(), 1);
     assert!(result.funcs.contains_key("std.str.length"));
-    // Namespaced copies are registered too.
-    assert!(result.funcs.contains_key("str.length"));
-    assert!(result.natives.contains_key("str.length"));
+    // Namespace copies are no longer registered at import time;
+    // `str.length` resolves via canonical fallback when `std.str` is imported.
 }
 
 #[test]

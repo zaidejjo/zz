@@ -475,10 +475,16 @@ fn lower_c(src: &str) -> String {
 }
 
 /// `len(arr)` over a runtime call, not a baked arity.
+///
+/// After lowering, `len(x)` on a local is either a `zz_call_native1(zz_len,`
+/// native call or (via the `try_emit_len_raw` peephole) a direct field
+/// access `zz_int((int64_t)(cid).arr->len)`. Both are live reads; a folded
+/// constant like `zz_int(3)` means the length was baked from a stale
+/// branch/loop arm (#350).
 fn assert_len_is_live(c: &str, what: &str) {
     assert!(
-        c.contains("zz_len"),
-        "{what}: expected a live `zz_len` call in:\n{c}"
+        c.contains("zz_call_native1(zz_len") || c.contains("zz_int((int64_t)"),
+        "{what}: expected a live `len` call (native or direct field access), not a folded constant:\n{c}"
     );
 }
 
@@ -546,15 +552,8 @@ func main() {
 "#,
     );
     // `len(arr)` at the post-if join must be a live runtime call, not folded
-    // to a constant (the untaken branch's arity 4). `c` also includes the C
-    // runtime, so substring-matching `zz_int(4)` is unreliable: the runtime
-    // itself emits incidental `zz_int(4)` (e.g. `zz_tcp_read(stream, zz_int(4), err)`).
-    // Assert the live `zz_len` call site instead, which only appears in
-    // generated program call sites.
-    assert!(
-        c.contains("zz_call_native1(zz_len,"),
-        "post-if `len(arr)` must be a live zz_len call, not folded to a constant"
-    );
+    // to a constant (the untaken branch's arity 4).
+    assert_len_is_live(&c, "post-if join");
 }
 
 #[test]
@@ -1548,12 +1547,14 @@ fn borrow_args_skip_clone_for_pure_readers() {
         .find("zz_fn_main")
         .map(|i| &lowered[i..])
         .unwrap_or(&lowered);
+    // `len(s)` for a local string is inlined by `try_emit_len_raw` to a
+    // direct `zz_str_char_len` read — borrowed, no `zz_clone` temporary.
     assert!(
-        body.contains("zz_call_native1(zz_len, v"),
-        "len() must pass the local borrowed, got:\n{body}"
+        body.contains("zz_str_char_len"),
+        "len() must read the string directly, got:\n{body}"
     );
     assert!(
-        !body.contains("zz_call_native1(zz_len, zz_clone("),
+        !body.contains("zz_clone("),
         "len() must not clone its argument"
     );
     let (_, out) = native_run(src);

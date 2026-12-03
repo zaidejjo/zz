@@ -537,7 +537,14 @@ pub const MATH_CONSTS: &[&str] = &[
 ];
 
 /// Deliberate VM-only AOT gaps: inlined by codegen, so no C/FFI symbol exists.
-pub const VM_ONLY: &[&str] = &["std.sqlz.transaction", "sqlz.transaction"];
+pub const VM_ONLY: &[&str] = &[
+    "std.sqlz.transaction",
+    "sqlz.transaction",
+    // `std.debug.state_*` report runtime lock/batch depth; they are VM-only
+    // natives with no C runtime twin.
+    "std.debug.state_batch_depth",
+    "std.debug.state_lock_depth",
+];
 
 pub fn is_pure_zz(name: &str) -> bool {
     PURE_ZZ.contains(&name)

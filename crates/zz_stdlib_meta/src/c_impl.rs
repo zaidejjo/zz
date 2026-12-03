@@ -26,10 +26,26 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "assert_is_none" => Some("zz_assert_is_none"),
         "assert_is_ok" => Some("zz_assert_is_ok"),
         "assert_is_err" => Some("zz_assert_is_err"),
+        // `std.test.assert_*` aliases resolve to the same builtin symbols.
+        "std.test.assert_contains" => Some("zz_assert_contains"),
+        "std.test.assert_starts_with" => Some("zz_assert_starts_with"),
+        "std.test.assert_ends_with" => Some("zz_assert_ends_with"),
+        "std.test.assert_len" => Some("zz_assert_len"),
+        "std.test.assert_gt" => Some("zz_assert_gt"),
+        "std.test.assert_lt" => Some("zz_assert_lt"),
+        "std.test.assert_is_some" => Some("zz_assert_is_some"),
+        "std.test.assert_is_none" => Some("zz_assert_is_none"),
+        "std.test.assert_is_ok" => Some("zz_assert_is_ok"),
+        "std.test.assert_is_err" => Some("zz_assert_is_err"),
+        "std.test.assert_snapshot" => Some("zz_assert_snapshot"),
         "tmp_dir" => Some("zz_test_temp_dir"),
         "free_port" => Some("zz_test_free_port"),
         "assert_snapshot" => Some("zz_assert_snapshot"),
         "black_box" => Some("zz_black_box"),
+        // `std.test.*` aliases for the test helpers above.
+        "std.test.tmp_dir" => Some("zz_test_temp_dir"),
+        "std.test.free_port" => Some("zz_test_free_port"),
+        "std.test.black_box" => Some("zz_black_box"),
         // Debug print preserving Option wrappers; returns its argument.
         "dbg" => Some("zz_dbg"),
         "len" => Some("zz_len"),
@@ -153,6 +169,14 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.option.unwrap_or" => Some("zz_option_unwrap_or"),
         "std.result.unwrap" => Some("zz_result_unwrap"),
         "std.result.unwrap_or" => Some("zz_result_unwrap_or"),
+        // Bare method spellings resolve to the same symbols as their
+        // `std.*` twins (mirrors the ffi_impl convention).
+        "option.expect" => Some("zz_option_expect"),
+        "option.unwrap" => Some("zz_option_unwrap"),
+        "option.unwrap_or" => Some("zz_option_unwrap_or"),
+        "result.expect" => Some("zz_result_expect"),
+        "result.unwrap" => Some("zz_result_unwrap"),
+        "result.unwrap_or" => Some("zz_result_unwrap_or"),
         // fs — comprehensive non-blocking filesystem (C runtime in
         // core.c; unified `fs:<op>:<code>` diagnostics match the VM).
         // fs — canonical `std.fs.*` spellings only.
@@ -224,6 +248,18 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.net.read_exact" => Some("zz_tcp_read_exact"),
         "std.net.write_bytes" => Some("zz_tcp_write_bytes"),
         "std.net.close" => Some("zz_tcp_shutdown"),
+        // `tcp_*` qualified spellings for the same `zz_tcp_*` symbols.
+        "std.net.tcp_write" => Some("zz_tcp_write"),
+        "std.net.tcp_read" => Some("zz_tcp_read"),
+        "std.net.tcp_read_bytes" => Some("zz_tcp_read_bytes"),
+        "std.net.tcp_read_exact" => Some("zz_tcp_read_exact"),
+        "std.net.tcp_write_bytes" => Some("zz_tcp_write_bytes"),
+        // Ergonomic / `tcp_*` canonical spellings for the same C symbols.
+        "std.net.tcp_accept" => Some("zz_tcp_accept"),
+        "std.net.tcp_readline" => Some("zz_tcp_readline"),
+        "std.net.read_line" => Some("zz_tcp_readline"),
+        "std.net.tcp_shutdown" => Some("zz_tcp_shutdown"),
+        "std.net.shutdown" => Some("zz_tcp_shutdown"),
         // net tls — canonical `std.net.tls.*` spellings only.
         "std.net.tls_connect" => Some("zz_tls_connect"),
         "std.net.tls_connect_with_ca" => Some("zz_tls_connect_with_ca"),
@@ -257,6 +293,11 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.sqlz.exec" => Some("zz_db_exec"),
         "std.sqlz.query" => Some("zz_db_query"),
         "std.sqlz.close" => Some("zz_db_close"),
+        // `std.sqlz.postgres.*` aliases resolve to the same `zz_db_*`
+        // handle symbols (backend is chosen at runtime by the handle).
+        "std.sqlz.postgres.close" => Some("zz_db_close"),
+        "std.sqlz.postgres.exec" => Some("zz_db_exec"),
+        "std.sqlz.postgres.query" => Some("zz_db_query"),
         // MySQL client
         "std.sqlz.mysql.connect" => Some("zz_mysql_connect"),
         "std.sqlz.mysql.exec" => Some("zz_mysql_exec"),
@@ -275,6 +316,10 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "spawn" => Some("zz_spawn"),
         "task.join" => Some("zz_task_join_recv"),
         "task.try_join" => Some("zz_task_try_join"),
+        // Qualified `std.task.*` spellings resolve to the same symbols.
+        "std.task.join" => Some("zz_task_join_recv"),
+        "std.task.spawn" => Some("zz_spawn"),
+        "std.task.try_join" => Some("zz_task_try_join"),
         // http (AOT: route table with closure handlers; http.test
         // dispatches in-process; epoll workers serve static OK until Step 2)
         // http — canonical `std.http.*` spellings only.

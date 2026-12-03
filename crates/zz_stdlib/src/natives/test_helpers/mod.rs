@@ -1,7 +1,7 @@
-//! `test.temp_dir` / `test.free_port` / `test.black_box` natives (VM side).
+//! `test.tmp_dir` / `test.free_port` / `test.black_box` natives (VM side).
 //!
 //! Test-only helpers, also reachable bare like the assertions.
-//! - `temp_dir(prefix)` / `free_port()` return `Result<_, str>` so setup
+//! - `tmp_dir(prefix)` / `free_port()` return `Result<_, str>` so setup
 //!   failures surface with `?`/match instead of aborting the whole runner.
 //! - `black_box(val)` is the identity function: the tree-walking VM never
 //!   optimizes, so it returns its argument unchanged. Its twin purpose is
@@ -57,7 +57,7 @@ pub(crate) fn test_temp_dir(
     let prefix = if args.is_empty() {
         "zz-test".to_string()
     } else {
-        expect_str(args, 0, "test.temp_dir")?
+        expect_str(args, 0, "test.tmp_dir")?
     };
     let clean = sanitize_prefix(&prefix);
     let base = std::env::temp_dir();
@@ -79,7 +79,7 @@ pub(crate) fn test_temp_dir(
             Ok(ok_str(path.to_string_lossy().into_owned()))
         }
         Err(e) => Ok(err_str(format!(
-            "test.temp_dir:io_error: {} ({e})",
+            "test.tmp_dir:io_error: {} ({e})",
             path.display()
         ))),
     }

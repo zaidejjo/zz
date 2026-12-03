@@ -2304,7 +2304,15 @@ impl Lowerer {
             }
             Expr::Match {
                 scrutinee, arms, ..
-            } => self.emit_match(scrutinee, arms, names, out),
+            } => {
+                let result = self.emit_match(scrutinee, arms, names, out);
+                // Branch-join soundness (mirrors the if-statement firewall
+                // at stmt.rs:4022): a variable may have been reassigned in a
+                // match arm, so literal-length knowledge is stale at the
+                // join point.
+                names.clear_array_lens();
+                result
+            }
             Expr::ListComp {
                 body,
                 var,
@@ -4784,10 +4792,18 @@ impl Lowerer {
         let std_name = format!("std.{cname_for_native}");
         let is_native = self.reachable_natives.contains(&cname_for_native)
             || self.reachable_natives.contains(&std_name)
-            || native_supported(&cname_for_native);
+            || native_supported(&cname_for_native)
+            || native_supported(&std_name);
         let native_rt = if is_native {
             // Embedded C runtime first, Rust staticlib second (Phase 1+).
-            native_impl(&cname_for_native).or_else(|| ffi_impl(&cname_for_native))
+            // Method dispatch and the callgraph record natives under their
+            // bare spelling (`vec.len`, `str.contains`), while `c_impl`
+            // registers them under the canonical `std.`-qualified spelling
+            // (`std.vec.len`, `std.str.contains`). Try both so a bare
+            // spelling resolves to its qualified C implementation.
+            native_impl(&cname_for_native)
+                .or_else(|| native_impl(&std_name))
+                .or_else(|| ffi_impl(&cname_for_native))
         } else {
             None
         };
