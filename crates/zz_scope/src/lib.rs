@@ -696,21 +696,25 @@ impl ScopeOps for Checker {
         // Direct lookup for user-qualified names (app.math.add) — always works.
         if let Some(sig) = self.funcs.get(std_name) {
             self.used_names.insert(name.to_string());
-            if !sig.generics.is_empty() {
-                return None;
+            // Non-std namespaced generics can't be used as bare values, but
+            // `std.*` namespaced generics (e.g. `std.vec.len`) are namespace
+            // references and must return `Type::Named` so call sites like
+            // `v.len([1])` resolve to `std.vec.len([1])` instead of treating
+            // `v` as a receiver.
+            if sig.generics.is_empty() || std_name.starts_with("std.") {
+                // Math constants (`math.PI`, `std.math.PI`, bare `PI` via a
+                // selective import) are true `Float` values, not function
+                // values — `println(math.PI)` must not suggest `()`.
+                if sig.params.is_empty()
+                    && matches!(sig.ret, Type::Float)
+                    && self.is_math_const(std_name)
+                {
+                    return Some(Type::Float);
+                }
+                // Function used as a value: give its (uninstantiated) type. Call
+                // sites handle generic instantiation via the Named path below.
+                return Some(Type::Named(std_name.to_string()));
             }
-            // Math constants (`math.PI`, `std.math.PI`, bare `PI` via a
-            // selective import) are true `Float` values, not function
-            // values — `println(math.PI)` must not suggest `()`.
-            if sig.params.is_empty()
-                && matches!(sig.ret, Type::Float)
-                && self.is_math_const(std_name)
-            {
-                return Some(Type::Float);
-            }
-            // Function used as a value: give its (uninstantiated) type. Call
-            // sites handle generic instantiation via the Named path below.
-            return Some(Type::Named(std_name.to_string()));
         }
         // Canonical std fallback only for imported modules (math.sin → std.math.sin).
         if std_lookup_ok {
@@ -729,12 +733,11 @@ impl ScopeOps for Checker {
                     return Some(Type::Named(canonical));
                 }
             }
-            // Namespace alias: `v` → `std.vec`. If there are funcs members
-            // under this prefix, return the namespace as a Named type so
-            // that field access (`v.len` → `std.vec.len`) works in
-            // lookup_path.
+            // Namespace alias: `v` → `std.vec` or `tkeys` → `tui.keys`. If
+            // there are funcs members under this prefix, return the namespace
+            // as a Named type so field access (`tkeys.up` → `tui.keys.up`)
+            // works in lookup_path and check_call_field_callee.
             if alias_name != name
-                && std_name.starts_with("std.")
                 && self
                     .funcs
                     .keys()

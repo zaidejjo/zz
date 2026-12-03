@@ -3491,14 +3491,27 @@ impl Loader {
             self.structs = seeded_structs;
             self.aliases = seeded_aliases;
             self.enums = seeded_enums;
-            // Re-seed the pub universe with this module's pub functions so
-            // dependent modules can resolve cross-module calls (e.g. `utils.double()`).
+            // Restore pub functions from previously checked modules that were
+            // passed as initial_funcs and survived the check — without this,
+            // each module check wipes out earlier modules' pub funcs (self.funcs
+            // is reset to seed only), breaking cross-module calls like
+            // `akeys.up()` when a later module is checked first. own_funcs
+            // contains all non-seed functions from the check, including
+            // previously re-seeded pub functions plus the current module's own
+            // functions (pub and private). We restore previously re-seeded pub
+            // functions (different namespace prefix) and the current module's
+            // pub functions, but not the current module's private functions,
+            // which must stay cross-module invisible.
             // Only successfully-checked modules contribute: a failed module's
             // Pass-1 signatures must not leak into the pub universe, or the
             // dependency-collapse cascade would silently disappear.
-            // Private module-owned funcs stay out of `self.funcs`; they live
-            // in `own_funcs` / `all_funcs` only.
             if checked.errors.is_empty() {
+                let module_prefix = format!("{module_ns}.");
+                for (name, sig) in &own_funcs {
+                    if !name.starts_with(&module_prefix) {
+                        self.funcs.insert(name.clone(), sig.clone());
+                    }
+                }
                 for (name, sig) in &checked.pub_funcs {
                     self.funcs.insert(name.clone(), sig.clone());
                 }
