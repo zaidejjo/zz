@@ -652,7 +652,8 @@ impl Lowerer {
                 continue;
             }
             funcs.push_str(&format!(
-                "static zz_value zz_fn_{}(zz_value *args, size_t argc) {{ return zz_fn_{}(args, argc); }}\n",
+                "{} zz_value zz_fn_{}(zz_value *args, size_t argc) {{ return zz_fn_{}(args, argc); }}\n",
+                self.link_kw(),
                 mangle(alias),
                 mangle(canonical)
             ));
@@ -722,11 +723,13 @@ impl Lowerer {
                 .map(|t| self.type_to_c(&t));
             let proto = match first_struct_c {
                 Some(sct) => format!(
-                    "static zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    self.link_kw(),
                     mangle(fname)
                 ),
                 None => format!(
-                    "static zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    "{} zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    self.link_kw(),
                     mangle(fname)
                 ),
             };
