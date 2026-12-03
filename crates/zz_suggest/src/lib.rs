@@ -162,7 +162,7 @@ pub fn common_prefix_len(a: &str, b: &str) -> usize {
 /// ASCII case. Used by [`suggest_top3`] so `Line` matches `line` — a
 /// callee whose named type differs only in case from a known function
 /// should still get a "did you mean to call ..." note.
-fn common_prefix_len_ci(a: &str, b: &str) -> usize {
+pub fn common_prefix_len_ci(a: &str, b: &str) -> usize {
     a.chars()
         .zip(b.chars())
         .take_while(|(x, y)| x.eq_ignore_ascii_case(y))

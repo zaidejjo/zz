@@ -425,23 +425,28 @@ impl ScopeOps for Checker {
                     }
                 }
                 // Build candidate list for typo suggestions.
-                let mut candidates: Vec<&str> = Vec::new();
+                // Tier 1: names in scope, current module, imported, structs.
+                let mut tier1: Vec<&str> = Vec::new();
                 for scope in self.env.iter().rev() {
                     for key in scope.keys() {
-                        candidates.push(key);
+                        tier1.push(key);
                     }
                 }
-                for key in self.funcs.keys() {
-                    candidates.push(key);
+                for key in &self.local_funcs {
+                    tier1.push(key);
+                }
+                for key in self.import_aliases.keys() {
+                    tier1.push(key);
+                }
+                for key in self.module_aliases.keys() {
+                    tier1.push(key);
                 }
                 for key in self.structs.keys() {
-                    candidates.push(key);
+                    tier1.push(key);
                 }
                 // Also add bare-name versions for module-qualified candidates.
-                // e.g. "diag-typo.height" → also add "height" so Levenshtein
-                // can match "hieght" → "height".
                 let mut extras: Vec<String> = Vec::new();
-                for c in &candidates {
+                for c in &tier1 {
                     if let Some(bare) = c.rsplit('.').next() {
                         if bare != *c {
                             extras.push(bare.to_string());
@@ -449,13 +454,37 @@ impl ScopeOps for Checker {
                     }
                 }
                 for e in &extras {
-                    candidates.push(e);
+                    tier1.push(e);
                 }
+                // Tier 2: stdlib bare function names, but only when they share
+                // at least 2 leading characters with the lookup name. This
+                // prevents unrelated stdlib names (e.g. `bg_256` for
+                // `black_box`) while still suggesting genuine typos
+                // (`printn` → `println` shares "print").
+                let tier2: Vec<&str> = self
+                    .funcs
+                    .keys()
+                    .map(|k| k.as_str())
+                    .filter(|k| {
+                        let bare = k.rsplit('.').next().unwrap_or(k);
+                        bare.len() >= 2
+                            && name.len() >= 2
+                            && zz_suggest::common_prefix_len_ci(name, bare) >= 2
+                    })
+                    .collect();
+
+                // Try tier 1 first; fall back to tier 2 only if nothing
+                // matched locally (keeps suggestions relevant).
+                let top = suggest_top3(name, &tier1);
+                let top = if top.is_empty() {
+                    suggest_top3(name, &tier2)
+                } else {
+                    top
+                };
                 let mut diag =
                     error_at(format!("undefined variable `{name}`"), span).with_code(ErrorCode(1));
                 // Suggest up to 3 closest matches when ambiguous; a missing
                 // hint is better than a wrong one.
-                let top = suggest_top3(name, &candidates);
                 match top.len() {
                     0 => {}
                     1 => {
@@ -501,7 +530,9 @@ impl ScopeOps for Checker {
                             diag = diag.with_note(format!(
                                 "add `{import_stmt}` at the top of the file to use `{name}`"
                             ));
-                            // Create an "add import" fixit that inserts at the top.
+                            // Create an "add import" fixit that inserts at the top of the file.
+                            // Span (0,0) marks it as an insert-at-top, not a replacement at the
+                            // variable's location; the renderer must not draw it under carets.
                             diag = diag.with_fixit(FixIt::safe(
                                 Span::new(0, 0),
                                 format!("{import_stmt}\n"),

@@ -1727,8 +1727,9 @@ fn e2e_eval_string_interpolation() {
 
 #[test]
 fn e2e_eval_closure() {
-    let (exit, stdout, _) =
-        run_zz_eval("double := |x: int| x * 2; nums := [1, 2, 3]; map(nums, double)");
+    let (exit, stdout, _) = run_zz_eval(
+        "import std.vec\ndouble := |x: int| x * 2; nums := [1, 2, 3]; vec.map(nums, double)",
+    );
     assert_eq!(exit, 0);
     assert_eq!(stdout.trim(), "[2, 4, 6]");
 }

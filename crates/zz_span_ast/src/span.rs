@@ -27,6 +27,12 @@ impl Span {
         self.start == self.end
     }
 
+    /// True for the zero span `Span::new(0, 0)`, used by callers to mark
+    /// "insert at top of file" fixits that don't point at any real source text.
+    pub fn is_zero(self) -> bool {
+        self.start == 0 && self.end == 0
+    }
+
     /// Union with another span, covering both.
     pub fn join(self, other: Span) -> Span {
         Span {

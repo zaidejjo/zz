@@ -248,24 +248,35 @@ fn render_one_colored(files: &Files, file_id: FileId, raw: &RawDiag) -> String {
                     Severity::Warning => carets.yellow().bold(),
                     Severity::Help => carets.cyan().bold(),
                 };
-                // Inline the first fixit hint directly under the carets
-                // Use blank padding matching the source line prefix width
+                // Inline the first fixit hint directly under the carets,
+                // but only when the fixit targets a real source span.
+                // Insert-at-top fixits (span (0,0), e.g. "add import") are
+                // rendered as notes below instead of under unrelated carets.
                 let blank_pad = format!("{:>width$}", "", width = gutter);
-                if let Some(fixit) = raw.fixits.first() {
-                    // Deletions render as "remove this", not "replace with ``".
-                    let hint = if fixit.replacement.is_empty() {
-                        " help: remove this".to_string()
+                let first_fixit = raw.fixits.first();
+                let is_insert_at_top = first_fixit.map(|f| f.span.is_zero()).unwrap_or(false);
+                if !is_insert_at_top {
+                    if let Some(fixit) = first_fixit {
+                        // Use the fixit's human-readable message when present;
+                        // fall back to "replace with"/"remove this".
+                        let hint = if fixit.replacement.is_empty() {
+                            " help: remove this".to_string()
+                        } else if !fixit.message.is_empty() {
+                            format!(" help: {}", fixit.message)
+                        } else {
+                            format!(
+                                " help: replace with {}",
+                                render_replacement(&fixit.replacement)
+                            )
+                        };
+                        let _ = write!(
+                            out,
+                            "\n {blank_pad} | {spaces}{colored_carets}{}",
+                            hint.cyan()
+                        );
                     } else {
-                        format!(
-                            " help: replace with {}",
-                            render_replacement(&fixit.replacement)
-                        )
-                    };
-                    let _ = write!(
-                        out,
-                        "\n {blank_pad} | {spaces}{colored_carets}{}",
-                        hint.cyan()
-                    );
+                        let _ = write!(out, "\n {blank_pad} | {spaces}{colored_carets}");
+                    }
                 } else {
                     let _ = write!(out, "\n {blank_pad} | {spaces}{colored_carets}");
                 }
@@ -290,10 +301,16 @@ fn render_one_colored(files: &Files, file_id: FileId, raw: &RawDiag) -> String {
     for fixit in raw.fixits.iter().skip(1) {
         let _ = write!(
             out,
-            "\n    {} {}: replace with {}",
+            "\n    {} {}: {}",
             "=".bold(),
             "help".cyan().bold(),
-            render_replacement(&fixit.replacement).green()
+            if !fixit.message.is_empty() {
+                fixit.message.clone()
+            } else if fixit.replacement.is_empty() {
+                "remove this".to_string()
+            } else {
+                format!("replace with {}", render_replacement(&fixit.replacement))
+            }
         );
     }
 
@@ -368,24 +385,35 @@ pub fn render_to_string(
                     let len = ((span.end - span.start).max(1)) as usize;
                     let _ = write!(out, "\n {:>4} |", "");
                     let _ = write!(out, " {}{}", " ".repeat(col_off), "^".repeat(len));
-                    // Inline the first fixit hint under the carets so plain
-                    // output carries the same help as the colored renderer.
+                    // Inline the first fixit hint under the carets only when
+                    // it targets a real source span. Insert-at-top fixits
+                    // (span 0,0, e.g. "add import") render as notes below.
                     if let Some(fixit) = raw.fixits.first() {
-                        let hint = if fixit.replacement.is_empty() {
-                            " help: remove this".to_string()
-                        } else {
-                            format!(
-                                " help: replace with {}",
-                                render_replacement(&fixit.replacement)
-                            )
-                        };
-                        let _ = writeln!(out, "{hint}");
+                        if !fixit.span.is_zero() {
+                            let hint = if fixit.replacement.is_empty() {
+                                " help: remove this".to_string()
+                            } else if !fixit.message.is_empty() {
+                                format!(" help: {}", fixit.message)
+                            } else {
+                                format!(
+                                    " help: replace with {}",
+                                    render_replacement(&fixit.replacement)
+                                )
+                            };
+                            let _ = writeln!(out, "{hint}");
+                        }
                     }
                     for fixit in raw.fixits.iter().skip(1) {
                         let _ = writeln!(
                             out,
-                            "    = help: replace with {}",
-                            render_replacement(&fixit.replacement)
+                            "    = help: {}",
+                            if !fixit.message.is_empty() {
+                                fixit.message.clone()
+                            } else if fixit.replacement.is_empty() {
+                                "remove this".to_string()
+                            } else {
+                                format!("replace with {}", render_replacement(&fixit.replacement))
+                            }
                         );
                     }
                 }
