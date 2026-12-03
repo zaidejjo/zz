@@ -3491,6 +3491,18 @@ impl Loader {
             self.structs = seeded_structs;
             self.aliases = seeded_aliases;
             self.enums = seeded_enums;
+            // Re-seed the pub universe with this module's pub functions so
+            // dependent modules can resolve cross-module calls (e.g. `utils.double()`).
+            // Only successfully-checked modules contribute: a failed module's
+            // Pass-1 signatures must not leak into the pub universe, or the
+            // dependency-collapse cascade would silently disappear.
+            // Private module-owned funcs stay out of `self.funcs`; they live
+            // in `own_funcs` / `all_funcs` only.
+            if checked.errors.is_empty() {
+                for (name, sig) in &checked.pub_funcs {
+                    self.funcs.insert(name.clone(), sig.clone());
+                }
+            }
             // Traits/impls are append-only across modules, so the returned
             // maps are already the full seed: take them wholesale.
             self.traits = std::mem::take(&mut checked.traits);
