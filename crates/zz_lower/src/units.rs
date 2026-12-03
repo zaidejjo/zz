@@ -181,6 +181,13 @@ impl Lowerer {
                         skipped_stdlib_ns.insert(ns);
                         continue;
                     }
+                    // Reset current_ns to _prelude after processing a top-level
+                    // Func so that subsequent top-level Decl/Expr statements
+                    // land in _prelude (not in the Func's namespace). Method
+                    // calls on literals can create synthetic Func entries
+                    // (e.g. `vec.sort`, `str.join`) whose namespace would
+                    // otherwise capture following top-level code.
+                    current_ns = PRELUDE_NS.to_string();
                     if !self.reachable_funcs.contains(&fname)
                         && self.find_func_def(&fname).is_none()
                     {
