@@ -17,7 +17,7 @@ error: Z0006: function returns `try_ambiguous_convert.ErrB` but its body can fal
 --> <path>
 |
 11 | ErrB{msg: self.msg}
-| ^^^^^^^^^^^^^^^^^^^ help: replace with `return `
+| ^^^^^^^^^^^^^^^^^^^ help: add `return`
 
 = named functions return a value only through `return`; the last expression is discarded
 warning: unused struct field `try_ambiguous_convert.ErrB.msg`, consider prefixing with `_msg` or removing it
@@ -26,4 +26,10 @@ warning: unused struct field `try_ambiguous_convert.ErrB.msg`, consider prefixin
 warning: unused struct `try_ambiguous_convert.ErrA`, consider prefixing with `_try_ambiguous_convert.ErrA` or removing it
 
 = struct is never used
+warning: unused impl method `try_ambiguous_convert.ErrA.convert_to_ErrB`, consider prefixing with `_convert_to_ErrB` or removing it
+
+= method is never called
+warning: unused impl method `try_ambiguous_convert.ErrA.convert_to_ErrB2`, consider prefixing with `_convert_to_ErrB2` or removing it
+
+= method is never called
 zz: 1 file(s) failed type-check

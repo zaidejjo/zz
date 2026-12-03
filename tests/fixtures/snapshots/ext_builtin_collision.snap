@@ -6,4 +6,7 @@ error: extension method `str.length` conflicts with an existing method defined i
 |
 4 | func length(self) -> int {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+warning: unused impl method `str.length`, consider prefixing with `_length` or removing it
+
+= method is never called
 zz: 1 file(s) failed type-check

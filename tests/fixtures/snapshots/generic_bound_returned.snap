@@ -12,6 +12,14 @@ error: cannot infer type for generic parameter `T`; it requires bound(s) Num
 |
 7 | x := make_bad()
 | ^^^^^^^^^^
+error: Z0028: cannot infer type of `generic_bound_returned.x`
+
+--> <path>
+|
+7 | x := make_bad()
+| ^ help: add type annotation
+
+= write `generic_bound_returned.x := int` or add a type annotation
 error: Z0002: cannot infer the type of `generic_bound_returned.x`; add a type annotation
 
 --> <path>

@@ -4116,6 +4116,20 @@ fn collect_import_aliases(
                 continue;
             };
             if items.is_empty() {
+                // Full-module import: `import std.fs as f` → `f → "std.fs"`.
+                // Needed so the VM runtime can resolve alias-qualified path
+                // calls like `f.write()` → `std.fs.write`.
+                if path.len() >= 2 {
+                    let ns = alias
+                        .as_deref()
+                        .or_else(|| path.last().map(String::as_str))
+                        .unwrap_or("");
+                    if !ns.is_empty() {
+                        aliases
+                            .entry(ns.to_string())
+                            .or_insert_with(|| canonicalize(importer, path.join(".")));
+                    }
+                }
                 continue;
             }
             let ns = alias

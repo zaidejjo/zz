@@ -17,6 +17,6 @@ warning: unused variable `x` is never read, consider prefixing with `_x`
 --> <path>
 |
 3 | x:int = "hello"
-| ^ help: replace with `_x`
+| ^ help: rename to
 
 zz: 1 file(s) failed type-check

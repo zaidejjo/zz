@@ -4,18 +4,18 @@ import support.enum_shapes as shapes(Color)
 
 func describe(c: shapes.Color) -> str {
     return match c {
-        .Red => "red",
-        .Green => "green",
-        .Blue => "blue",
-        .Custom(s) => s,
+        .Red => "red"
+        .Green => "green"
+        .Blue => "blue"
+        .Custom(s) => s
     }
 }
 
 func main() {
-    a: shapes.Color = shapes.Color.Red
+    a:shapes.Color = shapes.Color.Red
     println(a)
     println(describe(a))
-    b: Color = Color.Custom("teal")
+    b:Color = shapes.Color.Custom("teal")
     println(b)
     println(describe(b))
     println(shapes.is_red(a))

@@ -1,0 +1,10 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `chr`
+
+--> <path>
+|
+3 | println(chr(55296))
+| ^^^
+= to use `chr`, add `import std.str` at the top of the file
+zz: 1 file(s) failed type-check

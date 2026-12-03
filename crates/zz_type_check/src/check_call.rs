@@ -1144,7 +1144,7 @@ pub(crate) fn check_call_callee_type(
     // Handle alias-qualified field calls like `f.write()` where `f` is a
     // module alias (`import std.fs as f`). The callee can't be evaluated
     // as an expression because `f` is not a value — resolve through the
-    // canonical name directly in funcs.
+    // canonical name directly in funcs/natives.
     if let Expr::Field { obj, name, .. } = callee {
         if let Expr::Ident { name: obj_name, .. } = &**obj {
             if let Some(canon) = checker
@@ -1172,6 +1172,41 @@ pub(crate) fn check_call_callee_type(
                 }
                 // Fall back to natives: accept any arity, return Unit
                 return Type::Unit;
+            }
+        }
+    }
+    // Handle alias-qualified path calls like `f.write()` where `f` is a
+    // module alias. The callee is `Expr::Path { parts: ["f", "write"] }`
+    // and can't be evaluated as an expression because `f` is a namespace.
+    if let Expr::Path { parts, .. } = callee {
+        if parts.len() >= 2 {
+            if let Some(canon) = checker
+                .module_aliases
+                .get(&parts[0])
+                .or_else(|| checker.import_aliases.get(&parts[0]))
+            {
+                let canonical = format!("{canon}.{}", parts[1..].join("."));
+                // Pure-ZZ functions have full signatures
+                if let Some(sig) = checker.funcs.get(&canonical).cloned() {
+                    let (ps, ret, subs) = checker.instantiate(&sig);
+                    let param_names: Vec<String> =
+                        sig.params.iter().map(|(n, _)| n.clone()).collect();
+                    checker.check_args_against(
+                        Some(&canonical),
+                        &param_names,
+                        &ps,
+                        &sig.has_default,
+                        args,
+                        named,
+                        span,
+                    );
+                    checker.validate_bounds(&sig, &subs, span);
+                    checker.used_names.insert(canonical.clone());
+                    return ret.clone();
+                }
+                // Canonical name not found in funcs: fall through to normal
+                // error reporting (e.g. undefined variable `fs.delete`).
+                // reporting (e.g. undefined variable `fs.delete`).
             }
         }
     }
