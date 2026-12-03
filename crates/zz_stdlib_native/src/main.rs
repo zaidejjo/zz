@@ -184,6 +184,14 @@ fn build_archive(out_path: &Path, release: bool) -> Result<(), String> {
         // programs and other stdlib modules (cross-module calls resolve
         // at link time from the archive).
         lowerer.set_unit_mode(true);
+        // Precompiled runtime mode: stdlib modules must NOT embed RUNTIME_C
+        // (the C runtime implementations like zz_array_new, zz_str_alloc,
+        // etc.) because those are provided by libzz_rt.a at link time.
+        // Embedding them causes duplicate-symbol link errors.
+        lowerer.set_precompiled(true);
+        // Skip entry glue: stdlib modules must not define zz_main/zz_call_main,
+        // which belong only in user programs.
+        lowerer.set_skip_entry_glue(true);
         let lowered = lowerer.lower();
 
         let c_path = tmpdir.join(format!("{name}.c"));
