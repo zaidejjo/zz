@@ -2,6 +2,8 @@
 // E2E: Higher-order functions — map, filter, enumerate, zip, range
 // Note: custom closures tested separately via eval
 
+import std.vec(map, filter, enumerate, zip)
+
 nums := [1, 2, 3, 4, 5]
 
 // map

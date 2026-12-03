@@ -1,13 +1,16 @@
 // features: arrays, closures, comparison, func-call, hof, int-arith, locals, print, string-literal
 // E2E: Function type annotations — `func(int) -> int` and `(int) -> int`
 
+import std.vec(map)
+
 // Function type in parameter declaration
+
 func apply(f: func(int) -> int, x: int) -> int {
     return f(x)
 }
 
 // Function type in variable declaration
-transform: func(int, int) -> int = |x: int, y: int| x + y
+transform:func(int, int) -> int = |x: int, y: int| x + y
 
 // Call with func type annotation
 result1 := apply(|x: int| x * 2, 5)
@@ -18,7 +21,7 @@ result2 := transform(3, 4)
 println(result2)
 
 // Shorthand syntax: (int) -> int
-adder: (int) -> int = |x: int| x + 10
+adder:func(int) -> int = |x: int| x + 10
 result3 := apply(adder, 5)
 println(result3)
 

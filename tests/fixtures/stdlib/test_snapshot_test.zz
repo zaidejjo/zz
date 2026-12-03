@@ -3,6 +3,7 @@
 import std.env
 import std.fs
 import std.test
+import std.test(assert_snapshot)
 
 func main() {
     d := ""

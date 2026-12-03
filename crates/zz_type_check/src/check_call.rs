@@ -330,6 +330,17 @@ pub(crate) fn check_call_field_callee(
     named: &[(Ident, Expr)],
     span: Span,
 ) -> Option<Type> {
+    // Namespace-qualified field call like `f.write()` where `f` is an
+    // import alias head (`import std.fs as f`): don't resolve `f` as a
+    // value — it's a module alias. Return None so direct_name resolution
+    // can rewrite `f.write` → `std.fs.write` via alias resolution.
+    if let Expr::Ident { name: obj_name, .. } = obj {
+        if checker.module_aliases.contains_key(obj_name)
+            || checker.import_aliases.contains_key(obj_name)
+        {
+            return None;
+        }
+    }
     let recv_t = checker.check_expr(obj);
     let recv_t = checker.unifier.resolve(&recv_t);
     // Two trait bounds that both declare `method` make the call ambiguous:
@@ -606,6 +617,15 @@ pub(crate) fn check_call_path_method(
         return None;
     };
     if parts.len() < 2 {
+        return None;
+    }
+    // If the path head is a module alias (e.g. `f` in `import std.fs as f`),
+    // don't resolve it as a value — alias-qualified calls like `f.write()`
+    // are handled by check_call_direct_name or check_call_callee_type via
+    // alias resolution.
+    if checker.module_aliases.contains_key(&parts[0])
+        || checker.import_aliases.contains_key(&parts[0])
+    {
         return None;
     }
     let joined = parts.join(".");
@@ -1121,6 +1141,40 @@ pub(crate) fn check_call_callee_type(
     named: &[(Ident, Expr)],
     span: Span,
 ) -> Type {
+    // Handle alias-qualified field calls like `f.write()` where `f` is a
+    // module alias (`import std.fs as f`). The callee can't be evaluated
+    // as an expression because `f` is not a value — resolve through the
+    // canonical name directly in funcs.
+    if let Expr::Field { obj, name, .. } = callee {
+        if let Expr::Ident { name: obj_name, .. } = &**obj {
+            if let Some(canon) = checker
+                .module_aliases
+                .get(obj_name)
+                .or_else(|| checker.import_aliases.get(obj_name))
+            {
+                let canonical = format!("{canon}.{name}");
+                // Try funcs first (pure-ZZ functions have full signatures)
+                if let Some(sig) = checker.funcs.get(&canonical).cloned() {
+                    let (ps, ret, subs) = checker.instantiate(&sig);
+                    let param_names: Vec<String> =
+                        sig.params.iter().map(|(n, _)| n.clone()).collect();
+                    checker.check_args_against(
+                        Some(&canonical),
+                        &param_names,
+                        &ps,
+                        &sig.has_default,
+                        args,
+                        named,
+                        span,
+                    );
+                    checker.validate_bounds(&sig, &subs, span);
+                    return ret.clone();
+                }
+                // Fall back to natives: accept any arity, return Unit
+                return Type::Unit;
+            }
+        }
+    }
     let callee_t = checker.check_expr(callee);
     let callee_t = checker.unifier.resolve(&callee_t);
     match callee_t {
@@ -1242,12 +1296,17 @@ pub(crate) fn check_call_direct_name(
     // resolve under the canonical namespace the function was registered under.
     // Local definitions take precedence: try `name` as-is first, then the
     // alias-resolved canonical path.
+    // Both import_aliases (selective/wildcard imports) and module_aliases
+    // (full `import X as Y` imports) are checked for alias resolution.
     let resolved = if name.contains('.') {
         if let Some((head, rest)) = name.split_once('.') {
-            checker
+            let canon = checker
                 .import_aliases
                 .get(head)
-                .map(|canon| format!("{canon}.{rest}"))
+                .or_else(|| checker.module_aliases.get(head))
+                .cloned();
+            canon
+                .map(|c| format!("{c}.{rest}"))
                 .unwrap_or_else(|| name.clone())
         } else {
             name.clone()
@@ -1256,6 +1315,7 @@ pub(crate) fn check_call_direct_name(
         checker
             .import_aliases
             .get(name)
+            .or_else(|| checker.module_aliases.get(name))
             .cloned()
             .unwrap_or_else(|| name.clone())
     };

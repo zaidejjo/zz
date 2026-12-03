@@ -481,6 +481,14 @@ impl ScopeOps for Checker {
                 } else {
                     top
                 };
+                // If `name` is an import-alias head (`import std.fs as f`),
+                // it's a namespace not a value — don't report "undefined
+                // variable". The qualified call `f.write()` is resolved
+                // via alias resolution in check_call_direct_name.
+                if self.import_aliases.contains_key(name) || self.module_aliases.contains_key(name)
+                {
+                    return Type::Error;
+                }
                 let mut diag =
                     error_at(format!("undefined variable `{name}`"), span).with_code(ErrorCode(1));
                 // Suggest up to 3 closest matches when ambiguous; a missing
