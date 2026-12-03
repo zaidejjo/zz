@@ -5127,7 +5127,45 @@ impl Lowerer {
             // compilation unit (stdlib generics keep the boxed path).
             if method_receiver.is_none() && named.is_empty() && !self.green_active() {
                 if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
-                    if !sig.generics.is_empty()
+                    // Skip stdlib functions — their scalar variants (_u / _T_)
+                    // are not available in user programs and would be
+                    // undefined symbols. Fall through to the boxed native-call
+                    // path which resolves from libzz_stdlib.a.
+                    let is_stdlib = cname_for_native.split('.').next().map_or(false, |ns| {
+                        matches!(
+                            ns,
+                            "math"
+                                | "str"
+                                | "path"
+                                | "vec"
+                                | "json"
+                                | "regexp"
+                                | "time"
+                                | "args"
+                                | "colors"
+                                | "http"
+                                | "map"
+                                | "set"
+                                | "dec"
+                                | "bytes"
+                                | "csv"
+                                | "property"
+                                | "cell"
+                                | "env"
+                                | "fs"
+                                | "encoding"
+                                | "net"
+                                | "sqlz"
+                                | "chan"
+                                | "task"
+                                | "option"
+                                | "result"
+                                | "dict"
+                                | "test"
+                        )
+                    });
+                    if !is_stdlib
+                        && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()
                         && self.find_body(&cname_for_native).is_some()
                     {
@@ -5549,7 +5587,42 @@ impl Lowerer {
             // cast marker so downstream classifiers (binary folds, return
             // unboxing, tail temps) treat the result as a raw scalar.
             // Anything else keeps the boxed convention below.
-            if method_receiver.is_none() && named.is_empty() {
+            // Skip stdlib functions — their scalar variants (_u) are not
+            // available in user programs and would be undefined symbols.
+            let is_stdlib = cname_for_native.split('.').next().map_or(false, |ns| {
+                matches!(
+                    ns,
+                    "math"
+                        | "str"
+                        | "path"
+                        | "vec"
+                        | "json"
+                        | "regexp"
+                        | "time"
+                        | "args"
+                        | "colors"
+                        | "http"
+                        | "map"
+                        | "set"
+                        | "dec"
+                        | "bytes"
+                        | "csv"
+                        | "property"
+                        | "cell"
+                        | "env"
+                        | "fs"
+                        | "encoding"
+                        | "net"
+                        | "sqlz"
+                        | "chan"
+                        | "task"
+                        | "option"
+                        | "result"
+                        | "dict"
+                        | "test"
+                )
+            });
+            if !is_stdlib && method_receiver.is_none() && named.is_empty() {
                 if let Some(ret_c) = self.specialized_ret(&cname_for_native) {
                     let arity = self
                         .tp
@@ -5603,7 +5676,45 @@ impl Lowerer {
             // functions in lower().
             if method_receiver.is_none() && named.is_empty() && !self.green_active() {
                 if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
-                    if !sig.generics.is_empty()
+                    // Skip stdlib functions — their scalar variants (_u / _T_)
+                    // are not available in user programs and would be
+                    // undefined symbols. Fall through to the boxed native-call
+                    // path which resolves from libzz_stdlib.a.
+                    let is_stdlib = cname_for_native.split('.').next().map_or(false, |ns| {
+                        matches!(
+                            ns,
+                            "math"
+                                | "str"
+                                | "path"
+                                | "vec"
+                                | "json"
+                                | "regexp"
+                                | "time"
+                                | "args"
+                                | "colors"
+                                | "http"
+                                | "map"
+                                | "set"
+                                | "dec"
+                                | "bytes"
+                                | "csv"
+                                | "property"
+                                | "cell"
+                                | "env"
+                                | "fs"
+                                | "encoding"
+                                | "net"
+                                | "sqlz"
+                                | "chan"
+                                | "task"
+                                | "option"
+                                | "result"
+                                | "dict"
+                                | "test"
+                        )
+                    });
+                    if !is_stdlib
+                        && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()
                         && self.find_body(&cname_for_native).is_some()
                     {
