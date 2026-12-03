@@ -183,10 +183,9 @@ impl Lowerer {
                     // (e.g. `vec.sort`, `str.join`) whose namespace would
                     // otherwise capture following top-level code.
                     current_ns = PRELUDE_NS.to_string();
-                    if is_stdlib_fn(&fname) && cached_stdlib.contains_key(&ns) {
-                        skipped_stdlib_ns.insert(ns);
-                        continue;
-                    }
+                    // Skip stdlib functions — they come from libzz_stdlib.a,
+                    // not from user code. The forward declaration is provided
+                    // by zz_stdlib.h (included via RUNTIME_H).
                     if !self.reachable_funcs.contains(&fname)
                         && self.find_func_def(&fname).is_none()
                     {
