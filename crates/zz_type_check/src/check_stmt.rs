@@ -351,12 +351,16 @@ fn check_stmt_import(
             .cloned()
             .or_else(|| path.last().cloned())
             .unwrap_or_default();
+        // Canonical namespace (import path joined) — used so bare/wildcard
+        // selective-import aliases point at the canonical key under which
+        // the function was registered (canonical namespacing, #380 fix).
+        let canon_ns = path.join(".");
         for item in items {
             let name = match item {
                 ImportItem::Wildcard { .. } => {
                     // Wildcard: track the module namespace.
                     for k in checker.funcs.keys().cloned().collect::<Vec<_>>() {
-                        if let Some(bare) = k.strip_prefix(&format!("{eff_ns}.")) {
+                        if let Some(bare) = k.strip_prefix(&format!("{canon_ns}.")) {
                             if !bare.is_empty() && !bare.contains('.') {
                                 checker.import_aliases.entry(bare.to_string()).or_insert(k);
                             }
@@ -373,7 +377,7 @@ fn check_stmt_import(
                     checker
                         .import_aliases
                         .entry(target.clone())
-                        .or_insert_with(|| format!("{eff_ns}.{name}"));
+                        .or_insert_with(|| format!("{canon_ns}.{name}"));
                     target
                 }
             };

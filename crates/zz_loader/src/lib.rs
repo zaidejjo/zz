@@ -488,7 +488,7 @@ fn load_program_impl(
         loader.plugin_names.push(name.clone());
     }
     loader.validate_declared_collections();
-    loader.load_file(main_path, None)?;
+    loader.load_file(main_path, None, None)?;
     Ok(loader.finish())
 }
 
@@ -1371,7 +1371,12 @@ impl Loader {
 
     /// Parse a file and recursively load its imports (DFS post-order, so
     /// dependencies land in `order` before their dependents).
-    fn load_file(&mut self, path: &Path, alias: Option<&str>) -> Result<(), String> {
+    fn load_file(
+        &mut self,
+        path: &Path,
+        alias: Option<&str>,
+        import_path: Option<&[String]>,
+    ) -> Result<(), String> {
         let canon = cache::canon(path).map_err(|e| {
             format!(
                 "cannot read imported file `{}`: {e}\n\
@@ -1702,7 +1707,7 @@ impl Loader {
                         // namespace in `register_ns`, and references
                         // rewrite through it. Nothing to check here.
                     }
-                    self.load_file(&candidate, effective_alias.as_deref())?;
+                    self.load_file(&candidate, effective_alias.as_deref(), Some(&imp))?;
                     // S1 dep edge (package file). Re-canonicalize
                     // defensively (filesystem cache hot).
                     if let Ok(dep) = cache::canon(&candidate) {
@@ -1836,7 +1841,7 @@ impl Loader {
                         }
                         self.note_dep_features(&root, &imp[0]);
                         let alias = imp_alias.clone().unwrap_or_else(|| imp[0].clone());
-                        self.load_file(&entry, Some(alias.as_str()))?;
+                        self.load_file(&entry, Some(alias.as_str()), Some(&imp))?;
                         // S1 dep edge (registry package file).
                         Self::record_edge(
                             &mut self.dep_edges,
@@ -1925,7 +1930,7 @@ impl Loader {
                             continue;
                         }
                     }
-                    self.load_file(&candidate, Some(&eff_ns))?;
+                    self.load_file(&candidate, Some(&eff_ns), Some(&imp))?;
                     // S1 dep edge (dependency submodule file).
                     if let Ok(dep) = cache::canon(&candidate) {
                         Self::record_edge(&mut self.dep_edges, &canon, &dep);
@@ -2031,7 +2036,7 @@ impl Loader {
                 // namespace in `register_ns`, and references rewrite
                 // through it. Nothing further to check here.
             }
-            self.load_file(&rel, imp_alias.as_deref())?;
+            self.load_file(&rel, imp_alias.as_deref(), Some(&imp))?;
             // S1 dep edge (local file). `rel_canon` was verified above;
             // re-canonicalize defensively (filesystem cache hot).
             if let Ok(dep) = cache::canon(&rel) {
@@ -2055,7 +2060,18 @@ impl Loader {
         self.done.insert(canon.clone());
         self.sources.insert(canon.clone(), source);
 
-        let ns = module_ns(alias, &canon);
+        // Canonical namespace: the import path joined (e.g. `tui.keys`,
+        // `utils`), independent of any `as` alias the importer wrote. Falls
+        // back to the alias, then the file stem, for call sites that don't
+        // carry an import path (main entry, synthetic collection modules,
+        // plugins). Using the import path for single-segment imports too
+        // keeps the loader's namespace consistent with the checker's
+        // import-alias map (`u` → `utils`).
+        let ns = import_path
+            .map(|ipp| ipp.join("."))
+            .or_else(|| alias.map(str::to_string))
+            .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         let src = self.sources[&canon].clone();
         if self.register_ns(&ns, &canon, path, &src) {
             let mut program = program;
@@ -2131,7 +2147,7 @@ impl Loader {
         spec: &zz_pm::manifest::CollectionSpec,
         importer: &Path,
         source: &str,
-        alias: Option<&str>,
+        _alias: Option<&str>,
     ) -> bool {
         let Some(root) = self.root.clone() else {
             self.errors.push(LoadError {
@@ -2148,8 +2164,13 @@ impl Loader {
             return false;
         };
         let synth = PathBuf::from(format!("collect.{name}"));
-        let ns = alias.unwrap_or(name).to_string();
-        if !zz_pm::manifest::is_identifier(&ns) {
+        // The collection's canonical namespace mirrors its import path
+        // (`collect.commands`), so checker alias resolution
+        // (`commands` → `collect.commands`) lines up with the keys under
+        // which member functions are registered. The `as` alias only
+        // affects the checker's import-alias map, not the module identity.
+        let ns = format!("collect.{name}");
+        if !zz_pm::manifest::is_identifier(name) {
             self.errors.push(LoadError {
                 name: importer.display().to_string(),
                 source: source.to_string(),
@@ -2226,7 +2247,7 @@ impl Loader {
         let mut loaded = Vec::new();
         for member in members {
             let member_ns = format!("__collect_{name}_{}", member.name);
-            if let Err(e) = self.load_file(&member.path, Some(&member_ns)) {
+            if let Err(e) = self.load_file(&member.path, Some(&member_ns), None) {
                 self.errors.push(LoadError {
                     name: importer.display().to_string(),
                     source: source.to_string(),
@@ -2487,7 +2508,7 @@ impl Loader {
             .find(|p| p.exists());
         if let Some(entry) = entry {
             // load_file records its own diagnostics; the entry exists.
-            let _ = self.load_file(&entry, Some(ns));
+            let _ = self.load_file(&entry, Some(ns), None);
         } else {
             // Namespace bookkeeping (re-import diagnostics stay consistent).
             self.register_ns(ns, &pkg_dir.join("plugin.zzi"), importer, source);
@@ -3783,13 +3804,17 @@ impl Loader {
                                 .as_deref()
                                 .or_else(|| imp_path.last().map(|s| s.as_str()))
                                 .unwrap_or("");
-                            let prefix = format!("{}.", reexport_ns);
+                            // The re-exported module's pub items live under
+                            // its canonical namespace (e.g. `math.*`), not
+                            // the alias (`m.*`). Match against that so the
+                            // copy to `lib.m.*` works regardless of alias.
+                            let canon_prefix = format!("{}.", imp_path.join("."));
                             if let Some(offender) = self
                                 .structs
                                 .keys()
                                 .chain(self.all_structs.keys())
-                                .find(|k| k.starts_with(&prefix))
-                                .map(|k| k[prefix.len()..].to_string())
+                                .find(|k| k.starts_with(&canon_prefix))
+                                .map(|k| k[canon_prefix.len()..].to_string())
                             {
                                 self.errors.push(LoadError {
                                     name: name.clone(),
@@ -3807,16 +3832,18 @@ impl Loader {
                             let new_prefix = format!("{}.{reexport_ns}.", module_ns);
                             let seed_b = self.bindings.clone();
                             for (k, v) in &seed_b {
-                                if k.starts_with(&prefix) {
-                                    let new_key = format!("{}{}", new_prefix, &k[prefix.len()..]);
+                                if k.starts_with(&canon_prefix) {
+                                    let new_key =
+                                        format!("{}{}", new_prefix, &k[canon_prefix.len()..]);
                                     self.bindings.insert(new_key.clone(), v.clone());
                                     self.all_bindings.insert(new_key, v.clone());
                                 }
                             }
                             let seed_f = self.funcs.clone();
                             for (k, v) in &seed_f {
-                                if k.starts_with(&prefix) {
-                                    let new_key = format!("{}{}", new_prefix, &k[prefix.len()..]);
+                                if k.starts_with(&canon_prefix) {
+                                    let new_key =
+                                        format!("{}{}", new_prefix, &k[canon_prefix.len()..]);
                                     self.funcs.insert(new_key.clone(), v.clone());
                                     self.all_funcs.insert(new_key, v.clone());
                                 }

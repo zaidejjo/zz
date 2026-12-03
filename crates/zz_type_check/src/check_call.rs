@@ -1237,10 +1237,33 @@ pub(crate) fn check_call_direct_name(
     let Some(name) = direct_name else {
         return None;
     };
-    // Mark the callee as used so the unused-private-function warning
-    // doesn't fire on legitimately-called functions.
-    if checker.funcs.contains_key(name) {
-        checker.used_names.insert(name.clone());
+    // Resolve import-alias heads for dotted names (`tkeys.up` → `tui.keys.up`)
+    // and bare names imported selectively (`up` → `tui.keys.up`) so calls
+    // resolve under the canonical namespace the function was registered under.
+    // Local definitions take precedence: try `name` as-is first, then the
+    // alias-resolved canonical path.
+    let resolved = if name.contains('.') {
+        if let Some((head, rest)) = name.split_once('.') {
+            checker
+                .import_aliases
+                .get(head)
+                .map(|canon| format!("{canon}.{rest}"))
+                .unwrap_or_else(|| name.clone())
+        } else {
+            name.clone()
+        }
+    } else {
+        checker
+            .import_aliases
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.clone())
+    };
+    // Mark the callee as used under whichever spelling is registered.
+    for candidate in [name.clone(), resolved.clone()] {
+        if checker.funcs.contains_key(&candidate) {
+            checker.used_names.insert(candidate);
+        }
     }
     if let Some(ret) = check_call_removed_api(checker, name, args, named, span) {
         return Some(ret);
@@ -1258,8 +1281,18 @@ pub(crate) fn check_call_direct_name(
         return Some(t);
     }
     if !checker.method_shadow_call(callee, args, named) {
-        if let Some(sig) = zz_checker_core::lookup_std(&checker.funcs, name).cloned() {
-            checker.used_names.insert(name.clone());
+        // Try the name as-is first (local module definitions), then the
+        // alias-resolved canonical path (cross-module imports).
+        let sig = zz_checker_core::lookup_std(&checker.funcs, name)
+            .cloned()
+            .or_else(|| zz_checker_core::lookup_std(&checker.funcs, &resolved).cloned());
+        if let Some(sig) = sig {
+            let used = if checker.funcs.contains_key(name) {
+                name.clone()
+            } else {
+                resolved.clone()
+            };
+            checker.used_names.insert(used);
             let (ps, ret, subs) = checker.instantiate(&sig);
             if let Some(t) =
                 check_call_input_range(checker, name, args, named, &sig, ret.clone(), &subs, span)

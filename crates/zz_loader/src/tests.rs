@@ -292,21 +292,21 @@ fn shadowing_respected() {
 
 #[test]
 fn namespace_collision_detected() {
-    // Two modules with the same stem claim the same namespace.
+    // With canonical path-derived namespacing, two different files can no
+    // longer collide on a shared stem (`a` vs `b` are distinct namespaces
+    // regardless of alias). Aliases only affect call-site spelling, not
+    // module identity, so `import a as x` and `import a as y` compose.
     let dir = temp_project(&[
-        ("main.zz", "import a.utils\nimport b.utils\n1"),
-        ("a/utils.zz", "func f() -> int { return 1 }"),
-        ("b/utils.zz", "func g() -> int { return 2 }"),
+        (
+            "main.zz",
+            "import a as x\nimport a as y\nr1 := x.f()\nr2 := y.f()\n1",
+        ),
+        ("a.zz", "pub func f() -> int { return 1 }"),
     ]);
     let result = load_program(&dir.join("main.zz")).unwrap();
-    assert!(
-        result.errors.iter().any(|e| e
-            .diags
-            .iter()
-            .any(|d| d.message.contains("claimed by both"))),
-        "expected namespace collision error, got: {:?}",
-        result.errors
-    );
+    assert!(no_errors(&result), "errors: {:?}", result.errors);
+    assert_eq!(result.bindings["main.r1"], Type::Int);
+    assert_eq!(result.bindings["main.r2"], Type::Int);
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn dep_submodules_share_stem_across_packages() {
     assert_eq!(result.bindings["main.y"], Type::Int);
     assert_eq!(result.bindings["main.z"], Type::Int);
     assert_eq!(result.bindings["main.w"], Type::Int);
-    for want in ["akeys.up", "tkeys.up", "menu.menu_up"] {
+    for want in ["ask.keys.up", "tui.keys.up", "tui.menu.menu_up"] {
         assert!(
             result.funcs.contains_key(want),
             "missing seed entry `{want}`: {:?}",
@@ -557,7 +557,7 @@ fn selective_struct_import_resolves_bare() {
     let result = load_program(&dir.join("main.zz")).unwrap();
     assert!(no_errors(&result), "errors: {:?}", result.errors);
     assert!(result.structs.contains_key("Product"));
-    assert!(result.structs.contains_key("product.Product"));
+    assert!(result.structs.contains_key("models.product.Product"));
 
     let mut interp = Interp::with_natives(result.natives.clone());
     // Wire selective-import aliases exactly like `zz run` does: the VM
@@ -1286,7 +1286,7 @@ fn impl_method_without_pub_is_private_cross_module() {
     let msgs = diag_texts(&result);
     assert!(
         msgs.iter()
-            .any(|m| m.contains("`dist` on struct `s.Point` is private")),
+            .any(|m| m.contains("`dist` on struct `shapes.Point` is private")),
         "expected private-method error, got: {msgs:?}"
     );
     assert!(
@@ -2237,7 +2237,7 @@ fn dep_style_warnings_collapse_to_one_note() {
     );
     assert!(
         msgs.iter().any(|m| m.contains("inside dependency")
-            && m.contains("`editor`")
+            && m.contains("`ask.editor`")
             && m.contains("hidden")),
         "collapse note must name the dependency, got: {:?}",
         msgs
@@ -2515,8 +2515,8 @@ fn collection_loads_and_exposes_get_and_all() {
     assert!(no_errors(&result), "errors: {:?}", result.errors);
     assert!(matches!(result.bindings["main.entries"], Type::Array(_)));
     assert!(matches!(result.bindings["main.hit"], Type::Option(_)));
-    assert!(result.funcs.contains_key("commands.all"));
-    assert!(result.funcs.contains_key("commands.get"));
+    assert!(result.funcs.contains_key("collect.commands.all"));
+    assert!(result.funcs.contains_key("collect.commands.get"));
     let _ = fs::remove_dir_all(&dir);
 }
 
