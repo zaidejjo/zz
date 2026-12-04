@@ -2149,6 +2149,29 @@ impl<'a> FlatUseScan<'a> {
                             self.mention(&parts[0]);
                         }
                     }
+                    // `vec.push(arr, x)` / `std.vec.push(arr, x)` — function-form
+                    // append on a flat candidate. The receiver is mutated in
+                    // place, so only the element is scanned; the receiver is
+                    // not mentioned (it stays flat).
+                    Expr::Path { parts, .. }
+                        if ((parts.len() == 2 && parts[0] == "vec")
+                            || (parts.len() == 3
+                                && parts[0] == "std"
+                                && parts[1] == "vec"
+                                && parts[2] == "push"))
+                            && args.len() == 2
+                            && named.is_empty()
+                            && !self.escaping =>
+                    {
+                        if let Some(Expr::Ident { name, .. }) = args.first() {
+                            if self.is_cand(name) {
+                                args_consumed = true;
+                                if let Some(elem) = args.get(1) {
+                                    self.expr(elem);
+                                }
+                            }
+                        }
+                    }
                     Expr::Field { obj, name, .. } => match obj.as_ref() {
                         Expr::Ident { name: recv, .. } if self.is_cand(recv) && !self.escaping => {
                             if name != "push" || args.len() != 1 || !named.is_empty() {
