@@ -411,6 +411,38 @@ impl Lowerer {
                     }
                 }
 
+                // ---- Fresh dict fast path ----
+                // `d := {}` where d is provably fresh and only used for
+                // `d[k] = v` inserts and `len(d)` reads lowers to a pre-sized
+                // arena dict with direct `entries[]` writes, bypassing
+                // `zz_index_set` (no hash probe, no key clone, no tag
+                // dispatch). If the dict fills up, the insert path falls
+                // back to `zz_index_set`.
+                if !self.green_active()
+                    && names.fresh_dict_locals.contains(&name.name)
+                    && matches!(value, Expr::Dict { entries, .. } if entries.is_empty())
+                {
+                    let cid = names.enter(&name.name);
+                    let len_cid = names.enter_with_type(&format!("{}_len", name.name), "int64_t");
+                    let cap_cid = names.enter_with_type(&format!("{}_cap", name.name), "int64_t");
+                    // Pre-size with a reasonable hint. Heap dicts grow
+                    // automatically; if the dict fills up, the insert path
+                    // falls back to zz_index_set.
+                    const DICT_HINT: usize = 256;
+                    out.push_str(&format!(
+                        "    zz_value {cid} = zz_dict_new_sized({hint});\n",
+                        hint = DICT_HINT
+                    ));
+                    out.push_str(&format!("    int64_t {len_cid} = 0;\n"));
+                    // Heap dicts start with cap = DICT_HINT; track it so the
+                    // fast path can skip zz_index_set when there's room.
+                    out.push_str(&format!(
+                        "    int64_t {cap_cid} = {hint};\n",
+                        hint = DICT_HINT
+                    ));
+                    return;
+                }
+
                 // ---- Flat arrays from list comprehensions ------------------
                 // `[true for _ in 0..n]` lowers to flat `bool *` storage with
                 // direct index access. The ListComp lowering already emitted
@@ -1347,6 +1379,102 @@ impl Lowerer {
                         }
                         let (boxed_val, boxed_needs_release) =
                             self.box_index_store_value(value, val.clone(), names, out);
+
+                        // Fresh dict fast path: `d[k] = v` where d is a
+                        // fresh local dict. Write directly to entries[]
+                        // instead of going through zz_index_set (no hash
+                        // probe, no key clone, no tag dispatch). If the dict
+                        // is full, fall back to zz_index_set.
+                        if !self.green_active() {
+                            if let Expr::Ident {
+                                name: dict_name, ..
+                            } = obj.as_ref()
+                            {
+                                if names.fresh_dict_locals.contains(dict_name) {
+                                    let len_cid =
+                                        names.lookup_or_name(&format!("{}_len", dict_name));
+                                    let cap_cid =
+                                        names.lookup_or_name(&format!("{}_cap", dict_name));
+                                    let cid = names
+                                        .lookup(dict_name)
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| dict_name.clone());
+                                    // Emit key expression
+                                    let key_raw = self.emit_expr(index, names, out);
+                                    let key = box_scalar_operand(index, names, &key_raw);
+                                    let func = names.current_scope.clone();
+                                    // Fast path: direct entries[] write when there's room.
+                                    // Fall back to zz_index_set when the dict is full.
+                                    out.push_str("    { int _e = 0; if (");
+                                    out.push_str(&len_cid);
+                                    out.push_str(" < ");
+                                    out.push_str(&cap_cid);
+                                    out.push_str(") {\n      ");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->entries[");
+                                    out.push_str(&len_cid);
+                                    out.push_str("].key = zz_clone(");
+                                    out.push_str(&key);
+                                    out.push_str(");\n      zz_assign(&");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->entries[");
+                                    out.push_str(&len_cid);
+                                    out.push_str("].val, ");
+                                    out.push_str(&boxed_val);
+                                    out.push_str(");\n      ");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->has_heap_keys = 1;\n      ");
+                                    out.push_str(&cid);
+                                    out.push_str(
+                                        ".dict->has_heap_values = 1;
+      ",
+                                    );
+                                    out.push_str(&cid);
+                                    out.push_str(
+                                        ".dict->len++;
+      ",
+                                    );
+                                    out.push_str(
+                                        "} else {
+      zz_index_set(&",
+                                    );
+                                    out.push_str(&cid);
+                                    out.push_str(", ");
+                                    out.push_str(&key);
+                                    out.push_str(", ");
+                                    out.push_str(&boxed_val);
+                                    out.push_str(", &_e);\n      if (_e) { zz_index_trap(");
+                                    out.push_str(&cid);
+                                    out.push_str(", ");
+                                    out.push_str(&key);
+                                    out.push_str(", \"");
+                                    out.push_str(&func);
+                                    out.push_str("\"); }\n      ");
+                                    out.push_str(&len_cid);
+                                    out.push_str(" = ");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->len;\n      ");
+                                    out.push_str(&cap_cid);
+                                    out.push_str(" = ");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->cap;\n    }\n    }\n");
+                                    // Release caller's shares: zz_assign retained
+                                    // val for the slot, zz_clone copied key.
+                                    // Only release when key is an lvalue identifier
+                                    // (not an immediate like zz_int(v1), which
+                                    // cannot be addressed).
+                                    if key.chars().next().is_some_and(|c| {
+                                        c.is_ascii_lowercase() && !key.starts_with("zz_")
+                                    }) {
+                                        out.push_str(&format!("    zz_release(&{key});\n"));
+                                    }
+                                    if boxed_needs_release {
+                                        out.push_str(&format!("    zz_release(&{boxed_val});\n"));
+                                    }
+                                    return;
+                                }
+                            }
+                        }
 
                         // Nested flat rows: `rows[i][j] = v`. The row handle is
                         // loaded through the outer element with the same
@@ -3641,7 +3769,9 @@ impl Lowerer {
         // Flow facts are per body too: a non-negative loop counter from
         // another function must never reach an index check here.
         let outer_nonneg = std::mem::take(&mut names.nonneg);
+        let outer_fresh_dict = std::mem::take(&mut names.fresh_dict_locals);
         names.flat_locals = self.body_flat_locals(block, names);
+        names.fresh_dict_locals = crate::param_escape::fresh_dict_locals(block);
         // Dead-variable release: after a variable's last top-level use,
         // emit `zz_release` to free refcounted containers (arrays, dicts,
         // strings) early instead of holding them to end of scope. This cuts
@@ -3662,6 +3792,7 @@ impl Lowerer {
         names.flat_rows = outer_flat_rows;
         names.flat_row_inner = outer_flat_row_inner;
         names.nonneg = outer_nonneg;
+        names.fresh_dict_locals = outer_fresh_dict;
     }
 
     // ── Dead-variable release analysis ──────────────────────────────

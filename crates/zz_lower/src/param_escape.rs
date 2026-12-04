@@ -32,7 +32,7 @@
 use std::collections::{HashMap, HashSet};
 
 use zz_checker::Type;
-use zz_frontend::ast::{Block, Expr, FmtPart, MatchArm, Pattern, Program, Stmt};
+use zz_frontend::ast::{Block, Expr, FmtPart, MatchArm, Pattern, Program, Stmt, Ty, TyKind};
 use zz_frontend::move_elide::count_refs;
 
 /// Outcome of evaluating an expression: whether tainted storage escapes
@@ -1188,6 +1188,335 @@ pub(crate) fn flat_array_locals(
     candidates.into_keys().collect()
 }
 
+/// Fresh dict locals: `d := {}` declarations whose only uses are
+/// `d[k] = v` inserts and `len(d)` reads in the current scope.
+///
+/// These lower to a pre-sized arena dict with direct `entries[]` writes,
+/// bypassing `zz_index_set` (no hash probe, no key clone, no tag dispatch).
+/// The dict must not escape the scope: no call arguments, returns, captures,
+/// global stores, or `d[k]` reads (which need hash lookup).
+///
+/// Returns the set of dict names that are fresh, local, insert-only.
+pub(crate) fn fresh_dict_locals(block: &Block) -> HashSet<String> {
+    // Pass 1: candidate declarations (`d := {}` empty dict literals).
+    let mut candidates: HashSet<String> = HashSet::new();
+    fn collect(block: &Block, out: &mut HashSet<String>) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Decl {
+                    ty,
+                    name,
+                    value: Expr::Dict { entries, .. },
+                    ..
+                } if entries.is_empty()
+                    && matches!(
+                        *ty,
+                        None | Some(Ty {
+                            kind: TyKind::Dict(..),
+                            ..
+                        })
+                    ) =>
+                {
+                    out.insert(name.name.clone());
+                }
+                Stmt::For { body, .. } => collect(body, out),
+                Stmt::Expr(Expr::Block(b)) => collect(b, out),
+                Stmt::Expr(Expr::If { then, els, .. }) => {
+                    collect(then, out);
+                    if let Some(Expr::Block(b)) = els.as_deref() {
+                        collect(b, out);
+                    }
+                }
+                Stmt::Expr(Expr::While { body, .. }) => collect(body, out),
+                _ => {}
+            }
+        }
+    }
+    collect(block, &mut candidates);
+    if candidates.is_empty() {
+        return HashSet::new();
+    }
+
+    // Pass 2: disqualify any candidate with an unsupported mention.
+    let mut bad: HashSet<String> = HashSet::new();
+    {
+        let mut scan = FreshDictUseScan {
+            cand: &candidates,
+            bad: &mut bad,
+        };
+        scan.block(block);
+    }
+    candidates.retain(|n| !bad.contains(n));
+    candidates
+}
+
+/// Use scan for fresh dict locals: any mention other than `d[k] = v`
+/// stores and `len(d)` reads disqualifies the candidate.
+struct FreshDictUseScan<'a> {
+    cand: &'a HashSet<String>,
+    bad: &'a mut HashSet<String>,
+}
+
+impl<'a> FreshDictUseScan<'a> {
+    fn is_cand(&self, name: &str) -> bool {
+        self.cand.contains(name)
+    }
+
+    fn mention(&mut self, name: &str) {
+        if self.cand.contains(name) {
+            self.bad.insert(name.to_string());
+        }
+    }
+
+    fn block(&mut self, b: &Block) {
+        for stmt in &b.stmts {
+            self.stmt(stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Decl { name, value, .. } => {
+                // A redeclaration shadows the candidate; its later uses are
+                // not the dict, so keep the dict boxed. The candidate's own
+                // `d := {}` declaration is exempt.
+                let own_decl = self.is_cand(&name.name)
+                    && matches!(value, Expr::Dict { entries, .. } if entries.is_empty());
+                if !own_decl {
+                    self.mention(&name.name);
+                }
+                self.expr(value);
+            }
+            Stmt::For { body, .. } => self.block(body),
+            Stmt::Expr(Expr::Block(b)) => self.block(b),
+            Stmt::Expr(Expr::If { then, els, .. }) => {
+                self.block(then);
+                if let Some(Expr::Block(b)) = els.as_deref() {
+                    self.block(b);
+                }
+            }
+            Stmt::Expr(Expr::While { body, .. }) => self.block(body),
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    self.poison_expr(v);
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                // `d[k] = v` is a supported insert form: scan index and value,
+                // but do NOT mention the dict itself (it's mutated in place).
+                if let Expr::Index { obj, index, .. } = target {
+                    if let Expr::Ident { name, .. } = obj.as_ref() {
+                        if self.is_cand(name) {
+                            self.expr(index.as_ref());
+                            self.expr(value);
+                            return;
+                        }
+                    }
+                }
+                // Any other store is not supported on the fresh dict layout.
+                self.poison_expr(target);
+                self.expr(value);
+            }
+            Stmt::CompoundAssign { target, value, .. } => {
+                self.poison_expr(target);
+                self.expr(value);
+            }
+            Stmt::Destructure { pat, value, .. } => {
+                self.poison_pattern(pat);
+                self.expr(value);
+            }
+            Stmt::Defer { expr, .. } => {
+                self.poison_expr(expr);
+            }
+            Stmt::Atomic { body, .. } => self.block(body),
+            Stmt::Func { body, .. } => self.poison_block(body),
+            Stmt::Impl { methods, .. } => {
+                for m in methods {
+                    if let Stmt::Func { body, .. } = m {
+                        self.poison_block(body);
+                    }
+                }
+            }
+            Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Import { .. }
+            | Stmt::Struct { .. }
+            | Stmt::TypeAlias { .. }
+            | Stmt::Enum { .. }
+            | Stmt::Trait { .. }
+            | Stmt::ExternBlock { .. }
+            | Stmt::Link { .. } => {}
+            Stmt::Expr(e) => self.expr(e),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Ident { name, .. } => self.mention(name),
+            Expr::Call {
+                callee,
+                args,
+                named,
+                ..
+            } => {
+                // `len(d)` is a supported read: scan only the argument, not
+                // the dict itself. Every other call disqualifies the dict.
+                match callee.as_ref() {
+                    Expr::Ident {
+                        name: callee_name, ..
+                    } if callee_name == "len" && args.len() == 1 && named.is_empty() => {
+                        if let Expr::Ident { name, .. } = &args[0] {
+                            if self.is_cand(name) {
+                                return; // len(d) is a supported read
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                // Any other call mentioning the dict disqualifies it.
+                self.expr(callee);
+                for a in args {
+                    self.expr(a);
+                }
+                for (_, v) in named {
+                    self.expr(v);
+                }
+            }
+            // `d[k]` reads need hash lookup: disqualify.
+            Expr::Index { obj, .. } => {
+                if let Expr::Ident { name, .. } = obj.as_ref() {
+                    if self.is_cand(name) {
+                        self.mention(name);
+                    }
+                }
+            }
+            Expr::Path { parts, .. } => {
+                for p in parts {
+                    self.mention(p);
+                }
+            }
+            // Composite expressions: walk children to find dict mentions.
+            Expr::Binary { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            Expr::Unary { expr, .. } => self.expr(expr),
+            Expr::Paren { expr, .. } => self.expr(expr),
+            Expr::Field { obj, .. } => self.expr(obj),
+            Expr::Array { elems, .. } => {
+                for el in elems {
+                    self.expr(el);
+                }
+            }
+            Expr::Dict { entries, .. } => {
+                for (k, v) in entries {
+                    self.expr(k);
+                    self.expr(v);
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    self.expr(&arm.body);
+                }
+            }
+            Expr::If {
+                cond, then, els, ..
+            } => {
+                self.expr(cond);
+                self.block(then);
+                if let Some(Expr::Block(b)) = els.as_deref() {
+                    self.block(b);
+                }
+            }
+            Expr::While { cond, body, .. } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Expr::Fmt { parts, .. } => {
+                for part in parts {
+                    if let zz_frontend::ast::FmtPart::Expr(inner, _) = part {
+                        self.expr(inner);
+                    }
+                }
+            }
+            Expr::Closure { body, .. } => {
+                self.poison_expr(body);
+            }
+            Expr::Try { expr, .. } => self.expr(expr),
+            Expr::Is { expr, .. } => self.expr(expr),
+            Expr::Variant { arg: Some(a), .. } => {
+                self.expr(a);
+            }
+            Expr::Variant { arg: None, .. } => {}
+            Expr::Tuple { items, .. } => {
+                for item in items {
+                    self.expr(item);
+                }
+            }
+            Expr::StructInit { fields, .. } => {
+                for (_, v) in fields {
+                    self.expr(v);
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                self.expr(start);
+                self.expr(end);
+            }
+            Expr::ListComp {
+                body, iter, filter, ..
+            } => {
+                self.expr(body);
+                self.expr(iter);
+                if let Some(f) = filter {
+                    self.expr(f);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn poison_expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Ident { name, .. } => self.mention(name),
+            Expr::Index { obj, .. } | Expr::Field { obj, .. } | Expr::Slice { obj, .. } => {
+                self.poison_expr(obj);
+            }
+            Expr::Path { parts, .. } => {
+                for p in parts {
+                    self.mention(p);
+                }
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    fn poison_block(&mut self, b: &Block) {
+        for stmt in &b.stmts {
+            self.stmt(stmt);
+        }
+    }
+
+    fn poison_pattern(&mut self, p: &Pattern) {
+        match p {
+            Pattern::Binding { name } => self.mention(&name.name),
+            Pattern::Wildcard { .. } | Pattern::Literal { .. } => {}
+            Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
+                for p in pats {
+                    self.poison_pattern(p);
+                }
+            }
+            Pattern::Variant { arg, .. } => {
+                if let Some(p) = arg {
+                    self.poison_pattern(p);
+                }
+            }
+        }
+    }
+}
+
 /// Use scan for arrays inferred from usage (untyped `name := []` declarations
 /// whose pushes reveal a flat element type).
 ///
@@ -1820,6 +2149,29 @@ impl<'a> FlatUseScan<'a> {
                             self.mention(&parts[0]);
                         }
                     }
+                    // `vec.push(arr, x)` / `std.vec.push(arr, x)` — function-form
+                    // append on a flat candidate. The receiver is mutated in
+                    // place, so only the element is scanned; the receiver is
+                    // not mentioned (it stays flat).
+                    Expr::Path { parts, .. }
+                        if ((parts.len() == 2 && parts[0] == "vec")
+                            || (parts.len() == 3
+                                && parts[0] == "std"
+                                && parts[1] == "vec"
+                                && parts[2] == "push"))
+                            && args.len() == 2
+                            && named.is_empty()
+                            && !self.escaping =>
+                    {
+                        if let Some(Expr::Ident { name, .. }) = args.first() {
+                            if self.is_cand(name) {
+                                args_consumed = true;
+                                if let Some(elem) = args.get(1) {
+                                    self.expr(elem);
+                                }
+                            }
+                        }
+                    }
                     Expr::Field { obj, name, .. } => match obj.as_ref() {
                         Expr::Ident { name: recv, .. } if self.is_cand(recv) && !self.escaping => {
                             if name != "push" || args.len() != 1 || !named.is_empty() {
@@ -2364,9 +2716,9 @@ mod tests {
     }
 
     #[test]
-    fn untyped_standalone_push_call_disqualifies() {
-        // Only the self-append *assignment* lowers; a bare push statement
-        // would reach the boxed native.
+    fn untyped_standalone_push_call_stays_flat() {
+        // A bare `vec.push(arr, x)` statement is now a valid flat push form:
+        // the receiver is mutated in place and stays in the flat layout.
         let bad = untyped_bad(
             "func main() {
                 arr := []
@@ -2374,7 +2726,7 @@ mod tests {
             }",
             &[("arr", true)],
         );
-        assert!(bad.contains("arr"), "expected boxed, got {bad:?}");
+        assert!(bad.is_empty(), "expected flat, got {bad:?}");
     }
 
     #[test]

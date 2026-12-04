@@ -53,6 +53,46 @@ fn is_floatish_param(param_ty: Option<&zz_checker::Type>, ret_ty: &zz_checker::T
     }
 }
 
+/// True when `cname` names a stdlib function whose scalar variants (`_u` /
+/// `_T_`) are not emitted in user programs and would be undefined symbols at
+/// link time (they resolve from `libzz_stdlib.a` instead). Used to skip
+/// specialized lowering of stdlib calls in user code.
+fn is_stdlib_cname(cname: &str) -> bool {
+    matches!(
+        cname.split('.').next(),
+        Some(
+            "math"
+                | "str"
+                | "path"
+                | "vec"
+                | "json"
+                | "regexp"
+                | "time"
+                | "args"
+                | "colors"
+                | "http"
+                | "map"
+                | "set"
+                | "dec"
+                | "bytes"
+                | "csv"
+                | "property"
+                | "cell"
+                | "env"
+                | "fs"
+                | "encoding"
+                | "net"
+                | "sqlz"
+                | "chan"
+                | "task"
+                | "option"
+                | "result"
+                | "dict"
+                | "test"
+        )
+    )
+}
+
 pub(crate) fn mentions_ident(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Int { .. }
@@ -5127,7 +5167,13 @@ impl Lowerer {
             // compilation unit (stdlib generics keep the boxed path).
             if method_receiver.is_none() && named.is_empty() && !self.green_active() {
                 if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
-                    if !sig.generics.is_empty()
+                    // Skip stdlib functions — their scalar variants (_u / _T_)
+                    // are not available in user programs and would be
+                    // undefined symbols. Fall through to the boxed native-call
+                    // path which resolves from libzz_stdlib.a.
+                    let is_stdlib = is_stdlib_cname(&cname_for_native);
+                    if !is_stdlib
+                        && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()
                         && self.find_body(&cname_for_native).is_some()
                     {
@@ -5549,7 +5595,10 @@ impl Lowerer {
             // cast marker so downstream classifiers (binary folds, return
             // unboxing, tail temps) treat the result as a raw scalar.
             // Anything else keeps the boxed convention below.
-            if method_receiver.is_none() && named.is_empty() {
+            // Skip stdlib functions — their scalar variants (_u) are not
+            // available in user programs and would be undefined symbols.
+            let is_stdlib = is_stdlib_cname(&cname_for_native);
+            if !is_stdlib && method_receiver.is_none() && named.is_empty() {
                 if let Some(ret_c) = self.specialized_ret(&cname_for_native) {
                     let arity = self
                         .tp
@@ -5603,7 +5652,13 @@ impl Lowerer {
             // functions in lower().
             if method_receiver.is_none() && named.is_empty() && !self.green_active() {
                 if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
-                    if !sig.generics.is_empty()
+                    // Skip stdlib functions — their scalar variants (_u / _T_)
+                    // are not available in user programs and would be
+                    // undefined symbols. Fall through to the boxed native-call
+                    // path which resolves from libzz_stdlib.a.
+                    let is_stdlib = is_stdlib_cname(&cname_for_native);
+                    if !is_stdlib
+                        && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()
                         && self.find_body(&cname_for_native).is_some()
                     {
@@ -7948,7 +8003,19 @@ impl Lowerer {
         let payload_tmp = names.fresh("_payload");
         out.push_str(&format!("        zz_value {payload_tmp} = {extractor};\n"));
         let cid = names.fresh("v");
-        out.push_str(&format!("        zz_value {cid} = {payload_tmp};\n"));
+        // Declare `cid` with the registered ctype so `emit_guard_expr` /
+        // `scalar_operand_c` can emit it as a raw C scalar when the ctype is
+        // int64_t/double/bool. Always declaring `zz_value` here while
+        // registering a scalar ctype made later guard-emission emit the
+        // bare `zz_value` identifier (e.g. `v4 > 10`), which fails to
+        // compile (struct vs int).
+        let decl = match ctype {
+            "int64_t" => format!("int64_t {cid} = {payload_tmp}.i;\n"),
+            "double" => format!("double {cid} = {payload_tmp}.f;\n"),
+            "bool" => format!("bool {cid} = {payload_tmp}.b;\n"),
+            _ => format!("zz_value {cid} = {payload_tmp};\n"),
+        };
+        out.push_str(&decl);
         Some((name.name.clone(), cid, ctype.to_string()))
     }
 

@@ -4020,7 +4020,9 @@ dependencies = [
  "zz_codegen_types",
  "zz_frontend",
  "zz_hir",
+ "zz_ir",
  "zz_lower",
+ "zz_paths",
  "zz_runtime",
  "zz_stdlib",
 ]

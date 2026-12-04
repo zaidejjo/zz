@@ -133,7 +133,11 @@ fn static_syslibs_probe(clang: &Clang, need_curl: bool, need_sqlite: bool) -> bo
     use std::sync::atomic::{AtomicU64, Ordering};
     static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
     let uniq = PROBE_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("zz-static-probe-{}-{}", std::process::id(), uniq));
+    let dir = zz_paths::paths::zz_temp_dir().join(format!(
+        "zz-static-probe-{}-{}",
+        std::process::id(),
+        uniq
+    ));
     if std::fs::create_dir_all(&dir).is_err() {
         return true;
     }
@@ -1196,9 +1200,42 @@ pub fn build_options_fingerprint_with(
     h.finish()
 }
 
-/// A cached object is usable when it is a non-empty file.
+/// A cached object is usable when it is a non-empty ELF/COFF object file
+/// or an LLVM bitcode object (release builds compile with `-flto=thin`,
+/// which emits bitcode `BC c0de` objects rather than native ELF).
+///
+/// Checking only `len() > 0` admits zero-length or half-written objects left
+/// by a concurrent `store_object` (same cache slug written by parallel
+/// `zz run --native` invocations). Verifying the magic bytes rejects those
+/// so a bad build is recompiled instead of linked.
 fn is_usable_object(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+    let Ok(data) = std::fs::read(path) else {
+        return false;
+    };
+    if data.len() < 16 {
+        return false;
+    }
+    // ELF magic: `\x7fELF`. COFF/PE objects (Windows/MSVC) start with the
+    // machine type at offset 0 after the COFF signature at 0 is not fixed;
+    // keep ELF as the universal host check and fall back to non-empty for
+    // non-ELF platforms.
+    if data.starts_with(b"\x7fELF") {
+        return true;
+    }
+    // LLVM bitcode magic: `BC c0de`. ThinLTO release builds emit these
+    // instead of ELF objects; they link fine at final link time (lld
+    // understands bitcode members), so accept them as cache hits.
+    if data.starts_with(b"BC\xc0\xde") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        data.len() > 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// Store a fresh object into the cache (atomic tmp + rename; best effort —
@@ -1210,8 +1247,12 @@ fn store_object(cached: &Path, obj: &Path) {
     if std::fs::create_dir_all(parent).is_err() {
         return;
     }
+    // Unique tmp name even within one process (parallel clang jobs share a
+    // pid); a counter disambiguates concurrent stores to the same slug.
+    static STORE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let uniq = STORE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = parent.join(format!(
-        ".tmp-{}-{}",
+        ".tmp-{}-{uniq}-{}",
         std::process::id(),
         cached
             .file_name()
@@ -1295,8 +1336,9 @@ pub fn compile_units_with_sink(
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let tmpdir =
-        TempDir(std::env::temp_dir().join(format!("zz-units-{}-{uniq}", std::process::id())));
+    let tmpdir = TempDir(
+        zz_paths::paths::zz_temp_dir().join(format!("zz-units-{}-{uniq}", std::process::id())),
+    );
     std::fs::create_dir_all(&tmpdir.0)?;
     let dump_dir = std::env::var("ZZ_DUMP_C").ok().map(PathBuf::from);
     // Per-unit object cache (`~/.zz/cache/objects/units/<slug>/`): a TU's
@@ -1689,7 +1731,7 @@ fn transient_dir(prefix: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("{prefix}-{}-{uniq}", std::process::id()))
+    zz_paths::paths::zz_temp_dir().join(format!("{prefix}-{}-{uniq}", std::process::id()))
 }
 
 /// Returns the temp binary path without deleting it (for `zz build`).
