@@ -2509,9 +2509,9 @@ fn typo_suggestion_signature_fit_breaks_spelling_tie() {
 }
 
 #[test]
-fn deprecation_warning_for_std_math_pow() {
-    // `std.math.pow` is deprecated in favor of `std.math.root`.
-    // Using it as a bare value should emit a deprecation warning.
+fn std_math_pow_is_not_deprecated() {
+    // `math.pow` is a real pure-ZZ stdlib function (`zz/math/mod.zz`).
+    // It is not deprecated and has no successor.
     let mut funcs = HashMap::new();
     funcs.insert(
         "std.math.pow".to_string(),
@@ -2544,27 +2544,20 @@ fn deprecation_warning_for_std_math_pow() {
         HashMap::new(),
     );
     let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
-    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
-        messages.iter().any(|m| m.contains("is deprecated")),
-        "expected deprecation warning for std.math.pow, got: {messages:?}"
-    );
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("use `std.math.root` instead")),
-        "expected successor suggestion, got: {notes:?}"
+        !messages.iter().any(|m| m.contains("is deprecated")),
+        "`math.pow` is a real function and must not be deprecated, got: {messages:?}"
     );
     let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
     assert!(
-        fixits.iter().any(|f| f.replacement == "std.math.root"),
-        "expected safe fixit to replace with std.math.root, got: {fixits:?}"
+        !fixits.iter().any(|f| f.replacement == "std.math.root"),
+        "no successor fixit should be offered for `math.pow`, got: {fixits:?}"
     );
 }
 
 #[test]
-fn deprecation_warning_for_std_math_pow_call() {
-    // Calling a deprecated function should also emit a deprecation warning.
+fn std_math_pow_call_is_not_deprecated() {
+    // Calling `math.pow` must not emit a deprecation warning either.
     let mut funcs = HashMap::new();
     funcs.insert(
         "std.math.pow".to_string(),
@@ -2597,16 +2590,9 @@ fn deprecation_warning_for_std_math_pow_call() {
         HashMap::new(),
     );
     let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
-    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
-        messages.iter().any(|m| m.contains("is deprecated")),
-        "expected deprecation warning for std.math.pow call, got: {messages:?}"
-    );
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("use `std.math.root` instead")),
-        "expected successor suggestion, got: {notes:?}"
+        !messages.iter().any(|m| m.contains("is deprecated")),
+        "calling `math.pow` must not warn, got: {messages:?}"
     );
 }
 
