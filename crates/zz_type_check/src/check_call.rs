@@ -1508,7 +1508,25 @@ pub(crate) fn check_call_direct_name(
                 } else {
                     resolved.clone()
                 };
-                checker.used_names.insert(used);
+                checker.used_names.insert(used.clone());
+                // Phase 2: Emit deprecation warning if the resolved function
+                // has a successor API.
+                if let Some(meta) = zz_checker_core::meta_for(&used) {
+                    if let Some(replaced_by) = meta.replaced_by {
+                        checker.errors.push(
+                            error_at(format!("`{used}` is deprecated"), span)
+                                .with_code(ErrorCode(31))
+                                .with_note(format!(
+                                    "`{used}` is deprecated; use `{replaced_by}` instead"
+                                ))
+                                .with_fixit(FixIt::safe(
+                                    span,
+                                    replaced_by.to_string(),
+                                    "replace with successor",
+                                )),
+                        );
+                    }
+                }
                 let (ps, ret, subs) = checker.instantiate(&sig);
                 if let Some(t) = check_call_input_range(
                     checker,

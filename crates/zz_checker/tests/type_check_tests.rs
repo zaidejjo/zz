@@ -2509,6 +2509,108 @@ fn typo_suggestion_signature_fit_breaks_spelling_tie() {
 }
 
 #[test]
+fn deprecation_warning_for_std_math_pow() {
+    // `std.math.pow` is deprecated in favor of `std.math.root`.
+    // Using it as a bare value should emit a deprecation warning.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.math.pow".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![
+                ("x".to_string(), Type::Float),
+                ("y".to_string(), Type::Float),
+            ],
+            has_default: vec![false, false],
+            ret: Type::Float,
+        },
+    );
+    let parsed = zz_frontend::parse("import std.math\nprintln(std.math.pow)");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        messages.iter().any(|m| m.contains("is deprecated")),
+        "expected deprecation warning for std.math.pow, got: {messages:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("use `std.math.root` instead")),
+        "expected successor suggestion, got: {notes:?}"
+    );
+    let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
+    assert!(
+        fixits.iter().any(|f| f.replacement == "std.math.root"),
+        "expected safe fixit to replace with std.math.root, got: {fixits:?}"
+    );
+}
+
+#[test]
+fn deprecation_warning_for_std_math_pow_call() {
+    // Calling a deprecated function should also emit a deprecation warning.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.math.pow".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![
+                ("x".to_string(), Type::Float),
+                ("y".to_string(), Type::Float),
+            ],
+            has_default: vec![false, false],
+            ret: Type::Float,
+        },
+    );
+    let parsed = zz_frontend::parse("import std.math\nprintln(std.math.pow(2.0, 3.0))");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        messages.iter().any(|m| m.contains("is deprecated")),
+        "expected deprecation warning for std.math.pow call, got: {messages:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("use `std.math.root` instead")),
+        "expected successor suggestion, got: {notes:?}"
+    );
+}
+
+#[test]
 fn unclosed_paren_in_parser() {
     let parsed = zz_frontend::parse("func add(a: int, b: int) -> int {\n    a +\n");
     assert!(

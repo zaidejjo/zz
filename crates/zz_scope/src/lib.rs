@@ -403,6 +403,24 @@ impl ScopeOps for Checker {
                 if self.local_consts.contains(name) {
                     self.used_const_names.insert(name.to_string());
                 }
+                // Phase 2: Emit deprecation warning if the resolved name has
+                // a successor API.
+                if let Some(meta) = zz_checker_core::meta_for(name) {
+                    if let Some(replaced_by) = meta.replaced_by {
+                        self.errors.push(
+                            error_at(format!("`{name}` is deprecated"), span)
+                                .with_code(ErrorCode(31))
+                                .with_note(format!(
+                                    "`{name}` is deprecated; use `{replaced_by}` instead"
+                                ))
+                                .with_fixit(FixIt::safe(
+                                    span,
+                                    replaced_by.to_string(),
+                                    "replace with successor",
+                                )),
+                        );
+                    }
+                }
                 t
             }
             None => {
@@ -925,6 +943,24 @@ impl ScopeOps for Checker {
     fn lookup_path(&mut self, parts: &[String], span: Span) -> Type {
         let joined = parts.join(".");
         if let Some(t) = self.lookup_opt(&joined) {
+            // Phase 2: Emit deprecation warning if the resolved name has
+            // a successor API.
+            if let Some(meta) = zz_checker_core::meta_for(&joined) {
+                if let Some(replaced_by) = meta.replaced_by {
+                    self.errors.push(
+                        error_at(format!("`{joined}` is deprecated"), span)
+                            .with_code(ErrorCode(31))
+                            .with_note(format!(
+                                "`{joined}` is deprecated; use `{replaced_by}` instead"
+                            ))
+                            .with_fixit(FixIt::safe(
+                                span,
+                                replaced_by.to_string(),
+                                "replace with successor",
+                            )),
+                    );
+                }
+            }
             return t;
         }
         // Import alias resolution for dotted paths: `v.len` → `std.vec.len`
