@@ -566,11 +566,7 @@ pub(crate) fn check_call_unknown_suggestion(
 ) -> Option<Type> {
     let head = name.split('.').next().unwrap_or(name);
     let head_is_local = checker.env.iter().rev().any(|s| s.contains_key(head));
-    if checker.funcs.contains_key(name)
-        || !matches!(callee, Expr::Path { .. })
-        || !name.starts_with("std.")
-        || head_is_local
-    {
+    if checker.funcs.contains_key(name) || !matches!(callee, Expr::Path { .. }) || head_is_local {
         return None;
     }
     // Phase 1: Collect candidate names and their signatures (cloned so we

@@ -2611,6 +2611,45 @@ fn deprecation_warning_for_std_math_pow_call() {
 }
 
 #[test]
+fn typo_suggestion_user_defined_function() {
+    // User-defined function `calculate_total` should be suggested when
+    // calling `calc_total()` with matching arg types.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "calculate_total".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![("items".to_string(), Type::Int)],
+            has_default: vec![false],
+            ret: Type::Int,
+        },
+    );
+    let parsed = zz_frontend::parse("calcuate_total(5)");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("calculate_total")),
+        "expected `calculate_total` suggestion for `calcuate_total`, got: {notes:?}"
+    );
+}
+
+#[test]
 fn unclosed_paren_in_parser() {
     let parsed = zz_frontend::parse("func add(a: int, b: int) -> int {\n    a +\n");
     assert!(
