@@ -378,8 +378,8 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         code: ErrorCode(31),
         title: "deprecated API usage",
         description: "A deprecated function or API is used; a successor API is available.",
-        bad_example: "std.math.pow(2.0, 3.0)",
-        fixed_example: "std.math.root(8.0, 3.0)",
+        bad_example: "legacy_api()",
+        fixed_example: "new_api()",
     },
     ErrorCatalogEntry {
         code: ErrorCode(32),
