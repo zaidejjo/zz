@@ -852,6 +852,256 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
 
+    // ---- std.chan ----
+    m.insert(
+        "std.chan".to_string(),
+        meta(
+            Some("chan"),
+            Some("creates a communication channel"),
+            None,
+            None,
+        ),
+    );
+
+    // ---- std.debug ----
+    m.insert(
+        "std.debug.state_batch_depth".to_string(),
+        meta(
+            Some("debug"),
+            Some("returns the current state batch depth"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.debug.state_lock_depth".to_string(),
+        meta(
+            Some("debug"),
+            Some("returns the current state lock depth"),
+            None,
+            None,
+        ),
+    );
+
+    // ---- std.env ----
+    m.insert(
+        "std.env.exe_path".to_string(),
+        meta(Some("env"), Some("returns the executable path"), None, None),
+    );
+    m.insert(
+        "std.env.user".to_string(),
+        meta(
+            Some("env"),
+            Some("returns the current user name"),
+            None,
+            None,
+        ),
+    );
+
+    // ---- std.json ----
+    m.insert(
+        "std.json.null".to_string(),
+        meta(Some("json"), Some("the JSON null value"), None, None),
+    );
+
+    // ---- std.pty ----
+    m.insert(
+        "std.pty.open".to_string(),
+        meta(Some("pty"), Some("opens a pseudo-terminal"), None, None),
+    );
+
+    // ---- std.sqlz ----
+    m.insert(
+        "std.sqlz.transaction".to_string(),
+        meta(
+            Some("sqlz"),
+            Some("creates a database transaction"),
+            None,
+            None,
+        ),
+    );
+
+    // ---- std.sys ----
+    m.insert(
+        "std.sys.avail_mem".to_string(),
+        meta(
+            Some("sys"),
+            Some("returns the available memory"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.sys.total_mem".to_string(),
+        meta(Some("sys"), Some("returns the total memory"), None, None),
+    );
+
+    // ---- std.term ----
+    m.insert(
+        "std.term.flush".to_string(),
+        meta(
+            Some("term"),
+            Some("flushes the terminal output"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.term.get_size".to_string(),
+        meta(Some("term"), Some("returns the terminal size"), None, None),
+    );
+    m.insert(
+        "std.term.is_tty".to_string(),
+        meta(
+            Some("term"),
+            Some("reports whether the terminal is a TTY"),
+            None,
+            None,
+        ),
+    );
+
+    // ---- std.test ----
+    m.insert(
+        "std.test.assert_contains".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts a string contains a substring"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.assert_ends_with".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts a string ends with a suffix"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.assert_gt".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts the first value is greater"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.assert_is_err".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts a value is an error"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.assert_is_none".to_string(),
+        meta(Some("test"), Some("asserts a value is none"), None, None),
+    );
+    m.insert(
+        "std.test.assert_is_ok".to_string(),
+        meta(Some("test"), Some("asserts a value is ok"), None, None),
+    );
+    m.insert(
+        "std.test.assert_is_some".to_string(),
+        meta(Some("test"), Some("asserts a value is some"), None, None),
+    );
+    m.insert(
+        "std.test.assert_len".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts a value has the expected length"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.assert_lt".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts the first value is less"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.assert_snapshot".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts a value matches a snapshot"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.assert_starts_with".to_string(),
+        meta(
+            Some("test"),
+            Some("asserts a string starts with a prefix"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.black_box".to_string(),
+        meta(
+            Some("test"),
+            Some("prevents optimizer from eliminating a value"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.free_port".to_string(),
+        meta(
+            Some("test"),
+            Some("finds an available network port"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.test.tmp_dir".to_string(),
+        meta(
+            Some("test"),
+            Some("returns a temporary directory path"),
+            None,
+            None,
+        ),
+    );
+
+    // ---- std.time ----
+    m.insert(
+        "std.time.monotonic_nanos".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the monotonic clock in nanoseconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.now_micros".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the current time in microseconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.now_nanos".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the current time in nanoseconds"),
+            None,
+            None,
+        ),
+    );
+
     m
 }
 
