@@ -1101,7 +1101,7 @@ fn chunk_matches_hir_stdout_and_exit() {
     // auto-reclaimed. Sweep it at start and before each batch so it can't
     // grow unbounded during the test and push a quota-limited host over the
     // edge during publishing. Every entry is rebuildable on demand.
-    const CACHE_MAX_BYTES: u64 = 1 * 1024 * 1024 * 1024;
+    const CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
     // Sweep the build cache first: it can grow unbounded across runs
     // (each `zz build --native` publishes a ~50MB archive). If it exceeds

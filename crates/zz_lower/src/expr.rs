@@ -53,6 +53,46 @@ fn is_floatish_param(param_ty: Option<&zz_checker::Type>, ret_ty: &zz_checker::T
     }
 }
 
+/// True when `cname` names a stdlib function whose scalar variants (`_u` /
+/// `_T_`) are not emitted in user programs and would be undefined symbols at
+/// link time (they resolve from `libzz_stdlib.a` instead). Used to skip
+/// specialized lowering of stdlib calls in user code.
+fn is_stdlib_cname(cname: &str) -> bool {
+    matches!(
+        cname.split('.').next(),
+        Some(
+            "math"
+                | "str"
+                | "path"
+                | "vec"
+                | "json"
+                | "regexp"
+                | "time"
+                | "args"
+                | "colors"
+                | "http"
+                | "map"
+                | "set"
+                | "dec"
+                | "bytes"
+                | "csv"
+                | "property"
+                | "cell"
+                | "env"
+                | "fs"
+                | "encoding"
+                | "net"
+                | "sqlz"
+                | "chan"
+                | "task"
+                | "option"
+                | "result"
+                | "dict"
+                | "test"
+        )
+    )
+}
+
 pub(crate) fn mentions_ident(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Int { .. }
@@ -5131,39 +5171,7 @@ impl Lowerer {
                     // are not available in user programs and would be
                     // undefined symbols. Fall through to the boxed native-call
                     // path which resolves from libzz_stdlib.a.
-                    let is_stdlib = cname_for_native.split('.').next().map_or(false, |ns| {
-                        matches!(
-                            ns,
-                            "math"
-                                | "str"
-                                | "path"
-                                | "vec"
-                                | "json"
-                                | "regexp"
-                                | "time"
-                                | "args"
-                                | "colors"
-                                | "http"
-                                | "map"
-                                | "set"
-                                | "dec"
-                                | "bytes"
-                                | "csv"
-                                | "property"
-                                | "cell"
-                                | "env"
-                                | "fs"
-                                | "encoding"
-                                | "net"
-                                | "sqlz"
-                                | "chan"
-                                | "task"
-                                | "option"
-                                | "result"
-                                | "dict"
-                                | "test"
-                        )
-                    });
+                    let is_stdlib = is_stdlib_cname(&cname_for_native);
                     if !is_stdlib
                         && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()
@@ -5589,39 +5597,7 @@ impl Lowerer {
             // Anything else keeps the boxed convention below.
             // Skip stdlib functions — their scalar variants (_u) are not
             // available in user programs and would be undefined symbols.
-            let is_stdlib = cname_for_native.split('.').next().map_or(false, |ns| {
-                matches!(
-                    ns,
-                    "math"
-                        | "str"
-                        | "path"
-                        | "vec"
-                        | "json"
-                        | "regexp"
-                        | "time"
-                        | "args"
-                        | "colors"
-                        | "http"
-                        | "map"
-                        | "set"
-                        | "dec"
-                        | "bytes"
-                        | "csv"
-                        | "property"
-                        | "cell"
-                        | "env"
-                        | "fs"
-                        | "encoding"
-                        | "net"
-                        | "sqlz"
-                        | "chan"
-                        | "task"
-                        | "option"
-                        | "result"
-                        | "dict"
-                        | "test"
-                )
-            });
+            let is_stdlib = is_stdlib_cname(&cname_for_native);
             if !is_stdlib && method_receiver.is_none() && named.is_empty() {
                 if let Some(ret_c) = self.specialized_ret(&cname_for_native) {
                     let arity = self
@@ -5680,39 +5656,7 @@ impl Lowerer {
                     // are not available in user programs and would be
                     // undefined symbols. Fall through to the boxed native-call
                     // path which resolves from libzz_stdlib.a.
-                    let is_stdlib = cname_for_native.split('.').next().map_or(false, |ns| {
-                        matches!(
-                            ns,
-                            "math"
-                                | "str"
-                                | "path"
-                                | "vec"
-                                | "json"
-                                | "regexp"
-                                | "time"
-                                | "args"
-                                | "colors"
-                                | "http"
-                                | "map"
-                                | "set"
-                                | "dec"
-                                | "bytes"
-                                | "csv"
-                                | "property"
-                                | "cell"
-                                | "env"
-                                | "fs"
-                                | "encoding"
-                                | "net"
-                                | "sqlz"
-                                | "chan"
-                                | "task"
-                                | "option"
-                                | "result"
-                                | "dict"
-                                | "test"
-                        )
-                    });
+                    let is_stdlib = is_stdlib_cname(&cname_for_native);
                     if !is_stdlib
                         && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()

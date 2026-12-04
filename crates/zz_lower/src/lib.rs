@@ -811,8 +811,6 @@ impl Lowerer {
             mono_decls.push_str(&format!("static {ret_c} {mono_name}({psig});\n"));
         }
         forward_decls.push_str(&mono_decls);
-
-        let closure_fwd = self.closure_forward_decls.borrow().join("");
         // Trait dispatchers: prototypes join the forward declarations (any
         // bounded generic body may call one), definitions trail `funcs`
         // (every implementor they forward to is defined by then). Empty for

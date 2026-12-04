@@ -171,7 +171,6 @@ impl Lowerer {
                 } => {
                     let fname = name.join(".");
                     let ns = ns_of(&fname).to_string();
-                    current_ns = ns.clone();
                     // Phase 4 PNSA: if this stdlib function's namespace has
                     // a pre-compiled unit from a previous build, skip
                     // re-lowering its body. The cached unit provides the

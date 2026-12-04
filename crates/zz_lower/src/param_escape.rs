@@ -1443,15 +1443,14 @@ impl<'a> FreshDictUseScan<'a> {
                 }
             }
             Expr::Closure { body, .. } => {
-                self.poison_expr(&body);
+                self.poison_expr(body);
             }
             Expr::Try { expr, .. } => self.expr(expr),
             Expr::Is { expr, .. } => self.expr(expr),
-            Expr::Variant { arg, .. } => {
-                if let Some(a) = arg {
-                    self.expr(a);
-                }
+            Expr::Variant { arg: Some(a), .. } => {
+                self.expr(a);
             }
+            Expr::Variant { arg: None, .. } => {}
             Expr::Tuple { items, .. } => {
                 for item in items {
                     self.expr(item);
@@ -2694,9 +2693,9 @@ mod tests {
     }
 
     #[test]
-    fn untyped_standalone_push_call_disqualifies() {
-        // Only the self-append *assignment* lowers; a bare push statement
-        // would reach the boxed native.
+    fn untyped_standalone_push_call_stays_flat() {
+        // A bare `vec.push(arr, x)` statement is now a valid flat push form:
+        // the receiver is mutated in place and stays in the flat layout.
         let bad = untyped_bad(
             "func main() {
                 arr := []
@@ -2704,7 +2703,7 @@ mod tests {
             }",
             &[("arr", true)],
         );
-        assert!(bad.contains("arr"), "expected boxed, got {bad:?}");
+        assert!(bad.is_empty(), "expected flat, got {bad:?}");
     }
 
     #[test]
