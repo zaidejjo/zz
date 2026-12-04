@@ -1,0 +1,3723 @@
+// ZZ native runtime — value model and operations.
+//
+// Umbrella header: includes the modular sub-headers in dependency order.
+// The AOT backend concatenates this header (plus the sub-headers) and the
+// runtime .c files into a single translation unit, so the `#include`
+// directives below are stripped at assembly time.
+
+#ifndef ZZ_RUNTIME_H
+#define ZZ_RUNTIME_H
+
+
+#endif // ZZ_RUNTIME_H// ZZ platform abstraction — OS detection and socket/pthread portability.
+//
+// Single-backend model: Clang (or `zig cc`) compiles every target, so this
+// header only branches on the *target OS* (`_WIN32`, `__APPLE__`,
+// `__linux__`), never on the compiler. No MSVC-only branches: clang-cl
+// consumes the same code uniformly.
+//
+// The AOT backend concatenates this header first into the single
+// translation unit, so the `#include` directives below are stripped at
+// assembly time like the rest of the runtime headers.
+
+#ifndef ZZ_RUNTIME_PLATFORM_H
+#define ZZ_RUNTIME_PLATFORM_H
+
+#include <stdint.h>
+
+// ---- OS detection ------------------------------------------------------
+#if defined(_WIN32) || defined(_WIN64)
+#define ZZ_OS_WINDOWS 1
+#elif defined(__APPLE__)
+#define ZZ_OS_MACOS 1
+#elif defined(__linux__)
+#define ZZ_OS_LINUX 1
+#else
+#define ZZ_OS_UNKNOWN 1
+#endif
+
+// ---- inline helper (no compiler-specific branches) ---------------------
+#define ZZ_INLINE static inline
+
+// ---- threading shim (POSIX pthread ↔ C11 <threads.h>) -------------------
+// The runtime is written against one threading vocabulary (`zz_mtx_*`,
+// `zz_cnd_*`, `zz_thrd_*`, `zz_once`, `zz_mono_now`, `zz_sleep_ms`) so the
+// same C files compile on POSIX and Windows:
+//
+//   POSIX   → pthread_mutex_t/cond_t/t, pthread_once, clock_gettime,
+//             nanosleep (thin wrappers, zero behavior change)
+//   Windows → C11 <threads.h> mtx_t/cnd_t/thrd_t; `once` is an atomic-flag
+//             + done-flag spin (C11 has no pthread_once equivalent used
+//             here); monotonic time is QueryPerformanceCounter; sleep is
+//             Win32 Sleep.
+//
+// Types are exposed as typedefs so struct members in core.h use them.
+#ifdef ZZ_OS_WINDOWS
+// winsock2.h MUST come before windows.h (otherwise windows.h pulls the
+// legacy winsock v1 and the two clash). The socket layer below re-includes
+// it harmlessly.
+#include <winsock2.h>
+#include <windows.h>
+#include <io.h>   // _isatty/_fileno (UCRT declares these outside <unistd.h>)
+#include <stdlib.h>
+#include <stdatomic.h>
+
+// ---- C11 <threads.h> vs Win32 fallback ----------------------------------
+// clang-cl / mingw may not ship a conforming <threads.h> (MSVC never did).
+// When ZZ_HAS_C11_THREADS is not set explicitly, probe: GCC/clang define
+// __STDC_THREADS__ when <threads.h> is usable. Otherwise fall back to
+// CRITICAL_SECTION / CONDITION_VARIABLE / CreateThread, present on all
+// Windows versions the runtime targets (Vista+).
+#ifndef ZZ_HAS_C11_THREADS
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && defined(__STDC_THREADS__)
+#define ZZ_HAS_C11_THREADS 1
+#else
+#define ZZ_HAS_C11_THREADS 0
+#endif
+#endif
+
+#if ZZ_HAS_C11_THREADS
+#include <threads.h>
+// C11 mtx_t has no portable static initializer, but the runtime declares a
+// few process-wide mutexes at file scope. Wrap mtx_t with a ready flag and
+// lazily initialize on first lock, serialized by a per-TU spinlock. Struct
+// members (channels, join handles, executor) are explicitly initialized
+// with zz_mtx_init and take the ready fast path.
+typedef struct {
+    mtx_t      m;
+    atomic_int ready;
+} zz_mtx_t;
+typedef cnd_t  zz_cnd_t;
+typedef thrd_t zz_thrd_t;
+#define ZZ_MTX_INIT {0} // zero-init; the first zz_mtx_lock initializes it
+static atomic_flag zz_mtx_init_flag = ATOMIC_FLAG_INIT;
+ZZ_INLINE void zz_mtx_init(zz_mtx_t *m) {
+    mtx_init(&m->m, mtx_plain);
+    atomic_store_explicit(&m->ready, 1, memory_order_release);
+}
+ZZ_INLINE int zz_mtx_lock(zz_mtx_t *m) {
+    if (!atomic_load_explicit(&m->ready, memory_order_acquire)) {
+        while (atomic_flag_test_and_set_explicit(&zz_mtx_init_flag,
+                                                 memory_order_acquire)) {
+            // spin: one-time, short
+        }
+        if (!atomic_load_explicit(&m->ready, memory_order_acquire)) {
+            mtx_init(&m->m, mtx_plain);
+            atomic_store_explicit(&m->ready, 1, memory_order_release);
+        }
+        atomic_flag_clear_explicit(&zz_mtx_init_flag, memory_order_release);
+    }
+    return mtx_lock(&m->m) == thrd_success ? 0 : -1;
+}
+ZZ_INLINE int zz_mtx_unlock(zz_mtx_t *m) {
+    return mtx_unlock(&m->m) == thrd_success ? 0 : -1;
+}
+ZZ_INLINE void zz_mtx_destroy(zz_mtx_t *m) { mtx_destroy(&m->m); }
+ZZ_INLINE void zz_cnd_init(zz_cnd_t *c) { cnd_init(c); }
+ZZ_INLINE int  zz_cnd_wait(zz_cnd_t *c, zz_mtx_t *m) {
+    return cnd_wait(c, &m->m);
+}
+ZZ_INLINE void zz_cnd_signal(zz_cnd_t *c) { cnd_signal(c); }
+ZZ_INLINE void zz_cnd_broadcast(zz_cnd_t *c) { cnd_broadcast(c); }
+ZZ_INLINE void zz_cnd_destroy(zz_cnd_t *c) { cnd_destroy(c); }
+ZZ_INLINE int zz_thrd_create(zz_thrd_t *t, void *(*fn)(void *), void *arg) {
+    return thrd_create(t, (thrd_start_t)fn, arg) == thrd_success ? 0 : -1;
+}
+ZZ_INLINE void zz_thrd_detach(zz_thrd_t t) { thrd_detach(t); }
+ZZ_INLINE void zz_thrd_join(zz_thrd_t t) {
+    thrd_join(t, NULL);
+}
+ZZ_INLINE void zz_yield(void) { thrd_yield(); }
+#else  // ZZ_HAS_C11_THREADS == 0 — Win32 CRITICAL_SECTION / CONDITION_VARIABLE fallback
+typedef struct {
+    CRITICAL_SECTION cs;
+    atomic_int       ready;
+} zz_mtx_t;
+typedef CONDITION_VARIABLE zz_cnd_t;
+typedef HANDLE       zz_thrd_t;
+#define ZZ_MTX_INIT {0} // zero-init; the first zz_mtx_lock initializes it
+static atomic_flag zz_mtx_init_flag = ATOMIC_FLAG_INIT;
+ZZ_INLINE void zz_mtx_init(zz_mtx_t *m) {
+    InitializeCriticalSection(&m->cs);
+    atomic_store_explicit(&m->ready, 1, memory_order_release);
+}
+ZZ_INLINE int zz_mtx_lock(zz_mtx_t *m) {
+    if (!atomic_load_explicit(&m->ready, memory_order_acquire)) {
+        while (atomic_flag_test_and_set_explicit(&zz_mtx_init_flag,
+                                                 memory_order_acquire)) {
+            // spin: one-time, short
+        }
+        if (!atomic_load_explicit(&m->ready, memory_order_acquire)) {
+            InitializeCriticalSection(&m->cs);
+            atomic_store_explicit(&m->ready, 1, memory_order_release);
+        }
+        atomic_flag_clear_explicit(&zz_mtx_init_flag, memory_order_release);
+    }
+    EnterCriticalSection(&m->cs);
+    return 0;
+}
+ZZ_INLINE int zz_mtx_unlock(zz_mtx_t *m) {
+    LeaveCriticalSection(&m->cs);
+    return 0;
+}
+ZZ_INLINE void zz_mtx_destroy(zz_mtx_t *m) { DeleteCriticalSection(&m->cs); }
+ZZ_INLINE void zz_cnd_init(zz_cnd_t *c) { InitializeConditionVariable(c); }
+ZZ_INLINE int zz_cnd_wait(zz_cnd_t *c, zz_mtx_t *m) {
+    SleepConditionVariableCS(c, &m->cs, INFINITE);
+    return 0;
+}
+ZZ_INLINE void zz_cnd_signal(zz_cnd_t *c) { WakeConditionVariable(c); }
+ZZ_INLINE void zz_cnd_broadcast(zz_cnd_t *c) { WakeAllConditionVariable(c); }
+ZZ_INLINE void zz_cnd_destroy(zz_cnd_t *c) { (void)c; } // no resources to free
+// CreateThread takes `DWORD (WINAPI *)(LPVOID)`, but the runtime's thread
+// entry points follow the pthread shape (`void *(*)(void *)`). A tiny
+// trampoline bridges the two without a function-pointer cast (the cast
+// would be UB on 32-bit x86 __stdcall and trips -Wcast-function-type).
+typedef struct {
+    void *(*fn)(void *);
+    void *arg;
+} zz_thrd_start_t;
+ZZ_INLINE DWORD WINAPI zz_thrd_tramp(LPVOID p) {
+    zz_thrd_start_t *s = (zz_thrd_start_t *)p;
+    void *(*fn)(void *) = s->fn;
+    void *arg = s->arg;
+    free(s);
+    fn(arg);
+    return 0;
+}
+// Verified: B14 no-op. `s` is freed on CreateThread failure; on success the
+// trampoline frees `s` after fn(arg) returns, and process exit reclaims it if
+// the thread never runs. No leak.
+ZZ_INLINE int zz_thrd_create(zz_thrd_t *t, void *(*fn)(void *), void *arg) {
+    zz_thrd_start_t *s = (zz_thrd_start_t *)malloc(sizeof *s);
+    if (!s) return -1;
+    s->fn = fn;
+    s->arg = arg;
+    *t = CreateThread(NULL, 0, zz_thrd_tramp, s, 0, NULL);
+    if (*t == NULL) {
+        free(s);
+        return -1;
+    }
+    return 0;
+}
+ZZ_INLINE void zz_thrd_detach(zz_thrd_t t) { CloseHandle(t); }
+ZZ_INLINE void zz_thrd_join(zz_thrd_t t) {
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+}
+ZZ_INLINE void zz_yield(void) { SwitchToThread(); }
+#endif // ZZ_HAS_C11_THREADS
+
+// One-time init without pthread_once. The static `zz_once_t` values must
+// zero-initialize portably, so use an atomic-flag + done-flag spin (the
+// initializer body is short: pool/executor/fs-cache setup).
+typedef struct {
+    atomic_flag lock;
+    atomic_int  done;
+} zz_once_t;
+#define ZZ_ONCE_INIT { ATOMIC_FLAG_INIT, 0 }
+ZZ_INLINE void zz_once(zz_once_t *o, void (*f)(void)) {
+    if (atomic_load_explicit(&o->done, memory_order_acquire)) return;
+    while (atomic_flag_test_and_set_explicit(&o->lock, memory_order_acquire)) {
+        // spin until the initializer releases the flag
+    }
+    if (!atomic_load_explicit(&o->done, memory_order_acquire)) {
+        f();
+        atomic_store_explicit(&o->done, 1, memory_order_release);
+    }
+    atomic_flag_clear_explicit(&o->lock, memory_order_release);
+}
+// Monotonic milliseconds (arbitrary epoch, matching clock_gettime semantics).
+ZZ_INLINE int64_t zz_mono_now(void) {
+    static volatile int64_t freq = 0;
+    if (freq == 0) {
+        LARGE_INTEGER f;
+        if (QueryPerformanceFrequency(&f)) {
+            // Publish atomically: first writer wins; the value is identical
+            // either way, so a lost race is harmless.
+            (void)_InterlockedCompareExchange64(&freq, f.QuadPart, 0);
+        }
+    }
+    LARGE_INTEGER cnt;
+    QueryPerformanceCounter(&cnt);
+    return (int64_t)cnt.QuadPart * 1000 / freq;
+}
+ZZ_INLINE void zz_sleep_ms(int64_t ms) { if (ms > 0) Sleep((DWORD)ms); }
+#define ZZ_MTX_SET(m) zz_mtx_init(m)
+#define ZZ_CND_SET(c) zz_cnd_init(c)
+#else
+#include <pthread.h>
+#include <time.h>
+typedef pthread_mutex_t zz_mtx_t;
+typedef pthread_cond_t  zz_cnd_t;
+typedef pthread_t       zz_thrd_t;
+#define ZZ_MTX_INIT PTHREAD_MUTEX_INITIALIZER
+typedef pthread_once_t zz_once_t;
+#define ZZ_ONCE_INIT PTHREAD_ONCE_INIT
+#define zz_mtx_init(m) pthread_mutex_init((m), NULL)
+#define zz_mtx_lock pthread_mutex_lock
+#define zz_mtx_unlock pthread_mutex_unlock
+#define zz_mtx_destroy pthread_mutex_destroy
+#define zz_cnd_init(c) pthread_cond_init((c), NULL)
+#define zz_cnd_wait(c, m) pthread_cond_wait((c), (m))
+#define zz_cnd_signal(c) pthread_cond_signal(c)
+#define zz_cnd_broadcast(c) pthread_cond_broadcast(c)
+#define zz_cnd_destroy(c) pthread_cond_destroy(c)
+#define zz_thrd_create(t, fn, arg) \
+    pthread_create((t), NULL, (void *(*)(void *))(fn), (arg))
+#define zz_thrd_detach(t) pthread_detach(t)
+#define zz_thrd_join(t) pthread_join((t), NULL)
+#define zz_once(o, f) pthread_once((o), (f))
+// POSIX keeps the zero-cost static assignment the runtime already used.
+#define ZZ_MTX_SET(m) \
+    do { *(m) = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER; } while (0)
+#define ZZ_CND_SET(c) \
+    do { *(c) = (pthread_cond_t)PTHREAD_COND_INITIALIZER; } while (0)
+#include <sched.h>
+ZZ_INLINE void zz_yield(void) { sched_yield(); }
+ZZ_INLINE int64_t zz_mono_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+ZZ_INLINE void zz_sleep_ms(int64_t ms) {
+    if (ms > 0) {
+        struct timespec ts;
+        ts.tv_sec = ms / 1000;
+        ts.tv_nsec = (ms % 1000) * 1000000;
+        nanosleep(&ts, NULL);
+    }
+}
+#endif
+
+// ---- socket layer ------------------------------------------------------
+#ifdef ZZ_OS_WINDOWS
+#include <winsock2.h>
+#include <ws2tcpip.h>
+// Windows sockets are SOCKET handles, not int fds; Winsock needs one-time
+// process startup before any socket call.
+typedef SOCKET zz_fd_t;
+#define ZZ_FD_INVALID INVALID_SOCKET
+void zz_net_init(void); // WSAStartup once (implemented in core.c)
+#else
+typedef int zz_fd_t;
+#define ZZ_FD_INVALID (-1)
+ZZ_INLINE void zz_net_init(void) {} // no-op on POSIX
+#endif
+
+// ---- optional native dependencies --------------------------------------
+// `ZZ_HAS_CURL` / `ZZ_HAS_SQLITE3` gate the curl/sqlite3 includes and link
+// flags. They default to 1 (linked); `-DZZ_HAS_SQLITE3=0` style overrides
+// allow minimal builds without those system libraries.
+#ifndef ZZ_HAS_CURL
+#define ZZ_HAS_CURL 1
+#endif
+#ifndef ZZ_HAS_SQLITE3
+#define ZZ_HAS_SQLITE3 1
+#endif
+
+#endif // ZZ_RUNTIME_PLATFORM_H
+// ZZ runtime — POSIX socket ↔ Winsock abstraction.
+//
+// Same socket vocabulary compiles on POSIX and Windows (clang-cl):
+//
+//   POSIX   → socket/bind/listen/accept/connect/recv/send/read/write/close,
+//             fcntl O_NONBLOCK, poll, errno, <sys/socket.h> et al.
+//   Windows → Winsock 2 equivalents (closesocket, ioctlsocket FIONBIO,
+//             WSAPoll, WSAGetLastError), SOCKET fd stored as int (-1 =
+//             invalid, matching the POSIX sentinel).
+//
+// The runtime already stores fds as `int` (struct zz_tcp.fd,
+// Connection.fd). Winsock SOCKET values are small ints in practice and
+// INVALID_SOCKET normalizes to -1 when narrowed to int, so the existing
+// `fd < 0` / `fd == -1` / `fd >= 0` sentinel logic keeps working without
+// changing the struct layouts.
+//
+#ifndef ZZ_RUNTIME_SOCKET_H
+#define ZZ_RUNTIME_SOCKET_H
+
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef ZZ_OS_WINDOWS
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+// WSAPoll + struct pollfd live in ws2tcpip.h on Windows; socklen_t/ssize_t
+// are not POSIX there.
+#ifndef socklen_t
+typedef int socklen_t;
+#endif
+#ifndef ssize_t
+typedef SSIZE_T ssize_t;
+#endif
+typedef int zz_socklen_t;
+#else
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <netdb.h>
+#include <errno.h>
+#include <strings.h>
+typedef socklen_t zz_socklen_t;
+#endif
+
+// ---- socket error reporting ---------------------------------------------
+// errno on POSIX, WSAGetLastError on Windows.
+ZZ_INLINE int zz_socket_errno(void) {
+#ifdef ZZ_OS_WINDOWS
+    return (int)WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+// strerror(errno) on POSIX; FormatMessage-based on Windows (WSA codes are
+// not meaningful to strerror).
+ZZ_INLINE const char *zz_socket_strerror(int err) {
+#ifdef ZZ_OS_WINDOWS
+    static char buf[256];
+    DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM |
+                                 FORMAT_MESSAGE_IGNORE_INSERTS,
+                             NULL, (DWORD)err,
+                             MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+                             buf, (DWORD)sizeof buf, NULL);
+    if (n > 0) {
+        while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+        return buf;
+    }
+    return "unknown socket error";
+#else
+    return strerror(err);
+#endif
+}
+
+// ---- POSIX error-code names mapped to Winsock ---------------------------
+#ifdef ZZ_OS_WINDOWS
+#define ZZ_EAGAIN      WSAEWOULDBLOCK
+#define ZZ_EWOULDBLOCK WSAEWOULDBLOCK
+#define ZZ_EINPROGRESS WSAEINPROGRESS
+#define ZZ_EINTR       WSAEINTR
+#define ZZ_EPIPE       WSAECONNABORTED
+#define ZZ_ECONNRESET  WSAECONNRESET
+#define ZZ_ENOTCONN    WSAENOTCONN
+// Winsock exposes the poll event bits under the POSIX names (POLLIN/POLLOUT
+// are macros in ws2tcpip.h); there are no WSAPOLLIN/WSAPOLLOUT aliases.
+#define ZZ_POLLIN      POLLIN
+#define ZZ_POLLOUT     POLLOUT
+#else
+#define ZZ_EAGAIN      EAGAIN
+#define ZZ_EWOULDBLOCK EWOULDBLOCK
+#define ZZ_EINPROGRESS EINPROGRESS
+#define ZZ_EINTR       EINTR
+#define ZZ_EPIPE       EPIPE
+#define ZZ_ECONNRESET  ECONNRESET
+#define ZZ_ENOTCONN    ENOTCONN
+#define ZZ_POLLIN      POLLIN
+#define ZZ_POLLOUT     POLLOUT
+#endif
+
+// ---- socket calls -------------------------------------------------------
+// All socket openers return int fds (-1 = invalid). Pass int fds through;
+// Winsock calls cast back to SOCKET at the boundary.
+ZZ_INLINE int zz_socket_open(int domain, int type, int protocol) {
+#ifdef ZZ_OS_WINDOWS
+    SOCKET s = socket(domain, type, protocol);
+    return (s == INVALID_SOCKET) ? -1 : (int)s;
+#else
+    return socket(domain, type, protocol);
+#endif
+}
+ZZ_INLINE int zz_accept(int fd, struct sockaddr *addr, socklen_t *len) {
+#ifdef ZZ_OS_WINDOWS
+    SOCKET s = accept((SOCKET)fd, addr, len);
+    return (s == INVALID_SOCKET) ? -1 : (int)s;
+#else
+    return accept(fd, addr, len);
+#endif
+}
+ZZ_INLINE int zz_bind(int fd, const struct sockaddr *addr, socklen_t len) {
+    return bind(fd, addr, len);
+}
+ZZ_INLINE int zz_listen(int fd, int backlog) {
+    return listen(fd, backlog);
+}
+ZZ_INLINE int zz_connect(int fd, const struct sockaddr *addr, socklen_t len) {
+    return connect(fd, addr, len);
+}
+ZZ_INLINE ssize_t zz_sock_recv(int fd, void *buf, size_t len, int flags) {
+#ifdef ZZ_OS_WINDOWS
+    return (ssize_t)recv((SOCKET)fd, (char *)buf, (int)len, flags);
+#else
+    return recv(fd, buf, len, flags);
+#endif
+}
+ZZ_INLINE ssize_t zz_sock_send(int fd, const void *buf, size_t len, int flags) {
+#ifdef ZZ_OS_WINDOWS
+    return (ssize_t)send((SOCKET)fd, (const char *)buf, (int)len, flags);
+#else
+    return send(fd, buf, len, flags);
+#endif
+}
+ZZ_INLINE ssize_t zz_sock_read(int fd, void *buf, size_t len) {
+#ifdef ZZ_OS_WINDOWS
+    return (ssize_t)recv((SOCKET)fd, (char *)buf, (int)len, 0);
+#else
+    return read(fd, buf, len);
+#endif
+}
+ZZ_INLINE ssize_t zz_sock_write(int fd, const void *buf, size_t len) {
+#ifdef ZZ_OS_WINDOWS
+    return (ssize_t)send((SOCKET)fd, (const char *)buf, (int)len, 0);
+#else
+    return write(fd, buf, len);
+#endif
+}
+ZZ_INLINE int zz_close_socket(int fd) {
+#ifdef ZZ_OS_WINDOWS
+    return closesocket((SOCKET)fd);
+#else
+    return close(fd);
+#endif
+}
+ZZ_INLINE int zz_set_nonblock(int fd) {
+#ifdef ZZ_OS_WINDOWS
+    u_long flag = 1;
+    return ioctlsocket((SOCKET)fd, FIONBIO, &flag);
+#else
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+#endif
+}
+ZZ_INLINE int zz_set_blocking(int fd) {
+#ifdef ZZ_OS_WINDOWS
+    u_long flag = 0;
+    return ioctlsocket((SOCKET)fd, FIONBIO, &flag);
+#else
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    return fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+#endif
+}
+ZZ_INLINE int zz_poll(struct pollfd *pfds, int nfds, int timeout) {
+#ifdef ZZ_OS_WINDOWS
+    return WSAPoll(pfds, nfds, timeout);
+#else
+    return poll(pfds, nfds, timeout);
+#endif
+}
+ZZ_INLINE int zz_setsockopt(int fd, int level, int optname, const void *optval,
+                           socklen_t optlen) {
+#ifdef ZZ_OS_WINDOWS
+    return setsockopt((SOCKET)fd, level, optname, (const char *)optval, (int)optlen);
+#else
+    return setsockopt(fd, level, optname, optval, optlen);
+#endif
+}
+
+// int-valued getsockopt (SO_ERROR). Winsock wants `char *` for optval.
+ZZ_INLINE int zz_getsockopt_int(int fd, int level, int optname, int *out) {
+#ifdef ZZ_OS_WINDOWS
+    int len = (int)sizeof *out;
+    return getsockopt((SOCKET)fd, level, optname, (char *)out, &len);
+#else
+    socklen_t len = (socklen_t)sizeof *out;
+    return getsockopt(fd, level, optname, out, &len);
+#endif
+}
+
+// ---- string helpers (POSIX vs Win32) -------------------------------------
+// strcasecmp/strncasecmp are POSIX; Windows CRT has _stricmp/_strnicmp.
+// memmem is a GNU extension; Windows doesn't have it at all.
+#ifdef ZZ_OS_WINDOWS
+#define zz_strcasecmp(a, b) _stricmp((a), (b))
+#define zz_strncasecmp(a, b, n) _strnicmp((a), (b), (n))
+#else
+#define zz_strcasecmp(a, b) strcasecmp((a), (b))
+#define zz_strncasecmp(a, b, n) strncasecmp((a), (b), (n))
+#endif
+
+ZZ_INLINE void *zz_memmem(const void *haystack, size_t haystack_len,
+                          const void *needle, size_t needle_len) {
+    if (needle_len == 0) return (void *)haystack;
+    if (haystack_len < needle_len) return NULL;
+    const unsigned char *h = (const unsigned char *)haystack;
+    const unsigned char *n = (const unsigned char *)needle;
+    size_t limit = haystack_len - needle_len;
+    for (size_t i = 0; i <= limit; i++) {
+        if (memcmp(h + i, n, needle_len) == 0) return (void *)(h + i);
+    }
+    return NULL;
+}
+
+// strndup is POSIX 2008; the Windows CRT has no equivalent. Always provide
+// the portable spelling so the runtime has one call site.
+ZZ_INLINE char *zz_strndup(const char *s, size_t n) {
+    size_t len = 0;
+    while (len < n && s[len] != '\0') len++;
+    char *out = (char *)malloc(len + 1);
+    if (!out) return NULL;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+#endif // ZZ_RUNTIME_SOCKET_H
+// ZZ native runtime — core value model, entry point, and core operations.
+//
+// A zz_value is a tagged 16-byte union (mirroring the Rust `Value` size
+// target): int/float/bool stored inline, everything else heap-allocated
+// behind a refcounted pointer. String/array/dict/funcs are refcounted.
+//
+// The runtime is minimal on purpose: it only implements what the generated
+// code actually uses. Dead stdlib modules are never referenced by the
+// lowerer, so unused natives/procs simply don't appear here (DCE at the C
+// level via -ffunction-sections + gc-sections on release).
+//
+// This header defines the base types shared by every runtime module plus
+// the entry point and core operation declarations. The umbrella header
+// `runtime.h` includes this and the domain sub-headers in dependency order.
+
+#ifndef ZZ_RUNTIME_CORE_H
+#define ZZ_RUNTIME_CORE_H
+
+#include <limits.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+// Threading types come from platform.h's shim (pthread on POSIX, C11
+// <threads.h> on Windows). platform.h is concatenated before this header
+// in AOT builds and is included by runtime.h standalone.
+// POSIX threads and clock types (Windows uses platform.h's Win32 shim).
+#ifndef ZZ_OS_WINDOWS
+#include <pthread.h>
+#endif
+// MSVC's <math.h> hides M_PI/M_E unless _USE_MATH_DEFINES is defined
+// before the include (mingw defines them unconditionally). Force it on
+// Windows so the math natives compile identically on every toolchain.
+#ifdef ZZ_OS_WINDOWS
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES 1
+#endif
+#endif
+#include <math.h>
+// Fallback constants for toolchains that still don't expose them.
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#ifndef M_E
+#define M_E 2.71828182845904523536
+#endif
+#include <time.h>
+#include <sys/stat.h>
+// Windows CRT has _S_IFMT/_S_IFDIR/_S_IFREG but no S_ISDIR/S_ISREG
+// macros; provide portable fallbacks (guarded so POSIX keeps its own).
+#ifndef S_ISDIR
+#if defined(_S_IFMT) && defined(_S_IFDIR)
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#endif
+#ifndef S_ISREG
+#if defined(_S_IFMT) && defined(_S_IFREG)
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#endif
+// POSIX process environment + directories (`std.env` natives in core.c);
+// Windows uses CRT/Win32 equivalents there.
+#ifndef ZZ_OS_WINDOWS
+#include <unistd.h>
+#include <errno.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+// platform.h is concatenated before this header in AOT builds and defines
+// ZZ_HAS_CURL; default to 1 when this header is used standalone.
+#if !defined(ZZ_HAS_CURL) || ZZ_HAS_CURL
+#include <curl/curl.h>
+#endif
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    ZZ_UNIT = 0,
+    ZZ_INT,
+    ZZ_FLOAT,
+    ZZ_BOOL,
+    ZZ_STR,
+    ZZ_ARRAY,
+    ZZ_DICT,
+    ZZ_FUNC,
+    ZZ_NATIVE,
+    ZZ_OPTION_SOME,
+    ZZ_OPTION_NONE,
+    ZZ_RESULT_OK,
+    ZZ_RESULT_ERR,
+    ZZ_RANGE,
+    ZZ_CHAN,
+    ZZ_TASK_JOIN,
+    ZZ_OBJECT,
+    ZZ_JSON,
+    ZZ_TCP_STREAM,
+    ZZ_TCP_LISTENER,
+    ZZ_TUPLE,
+    ZZ_DB,
+    ZZ_FILE,
+    ZZ_VFS,
+    ZZ_BYTES,
+    ZZ_WEAK,
+    ZZ_MUTABLE_STR,  // mutable string: always exclusively owned, in-place append
+    ZZ_FLAT_STR_ARRAY,  // flat string array: contiguous (ptr,len) pairs,
+                        // zero-copy parts referencing an external buffer,
+                        // produced by str.split and consumed by str.join.
+} zz_tag;
+
+// Flat string array: contiguous table of (ptr, len) pairs plus an optional
+// owned data buffer. Used by str.split (zero-copy parts referencing the
+// original string buffer) and consumed by str.join (single memcpy pass,
+// no per-item tag check or zz_str pointer chase).
+typedef struct zz_flat_str_pair {
+    const char *ptr;
+    size_t len;
+} zz_flat_str_pair;
+
+typedef struct zz_flat_str_array {
+    size_t refs;     // atomic reference count (ARC)
+    size_t len;      // number of parts
+    size_t total_len; // total bytes of all parts (excluding separators), pre-computed in split
+    zz_flat_str_pair *pairs;  // array of len (ptr,len) pairs
+    char *owned;     // malloc'd data buffer we own (free on release), or NULL
+} zz_flat_str_array;
+
+// Get (ptr, len) for flat array item i. Returns NULL/0 on out-of-range.
+static inline void zz_flat_str_array_at(const zz_flat_str_array *f, size_t i,
+                                         const char **out_ptr, size_t *out_len) {
+    if (f && i < f->len && f->pairs) {
+        *out_ptr = f->pairs[i].ptr;
+        *out_len = f->pairs[i].len;
+    } else {
+        *out_ptr = NULL;
+        *out_len = 0;
+    }
+}
+
+// Release a flat string array (decrement refs, free when zero).
+void zz_release_flat_str_array(zz_flat_str_array *f);
+
+// ---- relaxed ARC: single-threaded non-atomic fast path ---------------
+// `ZZ_ARC_RELAXED=1` makes retain/release use plain (non-atomic)
+// increments/decrements. Atomics are pure overhead when no thread
+// contends, but they are required for `spawn`/`chan`/`task`/channels.
+// Opt-in and UNSAFE for multi-threaded programs: only set it for
+// single-threaded `zz_main` programs (nothing reachable uses spawn,
+// channels, or tasks). Arrays/dicts/funcs/bytes still go through the
+// atomic helpers in memory.c/collections.c; strings/ranges/objects/vboxes
+// (the inline paths below) are covered here.
+static __thread int zz_arc_relaxed = -1;  // -1 = unprobed
+
+static inline int zz_arc_relaxed_enabled(void) {
+    if (zz_arc_relaxed < 0) {
+        const char *v = getenv("ZZ_ARC_RELAXED");
+        zz_arc_relaxed =
+            v && (v[0] == '1' || v[0] == 't' || v[0] == 'T' ||
+                  v[0] == 'y' || v[0] == 'Y');
+    }
+    return zz_arc_relaxed;
+}
+
+// Non-atomic retain on a plain refcount pointer.
+static inline void zz_arc_retain_relaxed(int64_t *refs) {
+    if (refs) (*refs)++;
+}
+// Non-atomic release; returns nonzero when the count reaches zero.
+static inline int zz_arc_release_relaxed(int64_t *refs) {
+    return refs && --(*refs) == 0;
+}
+
+// ---- shared mutable state lock (D7/D8) ----
+// One process-global reentrant lock. Green tasks never yield while holding
+// it (D3 runtime guard: `zz_state_yield_guard` aborts if they try), so a
+// TLS depth counter is sufficient even though tasks are green — verified
+// against both executors (VM: `safepoint_expired`/`yield_check!` in
+// zz_runtime; AOT: `zz_suspend_verdict` is TLS in core.c).
+static __thread int zz_state_depth = 0;   // -1 would mean "unprobed", 0 = not held
+static zz_mtx_t zz_state_mutex = ZZ_MTX_INIT;
+
+static inline void zz_state_lock(void) {
+    if (zz_state_depth == 0) zz_mtx_lock(&zz_state_mutex);
+    zz_state_depth++;
+}
+
+static inline void zz_state_unlock(void) {
+    zz_state_depth--;
+    if (zz_state_depth == 0) zz_mtx_unlock(&zz_state_mutex);
+}
+
+/// Abort with a clear diagnostic if a task yields/blocks while holding the
+/// state lock (D3 runtime guard). Call at every yield point.
+static inline void zz_state_yield_guard(void) {
+    if (zz_state_depth > 0) {
+        fprintf(stderr,
+                "error: yield or block inside `atomic { }` block\n"
+                "hint: move the blocking call outside the atomic block\n");
+        abort();
+    }
+}
+
+typedef struct zz_value zz_value;
+typedef struct zz_weak zz_weak;  // defined below, after zz_value
+
+// Container forward declarations.
+typedef struct zz_array zz_array;
+typedef struct zz_dict zz_dict;
+typedef struct zz_dict_entry zz_dict_entry;
+typedef struct zz_range zz_range;
+typedef struct zz_chan zz_chan;
+typedef struct zz_task_join zz_task_join;
+typedef struct zz_object zz_object;
+
+// A TCP stream or listener: the underlying socket fd.
+typedef struct zz_tcp zz_tcp;
+
+// An open streaming file (`std.fs.open`): the stdio handle plus its origin
+// path (owned, for diagnostics) and a closed flag (explicit `close`).
+typedef struct zz_file zz_file;
+
+// A virtual filesystem provider (`std.fs.osfs`/`memfs`/`tarfs`/`embedfs`):
+// process-lifetime handle dispatched by `zz_fs_*_at`.
+typedef struct zz_vfs zz_vfs;
+
+// A contiguous byte buffer (`fs.read_bytes`, slices): refcounted shared
+// backing store plus a window, so slices share without copying.
+typedef struct zz_bytes_buf zz_bytes_buf;
+typedef struct zz_bytes zz_bytes;
+
+// A weak reference control block: strong + weak atomic counts plus the
+// referent. strong=1 (owned by the block, never released) means upgrade()
+// always succeeds; weak tracks the number of Weak handles. When weak drops
+// to 0 the block is freed (the strong ref is freed with it — a small,
+// deliberate leak per weak() call, acceptable for infrequent cycle
+// Refcounted string with Small String Optimization (SSO).
+//
+// Strings <= 23 bytes are stored inline in `sso` — zero malloc beyond
+// the zz_str header.  Longer strings are heap-allocated via a separate
+// buffer pointed to by `heap`.
+//
+// Layout (56 bytes on x86_64):
+//   refs     (8)  — reference count. 0 = arena sentinel.
+//   interned (4)  — non-zero if permanent singleton.
+//   _pad     (4)
+//   cap      (8)  — heap buffer capacity. 0 = SSO mode.
+//   len      (8)  — payload length in bytes.
+//   sso      (24) — inline SSO data (cap == 0).
+//   heap     (8)  — pointer to heap buffer (cap > 0, sso unused).
+//
+// Use ZZ_STR_PTR(s) to get a usable char* in either mode.
+#define ZZ_SSO_MAX 23
+// Sentinel for zz_str.charlen when the char count has not been computed yet.
+// Once computed, charlen == len implies the string is pure ASCII (one byte
+// per char), so char indexing is O(1) with no UTF-8 scan.
+#define ZZ_STR_CHARLEN_UNKNOWN ((size_t)-1)
+
+typedef struct {
+    size_t refs;
+    int interned;
+    int mutable;      // non-zero: mutable string, never shared, in-place append
+    size_t cap;     // 0 = SSO, >0 = heap capacity
+        size_t len;     // payload length in bytes
+        size_t charlen; // cached Unicode scalar count (ZZ_STR_CHARLEN_UNKNOWN = unknown)
+        size_t hash;    // cached FNV-1a hash for interned strings (0 = uncached)
+    union {
+        char sso[ZZ_SSO_MAX + 1]; // 24 bytes: inline data + NUL (cap == 0)
+        char *heap;                // 8 bytes:  heap pointer  (cap > 0)
+    };
+} zz_str;
+
+// Get a usable char* pointer for string data in either SSO or heap mode.
+// Always inlined: these sit on every string fast path (concat, compare,
+// print, hash) and must compile down to a single branchless select.
+static inline __attribute__((always_inline)) char *zz_str_ptr(zz_str *s) {
+    return s->cap == 0 ? s->sso : s->heap;
+}
+static inline __attribute__((always_inline)) const char *zz_str_cptr(const zz_str *s) {
+    return s->cap == 0 ? s->sso : s->heap;
+}
+
+// A function value: signature + optional captured environment.
+typedef struct zz_func zz_func;
+
+struct zz_value {
+    zz_tag tag;
+    union {
+        int64_t i;
+        double f;
+        bool b;
+        zz_str *s;
+        zz_array *arr;
+        zz_dict *dict;
+        zz_func *fn;
+        zz_chan *chan;
+        zz_task_join *task;
+        zz_value *payload;   // Option/Result inner value (heap-allocated)
+        zz_range *range;     // integer range (heap-allocated, refcounted)
+        zz_object *obj;      // boxed struct instance
+        zz_tcp *net;         // TCP stream or listener (ZZ_TCP_STREAM/LISTENER)
+        void *db;            // opaque sqlite3* handle (ZZ_DB)
+        zz_file *file;       // open streaming file (ZZ_FILE)
+        zz_vfs *vfs;         // fs provider handle (ZZ_VFS)
+        zz_bytes *bytes;     // byte buffer (ZZ_BYTES)
+        zz_weak *weak;       // weak reference (ZZ_WEAK)
+        zz_flat_str_array *flat_str;  // flat string array (ZZ_FLAT_STR_ARRAY)
+    };
+};
+
+// A weak reference control block: strong + weak atomic counts plus the
+// referent. strong=1 (owned by the block, never released) means upgrade()
+// always succeeds; weak tracks the number of Weak handles. When weak drops
+// to 0 the block is freed (the strong ref is freed with it — a small,
+// deliberate leak per weak() call, acceptable for infrequent cycle
+// breaking).
+typedef struct zz_weak zz_weak;
+
+struct zz_weak {
+    size_t strong;   // always 1 (leaked — see zz_value_weak)
+    size_t weak;     // number of Weak handles
+    zz_value value;  // the referent (heap-allocated contents owned)
+};
+
+struct zz_bytes_buf {
+    size_t refs;     // atomic reference count (ARC)
+    size_t len;      // backing store length
+    unsigned char data[]; // flexible array
+};
+
+struct zz_bytes {
+    size_t refs;     // atomic reference count (ARC)
+    zz_bytes_buf *buf; // shared backing store (never NULL)
+    size_t off;      // window start into buf->data
+    size_t len;      // window length
+};
+
+struct zz_array {
+    size_t refs;     // atomic reference count (ARC)
+    size_t len;
+    size_t cap;
+    zz_value *items;
+    bool arena_hdr;  // true when the header struct lives on a ZZ arena (bump-
+                     // allocated, freed in bulk at arena reset) and must NOT
+                     // be passed to free(). Only the items buffer may be
+                     // heap-allocated (malloc'd on arena→heap migration) and
+                     // freed individually. Set by the arena allocation paths;
+                     // false for heap-allocated arrays.
+};
+
+// Sentinel value for `zz_array::refs` indicating the array (and its items
+// buffer) live on the C stack — emitted by codegen when it can prove the
+// array literal is non-escaping and all elements are scalar. Stack-promoted
+// arrays must NEVER be freed via free(): both the header struct and the
+// items buffer are part of the current C stack frame and are reclaimed
+// automatically when the function returns. zz_release_array checks for
+// this sentinel and skips the free paths accordingly.
+#define ZZ_ARRAY_STACK_MAGIC ((size_t)0xD0D0D0D0D0D0D0D0ULL)
+
+// Sentinel value for `zz_array::refs` on fixed-size array literals whose
+// header AND items buffer are both bump-allocated from the function arena
+// (`zz_array_new_lit`). The items buffer has the exact literal capacity, so
+// element stores never call realloc, and element values are stored directly
+// without `zz_clone` atomic bumps (scalar literal contents only). Release is
+// a no-op: both blocks die at the next arena reset.
+#define ZZ_ARRAY_LIT_MAGIC ((size_t)0xC0DEC0DEC0DEC0DEULL)
+
+// Sentinel for dicts whose entries buffer is bump-allocated on the arena.
+// zz_dict_set must NOT call realloc on these — the buffer is fixed-capacity
+// and dies at arena reset. Release is a no-op.
+#define ZZ_DICT_ARENA_MAGIC ((size_t)0xA1A2A3A4A5A6A7A8ULL)
+
+// Sentinel for arena-allocated arrays with pre-sized items buffer.
+// Items are bump-allocated on the arena. If zz_vec_append needs to grow
+// beyond the pre-sized capacity, it migrates to heap (malloc) and resets
+// refs to 0 (arena-header sentinel). Release frees items (if heap-migrated)
+// but skips free(header) since the header stays on the arena.
+#define ZZ_ARRAY_ARENA_MAGIC ((size_t)0xB3B4B5B6B7B8B9B0ULL)
+
+// Dicts switch from a linear scan to a key index once they outgrow this
+// many entries — the VM's `DICT_INDEX_THRESHOLD` (`DictData` in
+// `zz_runtime::value`), so both engines index at the same size.
+// Arena dicts are short-lived (freed by arena reset), so linear scan is
+// faster than building + probing a hash index for them; keep threshold
+// high so arena temp dicts never index.
+#define ZZ_DICT_INDEX_THRESHOLD 8
+
+struct zz_dict {
+    size_t refs;     // atomic reference count (ARC)
+    size_t len;
+    size_t cap;
+    zz_dict_entry *entries;
+    // Key index: a pure cache over `entries` (open addressing with linear
+    // probing, slot value = entry index + 1, 0 = empty; `idx_cap` is a
+    // power of two). Only int/bool/str keys are indexed — the VM's
+    // `DictKey` — so `idx == NULL` means "linear scan only", which is both
+    // the small-dict lane and the answer for dicts keyed by other tags.
+    // Entries stay the source of truth for order, length and iteration.
+    size_t *idx;
+    size_t idx_cap;
+    uint8_t has_heap_values; // 0 if all values are scalars (int/float/bool/unit)
+    uint8_t has_heap_keys;   // 0 if all keys are interned strings (no release needed)
+};
+
+// Dict keys are full values, not strings: `{int: int}`, `{bool: str}` and
+// `{float: _}` are legal ZZ dict types, and the VM keys on the value itself
+// (`DictData::entries` is `Vec<(Value, Value)>`). Key ownership follows the
+// ordinary value rules — `zz_assign` on insert (healing arena strings),
+// `zz_release` on drop. Entries are kept in insertion order; the first
+// occurrence of a key wins (VM parity).
+struct zz_dict_entry {
+    zz_value key;
+    zz_value val;
+};
+
+// Borrow an entry's STRING key, or NULL when the key is some other type.
+// Helpers whose parameter type is `{str: _}` (HTTP headers, JSON objects,
+// env maps) use this to skip entries a `{int: _}`/`{bool: _}` dict can hold.
+static inline zz_str *zz_dict_key_str(const zz_dict_entry *e) {
+    return e->key.tag == ZZ_STR ? e->key.s : NULL;
+}
+
+// Deep structural equality over every value tag (defined in core.c; shared
+// by `==` and by dict key matching). Numeric comparison coerces int/float,
+// matching `==`.
+int zz_values_equal(zz_value a, zz_value b);
+
+// Dict key equality: the VM's `Value: PartialEq` requires identical tags,
+// so `1` and `1.0` are *different* keys even though `1 == 1.0` is true.
+static inline int zz_key_eq(zz_value a, zz_value b) {
+    if (a.tag != b.tag) return 0;
+    // Same interned string singleton: pointer equality, no strcmp.
+    if (a.tag == ZZ_STR && a.s && b.s && a.s == b.s) return 1;
+    return zz_values_equal(a, b);
+}
+
+// First-class integer range `start..end` (+ `step`, always 1 from ZZ
+// source today; carried for VM iteration parity and future step
+// syntax). Immutable after creation: clones share via the refcount,
+// stores never mutate in place. Replaces the old degenerate
+// start-marker (bare `.i`) and the chunk backend's immortal
+// `zz_crange` boxes (#254).
+struct zz_range {
+    size_t refs; // atomic reference count (ARC)
+    int64_t start;
+    int64_t end;
+    int64_t step;
+};
+
+// Boxed struct instance (reference-counted).
+// Fields are stored as alternating name/value pairs (zz_value) for
+// runtime field access by name. Field names are interned strings.
+struct zz_object {
+    size_t refs;
+    const char *type_name;  // struct type name for method dispatch
+    size_t len;             // number of fields (pairs count = len * 2)
+    zz_value fields[];      // alternating: name (str), value, name, value, ...
+};
+
+typedef zz_value (*zz_native_fn)(zz_value *args, size_t argc);
+
+struct zz_func {
+    size_t refs;
+    zz_value fn;      // either ZZ_NATIVE (builtin) or the dispatch table
+    zz_value *env;    // captured slot values (SYNTHETIC: extended below)
+    size_t env_len;
+};
+
+// ---- thread-safe channels (lock-free fast path + spillover) ----------
+// Two tiers, one FIFO (mirrors the VM's `ChanState`): a Vyukov bounded
+// MPMC ring serves all traffic while it fits — pure `__atomic`
+// operations, zero locks, zero futex syscalls — and bursts past ring
+// capacity spill to the mutex queue below (channels stay unbounded).
+// Receivers drain the spill first whenever non-empty, preserving order.
+// Sends notify the condvar only when sleepers exist (counted with an
+// atomic), so waiter-free traffic pays no futex wake at all.
+#define ZZ_RING_CAP 1024
+#define ZZ_RING_MASK (ZZ_RING_CAP - 1)
+
+// One ring slot: sequence number + payload, padded to a full cache line
+// so adjacent slots never share a line between producer and consumer
+// cores. This padding (not the algorithm) is what kills cache-line
+// bouncing on the fast path.
+typedef struct {
+    size_t seq; // __atomic access only (see zz_ring_* below)
+    zz_value value; // valid only under the sequence protocol
+    char _pad[64 - sizeof(size_t) - sizeof(zz_value)];
+} zz_ring_cell;
+_Static_assert(sizeof(zz_ring_cell) == 64, "zz_ring_cell must fill a cache line");
+
+struct zz_chan {
+    // Fast path: Vyukov ring. Head/tail live on separate cache lines —
+    // the producer core writes tail, the consumer core writes head, and
+    // neither line is ever read-for-ownership by the other hot loop.
+    // ALL accesses via `__atomic` builtins (see below), never plain.
+    zz_ring_cell *ring;
+    size_t ring_head __attribute__((aligned(64)));
+    size_t ring_tail __attribute__((aligned(64)));
+    // Slow path: mutex spillover queue + signaling condvar. Unbounded
+    // bursts land here; drained before the ring whenever non-empty.
+    zz_mtx_t lock;
+    zz_cnd_t cond;
+    zz_value       *queue;   // spill ring buffer of zz_value
+    size_t          len;     // current spill items
+    size_t          cap;     // spill buffer capacity
+    size_t          head;    // next spill read position (mod cap)
+    size_t          tail;    // next spill write position (mod cap)
+    size_t          sleepers; // __atomic: condvar sleepers in flight
+    // Number of values in the spill queue. Written only while holding
+    // `lock`; read lock-free by fast paths (Release/Acquire). A zero
+    // count means every queued value sits in the ring in FIFO order, so
+    // a lock-free ring pop is exactly ordered — no lock needed.
+    size_t          spill_count; // __atomic
+    // Green waiters (B3): suspended tasks/threads queued for direct
+    // handoff on send (no condvar round-trip for task waiters). Sends
+    // check the atomic count first and divert to the handoff path while
+    // any waiter is queued; receivers register under `lock` after
+    // verifying both tiers empty, so no send can slip between the check
+    // and the park. Served FIFO before the ring.
+    struct zz_green_waiter *gwait_head;
+    struct zz_green_waiter *gwait_tail;
+    struct zz_green_waiter *gwait_pool; // lock-protected node free-list
+    size_t          gwait_pool_n;
+    size_t          green_waiters; // __atomic
+    // Thread-parked (sync-frame) green waiters. Handoff broadcasts the
+    // condvar only when this is non-zero: task waiters requeue without
+    // any futex, so the steady state pays zero wakeups.
+    size_t          gparked; // __atomic
+};
+
+// ---- green tasks: suspendable frames (B3) ------------------------------
+// A suspendable frame carries a task's heap cells (locals that must
+// survive a suspend/resume round-trip), the resume label id, and the
+// handoff value slot. Task frames live on the heap (owned by the task,
+// freed by the trampoline on completion); sync-called green closures
+// (NULL TLS frame) run on stack-backed frames that vanish with the call.
+//
+// Generated state-machine closures access cells through frame slots;
+// the runtime only moves opaque pointers and the handoff value.
+typedef struct {
+    void         **cells;      // heap-cell pointers (frame slots)
+    unsigned char *cell_kind;  // per-slot ZZ_CELL_VALUE/ZZ_CELL_RAW
+    size_t        *cell_size;  // per-slot byte size (RAW cells)
+    size_t         ncells;
+    int            owns_cells; // task frames: heap arrays (free on completion)
+    int            is_task;    // set by the trampoline (suspend returns)
+    int            resume;     // resume label id (0 = fresh entry)
+    zz_value       value;      // handoff slot (sender deposits here)
+    int            has_value;
+} zz_task_frame;
+
+// One suspended waiter: either a task (requeue on handoff — no futex)
+// or a parked thread (condvar signal). Frames are always the handoff
+// target; `fn`/`join` rebuild the task for requeue (core.c-private
+// `zz_task_t` layout stays out of this header).
+typedef struct zz_green_waiter {
+    struct zz_green_waiter *next;
+    zz_value                fn;    // task closure (shallow; freed once at completion)
+    zz_task_join           *join;  // task join handle
+    zz_task_frame          *frame; // handoff target (value lands here)
+    int                     is_task;
+} zz_green_waiter;
+
+void zz_task_frame_init(zz_task_frame *fr);
+zz_task_frame *zz_green_frame(void); // TLS current frame (NULL off-task)
+void zz_green_frame_set(zz_task_frame *fr); // sync-call hygiene endpoint
+zz_task_frame *zz_frame_new(void);   // heap frame from the B4 pool
+void zz_frame_free(zz_task_frame *fr); // release cells; pool/free struct
+void zz_sync_frame_cleanup(zz_task_frame *fr); // `cleanup` attr endpoint
+// Per-thread suspend verdict (B3): set by green entries on every return
+// (1 = this call suspended the task, 0 = value returned). Thread-local
+// so a resuming run can never corrupt the suspending run's unwind that
+// it legitimately overlaps (ownership already transferred at handoff).
+int zz_green_suspended(void);
+// Mark the current run live again: emitted at every state-machine resume
+// label. Without this, a run that suspends once and then returns without
+// another blocking call keeps the stale suspend verdict and the
+// trampoline drops its completion (silent hang on `task.join` chains).
+void zz_green_resumed(void);
+
+// Blocking points with green fast paths: hit → value; miss → register
+// the frame as a waiter and either suspend (task frames: return to the
+// trampoline) or park the thread (sync frames). NULL frame degrades to
+// the blocking call (thread parks; always correct).
+//
+// `resume_id` is recorded into the frame under the same lock that queues
+// the waiter — before the waiter becomes visible — so a resuming run can
+// never dispatch on a stale id (the handoff that requeues it is ordered
+// after the write by that lock).
+zz_value zz_chan_recv_green(zz_value chan, zz_task_frame *fr, int resume_id, int *err);
+zz_value zz_task_join_recv_green(zz_value join, zz_task_frame *fr, int resume_id, int *err);
+
+// Task join handle for spawned threads.
+struct zz_task_join {
+    zz_thrd_t       thread;
+    zz_value        result;
+    int             completed;
+    int             consumed;   // set once `task.try_join` takes the result
+    zz_mtx_t lock;
+    zz_cnd_t cond;
+    // Green waiters (B3): tasks/threads suspended in `task.join` that
+    // must be resumed by direct handoff on completion (no condvar
+    // round-trip for task waiters). Served FIFO before the condvar.
+    struct zz_green_waiter *gwait_head;
+    struct zz_green_waiter *gwait_tail;
+    struct zz_green_waiter *gwait_pool; // lock-protected node free-list
+    size_t          gwait_pool_n;
+    size_t          green_waiters; // __atomic: queued green waiters
+    size_t          gparked; // __atomic: thread-parked green waiters (gate broadcasts)
+    // Blocking `task.join` waiters parked on `cond` (announce-then-verify
+    // around the wait, like channel sleepers). Completion signals the
+    // condvar only when this is non-zero, so waiter-free completions —
+    // the fan-in steady state — pay no futex wake at all.
+    size_t          sleepers; // __atomic
+};
+
+// ---- arena allocator ---------------------------------------------------
+// A bump allocator for non-escaping local allocations. O(1) alloc, O(1)
+// reset. Each function gets its own arena that is initialized on entry and
+// reset on exit. Objects allocated here do NOT need individual free calls.
+//
+// Thread-local: each thread maintains its own arena (no locking needed).
+//
+// Overflow chunks form a singly-linked list so that zz_arena_destroy can
+// free them all in one walk. Each node ADOPTS a full primary buffer (no
+// copying): the buffer stays mapped and readable until reset/destroy, so
+// in-flight pointers (e.g. an object header allocated just before its
+// payload overflowed) remain valid. Copying instead would leave such
+// pointers dangling at freed memory (heap corruption).
+typedef struct zz_arena_chunk {
+    struct zz_arena_chunk *next;
+    char *buf;              // adopted overflow buffer (owned by this node)
+    size_t cap;             // capacity of buf (informational)
+} zz_arena_chunk;
+
+#define ZZ_ARENA_NCLASSES 8
+static const size_t ZZ_ARENA_CLASS_SIZES[ZZ_ARENA_NCLASSES] = {
+    8, 16, 32, 64, 128, 256, 512, 1024
+};
+
+// Size-class index for a requested size (rounds up to nearest class,
+// clamps to largest class). Returns 0 for size 0.
+static inline int zz_arena_size_class_for(size_t size) {
+    if (size <= 8) return 0;
+    if (size <= 16) return 1;
+    if (size <= 32) return 2;
+    if (size <= 64) return 3;
+    if (size <= 128) return 4;
+    if (size <= 256) return 5;
+    if (size <= 512) return 6;
+    return 7;
+}
+
+typedef struct zz_arena {
+    char  *buf;              // current contiguous block (primary or overflow)
+    size_t cap;              // total capacity in bytes of current block
+    size_t offsets[ZZ_ARENA_NCLASSES];  // per-size-class bump offsets
+    zz_arena_chunk *chunks;  // linked list of overflow chunks (for destroy)
+} zz_arena;
+
+// O(1)-ish reset: free all arena allocations at once. Overflow chunks
+// (prior iterations' overflowed buffers) are freed; the primary block is
+// kept for reuse, so the steady state is one malloc-free reset when the
+// working set fits. Previously chunks were never released here, so any
+// loop whose per-iteration footprint exceeded the primary block leaked a
+// chunk per iteration (GBs on string-accumulation loops).
+// Contract unchanged: every live pointer into the arena (primary or
+// chunks) is dead after reset — escaping values must be healed out first
+// (see zz_str_heal_arena / zz_heal_for_move).
+static inline void zz_arena_reset(zz_arena *a) {
+    zz_arena_chunk *chunk = a->chunks;
+    while (chunk) {
+        zz_arena_chunk *next = chunk->next;
+        free(chunk->buf);
+        free(chunk);
+        chunk = next;
+    }
+    a->chunks = NULL;
+    for (int i = 0; i < ZZ_ARENA_NCLASSES; i++) a->offsets[i] = 0;
+}
+
+// Reset the arena and hint the C allocator to return freed heap pages to
+// the OS. Slower than bare reset — call only at function-level cleanup,
+// not per-iteration in tight loops. Like `zz_arena_reset`, overflows are
+// freed (otherwise a function whose working set overflowed would leak its
+// chunks at exit).
+static inline void zz_arena_reset_trim(zz_arena *a) {
+    zz_arena_chunk *chunk = a->chunks;
+    while (chunk) {
+        zz_arena_chunk *next = chunk->next;
+        free(chunk->buf);
+        free(chunk);
+        chunk = next;
+    }
+    a->chunks = NULL;
+    for (int i = 0; i < ZZ_ARENA_NCLASSES; i++) a->offsets[i] = 0;
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// ---- constructors ------------------------------------------------------
+static inline zz_value zz_unit(void) {
+    zz_value v = {ZZ_UNIT, {0}};
+    return v;
+}
+static inline zz_value zz_int(int64_t i) {
+    zz_value v = {ZZ_INT, {0}};
+    v.i = i;
+    return v;
+}
+static inline zz_value zz_float(double f) {
+    zz_value v = {ZZ_FLOAT, {0}};
+    v.f = f;
+    return v;
+}
+static inline zz_value zz_bool(bool b) {
+    zz_value v = {ZZ_BOOL, {0}};
+    v.b = b;
+    return v;
+}
+
+// ---- refcount fast path ------------------------------------------------
+// Unified refcounting inlined: strings use atomic refcounts (plain would
+// race when a value crosses threads via channels or spawn captures —
+// channel send/recv and spawn/closure paths share strings across threads),
+// arrays/dicts/funcs delegate to the out-of-line atomic ARC helpers.
+// Inlining removes a call + switch dispatch on every boxed touch
+// (clone/assign/index-load) in hot loops; the atomic slow paths stay
+// out-of-line in memory.c so hot call sites stay small.
+//
+// Forward declarations for helpers defined later in the TU.
+void zz_retain_array(zz_array *a);
+void zz_release_array(zz_array *a);
+void zz_retain_bytes(zz_bytes *b);
+void zz_release_bytes(zz_bytes *b);
+void zz_retain_dict(zz_dict *d);
+void zz_release_dict(zz_dict *d);
+void zz_retain_func(zz_func *f);
+void zz_release_func(zz_func *f);
+void zz_release_variant(zz_value *v);
+void zz_release_object(zz_value *v);
+void zz_str_header_free(zz_str *s);
+void zz_vbox_release(zz_value *payload);
+
+// Retain one reference on a boxed struct object (mirrors the release in
+// `zz_release_object`: clones share ownership, so every clone must bump).
+static inline void zz_retain_object(zz_object *o) {
+    if (o) {
+        if (zz_arc_relaxed_enabled()) o->refs += 1;
+        else __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED);
+    }
+}
+
+// ---- variant / JSON payload boxes (ARC) --------------------------------
+// An Option/Result/JSON wrapper is a 16-byte value; its inner value lives
+// in a heap box. Cloning a wrapper is a shallow share, so the box must
+// outlive *every* owner and therefore carries its own refcount (the same
+// model as strings/arrays/dicts).
+//
+// This box used to be a bare `malloc(sizeof(zz_value))` with no refcount,
+// which made `zz_release_variant` free a box that another owner still
+// pointed at: `o := .some("x"); a := [o, o]` double-freed on the second
+// element's release (#507). The old workaround was to leak the box
+// (`zz_release_shared`).
+//
+// `payload` deliberately keeps pointing at the box's `inner` field, so
+// every payload reader (`*v.payload`) stays valid; the header is recovered
+// with `zz_vbox_of`. Boxes are only ever created by `zz_vbox_new`, and are
+// only freed by `zz_vbox_release` / `zz_vbox_take`.
+//
+// `refs` is a plain `int64_t` touched only through `__atomic_*` builtins
+// (the convention shared with `zz_str`/`zz_object`/`zz_range`), so the box
+// header is safe to hand across threads (spawn captures, channel sends).
+typedef struct {
+    int64_t refs;
+    zz_value inner;
+} zz_vbox;
+
+static inline zz_vbox *zz_vbox_of(zz_value *payload) {
+    return (zz_vbox *)((char *)payload - offsetof(zz_vbox, inner));
+}
+
+// Forward declaration: zz_clone is defined below; needed by zz_vbox_new to
+// clone the inner value so the box owns an independent reference.
+static inline zz_value zz_clone(zz_value v);
+
+// Load a `state` value with an uninitialized-guard (D1). Aborts with a clear
+// diagnostic if the binding's initializer has not run yet. `slot` points at
+// the `zz_state_*` global; `init_flag` is its parallel `zz_state_init_*`
+// bool, set to true by the generated init code.
+static inline zz_value zz_state_load_checked(zz_value *slot, int *init_flag,
+                                             const char *name) {
+    if (!*init_flag) {
+        fprintf(stderr,
+                "error: read of `state` `%s` before its initializer ran\n"
+                "hint: ensure the `state` declaration executes before any read",
+                name);
+        abort();
+    }
+    return zz_clone(*slot);
+}
+
+// Allocate a box owning one reference to `inner`; returns the payload
+// pointer to store in the wrapper (NULL if the allocation failed).
+static inline zz_value *zz_vbox_new(zz_value inner) {
+    zz_vbox *b = (zz_vbox *)malloc(sizeof(zz_vbox));
+    if (!b) {
+        return NULL;
+    }
+    b->refs = 1;
+    b->inner = inner;
+    return &b->inner;
+}
+
+static inline void zz_vbox_retain(zz_value *payload) {
+    if (payload) {
+        zz_vbox *b = zz_vbox_of(payload);
+        if (zz_arc_relaxed_enabled()) b->refs += 1;
+        else __atomic_add_fetch(&b->refs, 1, __ATOMIC_RELAXED);
+    }
+}
+
+// ZZ_DB owns a live sqlite/Postgres connection; the full handle type
+// lives in core.c. These hooks keep the inline ARC switches below
+// backend-agnostic and close the connection on the last release.
+void zz_db_retain_handle(void *db);
+void zz_db_release_handle(void *db);
+// B1: closure rep refcounting (defined in core.c). `zz_closure_release`
+// nulls the slot on last drop so callers never keep a dangling payload.
+void zz_closure_retain(zz_value v);
+void zz_closure_release(zz_value *v);
+
+static inline void zz_retain(zz_value *v) {
+    switch (v->tag) {
+    case ZZ_STR:
+        if (v->s && !v->s->interned && v->s->refs > 0) {
+            if (zz_arc_relaxed_enabled()) v->s->refs += 1;
+            else __atomic_add_fetch(&v->s->refs, 1, __ATOMIC_RELAXED);
+        }
+        break;
+    case ZZ_ARRAY:
+        zz_retain_array(v->arr);
+        break;
+    case ZZ_BYTES:
+        zz_retain_bytes(v->bytes);
+        break;
+    case ZZ_DICT:
+        zz_retain_dict(v->dict);
+        break;
+    case ZZ_FUNC:
+        zz_retain_func(v->fn);
+        break;
+    case ZZ_RANGE:
+        if (v->range) {
+            if (zz_arc_relaxed_enabled()) v->range->refs += 1;
+            else __atomic_add_fetch(&v->range->refs, 1, __ATOMIC_RELAXED);
+        }
+        break;
+    case ZZ_TUPLE:
+        // B8: tuple payload is a malloc'd slot — retain the inner array so
+        // the copy shares ownership of the payload contents.
+        if (v->payload) zz_retain(v->payload);
+        break;
+    case ZZ_OBJECT:
+        zz_retain_object(v->obj);
+        break;
+    case ZZ_OPTION_SOME:
+    case ZZ_RESULT_OK:
+    case ZZ_RESULT_ERR:
+    case ZZ_JSON:
+        zz_vbox_retain(v->payload);
+        break;
+    case ZZ_DB:
+        if (v->db) zz_db_retain_handle(v->db);
+        break;
+    case ZZ_NATIVE:
+        // B1: closures are refcounted reps — bump on retain.
+        if (v->payload) zz_closure_retain(*v);
+        break;
+    default:
+        break;
+    }
+}
+
+// Release a `ZZ_FILE` streaming handle: close the underlying FILE if still
+// open, free the owned path copy and the handle struct itself. `zz_fs_close`
+// only flushes/fcloses and marks closed — it does not free the struct — so
+// release is the single owner. Defined in core.c (struct zz_file is complete
+// there). Idempotent and nulls the slot, so cleanup attributes are safe.
+void zz_release_file_handle(zz_value *v);
+
+static inline void zz_release(zz_value *v) {
+    switch (v->tag) {
+    case ZZ_STR:
+    case ZZ_MUTABLE_STR:
+        // Mutable builders are exclusively owned but still carry a heap
+        // header/buffer. They must be freed exactly like immutable strings;
+        // omitting this tag leaked every unfrozen loop accumulator.
+        if (v->s && !v->s->interned) {
+            // Arena-allocated strings have refs==0 sentinel — skip free.
+            if (v->s->refs == 0) {
+                return;
+            }
+            int last = zz_arc_relaxed_enabled()
+                ? (--v->s->refs == 0)
+                : (__atomic_sub_fetch(&v->s->refs, 1, __ATOMIC_ACQ_REL) == 0);
+            if (last) {
+                // SSO strings (cap==0) have no separate heap buffer.
+                // Heap strings (cap>0) store data in a separate malloc'd buffer.
+                if (v->s->cap > 0) free(v->s->heap);
+                zz_str_header_free(v->s);
+            }
+        }
+        break;
+    case ZZ_ARRAY:
+        zz_release_array(v->arr);
+        break;
+    case ZZ_FLAT_STR_ARRAY:
+        zz_release_flat_str_array(v->flat_str);
+        break;
+    case ZZ_BYTES:
+        zz_release_bytes(v->bytes);
+        break;
+    case ZZ_DICT:
+        zz_release_dict(v->dict);
+        break;
+    case ZZ_FUNC:
+        zz_release_func(v->fn);
+        break;
+    case ZZ_OPTION_SOME:
+    case ZZ_RESULT_OK:
+    case ZZ_RESULT_ERR:
+    case ZZ_JSON:
+        zz_release_variant(v);
+        break;
+    case ZZ_RANGE:
+        if (v->range) {
+            int last = zz_arc_relaxed_enabled()
+                ? (--v->range->refs == 0)
+                : (__atomic_sub_fetch(&v->range->refs, 1, __ATOMIC_ACQ_REL) == 0);
+            if (last) free(v->range);
+        }
+        break;
+    case ZZ_TUPLE:
+        // B8: release the inner array and free the malloc'd payload slot.
+        if (v->payload) {
+            zz_release(v->payload);
+            free(v->payload);
+            v->payload = NULL;
+        }
+        break;
+    case ZZ_OBJECT:
+        zz_release_object(v);
+        break;
+    case ZZ_DB:
+        if (v->db) {
+            // Clear the slot before releasing so a C cleanup handler
+            // attached to a DB local cannot double-release, and a
+            // later stale read degrades to the closed tombstone.
+            void *db = v->db;
+            v->db = NULL;
+            zz_db_release_handle(db);
+        }
+        break;
+    case ZZ_FILE:
+        // Streaming handle: release is the single owner that frees the
+        // handle. `zz_fs_close` only flushes/fcloses and marks closed; it
+        // does not free the struct. Defined out of line (core.c) because
+        // `struct zz_file` is incomplete in this header.
+        zz_release_file_handle(v);
+        break;
+    case ZZ_NATIVE:
+        // B1: closures are refcounted reps — drop; teardown+free at 0,
+        // slot nulled so no dangling payload remains.
+        zz_closure_release(v);
+        break;
+    case ZZ_WEAK:
+        if (v->weak) {
+            int last = zz_arc_relaxed_enabled()
+                ? (--v->weak->weak == 0)
+                : (__atomic_sub_fetch(&v->weak->weak, 1, __ATOMIC_ACQ_REL) == 0);
+            if (last) {
+                zz_release(&v->weak->value);
+                free(v->weak);
+                v->weak = NULL;
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// `__attribute__((cleanup))` endpoint for DB locals: function-scope
+// locals in generated C are not otherwise released, so an AOT handler
+// that opens a connection per request would leak it. Release is
+// idempotent (the DB case above nulls the slot), so an explicit
+// `sqlz.close`/loop release followed by cleanup is safe.
+static inline void zz_db_value_cleanup(zz_value *v) {
+    zz_release(v);
+}
+
+// Forward: defined in strings.c (same translation unit once the runtime
+// sources are concatenated). Heals an arena-owned string (refs==0
+// sentinel) into an independent heap copy; every other value passes
+// through unchanged. Retaining stores must heal: the per-iteration
+// loop-arena reset reuses the buffer, so a stored alias would read back
+// garbage on the next iteration (and dangle past loop-arena destroy).
+zz_value zz_str_heal_arena(zz_value v);
+// Forward: defined in collections.c. Arena predicates + move-path heal
+// for containers (deep copy of arena-owned arrays/dicts, adopt heap).
+// `zz_assign` heals through these so `a[i] = lit` and `x = lit` inside
+// loops never alias the loop arena past its reset.
+int zz_array_is_arena(const zz_array *a);
+int zz_dict_is_arena(const zz_dict *d);
+zz_value zz_heal_for_move(zz_value v);
+
+static inline void zz_assign(zz_value *dst, zz_value src) {
+    // Release old value if it's a refcounted type.
+    if (dst->tag == ZZ_STR || dst->tag == ZZ_MUTABLE_STR ||
+        dst->tag == ZZ_ARRAY || dst->tag == ZZ_BYTES ||
+        dst->tag == ZZ_DICT || dst->tag == ZZ_FUNC || dst->tag == ZZ_OBJECT ||
+        dst->tag == ZZ_RANGE || dst->tag == ZZ_DB || dst->tag == ZZ_FILE ||
+        dst->tag == ZZ_NATIVE ||
+        dst->tag == ZZ_OPTION_SOME || dst->tag == ZZ_RESULT_OK ||
+        dst->tag == ZZ_RESULT_ERR || dst->tag == ZZ_JSON ||
+        dst->tag == ZZ_WEAK) {
+        zz_release(dst);
+    }
+    // Heal arena-owned values into independent heap copies (loop-arena
+    // reset would otherwise corrupt the stored alias). Healed values
+    // arrive fresh-owned (refs==1, solely ours), so the retain below
+    // must be skipped for them — retaining would leak one share.
+    int healed = 0;
+    if (src.tag == ZZ_STR && src.s && !src.s->interned && src.s->refs == 0) {
+        src = zz_str_heal_arena(src);
+        // Healed strings arrive fresh-owned (refs==1, solely ours); retaining
+        // would leak one share since `dst` is the only owner.
+        healed = 1;
+    } else if (src.tag == ZZ_ARRAY && src.arr && zz_array_is_arena(src.arr)) {
+        src = zz_heal_for_move(src);
+        healed = 1;
+    } else if (src.tag == ZZ_DICT && src.dict && zz_dict_is_arena(src.dict)) {
+        src = zz_heal_for_move(src);
+        healed = 1;
+    }
+    *dst = src;
+    // Retain the new value for refcounted types. ZZ_STR is included here:
+    // without it, `zz_assign(&dst, tmp); zz_release(&tmp);` frees the only
+    // share of a heap string while `dst` still aliases it (use-after-free).
+    // Interned singletons (immortal) and arena strings (healed above, or
+    // refs==0 skipped by zz_retain) are no-ops under zz_retain.
+    if (!healed && (src.tag == ZZ_ARRAY || src.tag == ZZ_BYTES || src.tag == ZZ_DICT || src.tag == ZZ_FUNC ||
+        src.tag == ZZ_OBJECT || src.tag == ZZ_RANGE || src.tag == ZZ_DB ||
+        src.tag == ZZ_NATIVE ||
+        src.tag == ZZ_OPTION_SOME || src.tag == ZZ_RESULT_OK ||
+        src.tag == ZZ_RESULT_ERR || src.tag == ZZ_JSON ||
+        src.tag == ZZ_WEAK || src.tag == ZZ_STR)) {
+        zz_retain(dst);
+    }
+}
+
+// Forward-declared here (defined in strings.c, which follows core.h in the
+// concatenated runtime TU): zz_clone needs it for ZZ_MUTABLE_STR copies.
+zz_value zz_str_new(const char *s, size_t len);
+
+static inline zz_value zz_clone(zz_value v) {
+    switch (v.tag) {
+    case ZZ_STR:
+        // The refs>0 guard matters: arena strings (refs==0 sentinel) must
+        // never be promoted to heap ownership by a bare bump.
+        if (v.s && !v.s->interned && v.s->refs > 0) {
+            if (zz_arc_relaxed_enabled()) v.s->refs += 1;
+            else __atomic_add_fetch(&v.s->refs, 1, __ATOMIC_RELAXED);
+        }
+        break;
+    case ZZ_MUTABLE_STR:
+        // Mutable strings are never shared: clone creates an immutable copy.
+        // Do NOT flip mutable on the shared struct — that would corrupt the
+        // original. Allocate a fresh immutable zz_str instead.
+        if (v.s && !v.s->interned) {
+            return zz_str_new(zz_str_ptr(v.s), v.s->len);
+        }
+        break;
+    case ZZ_ARRAY:
+        zz_retain_array(v.arr);
+        break;
+    case ZZ_FLAT_STR_ARRAY:
+        if (v.flat_str) {
+            zz_flat_str_array *f = v.flat_str;
+            if (zz_arc_relaxed_enabled()) f->refs += 1;
+            else __atomic_add_fetch(&f->refs, 1, __ATOMIC_RELAXED);
+        }
+        break;
+    case ZZ_BYTES:
+        zz_retain_bytes(v.bytes);
+        break;
+    case ZZ_DICT:
+        zz_retain_dict(v.dict);
+        break;
+    case ZZ_FUNC:
+        zz_retain_func(v.fn);
+        break;
+    case ZZ_OBJECT:
+        // Boxed structs share ownership on clone (see `zz_retain_object`);
+        // without this bump, overwriting a field frees the object while
+        // other owners still reference it.
+        zz_retain_object(v.obj);
+        break;
+    case ZZ_RANGE:
+        if (v.range) {
+            if (zz_arc_relaxed_enabled()) v.range->refs += 1;
+            else __atomic_add_fetch(&v.range->refs, 1, __ATOMIC_RELAXED);
+        }
+        break;
+    case ZZ_TUPLE: {
+        // B8: deep-clone the malloc'd payload slot so the copy does not
+        // share it with the source (which would leak on release). On OOM
+        // fall through and return v unchanged (shared, previous behavior).
+        zz_value *slot = (zz_value *)malloc(sizeof(zz_value));
+        if (slot) {
+            *slot = zz_clone(*v.payload);
+            v.payload = slot;
+        }
+        break;
+    }
+    case ZZ_OPTION_SOME:
+    case ZZ_RESULT_OK:
+    case ZZ_RESULT_ERR:
+    case ZZ_JSON:
+        zz_vbox_retain(v.payload);
+        break;
+    case ZZ_DB:
+        if (v.db) zz_db_retain_handle(v.db);
+        break;
+    case ZZ_WEAK:
+        if (v.weak) {
+            if (zz_arc_relaxed_enabled()) v.weak->weak += 1;
+            else __atomic_add_fetch(&v.weak->weak, 1, __ATOMIC_RELAXED);
+        }
+        break;
+    case ZZ_NATIVE:
+        // B1: closures are refcounted reps — bump on clone (shared owner).
+        if (v.payload) zz_closure_retain(v);
+        break;
+    default:
+        break;
+    }
+    return v;
+}
+
+// Move the inner value out of a box this owner holds exclusively: the
+// caller takes over the inner's references and the box is freed without
+// releasing them. A shared box cannot be moved out of, so its owner gets
+// a clone of the inner instead (the box keeps its other owners' copy).
+// Defined here because it needs `zz_clone`; the `zz_vbox` type and the
+// other helpers are above `zz_retain`.
+static inline zz_value zz_vbox_take(zz_value *payload) {
+    zz_vbox *b = zz_vbox_of(payload);
+    if (zz_arc_relaxed_enabled() ? b->refs == 1 : __atomic_load_n(&b->refs, __ATOMIC_ACQUIRE) == 1) {
+        zz_value inner = b->inner;
+        free(b);
+        return inner;
+    }
+    zz_value inner = zz_clone(b->inner);
+    zz_vbox_release(payload);
+    return inner;
+}
+
+// ---- binaries ----------------------------------------------------------
+#define ZZOP_ADD 1
+#define ZZOP_SUB 2
+#define ZZOP_MUL 3
+#define ZZOP_DIV 4
+#define ZZOP_REM 5
+#define ZZOP_POW 6
+#define ZZOP_EQ 7
+#define ZZOP_NE 8
+#define ZZOP_LT 9
+#define ZZOP_GT 10
+#define ZZOP_LE 11
+#define ZZOP_GE 12
+#define ZZOP_AND 13
+#define ZZOP_OR 14
+#define ZZOP_XOR 15
+#define ZZOP_SHL 16
+#define ZZOP_SHR 17
+
+zz_value zz_binop(int op, zz_value a, zz_value b);
+zz_value zz_unimplemented_native(const char *name);
+zz_value zz_neg(zz_value a);
+zz_value zz_not(zz_value a);
+zz_value zz_bitnot(zz_value a);
+bool zz_truthy(zz_value v);
+
+// ---- calls --------------------------------------------------------------// Closure entry point: args, argc, then the captured environment (array of
+// shared heap-cell pointers, one per free variable at the creation site).
+typedef zz_value (*zz_dispatch_fn)(zz_value *args, size_t argc, void **env, size_t nenv);
+
+// Build a callable closure value from a generated function pointer. The
+// payload stores the function pointer (not a refcounted object).
+zz_value zz_closure_make(zz_dispatch_fn f);
+// Build a closure value with a captured environment: `cells` (array of
+// `nenv` shared-cell pointers) is copied into the heap payload so the
+// environment outlives the creating scope. Cells themselves are shared,
+// never copied — owner and closures read/write the same storage.
+zz_value zz_closure_make_ex(zz_dispatch_fn f, void **cells, size_t nenv);
+// Typed variant: `kinds[i]`/`sizes[i]` describe `cells[i]` (`ZZ_CELL_VALUE`
+// = boxed `zz_value*` cell, deep-copied by `zz_value_dup`; `ZZ_CELL_RAW` =
+// scalar/struct cell of `sizes[i]` bytes, copied with a fresh memcpy).
+// NULL `kinds`/`sizes` means every cell is `ZZ_CELL_VALUE`. The rep owns
+// its copies of both arrays.
+#define ZZ_CELL_VALUE 0
+#define ZZ_CELL_RAW 1
+zz_value zz_closure_make_ex_typed(
+    zz_dispatch_fn f,
+    void **cells,
+    const unsigned char *kinds,
+    const size_t *sizes,
+    size_t nenv);
+// Box a plain (args, argc) ZZ function as a first-class callable value
+// (`f := add`). The target rides in a RAW env cell (plain bytes — never
+// freed as an object; heap-owned so release stays sound) behind a thunk
+// adapting it to the dispatch convention. Only for regular functions:
+// externs need a C ABI a value cannot carry, and methods take a separate
+// `self` (see `zz_func_of_static_method` below).
+zz_value zz_func_of_static(zz_native_fn f);
+
+// Box an impl method as a first-class callable value (`f := Box.show__inner`).
+// Methods take `self` separately from the args array, so the thunk extracts
+// self = args[0] and passes args[1..] as the method's arg array. Needed for
+// decorators and higher-order calls that receive methods as values.
+typedef zz_value (*zz_value_method_fn)(zz_value *self, zz_value *args, size_t argc);
+zz_value zz_func_of_static_method(zz_value_method_fn f);
+// Extract the generated function pointer from a closure value.
+zz_dispatch_fn zz_closure_target(zz_value v);
+// Suspendable-frame (B3) constructors: like the plain makers, but the
+// rep is flagged green so the trampoline runs it with a task frame and
+// `recv`/`join` inside suspend instead of parking the thread.
+zz_value zz_closure_make_green(zz_dispatch_fn f);
+zz_value zz_closure_make_ex_typed_green(
+    zz_dispatch_fn f,
+    void **cells,
+    const unsigned char *kinds,
+    const size_t *sizes,
+    size_t nenv);
+void zz_closure_set_green(zz_value v);
+int zz_closure_is_green(zz_value v);
+// Extract the captured environment from a closure value (NULL + 0 when none).
+void **zz_closure_env(zz_value v, size_t *nenv);
+// Call a closure value with args. Returns unit when `f` is not a closure
+// (null target) so unresolvable callees keep the old unit behavior
+// instead of crashing.
+zz_value zz_call_closure(zz_value f, zz_value *args, size_t argc);
+// Raw variant: no TLS frame management (the trampoline manages TLS
+// itself around this call).
+zz_value zz_call_closure_raw(zz_value f, zz_value *args, size_t argc);
+// Publish a task result (trampoline completion path).
+void zz_task_join_complete(zz_task_join *join, zz_value result);
+
+zz_value zz_call(zz_value fn, zz_value *args, size_t argc, int *err);
+
+// Codegen helper shims.
+zz_value zz_call_native1(zz_value (*f)(zz_value, int *), zz_value a);
+zz_value zz_call_native0(zz_value (*f)(zz_value, int *));
+zz_value zz_call_native2(zz_value (*f)(zz_value, zz_value, int *), zz_value a, zz_value b);
+zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c);
+zz_value zz_call_native4(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d);
+zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e);
+zz_value zz_call_native6(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e, zz_value g);
+zz_value zz_call_native_spawn(zz_dispatch_fn fn, void **cells,
+                              const unsigned char *kinds, const size_t *sizes,
+                              size_t nenv, int is_green);
+
+// ---- io / math / time natives ------------------------------------------
+zz_value zz_io_println(zz_value v, int *err);
+zz_value zz_io_print(zz_value v, int *err);
+// Variadic print/println (#713): space-separated values, no fixed arity.
+zz_value zz_io_print_args(size_t argc, const zz_value *args);
+zz_value zz_io_println_args(size_t argc, const zz_value *args);
+zz_value zz_io_input(zz_value prompt, int *err);
+zz_value zz_dbg(zz_value v, int *err);
+zz_value zz_assert(zz_value v, int *err);
+zz_value zz_assert_eq(zz_value a, zz_value b, int *err);
+zz_value zz_assert_ne(zz_value a, zz_value b, int *err);
+zz_value zz_assert_approx_eq(zz_value a, zz_value b, zz_value eps, int *err);
+zz_value zz_fail(zz_value v, int *err);
+zz_value zz_assert_contains(zz_value hay, zz_value needle, int *err);
+zz_value zz_assert_starts_with(zz_value s, zz_value prefix, int *err);
+zz_value zz_assert_ends_with(zz_value s, zz_value suffix, int *err);
+zz_value zz_assert_len(zz_value v, zz_value n, int *err);
+zz_value zz_assert_gt(zz_value a, zz_value b, int *err);
+zz_value zz_assert_lt(zz_value a, zz_value b, int *err);
+zz_value zz_assert_is_some(zz_value v, int *err);
+zz_value zz_assert_is_none(zz_value v, int *err);
+zz_value zz_assert_is_ok(zz_value v, int *err);
+zz_value zz_assert_is_err(zz_value v, int *err);
+zz_value zz_test_temp_dir(zz_value prefix, int *err);
+zz_value zz_test_free_port(zz_value unused, int *err);
+zz_value zz_assert_snapshot(zz_value actual, zz_value name, int *err);
+zz_value zz_black_box(zz_value v, int *err);
+// PNSA: math.abs moved to pure-Zz (scalar.zz).
+// C twin removed; symbol resolved from libzz_stdlib.a in AOT.
+// PNSA: math.floor/ceil/trunc/round moved to pure-Zz (rounding.zz).
+// C twins removed; symbols resolved from libzz_stdlib.a in AOT.
+// PNSA: math.signum moved to pure-Zz (scalar.zz).
+// C twin removed; symbol resolved from libzz_stdlib.a in AOT.
+// PNSA: math.clamp is now PureZz (generic <T: Ord> -> T).
+// C twin removed; symbol resolved from libzz_stdlib.a in AOT.
+// PNSA: math.is_nan / math.is_inf moved to pure-Zz (log.zz).
+// C twins removed; symbols resolved from libzz_stdlib.a in AOT.
+zz_value zz_math_pi(zz_value unused, int *err);
+zz_value zz_math_e(zz_value unused, int *err);
+zz_value zz_math_tau(zz_value unused, int *err);
+zz_value zz_math_inf(zz_value unused, int *err);
+zz_value zz_math_nan(zz_value unused, int *err);
+// PNSA: math.isqrt/math.mean/math.median/math.dot_product/math.magnitude/math.matrix_mul moved to pure-Zz.
+// C twins removed; symbols resolved from libzz_stdlib.a in AOT.
+zz_value zz_math_rand_range(zz_value min, zz_value max, int *err);
+zz_value zz_time_now_ms(zz_value unused, int *err);
+zz_value zz_time_sleep_ms(zz_value ms, int *err);
+
+// ---- type casts ---------------------------------------------------------
+// Saturating float→int64 conversion, matching `zz_int_cast`'s ZZ_FLOAT arm
+// and the VM: NaN maps to 0, ±∞ and out-of-range values clamp to the int64
+// ends. Raw scalar `int(x) ?? d` lowering calls this so the unboxed fast
+// path keeps boxed semantics (and never executes the UB of a bare cast).
+static inline int64_t zz_i64_sat(double f) {
+    if (isnan(f)) return 0;
+    if (f >= (double)INT64_MAX) return INT64_MAX;
+    if (f <= (double)INT64_MIN) return INT64_MIN;
+    return (int64_t)f;
+}
+zz_value zz_typeof(zz_value v, int *err);
+zz_value zz_clone_deep(zz_value v, int *err);
+zz_value zz_int_cast(zz_value v, int *err);
+zz_value zz_float_cast(zz_value v, int *err);
+zz_value zz_bool_cast(zz_value v, int *err);
+
+// Coerce a boxed zz_value to a raw C double, matching the VM's `to_float`:
+// Int → (double)i, Float → f, anything else → 0.0. Used when unboxing a
+// function argument or local to a `float` local so a call like
+// `math.log(1)` (int arg, float param) reads a valid value instead of
+// uninitialized `.f` memory.
+double zz_val_to_double(zz_value v);
+
+// ---- weak references ----------------------------------------------------
+zz_value zz_value_weak(zz_value v, int *err);
+zz_value zz_value_upgrade(zz_value v, int *err);
+
+// ---- env natives --------------------------------------------------------
+zz_value zz_env_get(zz_value name, int *err);
+zz_value zz_env_var(zz_value name, int *err);
+zz_value zz_env_args(zz_value unused, int *err);
+// Cross-platform environment + OS identity (mirrors `natives/env`).
+zz_value zz_env_set(zz_value name, zz_value val, int *err);
+zz_value zz_env_remove(zz_value name, int *err);
+zz_value zz_env_vars(zz_value unused, int *err);
+zz_value zz_env_cwd(zz_value unused, int *err);
+zz_value zz_env_set_cwd(zz_value path, int *err);
+zz_value zz_env_exe_path(zz_value unused, int *err);
+zz_value zz_env_home_dir(zz_value unused, int *err);
+zz_value zz_env_temp_dir(zz_value unused, int *err);
+zz_value zz_env_user(zz_value unused, int *err);
+zz_value zz_env_os(zz_value unused, int *err);
+zz_value zz_env_arch(zz_value unused, int *err);
+
+// ---- fs natives ---------------------------------------------------------
+// Comprehensive non-blocking filesystem (see core.c): every fallible op
+// returns `Result<_, str>` with unified `fs:<op>:<code>: <path>`
+// diagnostics (never raw `strerror` text), so the VM and AOT engines agree
+// byte-for-byte. Blocking syscalls top up the executor when running on a
+// worker thread, so the scheduler never stalls; the public API stays
+// synchronous-looking (`fs.read_to_string(path)`).
+zz_value zz_fs_read(zz_value path, int *err);
+zz_value zz_fs_read_bytes(zz_value path, int *err);
+zz_value zz_fs_write(zz_value path, zz_value data, int *err);
+zz_value zz_fs_append(zz_value path, zz_value data, int *err);
+zz_value zz_fs_copy(zz_value src, zz_value dst, int *err);
+zz_value zz_fs_move(zz_value src, zz_value dst, int *err);
+zz_value zz_fs_exists(zz_value path, int *err);
+zz_value zz_fs_is_file(zz_value path, int *err);
+zz_value zz_fs_is_dir(zz_value path, int *err);
+zz_value zz_fs_remove(zz_value path, int *err);
+zz_value zz_fs_mkdir(zz_value path, int *err);
+zz_value zz_fs_mkdir_all(zz_value path, int *err);
+zz_value zz_fs_readdir(zz_value path, int *err);
+zz_value zz_fs_read_dir(zz_value path, int *err);
+zz_value zz_fs_remove_dir_all(zz_value path, int *err);
+zz_value zz_fs_walk_dir(zz_value path, int *err);
+zz_value zz_fs_stat(zz_value path, int *err);
+zz_value zz_fs_scan_counts(
+    zz_value path,
+    zz_value markers,
+    zz_value bstart,
+    zz_value bend,
+    zz_value nested,
+    zz_value whole,
+    int *err
+);
+zz_value zz_fs_is_generated(zz_value path, zz_value markers, int *err);
+zz_value zz_fs_open(zz_value path, zz_value mode, int *err);
+zz_value zz_fs_read_chunk(zz_value f, zz_value n, int *err);
+zz_value zz_fs_read_chunk_bytes(zz_value f, zz_value n, int *err);
+zz_value zz_fs_write_chunk(zz_value f, zz_value data, int *err);
+zz_value zz_fs_seek(zz_value f, zz_value pos, int *err);
+zz_value zz_fs_flush(zz_value f, int *err);
+zz_value zz_fs_close(zz_value f, int *err);
+// Pure cross-platform path lexing (no I/O; mirrors `natives/fs/path.rs`).
+zz_value zz_fs_normalize(zz_value path, int *err);
+zz_value zz_fs_join(zz_value a, zz_value b, int *err);
+zz_value zz_fs_basename(zz_value path, int *err);
+zz_value zz_fs_dirname(zz_value path, int *err);
+zz_value zz_fs_is_absolute(zz_value path, int *err);
+zz_value zz_fs_extension(zz_value path, int *err);
+
+// ---- virtual filesystem providers (mirrors `natives/fs/vfs.rs`) ------------
+zz_value zz_fs_osfs(zz_value unused, int *err);
+zz_value zz_fs_memfs(zz_value unused, int *err);
+zz_value zz_fs_tarfs(zz_value path, int *err);
+zz_value zz_fs_embedfs(zz_value unused, int *err);
+zz_value zz_fs_read_to_string_at(zz_value fsys, zz_value path, int *err);
+zz_value zz_fs_read_bytes_at(zz_value fsys, zz_value path, int *err);
+zz_value zz_fs_write_at(zz_value fsys, zz_value path, zz_value data, int *err);
+zz_value zz_fs_append_at(zz_value fsys, zz_value path, zz_value data, int *err);
+zz_value zz_fs_exists_at(zz_value fsys, zz_value path, int *err);
+zz_value zz_fs_is_file_at(zz_value fsys, zz_value path, int *err);
+zz_value zz_fs_is_dir_at(zz_value fsys, zz_value path, int *err);
+zz_value zz_fs_read_dir_at(zz_value fsys, zz_value path, int *err);
+zz_value zz_fs_mkdir_all_at(zz_value fsys, zz_value path, int *err);
+zz_value zz_fs_remove_file_at(zz_value fsys, zz_value path, int *err);
+// Link `--embed` assets into the process-wide embed table (called from a
+// static initializer in the generated embed C, or directly in tests).
+void zz_embed_register(const char *name, const unsigned char *data, size_t len);
+
+// ---- encoding natives ---------------------------------------------------
+zz_value zz_encoding_url_encode(zz_value s, int *err);
+zz_value zz_encoding_url_decode(zz_value s, int *err);
+zz_value zz_encoding_base64_encode(zz_value s, int *err);
+zz_value zz_encoding_base64_decode(zz_value s, int *err);
+zz_value zz_encoding_hex_encode(zz_value s, int *err);
+zz_value zz_encoding_hex_decode(zz_value s, int *err);
+
+// ---- channels / spawn ---------------------------------------------------
+// Deep copy for thread boundaries (snapshot isolation): heap-owned,
+// fully independent of the source (arena pointers healed, closure cells
+// duplicated). Handles are shared, never duplicated.
+zz_value zz_value_dup(zz_value v);
+zz_value zz_chan_new(zz_value unused, int *err);
+zz_value zz_chan_send(zz_value chan, zz_value val, int *err);
+zz_value zz_chan_send_batch(zz_value chan, zz_value arr, int *err);
+zz_value zz_chan_recv(zz_value chan, int *err);
+zz_value zz_chan_recv_batch(zz_value chan, zz_value n, int *err);
+zz_value zz_chan_try_recv(zz_value chan, int *err);
+zz_value zz_spawn(zz_value fn, int *err);
+// Spawn fast path for closure literals: builds the worker-owned rep
+// directly from the call-site capture arrays (no intermediate rep).
+// `is_green` marks suspendable bodies; capture arrays are borrowed.
+zz_value zz_spawn_ex(zz_dispatch_fn fn, void **cells,
+                     const unsigned char *kinds, const size_t *sizes,
+                     size_t nenv, int is_green, int *err);
+zz_value zz_task_join_recv(zz_value join, int *err);
+zz_value zz_task_try_join(zz_value join, int *err);
+// Cooperative safepoint for loop tops (emitted by the AOT lowerer for
+// every `for`/`while`). Budget-guarded courtesy yield: lets sibling task
+// threads run on quantum expiry. No task switch — C frames cannot suspend
+// like VM frames (see executor docs for the VM counterpart).
+void zz_safepoint(void);
+
+// ---- std.net TCP --------------------------------------------------------
+zz_value zz_tcp_listen(zz_value addr, int *err);
+zz_value zz_tcp_connect(zz_value addr, zz_value timeout_ms, int *err);
+zz_value zz_tcp_accept(zz_value listener, int *err);
+zz_value zz_tcp_write(zz_value stream, zz_value data, int *err);
+zz_value zz_tcp_read(zz_value stream, zz_value max_bytes, int *err);
+zz_value zz_tcp_readline(zz_value stream, int *err);
+zz_value zz_tcp_read_bytes(zz_value stream, zz_value max_bytes, int *err);
+zz_value zz_tcp_read_exact(zz_value stream, zz_value n, int *err);
+zz_value zz_tcp_write_bytes(zz_value stream, zz_value data, int *err);
+zz_value zz_tcp_shutdown(zz_value stream, int *err);
+zz_value zz_tcp_peer_addr(zz_value stream, int *err);
+zz_value zz_tcp_local_addr(zz_value stream, int *err);
+zz_value zz_tcp_set_read_timeout(zz_value stream, zz_value ms, int *err);
+zz_value zz_tcp_set_write_timeout(zz_value stream, zz_value ms, int *err);
+// ---- std.cell shared-mutable slots -------------------------------------
+// Pool of retained zz_value slots addressed by small integer ids. VM and
+// AOT keep separate pools with identical semantics (same convention as
+// the old TCP split: different reps, one contract). All ops lock once.
+zz_value zz_cell_new(zz_value v, int *err);
+zz_value zz_cell_get(zz_value id, int *err);
+zz_value zz_cell_set(zz_value id, zz_value v, int *err);
+zz_value zz_cell_drop(zz_value id, int *err);
+
+// http AOT server — route table with ZZ-closure handlers; http.test
+// dispatches in-process (epoll workers serve a static OK until Step 2).
+// All functions follow the native call convention: (zz_value... , int *err)
+zz_value zz_http_server(zz_value unused, int *err);  // 0 args → unused=unit
+zz_value zz_http_route_get(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route_post(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route_put(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route_delete(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route(zz_value server, zz_value method, zz_value path, zz_value handler, int *err);  // 4 args, validated
+// `_fast` twins: identical ABI, handler provably ignores its request arg.
+zz_value zz_http_route_get_fast(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route_post_fast(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route_put_fast(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route_delete_fast(zz_value server, zz_value path, zz_value handler, int *err);
+zz_value zz_http_route_fast(zz_value server, zz_value method, zz_value path, zz_value handler, int *err);
+zz_value zz_http_pipe(zz_value server, zz_value middleware, int *err);  // 2 args
+zz_value zz_http_pipe_post(zz_value server, zz_value middleware, int *err);  // 2 args
+zz_value zz_http_log(zz_value server, zz_value enabled, int *err);  // 2 args
+zz_value zz_http_rate_limit(zz_value server, zz_value max_requests, zz_value window_ms, int *err);  // 3 args
+zz_value zz_http_listen(zz_value server, zz_value port, int *err);  // 2 args
+zz_value zz_http_listen_cfg(zz_value server, zz_value port, zz_value opts, int *err);  // 3 args
+zz_value zz_http_listen_tls(zz_value server, zz_value port, zz_value cert, zz_value key, int *err);  // 4 args, TLS
+zz_value zz_http_listen_tls_cfg(zz_value server, zz_value port, zz_value cert, zz_value key, zz_value opts, int *err);  // 5 args, TLS+opts
+zz_value zz_http_serve_dir_at(zz_value server, zz_value prefix, zz_value dir, int *err);  // 3 args
+zz_value zz_http_serve_dir(zz_value server, zz_value dir, int *err);  // 2 args → prefix "/"
+
+// TLS listener (staticlib FFI symbols — weak so programs that don't use
+// listen_tls don't require the native-rt archive to be linked).
+__attribute__((weak)) zz_value zz_tls_listen(zz_value addr, zz_value cert, zz_value key, int *err);
+__attribute__((weak)) zz_value zz_tls_accept(zz_value id, int *err);
+__attribute__((weak)) zz_value zz_tls_read(zz_value id, zz_value max, int *err);
+__attribute__((weak)) zz_value zz_tls_write(zz_value id, zz_value data, int *err);
+__attribute__((weak)) zz_value zz_tls_close(zz_value id, int *err);
+__attribute__((weak)) zz_value zz_tls_listener_close(zz_value id, int *err);
+// MySQL client (weak externs from native-rt staticlib)
+__attribute__((weak)) zz_value zz_tcp_connect(zz_value addr, zz_value timeout_ms, int *err);
+__attribute__((weak)) zz_value zz_tcp_write(zz_value id, zz_value data, int *err);
+__attribute__((weak)) zz_value zz_tcp_read(zz_value id, zz_value max_bytes, int *err);
+__attribute__((weak)) zz_value zz_tcp_shutdown(zz_value id, int *err);
+zz_value zz_mysql_connect(zz_value conninfo, int *err);  // 1 arg, returns ZZ_DB handle
+zz_value zz_mysql_exec(zz_value db, zz_value sql, int *err);  // 2 args, returns Result<Int, Str>
+zz_value zz_mysql_query(zz_value db, zz_value sql, int *err);  // 2 args, returns Result<[T], Str>
+zz_value zz_mysql_close(zz_value db, int *err);  // 1 arg, returns Result<Unit, Str>
+zz_value zz_http_test(zz_value server, zz_value method, zz_value path, zz_value body, int *err);  // 4 args
+zz_value zz_http_test_req(zz_value server, zz_value method, zz_value path,
+                          zz_value headers, zz_value body, int *err);  // 5 args
+zz_value zz_http_handle(zz_value server, zz_value method, zz_value path, zz_value body, int *err);  // 4 args
+zz_value zz_http_respond(zz_value status, zz_value body, zz_value headers, int *err);  // 3 args
+zz_value zz_http_with_headers(zz_value resp, zz_value extra_headers_dict, int *err);  // 3 args
+zz_value zz_http_param(zz_value req, zz_value name, int *err);  // 2 args
+zz_value zz_http_query(zz_value req, int *err);  // 1 arg
+zz_value zz_http_header(zz_value req, zz_value name, int *err);  // 2 args
+zz_value zz_http_body_json(zz_value req, int *err);  // 1 arg
+zz_value zz_http_body_form(zz_value req, int *err);  // 1 arg
+zz_value zz_http_body_bytes(zz_value req, int *err);  // 1 arg
+
+// HTTP client stubs (native mode — returns mock responses)
+zz_value zz_http_get(zz_value url, zz_value headers, int *err);
+zz_value zz_http_delete(zz_value url, zz_value headers, int *err);
+zz_value zz_http_post(zz_value url, zz_value body, zz_value headers, int *err);
+zz_value zz_http_put(zz_value url, zz_value body, zz_value headers, int *err);
+zz_value zz_http_fetch(zz_value url, zz_value method, zz_value headers, zz_value body, zz_value timeout_ms, int *err);  // 5 args
+zz_value zz_http_fetch_insecure(zz_value url, zz_value method, zz_value headers, zz_value body, zz_value timeout_ms, int *err);  // 5 args, no TLS verify
+zz_value zz_http_hijack(zz_value server, zz_value path, zz_value handler, int *err);  // 3 args, WebSocket upgrade registration
+zz_value zz_http_post_json(zz_value url, zz_value body, zz_value headers, int *err);  // 3 args
+zz_value zz_http_response_status(zz_value resp, int *err);
+zz_value zz_http_response_text(zz_value resp, int *err);
+zz_value zz_http_response_json(zz_value resp, int *err);
+zz_value zz_http_response_headers(zz_value resp, int *err);
+
+// ---- SQL backends (sqlite embedded, postgres via staticlib) ----
+// Opaque handle: a heap `zz_db_handle` recording the backend (sqlite3*
+// or staticlib pool id) boxed as ZZ_DB. `sqlz.open` sniffs the scheme
+// once (postgres:// → PG); query/exec/close dispatch on the handle.
+// The handle is refcounted: the last reference closes the backend.
+// query/exec take a static SQL template (with ?N placeholders; the PG
+// path rewrites to $N) plus bound zz_values.
+// Native call convention: (args..., int *err) so codegen can route via
+// zz_call_nativeN. exec/query pack (db, sql_str, binds_array).
+zz_value zz_db_open(zz_value path, int *err);
+zz_value zz_pg_connect(zz_value info, int *err);
+zz_value zz_db_exec(zz_value db, zz_value sql, zz_value binds, int *err);
+zz_value zz_db_query(zz_value db, zz_value sql, zz_value binds, int *err);
+zz_value zz_db_close(zz_value db, int *err);
+// Low-level FFI used by emit_db_call's inline path (kept for tests).
+zz_value zz_db_exec_raw(zz_value db, const char *sql, zz_value *binds, size_t nbinds, int *err);
+zz_value zz_db_query_raw(zz_value db, const char *sql, zz_value *binds, size_t nbinds, int *err);
+
+// Transaction error flag — set by zz_db_exec_raw / zz_db_query_raw when
+// a statement fails.  Cleared by the inlined transaction prologue.
+void zz_tx_set_error(void);
+void zz_tx_reset_error(void);
+int  zz_tx_has_error(void);
+
+// ---- option / result ----------------------------------------------------
+zz_value zz_option_expect(zz_value opt, zz_value msg, int *err);
+zz_value zz_result_expect(zz_value res, zz_value msg, int *err);
+zz_value zz_option_unwrap(zz_value opt, int *err);
+zz_value zz_option_unwrap_or(zz_value opt, zz_value def, int *err);
+zz_value zz_result_unwrap(zz_value res, int *err);
+zz_value zz_result_unwrap_or(zz_value res, zz_value def, int *err);
+
+// ---- runtime glue ------------------------------------------------------
+// Generated code calls zz_main (top-level statements) then zz_call_main.
+int zz_run(void);
+
+// Maps `main()`'s return value to a process exit code (`.err` → 1).
+int zz_main_result_code(zz_value r);
+
+// Abort with exit code 1 after printing a `Result` error payload (Display
+// form, like the VM). Used for statement-position calls to *raising* natives
+/// (`my.connect`, `http.listen_tls`, …): a native failure raises in the VM,
+// so the native must not silently store `Err` and continue. Valid in any
+// function, including the void top-level prelude where `return` is not valid.
+void zz_native_err_abort(zz_value v);
+
+// Externs defined by generated code:
+extern void zz_main(void);
+extern int zz_call_main(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // ZZ_RUNTIME_CORE_H
+// ZZ native runtime — libm fast-path for `std.math` transcendentals.
+//
+// These C twins back the AOT lowering fast-path
+// (`try_emit_math_native_raw` in `zz_lower/src/expr.rs`). Each takes an
+// unboxed-ish `zz_value` argument, calls the corresponding libm function,
+// and returns a boxed `zz_float`. Domain errors (e.g. `log(-1)`, `asin(2)`)
+// propagate libm's NaN result; `*err` is set non-zero on hard failures.
+//
+// The pure-ZZ bodies in `crates/zz_stdlib/zz/math/{log,trig}.zz` remain the
+// VM implementation and the AOT fallback whenever the fast-path does not
+// fire (non-scalar args, green/yield contexts).
+
+#ifndef ZZ_RUNTIME_MATH_H
+#define ZZ_RUNTIME_MATH_H
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Unary transcendentals: double → double.
+zz_value zz_math_sin(zz_value x, int *err);
+zz_value zz_math_cos(zz_value x, int *err);
+zz_value zz_math_tan(zz_value x, int *err);
+zz_value zz_math_asin(zz_value x, int *err);
+zz_value zz_math_acos(zz_value x, int *err);
+zz_value zz_math_atan(zz_value x, int *err);
+zz_value zz_math_log(zz_value x, int *err);
+zz_value zz_math_log10(zz_value x, int *err);
+zz_value zz_math_exp(zz_value x, int *err);
+zz_value zz_math_sqrt(zz_value x, int *err);
+zz_value zz_math_pow(zz_value x, zz_value y, int *err);
+zz_value zz_math_abs(zz_value x, int *err);
+zz_value zz_math_floor(zz_value x, int *err);
+zz_value zz_math_ceil(zz_value x, int *err);
+zz_value zz_math_clamp(zz_value x, zz_value lo, zz_value hi, int *err);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // ZZ_RUNTIME_MATH_H
+// ZZ native runtime — memory allocation and GC/tracking helpers.
+//
+// Arena bump allocator for non-escaping local allocations plus thread-safe
+// atomic reference counting (ARC) for heap objects that escape their
+// creating scope. `zz_retain`/`zz_release`/`zz_assign`/`zz_clone` are the
+// unified refcounting entry points used by generated code.
+
+#ifndef ZZ_RUNTIME_MEMORY_H
+#define ZZ_RUNTIME_MEMORY_H
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Initialize an arena with a capacity of `cap` bytes.
+//
+// No heap happens here: the primary buffer is allocated lazily on first
+// use by zz_arena_alloc. Functions that never allocate from the arena
+// (e.g. pure scalar recursion like fib) pay zero heap traffic per call.
+// `zz_arena_alloc`/`zz_arena_destroy` handle a NULL buf correctly.
+static inline void zz_arena_init(zz_arena *a, size_t cap) {
+    if (cap < 1024) cap = 1024;
+    a->buf = NULL;
+    a->cap = cap;
+    for (int i = 0; i < ZZ_ARENA_NCLASSES; i++) a->offsets[i] = 0;
+    a->chunks = NULL;
+}
+
+// Bump-allocate `size` bytes with `align` alignment from the arena.
+// Returns NULL only if the arena is full (caller should fall back to ARC).
+void *zz_arena_alloc(zz_arena *a, size_t size, size_t align);
+
+// Destroy the arena, freeing its buffer. Safe to call on an arena that
+// was never allocated from (buf == NULL): a no-op.
+static inline void zz_arena_destroy(zz_arena *a) {
+    if (a->buf) {
+        free(a->buf);
+        a->buf = NULL;
+    }
+    zz_arena_chunk *chunk = a->chunks;
+    while (chunk) {
+        zz_arena_chunk *next = chunk->next;
+        free(chunk->buf);
+        free(chunk);
+        chunk = next;
+    }
+    a->chunks = NULL;
+    a->cap = 0;
+    for (int i = 0; i < ZZ_ARENA_NCLASSES; i++) a->offsets[i] = 0;
+}
+
+// ---- thread-safe ARC ---------------------------------------------------
+// Atomic reference counting for heap-objects that escape their creating
+// scope. Thread-safe via __atomic builtins (no mutex overhead).
+//
+// All heap-allocated containers (arrays, dicts, funcs) carry an atomic
+// refcount. zz_retain/zz_release use atomic increments/decrements.
+// When the refcount drops to zero, the object is freed.
+
+// Thread-safe retain: atomically increment the reference count.
+void zz_retain_arc(zz_value *v);
+
+// Thread-safe release: atomically decrement the reference count.
+// If it reaches zero, free the object and recursively release contained values.
+void zz_release_arc(zz_value *v);
+
+// Clone for ARC objects: atomically bump refcount and return a copy.
+zz_value zz_clone_arc(zz_value v);
+
+// ---- refcounting -------------------------------------------------------
+void zz_retain(zz_value *v);
+void zz_release(zz_value *v);
+// FFI bridge (see memory.c): by-value release for Rust staticlib callers.
+void zz_value_release(zz_value v);
+void zz_assign(zz_value *dst, zz_value src);  // release dst, move src in
+zz_value zz_clone(zz_value v);
+
+// Release helpers for variant payloads and boxed objects. Defined in
+// collections.c; forward-declared here so the ARC dispatchers in memory.c
+// can call them.
+void zz_release_variant(zz_value *v);
+void zz_release_object(zz_value *v);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // ZZ_RUNTIME_MEMORY_H// ZZ native runtime — core string manipulation routines.
+//
+// String interning, heap/arena string construction, concatenation shims,
+// and the str.* natives. Also exposes the small growable byte-buffer
+// builder (`SB`) shared with the JSON serializer.
+
+#ifndef ZZ_RUNTIME_STRINGS_H
+#define ZZ_RUNTIME_STRINGS_H
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---- internal helpers (shared across runtime modules) ------------------
+// Allocate a heap string with at least `need` bytes of payload capacity.
+zz_str *str_alloc(size_t need);
+// Grow an existing heap string's buffer to hold at least `new_len` bytes.
+zz_str *str_grow(zz_str *s, size_t new_len);
+// Fast header pool (mimalloc-lite): thread-local free-list of zz_str
+// headers. Short-lived strings in tight loops recycle headers without
+// touching the system allocator. Arena headers never enter the pool.
+zz_str *zz_str_header_alloc(void);
+void zz_str_header_free(zz_str *s);
+
+// Small growable byte-buffer builder (malloc'd, caller frees via sb_take).
+typedef struct { char *buf; size_t len; size_t cap; } SB;
+void sb_str(SB *sb, const char *s, size_t n);
+char *sb_take(SB *sb);
+// malloc'd NUL-terminated copy of a (possibly embedded-NUL) buffer.
+char *copy_cstr(const char *s, size_t n);
+
+// FFI bridge for the Rust static library: expose string bytes without
+// requiring Rust to mirror the zz_str layout. Sets (*out_ptr, *out_len);
+// (NULL, 0) for non-strings. The bytes stay owned by the runtime — the
+// caller must copy synchronously, never retain.
+void zz_str_view(zz_value v, const char **out_ptr, size_t *out_len);
+
+// JSON helpers defined in json.c; printers in this module use them so JSON
+// values display in their canonical compact form (matching the VM's
+// to_json_string).
+zz_value zz_json_unwrap(zz_value v);
+void json_serialize(SB *sb, zz_value v);
+char *json_to_cstr(zz_value v);
+
+// ---- string constructors ------------------------------------------------
+zz_value zz_str_new(const char *s, size_t len);
+zz_value zz_str_owned(char *s);            // takes ownership
+zz_value zz_str_static(const char *s);     // copy of a C literal
+zz_value zz_str_new_arena(const char *s, size_t len, zz_arena *arena);
+zz_value zz_str_cast_arena(zz_value v, int *err, zz_arena *arena); // arena str cast
+// Mutable string: always exclusively owned (refs==1), in-place append.
+// Created via zz_str_new_mut; appended via zz_str_append_mut_*; frozen to
+// immutable ZZ_STR via zz_str_freeze when sharing is needed.
+zz_value zz_str_new_mut(size_t cap);                  // empty mutable string
+void zz_str_append_mut_str(zz_value *a, zz_value b);  // in-place append
+void zz_str_append_mut_lit(zz_value *a, const char *lit, size_t len);
+zz_value zz_str_freeze(zz_value v);   // mutable→immutable, may copy if shared
+// Heal an arena-owned string (refs==0 sentinel) into an independent
+// heap-owned copy (refs==1). All other values pass through unchanged.
+// Every boundary that retains a value beyond the current loop iteration
+// (variable assignment, array/dict/object stores) must heal: the
+// per-iteration `zz_arena_reset` reuses the buffer, so aliasing it past
+// the reset reads back garbage (NUL bytes), and aliasing it past
+// `zz_arena_destroy` is use-after-free. Mirrors the string path of
+// `zz_value_dup` used at thread crossings.
+zz_value zz_str_heal_arena(zz_value v);
+
+// ---- string concatenation shims ----------------------------------------
+zz_value zz_binop_cat(zz_value a, zz_value b);       // str concat
+zz_value zz_binop_cat_arena(zz_value a, zz_value b, zz_arena *arena); // arena str concat
+zz_value zz_str_cat3_arena(zz_value a, zz_value b, zz_value c, zz_arena *arena); // a+b+c, one alloc
+zz_value zz_binop_cat_str(zz_value a, zz_value b);   // str + Display(b)
+// In-place append: reuses *a->s buffer if refs==1 and capacity allows.
+// Returns void; *a is mutated. Generated for hot `s = s + literal` loops.
+void zz_str_append_str(zz_value *a, zz_value b);
+
+// ---- UTF-8 character helpers -------------------------------------------
+// `str` is UTF-8; `len` / `str.length` / indexing / slicing all count
+// Unicode scalar values (chars), matching the VM (`s.chars().count()`).
+// Byte length stays in `s->len` for storage/concat/compare/print/hash.
+//
+// Invalid bytes (lone continuation, truncated sequence, bad continuation)
+// count as one single-byte char each: never crash, never loop forever,
+// always terminate. Pure ASCII is unaffected (bytes == chars).
+static inline size_t zz_utf8_seq_len(const unsigned char *p, size_t remain) {
+    unsigned char c = p[0];
+    size_t want;
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) want = 2;
+    else if ((c & 0xF0) == 0xE0) want = 3;
+    else if ((c & 0xF8) == 0xF0) want = 4;
+    else return 1; // lone continuation or 0xF8+ : one byte char
+    if (want > remain) return 1; // truncated: one byte char
+    for (size_t k = 1; k < want; k++) {
+        if ((p[k] & 0xC0) != 0x80) return 1; // bad continuation: resync
+    }
+    return want;
+}
+
+// Number of Unicode scalar values in `s` (chars, not bytes).
+// The result is cached on the string (`s->charlen`) so repeated calls
+// (e.g. `len(s)` in a loop, or `s[i]` bounds checks) are O(1). Pure-ASCII
+// strings end up with charlen == len, which `zz_str_get` exploits for
+// O(1), zero-allocation char indexing. Mutable strings never cache (their
+// bytes can change), so they always take the scan path.
+// Forward declarations — defined out of line in strings.c:
+size_t zz_str_char_len_compute(const zz_str *s);
+zz_str *zz_str_byte_singleton(unsigned char c);
+static inline size_t zz_str_char_len(const zz_str *s) {
+    if (!s) return 0;
+    if (s->charlen != ZZ_STR_CHARLEN_UNKNOWN) return s->charlen;
+    return zz_str_char_len_compute(s);
+}
+
+// Byte offset of the `char_idx`-th char (0-based) plus its byte length in
+// `*out_clen`. Returns `(size_t)-1` when out of range. Caller normalizes
+// negatives against `zz_str_char_len` first.
+static inline size_t zz_str_char_byte_off(const zz_str *s, size_t char_idx, size_t *out_clen) {
+    const unsigned char *p = (const unsigned char *)zz_str_cptr(s);
+    size_t n = s->len, i = 0;
+    for (size_t c = 0; i < n; c++) {
+        size_t l = zz_utf8_seq_len(p + i, n - i);
+        if (c == char_idx) {
+            if (out_clen) *out_clen = l;
+            return i;
+        }
+        i += l;
+    }
+    return (size_t)-1;
+}
+
+// Index a string by char: `s[i]` → 1-char string, negative counts
+// from the end (in chars). Out of bounds (or non-int index) → unit + *err,
+// mirroring zz_bytes_get. Char-based like the VM; slicing below agrees.
+// Pure-ASCII strings take an O(1) zero-allocation fast path: char index
+// equals byte index and the result is an interned singleton, so a hot
+// `s[i] == " "` loop does no scanning and no malloc per iteration.
+static inline zz_value zz_str_get(const zz_str *s, zz_value idx, int *err) {
+    *err = 0;
+    if (idx.tag != ZZ_INT || !s) {
+        *err = 1;
+        return zz_unit();
+    }
+    int64_t n = (int64_t)zz_str_char_len(s); // cached after first call
+    int64_t i = idx.i;
+    if (i < 0)
+        i += n;
+    if (i < 0 || i >= n) {
+        *err = 1;
+        return zz_unit();
+    }
+    // ASCII fast path: char i lives at byte i, no UTF-8 scan, no malloc.
+    // Return the interned singleton for that byte (immortal, release is a
+    // no-op). `s[i] == " "` then collapses to a pointer comparison.
+    if ((size_t)n == s->len) {
+        zz_value v;
+        v.tag = ZZ_STR;
+        v.s = zz_str_byte_singleton((unsigned char)zz_str_cptr(s)[(size_t)i]);
+        return v;
+    }
+    size_t clen = 1;
+    size_t off = zz_str_char_byte_off(s, (size_t)i, &clen);
+    return zz_str_new(zz_str_cptr(s) + off, clen);
+}
+void zz_str_append_lit(zz_value *a, const char *lit, size_t len);
+// Append a formatted int / bool directly (no temp, no release).
+// Fast path for `str(i)` terms in `s = s + ...` append chains.
+void zz_str_append_int(zz_value *a, int64_t n);
+void zz_str_append_bool(zz_value *a, bool b);
+// Append a double canonically (matches `zz_to_str(zz_float(x))`).
+void zz_str_append_double(zz_value *a, double x);
+
+// ---- str natives -------------------------------------------------------
+zz_value zz_str_length(zz_value s, int *err);
+zz_value zz_str_lower(zz_value s, int *err);
+zz_value zz_str_upper(zz_value s, int *err);
+zz_value zz_str_replace(zz_value s, zz_value old_s, zz_value new_s, int *err);
+zz_value zz_str_count(zz_value s, zz_value sub, int *err);
+zz_value zz_str_contains(zz_value s, zz_value sub, int *err);
+zz_value zz_str_startswith(zz_value s, zz_value prefix, int *err);
+zz_value zz_str_endswith(zz_value s, zz_value suffix, int *err);
+zz_value zz_str_trim(zz_value s, int *err);
+zz_value zz_str_trim_start(zz_value s, int *err);
+zz_value zz_str_trim_end(zz_value s, int *err);
+zz_value zz_str_join(zz_value items, zz_value sep, int *err);
+zz_value zz_str_split(zz_value s, zz_value sep, int *err);
+zz_value zz_str_find(zz_value s, zz_value sub, zz_value from, int *err);
+zz_value zz_str_rfind(zz_value s, zz_value sub, zz_value from, int *err);
+zz_value zz_str_starts_with_at(zz_value s, zz_value sub, zz_value pos, int *err);
+zz_value zz_str_ends_with_at(zz_value s, zz_value sub, zz_value pos, int *err);
+zz_value zz_str_classify(zz_value text, zz_value markers, zz_value bstart, zz_value bend, zz_value nested, zz_value whole, int *err);
+zz_value zz_str_bytes(zz_value s, int *err);
+zz_value zz_str_byte_len(zz_value s, int *err);
+// Strict UTF-8 validity (shared by bytes.to_str and fs.scan_counts).
+int zz_utf8_valid(const unsigned char *buf, size_t n);
+zz_value zz_ord(zz_value ch, int *err);
+zz_value zz_chr(zz_value cp, int *err);
+zz_value zz_bytes_to_str(zz_value vs, int *err);
+zz_value zz_bytes_to_ints(zz_value b, int *err);
+zz_value zz_bytes_finish(zz_value vs, int *err);
+zz_value zz_str_trim_span(zz_value s, zz_value start, zz_value end, int *err);
+zz_value zz_str_find_in(zz_value s, zz_value sub, zz_value start, zz_value end, int *err);
+zz_value zz_str_rfind_in(zz_value s, zz_value sub, zz_value start, zz_value end, int *err);
+zz_value zz_str_count_in(zz_value s, zz_value sub, zz_value start, zz_value end, int *err);
+
+// ---- string casts ------------------------------------------------------
+zz_value zz_str_from_int(int64_t n);
+zz_value zz_str_cast(zz_value v, int *err);
+zz_value zz_to_str(zz_value v, int *err);
+
+// ---- formatting --------------------------------------------------------
+void zz_print_value(FILE *out, const zz_value *v);
+void zz_print_value_display(FILE *out, const zz_value *v);
+char *zz_value_to_string(const zz_value *v);  // malloc'd (debug: keeps wrappers)
+char *zz_value_to_display_string(const zz_value *v);  // malloc'd (display: unwraps Option)
+char *zz_to_str_fmt(zz_value v, const char *spec);  // malloc'd
+// Canonical float rendering (shortest round-trip, Rust Display semantics).
+// `*out_len` bytes at the returned pointer (stack or malloc'd *heap;
+// caller frees *heap). Gated on ZZ_LINK_FLOAT.
+const char *zz_canonical_double(double x, char *stack, char **heap, size_t *out_len);
+// Stack covers every f64 Display rendering (longest observed: 5e-324
+// at 326 bytes).
+#define ZZ_FLOAT_STACK 1024
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // ZZ_RUNTIME_STRINGS_H// ZZ native runtime — dynamic array (vec) and object dictionary
+// implementations, plus boxed structs, Option/Result variants, match
+// extraction helpers, and higher-order iterators.
+
+#ifndef ZZ_RUNTIME_COLLECTIONS_H
+#define ZZ_RUNTIME_COLLECTIONS_H
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---- array / dict constructors -----------------------------------------
+zz_value zz_array_new(void);
+zz_value zz_array_new_sized(size_t cap);
+zz_value zz_dict_new(void);
+zz_value zz_dict_new_sized(size_t hint);
+
+// ---- arena healing -----------------------------------------------------
+// True when the container header lives on an arena (or the C stack), so a
+// retaining store into an escaping container must copy it to the heap
+// first — the per-iteration `zz_arena_reset` would otherwise corrupt the
+// stored alias (nested-array first-element garbage + SIGSEGV class).
+int zz_array_is_arena(const zz_array *a);
+int zz_dict_is_arena(const zz_dict *d);
+// Heal for move paths (callers transfer ownership: `zz_array_push`,
+// `zz_assign`): arena-owned values (deep: nested arena values copied
+// recursively, heap elements shared via clone) become independent
+// heap-owned copies; heap values pass through unchanged (adopted).
+zz_value zz_heal_for_move(zz_value v);
+// Heal for share paths (callers pass borrowed: `std.cell` pool,
+// container slots): arena-owned values become independent heap-owned
+// copies; heap values are shared via `zz_clone` (one extra share for
+// the store). Using `zz_heal_for_move(zz_clone(v))` here instead would
+// leak one header share for dirty boxed structs (the intermediate clone
+// bumps the header, but the deep copy drops that share unreleased).
+zz_value zz_clone_for_store(zz_value v);
+
+// ---- arena-aware constructors -------------------------------------------
+// When arena is non-NULL, the object header is bump-allocated on the arena
+// (O(1) alloc, freed in bulk at arena reset). When arena is NULL, falls
+// back to the standard malloc path (thread-safe ARC).
+//
+// The items/data buffers ALWAYS use malloc (they may realloc on growth).
+// Only the *header structs* (zz_array, zz_dict, zz_str) are arena-eligible.
+zz_value zz_array_new_arena(zz_arena *arena);
+zz_value zz_array_new_arena_sized(zz_arena *arena, size_t cap);
+zz_value zz_dict_new_arena(zz_arena *arena);
+zz_value zz_dict_new_arena_sized(zz_arena *arena, size_t hint);
+
+// Fixed-size array literal constructor. When `arena` is non-NULL, both the
+// header and the items buffer (exactly `n` slots) are bump-allocated on the
+// arena: `a->items = zz_arena_alloc(...)` pre-allocates capacity so appends
+// never hit realloc, and `zz_array_push_lit` stores elements directly
+// without `zz_clone` atomic refcount bumps. When `arena` is NULL, the
+// standard ARC heap path is used (calloc + one malloc, refs=1).
+zz_value zz_array_new_lit(zz_arena *arena, size_t n);
+
+// Store `item` into the next free slot of a fixed-capacity literal array.
+// No clone, no realloc, no bounds branch. Only valid on arrays built by
+// `zz_array_new_lit` (or newly heap-allocated literals) with spare capacity.
+void zz_array_push_lit(zz_array *a, zz_value item);
+
+// Pre-reserve capacity for at least `additional` more elements.
+// Caller must hold the only share (refs == 1). No-op when capacity suffices.
+void zz_array_reserve(zz_value arr, size_t additional, int *err);
+
+// ---- containers --------------------------------------------------------
+void zz_array_push(zz_array *a, zz_value v);
+// Inlined: every `arr[i]` in a loop pays no call overhead. The tag/bounds
+// branches predict perfectly for monomorphic loops; element clone folds
+// to a plain increment (str) or nothing (int) via core.h inlines.
+static inline zz_value zz_array_get(const zz_array *a, zz_value idx, int *err) {
+    *err = 0;
+    if (idx.tag != ZZ_INT) {
+        *err = 1;
+        return zz_unit();
+    }
+    int64_t i = idx.i;
+    int64_t n = (int64_t)a->len;
+    if (i < 0)
+        i += n;
+    if (i < 0 || i >= n) {
+        *err = 1;
+        return zz_unit();
+    }
+    return zz_clone(a->items[i]);
+}
+
+// Bounds-eliminated read: caller guarantees 0 <= i < len. Skips the tag
+// check and bounds branch entirely. Returns a cloned value (refcount
+// bumped) so the caller's release discipline is unchanged.
+static inline zz_value zz_array_get_raw(const zz_array *a, int64_t i) {
+    return zz_clone(a->items[(size_t)i]);
+}
+
+// Forward declaration: defined below at `zz_array_dup`.
+zz_value zz_array_dup(const zz_array *a);
+
+// Bounds-eliminated write: caller guarantees 0 <= i < len. Skips the bounds
+// branch but still handles copy-on-write when the buffer is shared
+// (refs != 1). Takes a `zz_value *obj` so the container pointer can be
+// reseated on COW. `err` is set on OOM only, never on bounds.
+static inline void zz_array_set_raw(zz_value *obj, int64_t i, zz_value v, int *err) {
+    if (!obj || obj->tag != ZZ_ARRAY || !obj->arr) { if (err) *err = 1; return; }
+    zz_array *a = obj->arr;
+    if (a->refs != 1) {
+        zz_value fresh = zz_array_dup(a);
+        if (!fresh.arr) { if (err) *err = 1; return; }
+        zz_release_array(a);
+        obj->arr = fresh.arr;
+        a = obj->arr;
+    }
+    zz_release(&a->items[(size_t)i]);
+    a->items[(size_t)i] = zz_clone(v);
+    if (err) *err = 0;
+}
+void zz_array_set(zz_array *a, zz_value idx, zz_value v, int *err);
+size_t zz_array_len(const zz_array *a);
+// FFI bridge (see collections.c): positional read for Rust callers.
+zz_value zz_array_at(zz_value arr, size_t i, int *err);
+zz_value zz_array_slice(const zz_array *a, zz_value start, zz_value end, int *err);
+zz_value zz_array_dup(const zz_array *a);
+
+// ---- byte buffers --------------------------------------------------------
+// Contiguous `bytes` (ZZ_BYTES): refcounted shared backing store plus a
+// window, so slices share without copying (mirrors the VM's BytesData).
+zz_value zz_bytes_new(const unsigned char *src, size_t len);
+// Adopt an already-malloc'd buffer of exactly `len` bytes (no copy).
+zz_value zz_bytes_take(unsigned char *data, size_t len);
+// Backing-store constructor + window wrapper (lets file reads land
+// directly in the store: one allocation, zero copies).
+zz_bytes_buf *zz_bytes_buf_new(size_t len);
+zz_value zz_bytes_wrap(zz_bytes_buf *buf, size_t off, size_t len);
+zz_value zz_bytes_slice(const zz_bytes *b, int64_t s, int64_t e);
+// Borrow the window bytes for FFI readers (mirrors zz_str_view).
+void zz_bytes_view(zz_value v, const unsigned char **out_ptr, size_t *out_len);
+static inline zz_value zz_bytes_get(const zz_bytes *b, zz_value idx, int *err) {
+    *err = 0;
+    if (idx.tag != ZZ_INT || !b) {
+        *err = 1;
+        return zz_unit();
+    }
+    int64_t i = idx.i;
+    int64_t n = (int64_t)b->len;
+    if (i < 0)
+        i += n;
+    if (i < 0 || i >= n) {
+        *err = 1;
+        return zz_unit();
+    }
+    return (zz_value){ZZ_INT, {.i = (int64_t)b->buf->data[b->off + (size_t)i]}};
+}
+void zz_retain_bytes(zz_bytes *b);
+void zz_release_bytes(zz_bytes *b);
+
+// ---- dict helpers (inline for hot loop paths) --------------------------
+
+static inline size_t zz_dict_cap_for(size_t len) {
+    size_t cap = 16;
+    while (cap - (cap >> 2) < len) cap <<= 1;
+    return cap;
+}
+
+static inline int zz_dict_key_hash(zz_value key, size_t *out) {
+    uint64_t h;
+    switch (key.tag) {
+    case ZZ_INT:
+        h = (uint64_t)key.i;
+        break;
+    case ZZ_BOOL:
+        h = (uint64_t)(key.b ? 1 : 0);
+        break;
+    case ZZ_STR: {
+        if (!key.s) return 0;
+        if (key.s->interned && key.s->hash != 0) {
+            h = key.s->hash;
+            break;
+        }
+        const unsigned char *p = (const unsigned char *)zz_str_cptr(key.s);
+        size_t n = key.s->len;
+        h = 1469598103934665603ULL;
+        for (size_t i = 0; i < n; i++) {
+            h ^= p[i];
+            h *= 1099511628211ULL;
+        }
+        break;
+    }
+    default:
+        return 0;
+    }
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31;
+    *out = (size_t)h;
+    return 1;
+}
+
+static inline void zz_dict_idx_place(zz_dict *d, size_t j) {
+    size_t h;
+    if (!d->idx || !zz_dict_key_hash(d->entries[j].key, &h)) return;
+    size_t mask = d->idx_cap - 1;
+    size_t p = h & mask;
+    while (d->idx[p] != 0) {
+        if (zz_key_eq(d->entries[d->idx[p] - 1].key, d->entries[j].key)) return;
+        p = (p + 1) & mask;
+    }
+    d->idx[p] = j + 1;
+}
+
+static inline void zz_dict_idx_build(zz_dict *d, zz_arena *arena, size_t cap) {
+    if (cap == 0) return;
+    size_t bytes = cap * sizeof(size_t);
+    size_t *slots = arena ? (size_t *)zz_arena_alloc(arena, bytes, 8)
+                          : (size_t *)calloc(1, bytes);
+    if (!slots) return;
+    if (arena) memset(slots, 0, bytes);
+    d->idx = slots;
+    d->idx_cap = cap;
+    for (size_t j = 0; j < d->len; j++) zz_dict_idx_place(d, j);
+}
+
+static inline void zz_dict_idx_insert(zz_dict *d, size_t i) {
+    size_t h;
+    if (!zz_dict_key_hash(d->entries[i].key, &h)) return;
+    if (!d->idx) {
+        if (d->len <= ZZ_DICT_INDEX_THRESHOLD) return;
+        zz_dict_idx_build(d, NULL, zz_dict_cap_for(d->len));
+        return;
+    }
+    if (d->len * 4 > d->idx_cap * 3) {
+        if (d->refs == ZZ_DICT_ARENA_MAGIC) {
+            d->idx = NULL;
+            d->idx_cap = 0;
+            return;
+        }
+        size_t cap = d->idx_cap << 1;
+        size_t *fresh = (size_t *)calloc(1, cap * sizeof(size_t));
+        if (!fresh) return;
+        free(d->idx);
+        d->idx = fresh;
+        d->idx_cap = cap;
+        for (size_t j = 0; j < d->len; j++) zz_dict_idx_place(d, j);
+        return;
+    }
+    zz_dict_idx_place(d, i);
+}
+
+static inline int zz_dict_find(const zz_dict *d, zz_value key, size_t *out) {
+    size_t h;
+    if (d->idx && zz_dict_key_hash(key, &h)) {
+        size_t mask = d->idx_cap - 1;
+        size_t p = h & mask;
+        while (d->idx[p] != 0) {
+            size_t j = d->idx[p] - 1;
+            if (zz_key_eq(d->entries[j].key, key)) {
+                *out = j;
+                return 1;
+            }
+            p = (p + 1) & mask;
+        }
+        return 0;
+    }
+    for (size_t i = 0; i < d->len; i++) {
+        if (zz_key_eq(d->entries[i].key, key)) {
+            *out = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline zz_value zz_dict_get(const zz_dict *d, zz_value key, int *err) {
+    *err = 0;
+    if (!d) { *err = 1; return zz_unit(); }
+    size_t pos;
+    if (zz_dict_find(d, key, &pos)) return zz_clone(d->entries[pos].val);
+    *err = 1;
+    return zz_unit();
+}
+
+static inline zz_value zz_index_get(zz_value obj, zz_value idx, int *err) {
+    switch (obj.tag) {
+    case ZZ_ARRAY:
+        return zz_array_get(obj.arr, idx, err);
+    case ZZ_BYTES:
+        return zz_bytes_get(obj.bytes, idx, err);
+    case ZZ_STR:
+        return zz_str_get(obj.s, idx, err);
+    case ZZ_DICT:
+        return zz_dict_get(obj.dict, idx, err);
+    case ZZ_FLAT_STR_ARRAY: {
+        // Flat string array from `str.split` (AOT-only optimization): index
+        // into the contiguous (ptr,len) pairs, mirroring the VM's regular
+        // array of strings. Without this case, any `str.split(...)[i]` read
+        // traps with a bogus "index out of bounds" and breaks VM/native
+        // parity for every pure-ZZ stdlib that splits then indexes.
+        zz_flat_str_array *f = obj.flat_str;
+        *err = 0;
+        if (idx.tag != ZZ_INT || !f) { *err = 1; return zz_unit(); }
+        int64_t i = idx.i;
+        int64_t n = (int64_t)f->len;
+        if (i < 0) i += n;
+        if (i < 0 || i >= n) { *err = 1; return zz_unit(); }
+        zz_flat_str_pair *p = &f->pairs[(size_t)i];
+        return (zz_value){ZZ_STR, {.s = zz_str_new(p->ptr, p->len).s}};
+    }
+    default:
+        *err = 1;
+        return zz_unit();
+    }
+}
+// Duplicate a dict with an INDEPENDENT entries buffer (shallow value
+// clone, like `zz_array_dup`): callers may mutate the result without
+// affecting the original. Arena-owned keys/values heal to heap.
+zz_value zz_dict_dup_value(const zz_dict *d);
+
+// Detach-on-mutation for index stores (value semantics): when the
+// container buffer is shared (or a non-owned sentinel), replace this
+// slot's buffer with a private dup first. Uniquely-owned buffers
+// (`refs == 1`) write in place with zero copies.
+
+
+// Bounds-check trap with operands and enclosing function (#251).
+void zz_index_trap(zz_value obj, zz_value idx, const char *func);
+
+// Same trap for flat (unboxed) array buffers, where the container is a raw
+// `T *` + tracked length instead of a boxed `zz_value` array. Message and
+// abort semantics mirror `zz_index_trap` so VM and native agree.
+void zz_index_trap_flat(long long i, long long n, const char *func);
+
+// Normalize a flat-array index (negatives count from the end, like the
+// VM's `normalize_index`) and trap when it is out of range. Kept inline so
+// the hot read stays two predictable branches.
+static inline int64_t zz_flat_index(int64_t i, int64_t n, const char *func) {
+    int64_t idx = i < 0 ? i + n : i;
+    if (idx < 0 || idx >= n)
+        zz_index_trap_flat((long long)i, (long long)n, func);
+    return idx;
+}
+
+// Fast path for indices the lowerer proved non-negative (non-negative
+// literals, loop counters from `for i in 0..x`, and sums/products of those):
+// the negative-index normalization cannot apply, so the whole check is one
+// unsigned compare.
+static inline int64_t zz_flat_index_nn(int64_t i, int64_t n, const char *func) {
+    if ((uint64_t)i >= (uint64_t)n)
+        zz_index_trap_flat((long long)i, (long long)n, func);
+    return i;
+}
+
+// ---- flat rows (unboxed nested arrays) ---------------------------------
+// `a := []` whose elements are themselves flat scalar arrays lowers to
+// `zz_flat_row *`: each element is a *snapshot* of a row buffer, taken from
+// the function arena when the row is pushed. Copy-on-push gives the same
+// value semantics as the boxed layout (which detaches on write), so mutating
+// the source row afterwards can never be observed through the outer array.
+typedef struct {
+    void *data;
+    int64_t len;
+} zz_flat_row;
+
+// Slice expression (`obj[a:b]`): arrays (items) and strings (bytes).
+zz_value zz_slice_value(zz_value obj, zz_value start, zz_value end, int *err);
+
+static inline void zz_dict_set(zz_dict *d, zz_value key, zz_value val) {
+    if (!d) return;
+    size_t pos;
+    if (zz_dict_find(d, key, &pos)) {
+        // Release old value via retain-convention of zz_assign, then
+        // assign the new value (which zz_assign will retain for us).
+        zz_assign(&d->entries[pos].val, val);
+        return;
+    }
+    if (d->len == d->cap) {
+        if (d->refs == ZZ_DICT_ARENA_MAGIC) {
+            // Arena dicts are fixed-capacity (pre-sized at construction via
+            // zz_dict_new_arena_sized). Overflow means the hint was too
+            // small — silently dropping the write corrupts data, so fail
+            // loud instead. Generated code uses zz_index_set which dup-grows
+            // and reseats, so this path is only hit by direct arena-dict
+            // callers that under-sized.
+            fprintf(stderr,
+                    "zz error: arena dict full (cap=%zu) in zz_dict_set; "
+                    "pre-size with zz_dict_new_arena_sized\n", d->cap);
+            exit(1);
+        }
+        size_t nc = d->cap == 0 ? 4 : d->cap * 2;
+        if (nc < d->cap) {  // overflow guard
+            fprintf(stderr, "zz error: dict capacity overflow\n");
+            exit(1);
+        }
+        size_t old_cap = d->cap;
+        d->entries = (zz_dict_entry *)realloc(d->entries, nc * sizeof(zz_dict_entry));
+        memset(&d->entries[old_cap], 0, (nc - old_cap) * sizeof(zz_dict_entry));
+        d->cap = nc;
+    }
+    zz_dict_entry *e = &d->entries[d->len++];
+    e->key = zz_clone_for_store(key);
+    zz_assign(&e->val, zz_heal_for_move(val));
+    if (val.tag != ZZ_INT && val.tag != ZZ_FLOAT && val.tag != ZZ_BOOL
+        && val.tag != ZZ_UNIT)
+        d->has_heap_values = 1;
+    if (!(key.tag == ZZ_STR && key.s && key.s->interned))
+        d->has_heap_keys = 1;
+    zz_dict_idx_insert(d, d->len - 1);
+}
+
+// Index expression support (lowered from `obj[idx]`). Dispatch on the
+// object tag at runtime: arrays and dicts. Arena buffers write in place.
+//
+// Defined out-of-line in collections.c (not `static inline`) because it is
+// called through the C-ABI from Rust (`zz_native_rt::pg::dict_insert`) and
+// therefore needs an external symbol to link against — `static inline` gives
+// it internal linkage only.
+void zz_index_set(zz_value *obj, zz_value idx, zz_value item, int *err);
+
+size_t zz_dict_len(const zz_dict *d);
+
+// Grow dict entries buffer to `hint` if currently smaller. Called before a
+// counted insertion loop to avoid incremental reallocations (dict_lookup).
+void zz_dict_reserve(zz_value d, size_t hint, int *err);
+
+// ---- higher-order iterators --------------------------------------------
+// map/filter/enumerate/zip — call closures per item.
+zz_value zz_iter_map(zz_value items, zz_value f, int *err);
+zz_value zz_iter_filter(zz_value items, zz_value f, int *err);
+zz_value zz_iter_enumerate(zz_value items, int *err);
+zz_value zz_iter_zip(zz_value a, zz_value b, int *err);
+zz_value zz_range3(zz_value a, zz_value b, zz_value c, int *err);
+// Tuples: display as `(a, b)` (distinct from arrays' `[a, b]`).
+zz_value zz_tuple(zz_value a, zz_value b);
+
+// ---- vec natives -------------------------------------------------------
+zz_value zz_len(zz_value v, int *err);
+zz_value zz_len_field(zz_value *obj, const char *field, int *err);
+zz_value zz_vec_len(zz_value v, int *err);
+// vec.append(arr, item) — append item to array in place.
+// NOTE: the codegen uses this as the array-literal builder (calls ignore the
+// return). Kept as a mutator for that contract; `vec.push` is the functional
+// copy-on-write variant that matches the VM.
+// static inline so the 1M+ append calls in tight loops pay zero call overhead.
+static inline zz_value zz_vec_append(zz_value arr, zz_value item, int *err) {
+    (void)err;
+    if (arr.tag != ZZ_ARRAY) return zz_unit();
+    zz_array *a = arr.arr;
+    // Copy-on-write: only mutate in place when uniquely owned (refs == 1).
+    // Stack/arena/lit arrays are uniquely owned (nothing else can point to
+    // stack or arena memory), so treat them like refs == 1.
+    int uniquely_owned = (a->refs == 1
+        || a->refs == ZZ_ARRAY_STACK_MAGIC
+        || a->refs == ZZ_ARRAY_LIT_MAGIC
+        || a->refs == ZZ_ARRAY_ARENA_MAGIC
+        || a->refs == 0);   // arena array already migrated to heap (see below)
+    if (!uniquely_owned) return zz_unit();
+    if (a->len >= a->cap) {
+        size_t new_cap = a->cap ? a->cap * 2 : 8;
+        if (a->refs == ZZ_ARRAY_LIT_MAGIC || a->refs == ZZ_ARRAY_STACK_MAGIC
+            || a->refs == ZZ_ARRAY_ARENA_MAGIC || a->items == NULL) {
+            zz_value *new_items = (zz_value *)malloc(new_cap * sizeof(zz_value));
+            for (size_t i = 0; i < a->len; i++)
+                new_items[i] = a->items[i];
+            a->items = new_items;
+            if (a->refs == ZZ_ARRAY_LIT_MAGIC || a->refs == ZZ_ARRAY_STACK_MAGIC
+                || a->refs == ZZ_ARRAY_ARENA_MAGIC) {
+                // Arena→heap migration: the items buffer is now malloc'd and
+                // individually owned, so give it a real refcount (1). The
+                // header stays on the arena (arena_hdr) and is NOT freed here.
+                a->refs = 1;
+            }
+        } else {
+            a->items = (zz_value *)realloc(a->items, new_cap * sizeof(zz_value));
+        }
+        a->cap = new_cap;
+    }
+    // Adopt uniquely-owned mutable strings directly (no clone, no refcount
+    // bump). The caller transfers ownership and must NOT release the item
+    // afterwards — the array takes the single share. Used when f-strings are
+    // passed straight to vec.append without an intervening freeze+clone.
+    // Freeze in place (mutable -> immutable, refs == 1 is exclusive) so
+    // consumers like zz_str_join see ZZ_STR, not ZZ_MUTABLE_STR.
+    if (item.tag == ZZ_MUTABLE_STR && item.s && item.s->refs == 1) {
+        item.s->mutable = 0;
+        item.tag = ZZ_STR;
+        a->items[a->len++] = item;
+    } else {
+        a->items[a->len++] = zz_clone_for_store(item);
+    }
+    return zz_unit();
+}
+
+// vec.append_adopt(arr, item) — append item without cloning (caller transfers
+// ownership). The array takes the refcount share; caller must NOT release the
+// item afterwards. Used by str_split which creates each part and hands it to
+// the array. Caller must ensure the array is uniquely owned (refs == 1).
+static inline void zz_array_push_adopt(zz_value arr, zz_value item) {
+    if (arr.tag != ZZ_ARRAY) return;
+    zz_array *a = arr.arr;
+    if (a->len >= a->cap) {
+        size_t new_cap = a->cap ? a->cap * 2 : 8;
+        if (a->refs == ZZ_ARRAY_LIT_MAGIC || a->refs == ZZ_ARRAY_STACK_MAGIC
+            || a->refs == ZZ_ARRAY_ARENA_MAGIC || a->items == NULL) {
+            zz_value *new_items = (zz_value *)malloc(new_cap * sizeof(zz_value));
+            for (size_t i = 0; i < a->len; i++)
+                new_items[i] = a->items[i];
+            a->items = new_items;
+            if (a->refs == ZZ_ARRAY_LIT_MAGIC || a->refs == ZZ_ARRAY_STACK_MAGIC
+                || a->refs == ZZ_ARRAY_ARENA_MAGIC) {
+                // Arena→heap migration: the items buffer is now malloc'd and
+                // individually owned, so give it a real refcount (1). The
+                // header stays on the arena (arena_hdr) and is NOT freed here.
+                a->refs = 1;
+            }
+        } else {
+            a->items = (zz_value *)realloc(a->items, new_cap * sizeof(zz_value));
+            if (!a->items) {
+                fprintf(stderr, "zz: out of memory\n");
+                exit(1);
+            }
+        }
+        a->cap = new_cap;
+    }
+    a->items[a->len++] = item;
+}
+
+// vec.push_fast(arr, item) — append without any tag/grow checks. Caller must
+// ensure arr is a uniquely-owned ZZ_ARRAY with spare capacity (pre-sized).
+// Used by str_split where the array is pre-sized to the exact part count.
+static inline void zz_array_push_fast(zz_value arr, zz_value item) {
+    arr.arr->items[arr.arr->len++] = item;
+}
+
+zz_value zz_vec_push(zz_value arr, zz_value item, int *err);
+// Move-aware push for `x = vec.push(x, e)`: `taken` is owned (the caller
+// moved it out of its slot, which now holds unit). A uniquely-owned heap
+// array (refs==1) grows in place — no dup, no copy; anything else takes
+// the copy-on-write fallback (`zz_vec_push` + release of the taken share,
+// which balances the take exactly like the old assign-release did).
+zz_value zz_vec_push_take(zz_value taken, zz_value item, int *err);
+// Move-aware field push for `s.f = vec.push(s.f, e)` on boxed structs:
+// same in-place rule for the field array, copy fallback otherwise.
+void zz_object_push_field_take(zz_value *obj, const char *field, zz_value item, int *err);
+zz_value zz_vec_pop(zz_value arr, int *err);
+zz_value zz_vec_remove(zz_value arr, zz_value idx, int *err);
+zz_value zz_vec_insert(zz_value arr, zz_value idx, zz_value item, int *err);
+zz_value zz_vec_contains(zz_value arr, zz_value item, int *err);
+zz_value zz_vec_sort(zz_value arr, int *err);
+zz_value zz_vec_sort_by(zz_value arr, zz_value cmp, int *err);
+zz_value zz_vec_sort_by_desc(zz_value arr, zz_value cmp, int *err);
+zz_value zz_vec_sort_key(zz_value arr, zz_value key, int *err);
+zz_value zz_vec_reverse(zz_value arr, int *err);
+
+// ---- dict natives ------------------------------------------------------
+zz_value zz_dict_len_val(zz_value d, int *err);
+zz_value zz_dict_keys(zz_value d, int *err);
+zz_value zz_dict_has(zz_value d, zz_value key, int *err);
+
+// ---- variant constructors (Option / Result) ---------------------------
+// Store the inner value on the heap so match can extract it via payload pointer.
+zz_value zz_variant_some(zz_value inner);
+zz_value zz_variant_ok(zz_value inner);
+zz_value zz_variant_err(zz_value inner);
+
+// Release helper for variant payloads (called by the ARC dispatcher).
+void zz_release_variant(zz_value *v);
+
+// ---- boxed struct (object) constructors and accessors --------------------
+zz_value zz_object_new(const char *type_name, zz_value *field_names, size_t n);
+void zz_object_set_field(zz_value *obj, const char *name, zz_value val);
+zz_value zz_object_get_field(zz_value *obj, const char *name);
+
+// Release helper for boxed objects (called by the ARC dispatcher).
+void zz_release_object(zz_value *v);
+
+// ---- user enum helpers ------------------------------------------------
+// True when `v` is a boxed object whose qualified type name equals
+// `qualified` (`Token.IntLit`). Used for `.Variant` pattern guards in
+// generated `match` code.
+int zz_enum_is(const zz_value *v, const char *qualified);
+// True for user-enum variant values (unit or single-`value`-payload
+// objects with a dotted type name). See `zz_object_is_enum_shape`.
+int zz_object_is_enum_shape(const struct zz_object *o);
+
+// ---- static trait dispatch helpers ------------------------------------
+// Implementor test for generated trait dispatchers: true when `v` is a
+// boxed object whose qualified type name is `qualified` exactly (struct
+// implementor) or a variant of it (`qualified.Variant`, user-enum
+// implementor). Unlike `zz_enum_is`, this is prefix-aware on purpose.
+int zz_trait_type_is(const zz_value *v, const char *qualified);
+// Unreachable in a well-formed program (the checker only accepts a trait
+// method call when a bound provides it, and the dispatcher lists every
+// implementor). Reached only via checker/runtime drift: report the
+// mismatch like the other native panics and exit 1.
+zz_value zz_trait_missing_impl(const char *trait, const char *method, zz_value recv);
+
+// ---- match extraction helpers ------------------------------------------
+// Returns the payload of a variant, or unit if tag doesn't match.
+zz_value zz_match_ok(zz_value v);
+zz_value zz_match_err(zz_value v);
+zz_value zz_match_some(zz_value v);
+
+// ---- codegen shims -----------------------------------------------------
+zz_value zz_range_build(zz_value start, zz_value end);
+zz_value zz_range_build_step(zz_value start, zz_value end, zz_value step);
+zz_value zz_elvis(zz_value left, zz_value right);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // ZZ_RUNTIME_COLLECTIONS_H// ZZ native runtime — native JSON parsing, stringifying, and utilities.
+//
+// Parses recursive JSON into plain zz_values (unit=null, bool, int/float,
+// str, array, dict) matching the VM's grammar and error messages, and
+// serializes zz_values back to compact JSON text.
+
+#ifndef ZZ_RUNTIME_JSON_H
+#define ZZ_RUNTIME_JSON_H
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Wrap a raw value as a JSON value (mirrors the VM's `Value::Json`).
+// The payload is heap-allocated and refcounted via the same path as
+// Option/Result variants.
+zz_value zz_json_wrap(zz_value inner);
+
+// Unwrap a ZZ_JSON payload (or pass through plain values).
+zz_value zz_json_unwrap(zz_value v);
+
+// Compact JSON text of a value (malloc'd). Unwraps ZZ_JSON payloads.
+char *json_to_cstr(zz_value v);
+
+// Compact JSON serializer (matches VM to_json_string).
+void json_serialize(SB *sb, zz_value v);
+
+// ---- json natives ------------------------------------------------------
+zz_value zz_json_parse(zz_value s, int *err);
+zz_value zz_json_stringify(zz_value v, int *err);
+zz_value zz_json_null(zz_value unused, int *err);
+zz_value zz_json_get(zz_value j, zz_value key, int *err);
+zz_value zz_json_unwrap_plain(zz_value j);
+zz_value zz_json_as_str(zz_value j, int *err);
+zz_value zz_json_as_int(zz_value j, int *err);
+zz_value zz_json_as_float(zz_value j, int *err);
+zz_value zz_json_as_bool(zz_value j, int *err);
+zz_value zz_json_type(zz_value j, int *err);
+zz_value zz_json_len(zz_value j, int *err);
+zz_value zz_json_keys(zz_value j, int *err);
+zz_value zz_json_has(zz_value j, zz_value key, int *err);
+zz_value zz_json_pretty(zz_value j, int *err);
+zz_value zz_json_merge(zz_value a, zz_value b, int *err);
+zz_value zz_json_deep_get(zz_value j, zz_value path, int *err);
+zz_value zz_json_array_push(zz_value j, zz_value val, int *err);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // ZZ_RUNTIME_JSON_H// GENERATED by zz_stdlib_native — do not edit.
+#ifndef ZZ_STDLIB_H
+#define ZZ_STDLIB_H
+
+// Pure-ZZ stdlib functions, resolved from `libzz_stdlib.a` at link time.
+// The AOT lowerer emits each call as `zz_fn_<mangled(name)>(
+//   zz_value *args, size_t argc)` and the linker resolves it from
+// the archive. FFI natives (with a C twin in the runtime) are not
+// listed here.
+
+// std:args.mod.zz
+// std:bytes.mod.zz
+// std:collections.map.zz
+// std:collections.set.zz
+// std:collections.vec.zz
+// std:colors.mod.zz
+// std:csv.mod.zz
+// std:dec.mod.zz
+// std:http.mod.zz
+// std:json.mod.zz
+// std:math.int.zz
+// std:math.linalg.zz
+// std:math.log.zz
+// std:math.mod.zz
+// std:math.rounding.zz
+// std:math.scalar.zz
+// std:math.stats.zz
+// std:math.trig.zz
+// std:path.mod.zz
+// std:property.mod.zz
+// std:regexp.mod.zz
+// std:str.mod.zz
+// std:time.mod.zz
+
+// bytes
+zz_value zz_fn_bytes_builder(zz_value *args, size_t argc);
+zz_value zz_fn_bytes_extend(zz_value *args, size_t argc);
+zz_value zz_fn_bytes_from__ints(zz_value *args, size_t argc);
+zz_value zz_fn_bytes_len__of(zz_value *args, size_t argc);
+zz_value zz_fn_bytes_push__byte(zz_value *args, size_t argc);
+
+// colors
+zz_value zz_fn_colors_bg__256(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__black(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__blue(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__black(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__blue(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__cyan(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__green(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__magenta(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__red(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__white(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__yellow(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__cyan(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__green(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__magenta(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__red(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__rgb(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__white(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__yellow(zz_value *args, size_t argc);
+zz_value zz_fn_colors_black(zz_value *args, size_t argc);
+zz_value zz_fn_colors_blink(zz_value *args, size_t argc);
+zz_value zz_fn_colors_blue(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bold(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__black(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__blue(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__cyan(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__green(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__magenta(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__red(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__white(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__yellow(zz_value *args, size_t argc);
+zz_value zz_fn_colors_clamp255(zz_value *args, size_t argc);
+zz_value zz_fn_colors_color256(zz_value *args, size_t argc);
+zz_value zz_fn_colors_cyan(zz_value *args, size_t argc);
+zz_value zz_fn_colors_dim(zz_value *args, size_t argc);
+zz_value zz_fn_colors_green(zz_value *args, size_t argc);
+zz_value zz_fn_colors_hex(zz_value *args, size_t argc);
+zz_value zz_fn_colors_hex3(zz_value *args, size_t argc);
+zz_value zz_fn_colors_hex6(zz_value *args, size_t argc);
+zz_value zz_fn_colors_hex__byte(zz_value *args, size_t argc);
+zz_value zz_fn_colors_hex__val(zz_value *args, size_t argc);
+zz_value zz_fn_colors_italic(zz_value *args, size_t argc);
+zz_value zz_fn_colors_magenta(zz_value *args, size_t argc);
+zz_value zz_fn_colors_red(zz_value *args, size_t argc);
+zz_value zz_fn_colors_reset(zz_value *args, size_t argc);
+zz_value zz_fn_colors_reverse(zz_value *args, size_t argc);
+zz_value zz_fn_colors_rgb(zz_value *args, size_t argc);
+zz_value zz_fn_colors_strikethrough(zz_value *args, size_t argc);
+zz_value zz_fn_colors_strip(zz_value *args, size_t argc);
+zz_value zz_fn_colors_underline(zz_value *args, size_t argc);
+zz_value zz_fn_colors_white(zz_value *args, size_t argc);
+zz_value zz_fn_colors_yellow(zz_value *args, size_t argc);
+
+// csv
+zz_value zz_fn_csv_delim__first(zz_value *args, size_t argc);
+zz_value zz_fn_csv_escape__cell(zz_value *args, size_t argc);
+zz_value zz_fn_csv_get__cell(zz_value *args, size_t argc);
+zz_value zz_fn_csv_header(zz_value *args, size_t argc);
+zz_value zz_fn_csv_json__escape(zz_value *args, size_t argc);
+zz_value zz_fn_csv_len(zz_value *args, size_t argc);
+zz_value zz_fn_csv_needs__quote(zz_value *args, size_t argc);
+zz_value zz_fn_csv_parse(zz_value *args, size_t argc);
+zz_value zz_fn_csv_parse__delim(zz_value *args, size_t argc);
+zz_value zz_fn_csv_records(zz_value *args, size_t argc);
+zz_value zz_fn_csv_stringify(zz_value *args, size_t argc);
+zz_value zz_fn_csv_stringify__delim(zz_value *args, size_t argc);
+zz_value zz_fn_csv_to__json(zz_value *args, size_t argc);
+zz_value zz_fn_csv_validate(zz_value *args, size_t argc);
+
+// dec
+zz_value zz_fn_dec_add(zz_value *args, size_t argc);
+zz_value zz_fn_dec_cmp(zz_value *args, size_t argc);
+zz_value zz_fn_dec_eq(zz_value *args, size_t argc);
+zz_value zz_fn_dec_format(zz_value *args, size_t argc);
+zz_value zz_fn_dec_from__scaled(zz_value *args, size_t argc);
+zz_value zz_fn_dec_gt(zz_value *args, size_t argc);
+zz_value zz_fn_dec_is__valid(zz_value *args, size_t argc);
+zz_value zz_fn_dec_lt(zz_value *args, size_t argc);
+zz_value zz_fn_dec_mul(zz_value *args, size_t argc);
+zz_value zz_fn_dec_pow10(zz_value *args, size_t argc);
+zz_value zz_fn_dec_scale__of(zz_value *args, size_t argc);
+zz_value zz_fn_dec_sub(zz_value *args, size_t argc);
+zz_value zz_fn_dec_to__scaled(zz_value *args, size_t argc);
+zz_value zz_fn_dec_trim__zeros(zz_value *args, size_t argc);
+
+// http
+zz_value zz_fn_http_cors(zz_value *args, size_t argc);
+zz_value zz_fn_http_created(zz_value *args, size_t argc);
+zz_value zz_fn_http_csrf__check(zz_value *args, size_t argc);
+zz_value zz_fn_http_csrf__token(zz_value *args, size_t argc);
+zz_value zz_fn_http_not__found(zz_value *args, size_t argc);
+zz_value zz_fn_http_ok(zz_value *args, size_t argc);
+zz_value zz_fn_http_redirect(zz_value *args, size_t argc);
+zz_value zz_fn_http_request__id(zz_value *args, size_t argc);
+zz_value zz_fn_http_secure__header__dict(zz_value *args, size_t argc);
+zz_value zz_fn_http_secure__headers(zz_value *args, size_t argc);
+zz_value zz_fn_http_use(zz_value *args, size_t argc);
+
+// json
+zz_value zz_fn_json_is__array(zz_value *args, size_t argc);
+zz_value zz_fn_json_is__bool(zz_value *args, size_t argc);
+zz_value zz_fn_json_is__empty(zz_value *args, size_t argc);
+zz_value zz_fn_json_is__null(zz_value *args, size_t argc);
+zz_value zz_fn_json_is__number(zz_value *args, size_t argc);
+zz_value zz_fn_json_is__object(zz_value *args, size_t argc);
+zz_value zz_fn_json_is__string(zz_value *args, size_t argc);
+zz_value zz_fn_json_parse__or(zz_value *args, size_t argc);
+zz_value zz_fn_json_parse__or__null(zz_value *args, size_t argc);
+zz_value zz_fn_json_path__exists(zz_value *args, size_t argc);
+zz_value zz_fn_json_path__get__or(zz_value *args, size_t argc);
+zz_value zz_fn_json_validate(zz_value *args, size_t argc);
+
+// map
+zz_value zz_fn_map_get__or(zz_value *args, size_t argc);
+zz_value zz_fn_map_get__str(zz_value *args, size_t argc);
+zz_value zz_fn_map_has(zz_value *args, size_t argc);
+zz_value zz_fn_map_is__empty(zz_value *args, size_t argc);
+zz_value zz_fn_map_keys(zz_value *args, size_t argc);
+zz_value zz_fn_map_keys__str(zz_value *args, size_t argc);
+zz_value zz_fn_map_len(zz_value *args, size_t argc);
+zz_value zz_fn_map_merge(zz_value *args, size_t argc);
+zz_value zz_fn_map_merge__str(zz_value *args, size_t argc);
+zz_value zz_fn_map_remove(zz_value *args, size_t argc);
+zz_value zz_fn_map_values(zz_value *args, size_t argc);
+zz_value zz_fn_map_values__str(zz_value *args, size_t argc);
+
+// math
+zz_value zz_fn_math_abs(zz_value *args, size_t argc);
+zz_value zz_fn_math_acos(zz_value *args, size_t argc);
+zz_value zz_fn_math_asin(zz_value *args, size_t argc);
+zz_value zz_fn_math_atan(zz_value *args, size_t argc);
+zz_value zz_fn_math_ceil(zz_value *args, size_t argc);
+zz_value zz_fn_math_clamp(zz_value *args, size_t argc);
+zz_value zz_fn_math_cos(zz_value *args, size_t argc);
+zz_value zz_fn_math_cos__deg(zz_value *args, size_t argc);
+zz_value zz_fn_math_count(zz_value *args, size_t argc);
+zz_value zz_fn_math_dot__product(zz_value *args, size_t argc);
+zz_value zz_fn_math_exp(zz_value *args, size_t argc);
+zz_value zz_fn_math_factorial(zz_value *args, size_t argc);
+zz_value zz_fn_math_factorial__f(zz_value *args, size_t argc);
+zz_value zz_fn_math_floor(zz_value *args, size_t argc);
+zz_value zz_fn_math_gcd(zz_value *args, size_t argc);
+zz_value zz_fn_math_hypot(zz_value *args, size_t argc);
+zz_value zz_fn_math_is__even(zz_value *args, size_t argc);
+zz_value zz_fn_math_is__inf(zz_value *args, size_t argc);
+zz_value zz_fn_math_is__nan(zz_value *args, size_t argc);
+zz_value zz_fn_math_is__odd(zz_value *args, size_t argc);
+zz_value zz_fn_math_isqrt(zz_value *args, size_t argc);
+zz_value zz_fn_math_lcm(zz_value *args, size_t argc);
+zz_value zz_fn_math_log(zz_value *args, size_t argc);
+zz_value zz_fn_math_log10(zz_value *args, size_t argc);
+zz_value zz_fn_math_magnitude(zz_value *args, size_t argc);
+zz_value zz_fn_math_matrix__mul(zz_value *args, size_t argc);
+zz_value zz_fn_math_max(zz_value *args, size_t argc);
+zz_value zz_fn_math_max__arr(zz_value *args, size_t argc);
+zz_value zz_fn_math_mean(zz_value *args, size_t argc);
+zz_value zz_fn_math_mean__f(zz_value *args, size_t argc);
+zz_value zz_fn_math_median(zz_value *args, size_t argc);
+zz_value zz_fn_math_median__f(zz_value *args, size_t argc);
+zz_value zz_fn_math_min(zz_value *args, size_t argc);
+zz_value zz_fn_math_min__arr(zz_value *args, size_t argc);
+zz_value zz_fn_math_pow(zz_value *args, size_t argc);
+zz_value zz_fn_math_product(zz_value *args, size_t argc);
+zz_value zz_fn_math_rand__range(zz_value *args, size_t argc);
+zz_value zz_fn_math_random(zz_value *args, size_t argc);
+zz_value zz_fn_math_random__seed(zz_value *args, size_t argc);
+zz_value zz_fn_math_random__seed__range(zz_value *args, size_t argc);
+zz_value zz_fn_math_root(zz_value *args, size_t argc);
+zz_value zz_fn_math_round(zz_value *args, size_t argc);
+zz_value zz_fn_math_signum(zz_value *args, size_t argc);
+zz_value zz_fn_math_sin(zz_value *args, size_t argc);
+zz_value zz_fn_math_sin__deg(zz_value *args, size_t argc);
+zz_value zz_fn_math_sqrt(zz_value *args, size_t argc);
+zz_value zz_fn_math_sum(zz_value *args, size_t argc);
+zz_value zz_fn_math_tan(zz_value *args, size_t argc);
+zz_value zz_fn_math_tan__deg(zz_value *args, size_t argc);
+zz_value zz_fn_math_to__degrees(zz_value *args, size_t argc);
+zz_value zz_fn_math_to__radians(zz_value *args, size_t argc);
+zz_value zz_fn_math_trunc(zz_value *args, size_t argc);
+
+// path
+zz_value zz_fn_path_basename(zz_value *args, size_t argc);
+zz_value zz_fn_path_dirname(zz_value *args, size_t argc);
+zz_value zz_fn_path_extension(zz_value *args, size_t argc);
+zz_value zz_fn_path_is__absolute(zz_value *args, size_t argc);
+zz_value zz_fn_path_join(zz_value *args, size_t argc);
+zz_value zz_fn_path_join__all(zz_value *args, size_t argc);
+zz_value zz_fn_path_normalize(zz_value *args, size_t argc);
+
+// property
+zz_value zz_fn_property_alpha__char(zz_value *args, size_t argc);
+zz_value zz_fn_property_alpha__str(zz_value *args, size_t argc);
+zz_value zz_fn_property_boolean(zz_value *args, size_t argc);
+zz_value zz_fn_property_check(zz_value *args, size_t argc);
+zz_value zz_fn_property_for__all__int(zz_value *args, size_t argc);
+zz_value zz_fn_property_int__in(zz_value *args, size_t argc);
+zz_value zz_fn_property_norm__state(zz_value *args, size_t argc);
+zz_value zz_fn_property_pick(zz_value *args, size_t argc);
+zz_value zz_fn_property_seed(zz_value *args, size_t argc);
+zz_value zz_fn_property_shrink__int(zz_value *args, size_t argc);
+zz_value zz_fn_property_shrink__str(zz_value *args, size_t argc);
+zz_value zz_fn_property_shrink__value(zz_value *args, size_t argc);
+zz_value zz_fn_property_step(zz_value *args, size_t argc);
+zz_value zz_fn_property_stream(zz_value *args, size_t argc);
+
+// regexp
+zz_value zz_fn_regexp_is__email(zz_value *args, size_t argc);
+
+// set
+zz_value zz_fn_set_diff(zz_value *args, size_t argc);
+zz_value zz_fn_set_has(zz_value *args, size_t argc);
+zz_value zz_fn_set_has__int(zz_value *args, size_t argc);
+zz_value zz_fn_set_insert(zz_value *args, size_t argc);
+zz_value zz_fn_set_insert__int(zz_value *args, size_t argc);
+zz_value zz_fn_set_intersect(zz_value *args, size_t argc);
+zz_value zz_fn_set_intersect__int(zz_value *args, size_t argc);
+zz_value zz_fn_set_is__empty(zz_value *args, size_t argc);
+zz_value zz_fn_set_len(zz_value *args, size_t argc);
+zz_value zz_fn_set_remove(zz_value *args, size_t argc);
+zz_value zz_fn_set_remove__int(zz_value *args, size_t argc);
+zz_value zz_fn_set_union(zz_value *args, size_t argc);
+zz_value zz_fn_set_union__int(zz_value *args, size_t argc);
+
+// str
+zz_value zz_fn_str_builder(zz_value *args, size_t argc);
+zz_value zz_fn_str_builder__len(zz_value *args, size_t argc);
+zz_value zz_fn_str_finish(zz_value *args, size_t argc);
+zz_value zz_fn_str_is__empty(zz_value *args, size_t argc);
+zz_value zz_fn_str_join__parts(zz_value *args, size_t argc);
+zz_value zz_fn_str_pad__left(zz_value *args, size_t argc);
+zz_value zz_fn_str_pad__right(zz_value *args, size_t argc);
+zz_value zz_fn_str_push__part(zz_value *args, size_t argc);
+zz_value zz_fn_str_repeat(zz_value *args, size_t argc);
+zz_value zz_fn_str_reverse(zz_value *args, size_t argc);
+
+// time
+zz_value zz_fn_time_add__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_civil__from__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_date__valid(zz_value *args, size_t argc);
+zz_value zz_fn_time_days__from__civil(zz_value *args, size_t argc);
+zz_value zz_fn_time_days__in__month(zz_value *args, size_t argc);
+zz_value zz_fn_time_diff__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_epoch__fallback(zz_value *args, size_t argc);
+zz_value zz_fn_time_format__rfc3339(zz_value *args, size_t argc);
+zz_value zz_fn_time_from__epoch__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_is__leap(zz_value *args, size_t argc);
+zz_value zz_fn_time_make__date(zz_value *args, size_t argc);
+zz_value zz_fn_time_micros(zz_value *args, size_t argc);
+zz_value zz_fn_time_millis(zz_value *args, size_t argc);
+zz_value zz_fn_time_pad2(zz_value *args, size_t argc);
+zz_value zz_fn_time_parse__rfc3339(zz_value *args, size_t argc);
+zz_value zz_fn_time_secs(zz_value *args, size_t argc);
+zz_value zz_fn_time_sleep(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__epoch__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__micros(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__millis(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__nanos(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__secs(zz_value *args, size_t argc);
+
+// vec
+zz_value zz_fn_vec_concat(zz_value *args, size_t argc);
+zz_value zz_fn_vec_flatten(zz_value *args, size_t argc);
+zz_value zz_fn_vec_fold(zz_value *args, size_t argc);
+zz_value zz_fn_vec_index__of(zz_value *args, size_t argc);
+zz_value zz_fn_vec_last__index__of(zz_value *args, size_t argc);
+zz_value zz_fn_vec_max__val(zz_value *args, size_t argc);
+zz_value zz_fn_vec_min__val(zz_value *args, size_t argc);
+zz_value zz_fn_vec_product(zz_value *args, size_t argc);
+zz_value zz_fn_vec_product__f(zz_value *args, size_t argc);
+zz_value zz_fn_vec_sum(zz_value *args, size_t argc);
+zz_value zz_fn_vec_sum__f(zz_value *args, size_t argc);
+
+#endif // ZZ_STDLIB_H
+
+
+static inline void zz_cstore(zz_value *dst, zz_value v) {
+    zz_release(dst);
+    *dst = zz_clone(v);
+    zz_release(&v);
+}
+
+// Cold trap for fused/peel guards: keeps abort blocks out of hot loops
+// (icache + unrolling). Same bytes on stderr + exit 1 as inline traps.
+// `__attribute__((cold))` places it with other cold code.
+__attribute__((cold)) static void zz_ftrap(const char *msg) {
+    fprintf(stderr, "zz error: %s\n", msg);
+    exit(1);
+}
+
+// IR ranges use the shared first-class C runtime representation
+// (`zz_range`: refcounted start/end/step, same as the HIR backend —
+// see `zz_range_build_step`). The old chunk-local immortal `zz_crange`
+// boxes are gone: printing a range renders `s..e` through the shared
+// printer instead of box-pointer bits, and boxes free normally (#254).
+
+// ---- match support -----------------------------------------------------
+// Borrow-clone an arm binding into its env cell: the source is read-only
+// (pattern places point into the scrutinee), so the cell takes a clone.
+static inline void zz_cassign(zz_value *dst, zz_value src) {
+    zz_release(dst);
+    *dst = zz_clone(src);
+}
+
+// Borrowed payload of a user-enum/struct value (`value` field), or NULL.
+// Pattern tests read through this, so a miss clones nothing and cannot
+// leave a half-built binding behind.
+static const zz_value *zz_cfield(const zz_value *v, const char *name) {
+    if (!v || v->tag != ZZ_OBJECT || !v->obj) return NULL;
+    for (size_t i = 0; i < v->obj->len; i++) {
+        const zz_value *k = &v->obj->fields[i * 2];
+        if (k->tag == ZZ_STR && k->s && strcmp(zz_str_cptr(k->s), name) == 0) {
+            return &v->obj->fields[i * 2 + 1];
+        }
+    }
+    return NULL;
+}
+
+// Borrowed array element, or NULL (tuples erase to arrays).
+static const zz_value *zz_carr_at(const zz_value *v, size_t i) {
+    if (!v || v->tag != ZZ_ARRAY || !v->arr || i >= v->arr->len) return NULL;
+    return &v->arr->items[i];
+}
+
+// User-enum tag test: a pattern names the variant short (`.IntLit`) while
+// enum values carry the qualified type (`Token.IntLit`), so compare the
+// trailing segment — exactly the VM's rule.
+static int zz_cenum_suffix(const zz_value *v, const char *suffix) {
+    if (!v || v->tag != ZZ_OBJECT || !v->obj || !v->obj->type_name) return 0;
+    const char *t = v->obj->type_name;
+    size_t n = strlen(suffix), m = strlen(t);
+    if (m < n + 1) return 0;
+    return t[m - n - 1] == '.' && memcmp(t + m - n, suffix, n) == 0;
+}
+
+
+// ---- chunk-compiled code ----
+static zz_value zz_chunk_main_(zz_value *args, size_t argc);
+static zz_value zz_chunk_match__guard__test_grade(zz_value *args, size_t argc);
+static zz_value zz_chunk_match__guard__test_main(zz_value *args, size_t argc);
+static zz_value zz_chunk_main_(zz_value *args, size_t argc) {
+    zz_value st[34];
+    for (int _i = 0; _i < 34; _i++) st[_i] = zz_unit();
+    int sp = 0;
+    int _lbase[256];
+    int _ldepth = 0;
+    st[sp++] = zz_unit();
+    if (sp > 0) zz_release(&st[--sp]);
+    st[sp++] = zz_unit();
+    st[sp++] = zz_unit();
+    {{ zz_value _r = st[--sp]; for (int _i = 0; _i < sp; _i++) zz_release(&st[_i]); return _r; }}
+}
+static zz_value zz_chunk_match__guard__test_grade(zz_value *args, size_t argc) {
+    zz_value st[35];
+    for (int _i = 0; _i < 35; _i++) st[_i] = zz_unit();
+    int sp = 1;
+    int _lbase[256];
+    int _ldepth = 0;
+    zz_value zz_e_z____match__scrutinee__1 = zz_unit();
+    zz_value zz_e1_x = zz_unit();
+    if (argc != 1) { fprintf(stderr, "zz error: arity mismatch\n"); exit(1); };
+    st[0] = zz_clone(args[0]);
+    st[sp++] = zz_clone(st[0]);
+    zz_cstore(&zz_e_z____match__scrutinee__1, zz_clone(st[sp-1]));
+    if (sp > 0) zz_release(&st[--sp]);
+    st[sp++] = zz_clone(zz_e_z____match__scrutinee__1);
+    if (!((st[sp-1]).tag == ZZ_OPTION_SOME && (st[sp-1]).payload != NULL)) {
+        zz_release(&st[sp-1]); sp--;
+        goto L12;
+    }
+    zz_cassign(&zz_e1_x, (*(st[sp-1]).payload));
+    zz_release(&st[sp-1]); sp--;
+    st[sp++] = zz_clone(zz_e1_x);
+    st[sp++] = zz_int(10LL);
+    { zz_value _b = st[--sp]; zz_value _a = st[--sp]; if (_a.tag == ZZ_INT && _b.tag == ZZ_INT) { st[sp++] = zz_bool(_a.i > _b.i); } else { st[sp++] = zz_binop(ZZOP_GT, _a, _b); } zz_release(&_a); zz_release(&_b); }
+    { zz_value _g = st[--sp]; bool _t = zz_truthy(_g); zz_release(&_g); if (!_t) goto L12; }
+    st[sp++] = zz_int(1LL);
+    ;
+    goto L24;
+L12:;
+    st[sp++] = zz_clone(zz_e_z____match__scrutinee__1);
+    if (!((st[sp-1]).tag == ZZ_OPTION_SOME && (st[sp-1]).payload != NULL)) {
+        zz_release(&st[sp-1]); sp--;
+        goto L19;
+    }
+    zz_cassign(&zz_e1_x, (*(st[sp-1]).payload));
+    zz_release(&st[sp-1]); sp--;
+    st[sp++] = zz_clone(zz_e1_x);
+    st[sp++] = zz_int(10LL);
+    { zz_value _b = st[--sp]; zz_value _a = st[--sp]; if (_a.tag == ZZ_INT && _b.tag == ZZ_INT) { st[sp++] = zz_int(_a.i * _b.i); } else { st[sp++] = zz_binop(ZZOP_MUL, _a, _b); } zz_release(&_a); zz_release(&_b); }
+    ;
+    goto L24;
+L19:;
+    st[sp++] = zz_clone(zz_e_z____match__scrutinee__1);
+    if (!((st[sp-1]).tag == ZZ_OPTION_NONE)) {
+        zz_release(&st[sp-1]); sp--;
+        goto L23;
+    }
+    zz_release(&st[sp-1]); sp--;
+    st[sp++] = zz_int(0LL);
+    goto L24;
+L23:;
+    zz_ftrap("non-exhaustive match: no arm matched");
+L24:;
+    {{ zz_value _r = st[--sp]; for (int _i = 0; _i < sp; _i++) zz_release(&st[_i]); return _r; }}
+    st[sp++] = zz_unit();
+    {{ zz_value _r = st[--sp]; for (int _i = 0; _i < sp; _i++) zz_release(&st[_i]); return _r; }}
+}
+static zz_value zz_chunk_match__guard__test_main(zz_value *args, size_t argc) {
+    zz_value st[33];
+    for (int _i = 0; _i < 33; _i++) st[_i] = zz_unit();
+    int sp = 0;
+    int _lbase[256];
+    int _ldepth = 0;
+    st[sp++] = zz_int(50LL);
+    { zz_value _v = st[--sp]; st[sp++] = zz_variant_some(_v); }
+    {
+    zz_value _ca0 = st[--sp];
+    { zz_value _argv[1] = {_ca0}; st[sp++] = zz_chunk_match__guard__test_grade(_argv, 1); }
+    zz_release(&_ca0);
+    }
+    {
+    zz_value _na0 = st[--sp];
+    st[sp++] = zz_io_println_args(1, (zz_value[]){_na0});
+    zz_release(&_na0);
+    }
+    if (sp > 0) zz_release(&st[--sp]);
+    st[sp++] = zz_int(5LL);
+    { zz_value _v = st[--sp]; st[sp++] = zz_variant_some(_v); }
+    {
+    zz_value _ca0 = st[--sp];
+    { zz_value _argv[1] = {_ca0}; st[sp++] = zz_chunk_match__guard__test_grade(_argv, 1); }
+    zz_release(&_ca0);
+    }
+    {
+    zz_value _na0 = st[--sp];
+    st[sp++] = zz_io_println_args(1, (zz_value[]){_na0});
+    zz_release(&_na0);
+    }
+    if (sp > 0) zz_release(&st[--sp]);
+    st[sp++] = (zz_value){ZZ_OPTION_NONE, {0}};
+    {
+    zz_value _ca0 = st[--sp];
+    { zz_value _argv[1] = {_ca0}; st[sp++] = zz_chunk_match__guard__test_grade(_argv, 1); }
+    zz_release(&_ca0);
+    }
+    {
+    zz_value _na0 = st[--sp];
+    st[sp++] = zz_io_println_args(1, (zz_value[]){_na0});
+    zz_release(&_na0);
+    }
+    if (sp > 0) zz_release(&st[--sp]);
+    st[sp++] = zz_unit();
+    {{ zz_value _r = st[--sp]; for (int _i = 0; _i < sp; _i++) zz_release(&st[_i]); return _r; }}
+}
+
+void zz_main(void) {
+    zz_value _t = zz_chunk_main_(NULL, 0);
+    zz_release(&_t);
+}
+
+int zz_call_main(void) {
+    zz_value _r = zz_chunk_match__guard__test_main(NULL, 0);
+    return zz_main_result_code(_r);
+}

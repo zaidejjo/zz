@@ -8087,7 +8087,19 @@ impl Lowerer {
         let payload_tmp = names.fresh("_payload");
         out.push_str(&format!("        zz_value {payload_tmp} = {extractor};\n"));
         let cid = names.fresh("v");
-        out.push_str(&format!("        zz_value {cid} = {payload_tmp};\n"));
+        // Declare `cid` with the registered ctype so `emit_guard_expr` /
+        // `scalar_operand_c` can emit it as a raw C scalar when the ctype is
+        // int64_t/double/bool. Always declaring `zz_value` here while
+        // registering a scalar ctype made later guard-emission emit the
+        // bare `zz_value` identifier (e.g. `v4 > 10`), which fails to
+        // compile (struct vs int).
+        let decl = match ctype {
+            "int64_t" => format!("int64_t {cid} = {payload_tmp}.i;\n"),
+            "double" => format!("double {cid} = {payload_tmp}.f;\n"),
+            "bool" => format!("bool {cid} = {payload_tmp}.b;\n"),
+            _ => format!("zz_value {cid} = {payload_tmp};\n"),
+        };
+        out.push_str(&decl);
         Some((name.name.clone(), cid, ctype.to_string()))
     }
 

@@ -252,7 +252,7 @@ pub(crate) fn check_filled_slots(
                     // to a Float param; codegen inserts `(double)` cast at
                     // monomorphized call sites. For named params, keep
                     // context info before falling through.
-                    let allow_coerce = matches!((&at, &expected), (Type::Int, Type::Float));
+                    let allow_coerce = matches!((&at, &ps[i]), (Type::Int, Type::Float));
                     if allow_coerce {
                         // treated as matched; skip error reporting
                     } else if let Some(name) = param_names.get(i) {
