@@ -1600,6 +1600,22 @@ e2e_error_test!(
     "suggest_import_std_math.zz"
 );
 e2e_error_test!(e2e_err_suggest_member_fs, "suggest_member_fs.zz");
+e2e_error_test!(e2e_err_suggest_bare_name_typo, "suggest_bare_name_typo.zz");
+e2e_error_test!(e2e_err_suggest_member_typo, "suggest_member_typo.zz");
+e2e_error_test!(e2e_err_suggest_ambiguous, "suggest_ambiguous.zz");
+e2e_error_test!(e2e_err_suggest_far_away, "suggest_far_away.zz");
+e2e_error_test!(e2e_err_suggest_dotted_module, "suggest_dotted_module.zz");
+e2e_error_test!(e2e_err_suggest_bare_chr, "suggest_bare_chr.zz");
+e2e_error_test!(e2e_err_suggest_field_typo, "suggest_field_typo.zz");
+e2e_error_test!(
+    e2e_err_suggest_genuinely_ambiguous,
+    "suggest_genuinely_ambiguous.zz"
+);
+e2e_error_test!(
+    e2e_err_suggest_unimported_member,
+    "suggest_unimported_member.zz"
+);
+e2e_error_test!(e2e_err_suggest_type_typo, "suggest_type_typo.zz");
 e2e_error_test!(
     e2e_err_math_pi_selective_no_qualified,
     "math_pi_selective_no_qualified.zz"
