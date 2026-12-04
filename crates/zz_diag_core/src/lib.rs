@@ -375,6 +375,13 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         fixed_example: "import std.fs\nfs.remove(\"x\")",
     },
     ErrorCatalogEntry {
+        code: ErrorCode(31),
+        title: "deprecated API usage",
+        description: "A deprecated function or API is used; a successor API is available.",
+        bad_example: "std.math.pow(2.0, 3.0)",
+        fixed_example: "std.math.root(8.0, 3.0)",
+    },
+    ErrorCatalogEntry {
         code: ErrorCode(50),
         title: "`state` used outside module level",
         description: "`state` declarations are only allowed at module level in v1.",

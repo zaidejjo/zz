@@ -413,7 +413,12 @@ fn build_meta() -> HashMap<String, StdMeta> {
     );
     m.insert(
         "std.math.pow".to_string(),
-        meta(Some("math"), Some("raises a number to a power"), None, None),
+        meta(
+            Some("math"),
+            Some("raises a number to a power"),
+            Some("std.math.root"),
+            None,
+        ),
     );
     m.insert(
         "std.math.floor".to_string(),
