@@ -1200,7 +1200,9 @@ pub fn build_options_fingerprint_with(
     h.finish()
 }
 
-/// A cached object is usable when it is a non-empty ELF/COFF object file.
+/// A cached object is usable when it is a non-empty ELF/COFF object file
+/// or an LLVM bitcode object (release builds compile with `-flto=thin`,
+/// which emits bitcode `BC c0de` objects rather than native ELF).
 ///
 /// Checking only `len() > 0` admits zero-length or half-written objects left
 /// by a concurrent `store_object` (same cache slug written by parallel
@@ -1218,6 +1220,12 @@ fn is_usable_object(path: &Path) -> bool {
     // keep ELF as the universal host check and fall back to non-empty for
     // non-ELF platforms.
     if data.starts_with(b"\x7fELF") {
+        return true;
+    }
+    // LLVM bitcode magic: `BC c0de`. ThinLTO release builds emit these
+    // instead of ELF objects; they link fine at final link time (lld
+    // understands bitcode members), so accept them as cache hits.
+    if data.starts_with(b"BC\xc0\xde") {
         return true;
     }
     #[cfg(windows)]
