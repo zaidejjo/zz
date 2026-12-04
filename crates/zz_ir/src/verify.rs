@@ -71,7 +71,6 @@ fn effect(op: &Op) -> i64 {
         Op::MakeArray(n) => 1 - *n as i64,
         Op::UnpackTuple(n) => *n as i64 - 1,
         Op::ArrayPush => -1,
-        Op::ArrayInsert => -2,
         Op::MakeDict(n) => 1 - 2 * *n as i64,
         Op::IndexOp => -1,
         Op::StoreIndexOp => -2,
@@ -1520,15 +1519,6 @@ fn infer_func(
                             st.push(TV::U);
                         }
                     }
-                    _ => st.push(TV::U),
-                }
-            }
-            Op::ArrayInsert => {
-                let _idx = pop(&mut st, pc)?;
-                let _v = pop(&mut st, pc)?;
-                let a = pop(&mut st, pc)?;
-                match a {
-                    TV::T(IrType::Array(e)) => st.push(TV::T(IrType::Array(e))),
                     _ => st.push(TV::U),
                 }
             }

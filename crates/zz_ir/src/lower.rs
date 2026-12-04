@@ -529,34 +529,15 @@ impl<'a> Lowerer<'a> {
                 }
                 Ok(seq)
             }
-            VmOp::VecInsert { home, .. } => {
-                let (slot, var) = self.lower_home(home);
-                let unit = self.unit_const();
-                // Stack starts [idx, elem]: take the home (leaving Unit),
-                // then [idx, elem, home], swap to [idx, home, elem], swap
-                // to [home, idx, elem], ArrayInsert, store back.
-                let mut seq = Vec::with_capacity(8);
-                match (slot, var) {
-                    (Some(s), _) => {
-                        seq.push(Op::LoadSlot(s));
-                        seq.push(Op::PushConst(unit));
-                        seq.push(Op::StoreSlot(s));
-                    }
-                    (_, Some(v)) => {
-                        seq.push(Op::LoadVar(v));
-                        seq.push(Op::PushConst(unit));
-                        seq.push(Op::StoreVar(v));
-                    }
-                    (None, None) => return Err(IrError::new("VecInsert without a home")),
-                }
-                seq.push(Op::Swap);
-                seq.push(Op::Swap);
-                seq.push(Op::ArrayInsert);
-                match home {
-                    TakeHome::Slot(s) => seq.push(Op::StoreSlot(*s)),
-                    TakeHome::Env(name) => seq.push(Op::StoreVar(self.intern(name))),
-                }
-                Ok(seq)
+            VmOp::VecInsert { home: _, span: _ } => {
+                // `VecInsert` is a VM-level fused take→insert→store op that
+                // executes directly in the chunk VM. It has no IR twin
+                // (insert-at-index cannot be represented as `ArrayPush`), so
+                // it cannot be lowered to `.zzc` IR. Returning an error here
+                // means programs using `vec.insert` take fusion are not stored
+                // in the run cache (they recompile on each run) but remain
+                // correct — the chunk VM executes `VmOp::VecInsert` directly.
+                Err(IrError::new("VecInsert cannot be lowered to IR"))
             }
             VmOp::VecPushField { home, field, .. } => {
                 let (home_slot, home_var) = self.lower_home(home);

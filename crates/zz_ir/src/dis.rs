@@ -251,7 +251,6 @@ fn op_text(module: &Module, op: &Op) -> String {
         Op::MakeArray(n) => format!("makearray {n}"),
         Op::UnpackTuple(n) => format!("unpack {n}"),
         Op::ArrayPush => "arraypush".to_string(),
-        Op::ArrayInsert => "arrayinsert".to_string(),
         Op::MakeDict(n) => format!("makedict {n}"),
         Op::IndexOp => "index".to_string(),
         Op::StoreIndexOp => "storeindex".to_string(),

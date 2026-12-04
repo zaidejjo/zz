@@ -1621,7 +1621,6 @@ fn decode_op(r: &mut Reader) -> Result<Op, IrError> {
         }),
         105 => Ok(Op::StateBatchBegin),
         106 => Ok(Op::StateBatchEnd),
-        107 => Ok(Op::ArrayInsert),
         _ => Err(IrError::new("unknown .zzc op tag")),
     }
 }
