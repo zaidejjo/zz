@@ -593,9 +593,9 @@ mod tests {
 
     #[test]
     fn std_add_import_fixit_flows_to_quickfix() {
-        // End-to-end: checker emits `add import` for bare `sin` without
-        // imports (qualified `math.sin` resolves import-free through the
-        // canonical fallback); the existing fixit path must surface an
+        // End-to-end: checker emits a selective `add import` for bare `sin`
+        // without imports (qualified `math.sin` resolves import-free through
+        // the canonical fallback); the existing fixit path must surface an
         // insert action.
         use crate::state::GlobalState;
 
@@ -607,14 +607,14 @@ mod tests {
         let raw = cr
             .errors
             .iter()
-            .find(|d| d.fixits.iter().any(|f| f.message == "add import"))
+            .find(|d| d.fixits.iter().any(|f| f.message == "add selective import"))
             .expect("checker suggests the std import");
         let fixit = raw
             .fixits
             .iter()
-            .find(|f| f.message == "add import")
+            .find(|f| f.message == "add selective import")
             .unwrap();
-        assert_eq!(fixit.replacement, "import std.math\n");
+        assert_eq!(fixit.replacement, "import std.math(sin)\n");
 
         let diag = Diagnostic {
             range: span_to_range(src, raw.span.unwrap()),
@@ -644,7 +644,7 @@ mod tests {
         );
         let edits = action.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri].clone();
         assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].new_text, "import std.math\n");
+        assert_eq!(edits[0].new_text, "import std.math(sin)\n");
         assert_eq!(
             edits[0].range.start,
             Position {

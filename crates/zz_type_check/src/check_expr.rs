@@ -221,10 +221,13 @@ fn check_expr_range(checker: &mut Checker, start: &Expr, end: &Expr) -> Type {
         }
         (a, b) if a == b => Type::Range(Box::new(a.clone())),
         (a, b) => {
-            checker.errors.push(error_at(
-                format!("range bounds must have the same type, found `{a}` and `{b}`"),
-                start.span().join(end.span()),
-            ));
+            checker.errors.push(
+                error_at(
+                    format!("range bounds must have the same type, found `{a}` and `{b}`"),
+                    start.span().join(end.span()),
+                )
+                .with_code(ErrorCode(2)),
+            );
             Type::Error
         }
     }
@@ -393,17 +396,20 @@ fn check_expr_list_comp(
         Type::Array(elem) => *elem,
         Type::Range(elem) => *elem,
         Type::Var(_) => {
-            checker.errors.push(error_at(
-                "cannot iterate a value whose type could not be inferred",
-                span,
-            ));
+            checker.errors.push(
+                error_at(
+                    "cannot iterate a value whose type could not be inferred",
+                    span,
+                )
+                .with_code(ErrorCode(28)),
+            );
             Type::Unit
         }
         other => {
-            checker.errors.push(error_at(
-                format!("cannot iterate a value of type `{other}`"),
-                span,
-            ));
+            checker.errors.push(
+                error_at(format!("cannot iterate a value of type `{other}`"), span)
+                    .with_code(ErrorCode(34)),
+            );
             Type::Unit
         }
     };

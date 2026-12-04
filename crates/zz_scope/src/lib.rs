@@ -407,11 +407,13 @@ impl ScopeOps for Checker {
                 // a successor API.
                 if let Some(meta) = zz_checker_core::meta_for(name) {
                     if let Some(replaced_by) = meta.replaced_by {
+                        let display = zz_checker_core::canonical_std_name(name)
+                            .unwrap_or_else(|| name.to_string());
                         self.errors.push(
-                            error_at(format!("`{name}` is deprecated"), span)
+                            warning_at(format!("`{display}` is deprecated"), span)
                                 .with_code(ErrorCode(31))
                                 .with_note(format!(
-                                    "`{name}` is deprecated; use `{replaced_by}` instead"
+                                    "`{display}` is deprecated; use `{replaced_by}` instead"
                                 ))
                                 .with_fixit(FixIt::safe(
                                     span,
@@ -947,11 +949,13 @@ impl ScopeOps for Checker {
             // a successor API.
             if let Some(meta) = zz_checker_core::meta_for(&joined) {
                 if let Some(replaced_by) = meta.replaced_by {
+                    let display = zz_checker_core::canonical_std_name(&joined)
+                        .unwrap_or_else(|| joined.clone());
                     self.errors.push(
-                        error_at(format!("`{joined}` is deprecated"), span)
+                        warning_at(format!("`{display}` is deprecated"), span)
                             .with_code(ErrorCode(31))
                             .with_note(format!(
-                                "`{joined}` is deprecated; use `{replaced_by}` instead"
+                                "`{display}` is deprecated; use `{replaced_by}` instead"
                             ))
                             .with_fixit(FixIt::safe(
                                 span,

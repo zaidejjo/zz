@@ -5,7 +5,7 @@ use crate::check_stmt::find_union_violation;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
 use zz_checker_core::{is_std_module_head, Checker};
-use zz_diag_core::{error_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
 use zz_lints::http_lint::HttpLintOps;
@@ -566,7 +566,17 @@ pub(crate) fn check_call_unknown_suggestion(
 ) -> Option<Type> {
     let head = name.split('.').next().unwrap_or(name);
     let head_is_local = checker.env.iter().rev().any(|s| s.contains_key(head));
-    if checker.funcs.contains_key(name) || !matches!(callee, Expr::Path { .. }) || head_is_local {
+    // Function-name typo suggestions apply to unqualified user functions and
+    // fully-qualified `std.*` names. Other dotted paths (`math.sin`,
+    // `fs.remve`, `Enum.Variant`, `value.method`) belong to the scope's
+    // import/namespace logic or the type-directed call paths, which have
+    // their own diagnostics.
+    let is_other_qualified = name.contains('.') && !name.starts_with("std.");
+    if checker.funcs.contains_key(name)
+        || !matches!(callee, Expr::Path { .. })
+        || head_is_local
+        || is_other_qualified
+    {
         return None;
     }
     // Phase 1: Collect candidate names and their signatures (cloned so we
@@ -590,6 +600,12 @@ pub(crate) fn check_call_unknown_suggestion(
             v
         })
         .collect();
+    // A bare name that is itself a std alias (e.g. `sin` from
+    // `std.math.sin`) is an unimported std function: let the scope suggest
+    // the import instead of renaming the call to itself.
+    if candidates.iter().any(|c| c.name == name) {
+        return None;
+    }
     // Phase 2: Type-check arguments (borrows checker mutably). Since no
     // function was found, this is the first/only time the args are checked.
     let arg_types: Vec<Type> = args.iter().map(|arg| checker.check_expr(arg)).collect();
@@ -1509,11 +1525,13 @@ pub(crate) fn check_call_direct_name(
                 // has a successor API.
                 if let Some(meta) = zz_checker_core::meta_for(&used) {
                     if let Some(replaced_by) = meta.replaced_by {
+                        let display = zz_checker_core::canonical_std_name(&used)
+                            .unwrap_or_else(|| used.clone());
                         checker.errors.push(
-                            error_at(format!("`{used}` is deprecated"), span)
+                            warning_at(format!("`{display}` is deprecated"), span)
                                 .with_code(ErrorCode(31))
                                 .with_note(format!(
-                                    "`{used}` is deprecated; use `{replaced_by}` instead"
+                                    "`{display}` is deprecated; use `{replaced_by}` instead"
                                 ))
                                 .with_fixit(FixIt::safe(
                                     span,

@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: missing field `y` in struct literal `missing_field.Point`
+error: Z0027: missing field `y` in struct literal `missing_field.Point`
 
 --> <path>
 |

@@ -382,6 +382,41 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         fixed_example: "std.math.root(8.0, 3.0)",
     },
     ErrorCatalogEntry {
+        code: ErrorCode(32),
+        title: "field access on non-struct value",
+        description: "A field is read from a value whose type has no fields (e.g. an `int`, `str`, or primitive).",
+        bad_example: "x: int = 5\nprintln(x.y)",
+        fixed_example: "struct Point { y: int }\np: Point = Point { y: 3 }\nprintln(p.y)",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(33),
+        title: "cannot slice value of this type",
+        description: "A slice expression is applied to a type that does not support slicing (only arrays, `str`, and `bytes` do).",
+        bad_example: "x: int = 5\nprintln(x[0:1])",
+        fixed_example: "a: [int] = [1, 2, 3]\nprintln(a[0:2])",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(34),
+        title: "cannot iterate value of this type",
+        description: "A `for` loop iterates a value that is not an array, range, or other iterable type.",
+        bad_example: "x: int = 5\nfor v in x { println(v) }",
+        fixed_example: "a: [int] = [1, 2, 3]\nfor v in a { println(v) }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(35),
+        title: "cannot compare values of different types",
+        description: "A comparison mixes incompatible types (e.g. `int` and `float`); cast one side explicitly.",
+        bad_example: "if 1 < 2.0 { }",
+        fixed_example: "if float(1) < 2.0 { }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(36),
+        title: "invalid operand for unary operator",
+        description: "A unary operator (such as `-` or `~`) is applied to a type that does not support it.",
+        bad_example: "x: str = \"a\"\ny := -x",
+        fixed_example: "x: int = 1\ny := -x",
+    },
+    ErrorCatalogEntry {
         code: ErrorCode(50),
         title: "`state` used outside module level",
         description: "`state` declarations are only allowed at module level in v1.",
@@ -543,5 +578,63 @@ impl RawDiag {
     pub fn with_code(mut self, code: ErrorCode) -> Self {
         self.code = Some(code);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_codes_are_unique_and_sorted() {
+        let mut prev = 0u32;
+        for entry in ALL_ERROR_CODES {
+            assert!(
+                entry.code.0 > prev,
+                "error codes must be unique and ascending: {} follows {}",
+                entry.code,
+                prev
+            );
+            prev = entry.code.0;
+        }
+    }
+
+    #[test]
+    fn every_catalog_entry_has_examples() {
+        for entry in ALL_ERROR_CODES {
+            assert!(
+                !entry.title.is_empty(),
+                "code {} has empty title",
+                entry.code
+            );
+            assert!(
+                !entry.description.is_empty(),
+                "code {} has empty description",
+                entry.code
+            );
+            assert!(
+                !entry.bad_example.is_empty(),
+                "code {} has empty bad_example",
+                entry.code
+            );
+            assert!(
+                !entry.fixed_example.is_empty(),
+                "code {} has empty fixed_example",
+                entry.code
+            );
+            assert_ne!(
+                entry.bad_example, entry.fixed_example,
+                "code {} examples are identical",
+                entry.code
+            );
+        }
+    }
+
+    #[test]
+    fn lookup_round_trips() {
+        for entry in ALL_ERROR_CODES {
+            let found = error_code_lookup(entry.code).expect("catalog lookup");
+            assert_eq!(found.title, entry.title);
+        }
     }
 }

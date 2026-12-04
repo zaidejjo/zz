@@ -3112,6 +3112,44 @@ fn error_codes_have_explanations() {
     }
 }
 
+/// `zz explain <code>` must render the catalog's before/after example pair.
+#[test]
+fn explain_renders_before_and_after_examples() {
+    for code in ["Z0030", "Z0032", "Z0034"] {
+        let entry = ALL_ERROR_CODES
+            .iter()
+            .find(|e| e.code.to_string() == code)
+            .unwrap_or_else(|| panic!("catalog missing {code}"));
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_zz"))
+            .arg("explain")
+            .arg(code)
+            .output()
+            .expect("failed to run `zz explain`");
+        assert!(output.status.success(), "`zz explain {code}` failed");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("Bad:"),
+            "`zz explain {code}` missing `Bad:` section:\n{stdout}"
+        );
+        for line in entry.bad_example.lines() {
+            assert!(
+                stdout.contains(line),
+                "`zz explain {code}` missing bad example line `{line}`:\n{stdout}"
+            );
+        }
+        assert!(
+            stdout.contains("Fixed:"),
+            "`zz explain {code}` missing `Fixed:` section:\n{stdout}"
+        );
+        for line in entry.fixed_example.lines() {
+            assert!(
+                stdout.contains(line),
+                "`zz explain {code}` missing fixed example line `{line}`:\n{stdout}"
+            );
+        }
+    }
+}
+
 /// Snapshot tests for diagnostic output.
 ///
 /// Runs `zz check` on each error fixture and compares stderr to a snapshot
