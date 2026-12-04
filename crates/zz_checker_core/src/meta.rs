@@ -1,14 +1,15 @@
 //! Prose metadata for every stdlib entry: what it does, which module it
 //! belongs to, and whether it has a successor.
 //!
-//! Orthogonal to [`FuncSig`] (`zz_checker_core`) so the codegen/FFI tables
-//! that depend on `FuncSig` are untouched. Suggestions consume this via
-//! [`meta_for`] to append "— does X" and "in module Y" to diagnostics.
+//! Orthogonal to [`FuncSig`] so the codegen/FFI tables that depend on
+//! `FuncSig` are untouched. Lives in `zz_checker_core` (not `zz_stdlib`)
+//! so that `zz_scope` can consume it without a dependency cycle
+//! (`zz_stdlib_meta` → `zz_checker` → `zz_scope`).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use zz_checker::canonical_std_name;
+use crate::canonical_std_name;
 
 /// Prose + deprecation info for a single stdlib entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,14 +189,6 @@ fn build_meta() -> HashMap<String, StdMeta> {
         meta(
             Some("str"),
             Some("returns a reversed copy of a string"),
-            None,
-        ),
-    );
-    m.insert(
-        "std.str.pad_left".to_string(),
-        meta(
-            Some("str"),
-            Some("pads a string on the left to a width"),
             None,
         ),
     );

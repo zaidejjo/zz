@@ -561,9 +561,20 @@ impl ScopeOps for Checker {
                                 .map(|k| k.strip_prefix(&prefix).unwrap())
                                 .collect();
                             if let Some((suggestion, _dist)) = suggest_all(func, &members).first() {
-                                diag = diag.with_note(format!(
-                                    "`{mod_name}` is imported; did you mean `{mod_name}.{suggestion}`?"
-                                ));
+                                let qualified = format!("std.{mod_name}.{suggestion}");
+                                let desc = zz_checker_core::meta_for(&qualified)
+                                    .and_then(|m| m.description)
+                                    .unwrap_or("");
+                                let note = if desc.is_empty() {
+                                    format!(
+                                        "`{mod_name}` is imported; did you mean `{mod_name}.{suggestion}`?"
+                                    )
+                                } else {
+                                    format!(
+                                        "`{mod_name}` is imported; did you mean `{mod_name}.{suggestion}`? — {desc}"
+                                    )
+                                };
+                                diag = diag.with_note(note);
                             } else {
                                 diag = diag.with_note(format!(
                                     "`{mod_name}` is imported; `{member}` is not a member of `{mod_name}`",
@@ -601,6 +612,20 @@ impl ScopeOps for Checker {
                         diag = diag.with_note(format!(
                             "to use `{name}`, add {imports} at the top of the file"
                         ));
+                        // Attach the description of each provider's symbol so
+                        // the user knows what the import gives them.
+                        for m in &providers {
+                            let qualified = format!("std.{m}.{name}");
+                            if let Some(desc) =
+                                zz_checker_core::meta_for(&qualified).and_then(|m| m.description)
+                            {
+                                diag = diag.with_note(format!(
+                                    "`std.{m}.{name}` — {desc}",
+                                    m = m,
+                                    name = name
+                                ));
+                            }
+                        }
                         if providers.len() == 1 {
                             diag = diag.with_fixit(FixIt::safe(
                                 Span::new(0, 0),

@@ -17,6 +17,10 @@ use zz_span_ast::span::Span;
 use zz_types::Type;
 use zz_unify::{Unifier, UnifyError};
 
+pub mod meta;
+
+pub use meta::{meta_for, stdlib_meta, StdMeta};
+
 /// Usage context for type inference hints: tracks how unbound variables
 /// are used (arithmetic, comparison, index, etc.) to suggest type names
 /// when inference fails.
