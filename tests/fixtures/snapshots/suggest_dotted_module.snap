@@ -1,0 +1,16 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `math`
+
+--> <path>
+|
+3 | math.sin(0.0)
+| ^^^^^^^^
+error: Z0001: undefined variable `math.sin`
+
+--> <path>
+|
+3 | math.sin(0.0)
+| ^^^^^^^^
+= add `import std.math` at the top of the file to use `math.sin`
+zz: 1 file(s) failed type-check

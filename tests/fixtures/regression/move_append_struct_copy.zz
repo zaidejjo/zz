@@ -5,7 +5,11 @@
 // them, and field writes landed in place (native printed s_len=2).
 // The runtime now detaches shared headers on field write
 // (copy-on-write) and gates in-place takes on full unique ownership.
-struct W2 { f: [int] }
+import std.vec
+
+struct W2 {
+    f: [int],
+}
 s := W2{f: [1]}
 t := s
 t.f = vec.push(t.f, 2)

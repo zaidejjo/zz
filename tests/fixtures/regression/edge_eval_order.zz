@@ -1,6 +1,8 @@
 // features: arrays, func-call, int-arith, locals, print, string-literal, vec-push
 // E2E: evaluation order — operands left-to-right, call args left-to-right.
 // Both engines agree; pinned strict (spec records source order).
+import std.vec
+
 log := []
 func rec(n: int) -> int {
     log = vec.push(log, n)

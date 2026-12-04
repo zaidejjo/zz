@@ -1,0 +1,9 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `zzzzzzzzzz`
+
+--> <path>
+|
+3 | println(zzzzzzzzzz)
+| ^^^^^^^^^^
+zz: 1 file(s) failed type-check
