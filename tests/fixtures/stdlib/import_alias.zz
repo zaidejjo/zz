@@ -13,11 +13,19 @@ import std.str(length)
 
 func main() {
     println(sin(0.0))
-    p := "{env.temp_dir()}/zz_import_alias_{pid()}.txt"
-    f.write(p, "alias-data")
+
+    p := "{env.tmp_dir()}/zz_import_alias_{pid()}.txt"
+    
+    match f.write(p, "alias-data"){
+        .ok(_) => ,
+        .err(e) => println("ERROR: {e}")
+    } 
     println(rts(p))
     println(f.exists(p))
     println(length("hello"))
-    f.remove(p)
+    match f.remove(p){
+        .ok(_) => ,
+        .err(e) => println("ERROR: {e}")
+    }
     println("import_alias_ok")
 }

@@ -925,6 +925,16 @@ e2e_success_test!(
 );
 e2e_success_test!(e2e_stdlib_math_ops, "stdlib", "math_ops.zz");
 e2e_success_test!(e2e_stdlib_math_gaps, "stdlib", "math_gaps_test.zz");
+e2e_success_test!(
+    e2e_stdlib_math_sin_import,
+    "stdlib",
+    "math_sin_with_import.zz"
+);
+e2e_success_test!(
+    e2e_stdlib_math_pi_selective,
+    "stdlib",
+    "math_pi_selective_import.zz"
+);
 e2e_success_test!(e2e_stdlib_str_gaps, "stdlib", "str_gaps_test.zz");
 e2e_success_test!(e2e_stdlib_vec_gaps, "stdlib", "vec_gaps_test.zz");
 e2e_success_test!(e2e_stdlib_json_gaps, "stdlib", "json_gaps_test.zz");
@@ -1583,6 +1593,12 @@ e2e_error_test!(e2e_err_bitwise_float, "bitwise_float.zz");
 e2e_error_test!(e2e_err_bitwise_neg_shift, "bitwise_neg_shift.zz");
 e2e_error_test!(e2e_err_str_ord_multi_char, "str_ord_err.zz");
 e2e_error_test!(e2e_err_str_chr_surrogate, "str_chr_err.zz");
+e2e_error_test!(e2e_err_math_sin_no_import, "math_sin_no_import.zz");
+e2e_error_test!(e2e_err_std_math_sin_no_import, "std_math_sin_no_import.zz");
+e2e_error_test!(
+    e2e_err_math_pi_selective_no_qualified,
+    "math_pi_selective_no_qualified.zz"
+);
 e2e_error_test!(e2e_err_tuple_index_oob, "tuple_index_oob.zz");
 e2e_error_test!(e2e_err_tuple_index_dynamic, "tuple_index_dynamic.zz");
 e2e_error_test!(e2e_err_compound_type_mismatch, "compound_type_mismatch.zz");
@@ -1727,8 +1743,9 @@ fn e2e_eval_string_interpolation() {
 
 #[test]
 fn e2e_eval_closure() {
-    let (exit, stdout, _) =
-        run_zz_eval("double := |x: int| x * 2; nums := [1, 2, 3]; map(nums, double)");
+    let (exit, stdout, _) = run_zz_eval(
+        "import std.vec\ndouble := |x: int| x * 2; nums := [1, 2, 3]; vec.map(nums, double)",
+    );
     assert_eq!(exit, 0);
     assert_eq!(stdout.trim(), "[2, 4, 6]");
 }

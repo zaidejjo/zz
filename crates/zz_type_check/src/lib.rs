@@ -2387,7 +2387,14 @@ impl TypeCheckOps for Checker {
                     span,
                 ) {
                     Some(t) => return t,
-                    None => None,
+                    None => {
+                        // Try alias-qualified direct name: `f.write` → `std.fs.write`
+                        if let Expr::Ident { name: obj_name, .. } = &**obj {
+                            Some(format!("{obj_name}.{name}"))
+                        } else {
+                            None
+                        }
+                    }
                 }
             }
             _ => None,

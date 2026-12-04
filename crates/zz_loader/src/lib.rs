@@ -28,8 +28,8 @@ use zz_frontend::span::Span;
 use zz_pm::manifest::FeatureSelection;
 use zz_runtime::NativeEntry;
 use zz_stdlib::{
-    register_module_namespace, register_selective_namespace, register_wildcard_namespace,
-    stdlib_funcs, stdlib_natives, STDLIB_MODULES,
+    register_selective_namespace, register_wildcard_namespace, stdlib_funcs, stdlib_natives,
+    STDLIB_MODULES,
 };
 
 pub mod cache;
@@ -488,7 +488,7 @@ fn load_program_impl(
         loader.plugin_names.push(name.clone());
     }
     loader.validate_declared_collections();
-    loader.load_file(main_path, None)?;
+    loader.load_file(main_path, None, None)?;
     Ok(loader.finish())
 }
 
@@ -1371,7 +1371,12 @@ impl Loader {
 
     /// Parse a file and recursively load its imports (DFS post-order, so
     /// dependencies land in `order` before their dependents).
-    fn load_file(&mut self, path: &Path, alias: Option<&str>) -> Result<(), String> {
+    fn load_file(
+        &mut self,
+        path: &Path,
+        alias: Option<&str>,
+        import_path: Option<&[String]>,
+    ) -> Result<(), String> {
         let canon = cache::canon(path).map_err(|e| {
             format!(
                 "cannot read imported file `{}`: {e}\n\
@@ -1510,18 +1515,17 @@ impl Loader {
                     self.selective_imports
                         .push((canon.clone(), imp.clone(), imp_items, true));
                 } else {
-                    // Full module import: copy all symbols under namespace.
+                    // Full stdlib import: no symbol table copy needed.
+                    // The checker resolves `ns.fn` → `std.module.fn` via
+                    // gated `lookup_std` when the module is imported.
                     // Default namespace is the last component:
                     // `import std.sqlz.postgres` -> `postgres.*`.
                     let ns = imp_alias
                         .clone()
                         .unwrap_or_else(|| imp.last().cloned().unwrap_or_else(|| module.clone()));
-                    // Same (module, ns) pair already copied by an earlier
-                    // importer (#233): the std tables are immutable, so the
-                    // entries are byte-identical — skip the re-copy. The
-                    // namespace claim + alias/module bookkeeping below
-                    // still run (idempotent for repeats, and they own
-                    // collision diagnostics).
+                    // Same (module, ns) pair already claimed by an earlier
+                    // importer: skip re-registration. Namespace collision
+                    // detection still runs below.
                     let std_canon = PathBuf::from(format!("std:{module}"));
                     let fresh_copy = self
                         .namespaces
@@ -1529,29 +1533,7 @@ impl Loader {
                         .map(|owner| *owner != std_canon)
                         .unwrap_or(true);
                     if fresh_copy {
-                        match register_module_namespace(
-                            &module,
-                            &ns,
-                            &mut self.funcs,
-                            &mut self.natives,
-                        ) {
-                            Err(msg) => {
-                                self.errors.push(LoadError {
-                                     name: path.display().to_string(),
-                                     source: source.clone(),
-                                     diags: vec![error_at(
-                                         format!("{msg}\n\
-                                                  hint: this may occur if the stdlib module exports a conflicting name"),
-                                         Span::new(0, 0),
-                                     )],
-                                 });
-                                continue;
-                            }
-                            // Seed-owned: the per-module check partition
-                            // restores (rather than consumes) these keys,
-                            // so every importer resolves identically (#214).
-                            Ok(inserted) => self.seed_func_keys.extend(inserted),
-                        }
+                        // No symbol copy: just claim the namespace.
                     }
                     self.register_std_ns(&ns, &module, path, &source);
                     self.stdlib_aliases.push((module.clone(), ns.clone()));
@@ -1725,7 +1707,7 @@ impl Loader {
                         // namespace in `register_ns`, and references
                         // rewrite through it. Nothing to check here.
                     }
-                    self.load_file(&candidate, effective_alias.as_deref())?;
+                    self.load_file(&candidate, effective_alias.as_deref(), Some(&imp))?;
                     // S1 dep edge (package file). Re-canonicalize
                     // defensively (filesystem cache hot).
                     if let Ok(dep) = cache::canon(&candidate) {
@@ -1859,7 +1841,7 @@ impl Loader {
                         }
                         self.note_dep_features(&root, &imp[0]);
                         let alias = imp_alias.clone().unwrap_or_else(|| imp[0].clone());
-                        self.load_file(&entry, Some(alias.as_str()))?;
+                        self.load_file(&entry, Some(alias.as_str()), Some(&imp))?;
                         // S1 dep edge (registry package file).
                         Self::record_edge(
                             &mut self.dep_edges,
@@ -1948,7 +1930,7 @@ impl Loader {
                             continue;
                         }
                     }
-                    self.load_file(&candidate, Some(&eff_ns))?;
+                    self.load_file(&candidate, Some(&eff_ns), Some(&imp))?;
                     // S1 dep edge (dependency submodule file).
                     if let Ok(dep) = cache::canon(&candidate) {
                         Self::record_edge(&mut self.dep_edges, &canon, &dep);
@@ -2054,7 +2036,7 @@ impl Loader {
                 // namespace in `register_ns`, and references rewrite
                 // through it. Nothing further to check here.
             }
-            self.load_file(&rel, imp_alias.as_deref())?;
+            self.load_file(&rel, imp_alias.as_deref(), Some(&imp))?;
             // S1 dep edge (local file). `rel_canon` was verified above;
             // re-canonicalize defensively (filesystem cache hot).
             if let Ok(dep) = cache::canon(&rel) {
@@ -2078,7 +2060,18 @@ impl Loader {
         self.done.insert(canon.clone());
         self.sources.insert(canon.clone(), source);
 
-        let ns = module_ns(alias, &canon);
+        // Canonical namespace: the import path joined (e.g. `tui.keys`,
+        // `utils`), independent of any `as` alias the importer wrote. Falls
+        // back to the alias, then the file stem, for call sites that don't
+        // carry an import path (main entry, synthetic collection modules,
+        // plugins). Using the import path for single-segment imports too
+        // keeps the loader's namespace consistent with the checker's
+        // import-alias map (`u` → `utils`).
+        let ns = import_path
+            .map(|ipp| ipp.join("."))
+            .or_else(|| alias.map(str::to_string))
+            .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         let src = self.sources[&canon].clone();
         if self.register_ns(&ns, &canon, path, &src) {
             let mut program = program;
@@ -2154,7 +2147,7 @@ impl Loader {
         spec: &zz_pm::manifest::CollectionSpec,
         importer: &Path,
         source: &str,
-        alias: Option<&str>,
+        _alias: Option<&str>,
     ) -> bool {
         let Some(root) = self.root.clone() else {
             self.errors.push(LoadError {
@@ -2171,8 +2164,13 @@ impl Loader {
             return false;
         };
         let synth = PathBuf::from(format!("collect.{name}"));
-        let ns = alias.unwrap_or(name).to_string();
-        if !zz_pm::manifest::is_identifier(&ns) {
+        // The collection's canonical namespace mirrors its import path
+        // (`collect.commands`), so checker alias resolution
+        // (`commands` → `collect.commands`) lines up with the keys under
+        // which member functions are registered. The `as` alias only
+        // affects the checker's import-alias map, not the module identity.
+        let ns = format!("collect.{name}");
+        if !zz_pm::manifest::is_identifier(name) {
             self.errors.push(LoadError {
                 name: importer.display().to_string(),
                 source: source.to_string(),
@@ -2249,7 +2247,7 @@ impl Loader {
         let mut loaded = Vec::new();
         for member in members {
             let member_ns = format!("__collect_{name}_{}", member.name);
-            if let Err(e) = self.load_file(&member.path, Some(&member_ns)) {
+            if let Err(e) = self.load_file(&member.path, Some(&member_ns), None) {
                 self.errors.push(LoadError {
                     name: importer.display().to_string(),
                     source: source.to_string(),
@@ -2510,7 +2508,7 @@ impl Loader {
             .find(|p| p.exists());
         if let Some(entry) = entry {
             // load_file records its own diagnostics; the entry exists.
-            let _ = self.load_file(&entry, Some(ns));
+            let _ = self.load_file(&entry, Some(ns), None);
         } else {
             // Namespace bookkeeping (re-import diagnostics stay consistent).
             self.register_ns(ns, &pkg_dir.join("plugin.zzi"), importer, source);
@@ -3514,6 +3512,31 @@ impl Loader {
             self.structs = seeded_structs;
             self.aliases = seeded_aliases;
             self.enums = seeded_enums;
+            // Restore pub functions from previously checked modules that were
+            // passed as initial_funcs and survived the check — without this,
+            // each module check wipes out earlier modules' pub funcs (self.funcs
+            // is reset to seed only), breaking cross-module calls like
+            // `akeys.up()` when a later module is checked first. own_funcs
+            // contains all non-seed functions from the check, including
+            // previously re-seeded pub functions plus the current module's own
+            // functions (pub and private). We restore previously re-seeded pub
+            // functions (different namespace prefix) and the current module's
+            // pub functions, but not the current module's private functions,
+            // which must stay cross-module invisible.
+            // Only successfully-checked modules contribute: a failed module's
+            // Pass-1 signatures must not leak into the pub universe, or the
+            // dependency-collapse cascade would silently disappear.
+            if checked.errors.is_empty() {
+                let module_prefix = format!("{module_ns}.");
+                for (name, sig) in &own_funcs {
+                    if !name.starts_with(&module_prefix) {
+                        self.funcs.insert(name.clone(), sig.clone());
+                    }
+                }
+                for (name, sig) in &checked.pub_funcs {
+                    self.funcs.insert(name.clone(), sig.clone());
+                }
+            }
             // Traits/impls are append-only across modules, so the returned
             // maps are already the full seed: take them wholesale.
             self.traits = std::mem::take(&mut checked.traits);
@@ -3781,13 +3804,17 @@ impl Loader {
                                 .as_deref()
                                 .or_else(|| imp_path.last().map(|s| s.as_str()))
                                 .unwrap_or("");
-                            let prefix = format!("{}.", reexport_ns);
+                            // The re-exported module's pub items live under
+                            // its canonical namespace (e.g. `math.*`), not
+                            // the alias (`m.*`). Match against that so the
+                            // copy to `lib.m.*` works regardless of alias.
+                            let canon_prefix = format!("{}.", imp_path.join("."));
                             if let Some(offender) = self
                                 .structs
                                 .keys()
                                 .chain(self.all_structs.keys())
-                                .find(|k| k.starts_with(&prefix))
-                                .map(|k| k[prefix.len()..].to_string())
+                                .find(|k| k.starts_with(&canon_prefix))
+                                .map(|k| k[canon_prefix.len()..].to_string())
                             {
                                 self.errors.push(LoadError {
                                     name: name.clone(),
@@ -3805,16 +3832,18 @@ impl Loader {
                             let new_prefix = format!("{}.{reexport_ns}.", module_ns);
                             let seed_b = self.bindings.clone();
                             for (k, v) in &seed_b {
-                                if k.starts_with(&prefix) {
-                                    let new_key = format!("{}{}", new_prefix, &k[prefix.len()..]);
+                                if k.starts_with(&canon_prefix) {
+                                    let new_key =
+                                        format!("{}{}", new_prefix, &k[canon_prefix.len()..]);
                                     self.bindings.insert(new_key.clone(), v.clone());
                                     self.all_bindings.insert(new_key, v.clone());
                                 }
                             }
                             let seed_f = self.funcs.clone();
                             for (k, v) in &seed_f {
-                                if k.starts_with(&prefix) {
-                                    let new_key = format!("{}{}", new_prefix, &k[prefix.len()..]);
+                                if k.starts_with(&canon_prefix) {
+                                    let new_key =
+                                        format!("{}{}", new_prefix, &k[canon_prefix.len()..]);
                                     self.funcs.insert(new_key.clone(), v.clone());
                                     self.all_funcs.insert(new_key, v.clone());
                                 }
@@ -4087,6 +4116,20 @@ fn collect_import_aliases(
                 continue;
             };
             if items.is_empty() {
+                // Full-module import: `import std.fs as f` → `f → "std.fs"`.
+                // Needed so the VM runtime can resolve alias-qualified path
+                // calls like `f.write()` → `std.fs.write`.
+                if path.len() >= 2 {
+                    let ns = alias
+                        .as_deref()
+                        .or_else(|| path.last().map(String::as_str))
+                        .unwrap_or("");
+                    if !ns.is_empty() {
+                        aliases
+                            .entry(ns.to_string())
+                            .or_insert_with(|| canonicalize(importer, path.join(".")));
+                    }
+                }
                 continue;
             }
             let ns = alias

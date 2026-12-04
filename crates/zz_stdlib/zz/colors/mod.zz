@@ -6,6 +6,11 @@
 // never bleed into subsequent output. All functions are first-arg `str`, so
 // they compose with pipelines:
 //
+
+import std.colors
+import std.str
+import std.vec
+
 //   "TEST FAIL" |> colors.red() |> colors.bold()
 //   println(colors.green("ok") + " done in {ms}ms")
 //

@@ -1145,12 +1145,25 @@ pub fn is_std_module_head(head: &str) -> bool {
 /// keys, which have no canonical form), then the canonical `std.*`
 /// spelling. Single choke point for the canonical-seeds-only tables —
 /// callers must use this instead of raw `HashMap::get` for stdlib names.
+///
+/// ## Import gating
+///
+/// `lookup_std` itself is **ungated**: it will resolve `math.sin` →
+/// `std.math.sin` regardless of whether `import std.math` was written.
+/// Callers that enforce strict import gating (the checker's `lookup()` in
+/// `zz_scope`) must check that the module head is imported before calling
+/// this for dotted names. Bare builtins (no `.`) are always available and
+/// need no gating.
 pub fn lookup_std<'a, V>(
     map: &'a std::collections::HashMap<String, V>,
     name: &str,
 ) -> Option<&'a V> {
     map.get(name)
         .or_else(|| canonical_std_name(name).and_then(|c| map.get(&c)))
+        // The VM stores pure-ZZ functions under their short dotted spelling
+        // (`path.join`), while the checker canonicalizes to `std.*` (`std.path.join`).
+        // Strip the `std.` prefix so both spellings resolve.
+        .or_else(|| name.strip_prefix("std.").and_then(|s| map.get(s)))
 }
 
 /// Membership twin of [`lookup_std`] for precomputed name sets

@@ -1079,9 +1079,17 @@ pub fn prune_program(tp: &TypedProgram, reach: &ReachableSet) -> TypedProgram {
                 // (`fs.walk_dir`), which never match the alias prefix
                 // (`f.`), so the prefix check below would wrongly drop
                 // them and every `f.*` call would lower to unit.
-                // They emit no code (the lowerer ignores Import statements).
+                // Multi-segment full-module imports (`import collect.commands`,
+                // `import std.str`) are likewise always kept: they establish a
+                // namespace (`commands`, `str`) that is used at qualified call
+                // sites (`commands.all()`, `str.len()`), not in the import
+                // statement itself. The prefix-reachability check below would
+                // wrongly drop them when the reachable funcs live under the
+                // canonical namespace rather than the alias spelling. They
+                // emit no code (the lowerer ignores Import statements).
                 if !items.is_empty()
                     || alias.is_some()
+                    || path.len() >= 2
                     || reach.funcs.iter().any(|f| f.starts_with(&prefix))
                 {
                     stmts.push(stmt.clone());

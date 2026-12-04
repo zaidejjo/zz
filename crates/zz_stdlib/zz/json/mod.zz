@@ -6,6 +6,9 @@
 // src/natives/json/mod.rs. Everything below is pure computation built
 // on top of those primitives and can run in both the bytecode VM and
 // AOT codegen.
+
+import std.json
+
 // 
 // Design notes:
 //   - json.validate checks JSON syntax via parse + match.

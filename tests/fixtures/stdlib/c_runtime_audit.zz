@@ -11,7 +11,7 @@ import std.str
 
 // #1/#2: heap string aliased across an inner scope. The inner local's
 // release at block end must NOT free the string `base` still aliases.
-base := str.to_upper("hello")
+base := std.str.to_upper("hello")
 {
     alias := base
     println(alias)

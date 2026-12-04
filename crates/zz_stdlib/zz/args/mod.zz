@@ -6,6 +6,9 @@
 // This file only namespaces the constructor, like Regexp.new.
 //
 // Usage:
+
+import std.args
+
 //   p := ArgsParser.new()
 //   p.str_flag("output", "a.out")
 //   p.int_flag("count", 1)
@@ -15,6 +18,7 @@
 //   } else {
 //       println(p.help("myapp"))
 //   }
+
 struct ArgsParser {}
 
 impl ArgsParser {

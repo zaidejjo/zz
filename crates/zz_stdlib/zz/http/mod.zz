@@ -6,6 +6,9 @@
 // composition over those primitives and runs on both engines.
 // Canonical `std.http.*` names are used throughout (pure-ZZ sources
 // take no imports); short `http.*` spellings are mirrored at startup
+
+import std.http
+
 // by `define_canonical_purezz_aliases`.
 //
 // Design notes:
@@ -67,19 +70,11 @@ func http.cors(server: http.server, origins: [str]) -> http.server {
         if origin == "" {
             return res
         }
-        std.http.with_headers(res, {
-            "Access-Control-Allow-Origin": origin,
-            "Vary": "Origin",
-        })
+        std.http.with_headers(res, {"Access-Control-Allow-Origin": origin, "Vary": "Origin"})
     })
     s = std.http.route(s, "OPTIONS", "*", |req| {
         origin := std.http.header(req, "Origin").unwrap_or("")
-        std.http.respond(204, "", {
-            "Access-Control-Allow-Origin": origin,
-            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type, Authorization",
-            "Access-Control-Max-Age": "86400",
-        })
+        std.http.respond(204, "", {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization", "Access-Control-Max-Age": "86400"})
     })
     return s
 }
@@ -87,12 +82,7 @@ func http.cors(server: http.server, origins: [str]) -> http.server {
 // ── Secure headers ───────────────────────────────────────────────────────────
 
 func http.secure_header_dict() -> {str: str} {
-    return {
-        "Content-Security-Policy": "default-src 'self'",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "strict-origin-when-cross-origin",
-        "X-Frame-Options": "DENY",
-    }
+    return {"Content-Security-Policy": "default-src 'self'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin", "X-Frame-Options": "DENY"}
 }
 
 func http.secure_headers(server: http.server) -> http.server {

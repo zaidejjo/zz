@@ -11,9 +11,48 @@ use zz_types::Type;
 // `super::STD_MODULES` source (see `is_std_module_head`) — no parallel
 // list to drift.
 
+/// Extract the std module from a dotted name.
+/// `math.sin` → `Some("math")`, `std.math.sin` → `Some("math")`,
+/// `std.fs.read` → `Some("fs")`. Bare names or non-std names → `None`.
+fn std_module_of(name: &str) -> Option<&str> {
+    let dotted = name.strip_prefix("std.").unwrap_or(name);
+    let head = dotted.split('.').next().unwrap_or("");
+    if zz_checker_core::is_std_module_head(head) {
+        Some(head)
+    } else {
+        None
+    }
+}
+
+/// True when `module` is bound by a full or aliased import
+/// (`import std.math`, `import std.math as m`, `import std.vec as v`).
+fn is_std_module_imported(
+    imports: &[(String, Span)],
+    module_aliases: &std::collections::HashMap<String, String>,
+    module: &str,
+) -> bool {
+    // Direct namespace binding (`import std.math` → imports has ("math", ...)).
+    if imports.iter().any(|(alias, _)| alias == module) {
+        return true;
+    }
+    // Module alias (`import std.math as m` → module_aliases has m → "std.math").
+    if module_aliases
+        .values()
+        .any(|v| *v == format!("std.{module}"))
+    {
+        return true;
+    }
+    // Import alias of the module head (`import std.vec as v` → imports has
+    // ("v", ...) and module_aliases has v → "std.vec").
+    imports.iter().any(|(alias, _)| {
+        module_aliases
+            .get(alias)
+            .is_some_and(|v| *v == format!("std.{module}"))
+    })
+}
+
 pub trait ScopeOps {
     fn push_scope(&mut self);
-
     /// Strip the module prefix from a name for display.
     /// `"diag-typo.area"` → `"area"`, `"area"` → `"area"`.
     fn display_name(name: &str) -> &str;
@@ -361,36 +400,53 @@ impl ScopeOps for Checker {
                 t
             }
             None => {
-                if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
-                    if !sig.generics.is_empty() {
-                        self.errors.push(error_at(
-                            format!(
-                                "cannot use generic function `{name}` as a value; call it with arguments"
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(2)));
-                        return Type::Error;
+                // Stdlib lookup: bare names (builtins) are always available.
+                // Dotted names (`math.sin`, `std.math.sin`) only resolve via
+                // the `std.*` canonical seed when the module is imported.
+                let std_lookup_ok = if name.contains('.') {
+                    std_module_of(name).is_some_and(|m| {
+                        is_std_module_imported(&self.imports, &self.module_aliases, m)
+                    })
+                } else {
+                    true
+                };
+                if std_lookup_ok {
+                    if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
+                        if !sig.generics.is_empty() {
+                            self.errors.push(error_at(
+                                format!(
+                                    "cannot use generic function `{name}` as a value; call it with arguments"
+                                ),
+                                span,
+                            )
+                            .with_code(ErrorCode(2)));
+                            return Type::Error;
+                        }
                     }
                 }
                 // Build candidate list for typo suggestions.
-                let mut candidates: Vec<&str> = Vec::new();
+                // Tier 1: names in scope, current module, imported, structs.
+                let mut tier1: Vec<&str> = Vec::new();
                 for scope in self.env.iter().rev() {
                     for key in scope.keys() {
-                        candidates.push(key);
+                        tier1.push(key);
                     }
                 }
-                for key in self.funcs.keys() {
-                    candidates.push(key);
+                for key in &self.local_funcs {
+                    tier1.push(key);
+                }
+                for key in self.import_aliases.keys() {
+                    tier1.push(key);
+                }
+                for key in self.module_aliases.keys() {
+                    tier1.push(key);
                 }
                 for key in self.structs.keys() {
-                    candidates.push(key);
+                    tier1.push(key);
                 }
                 // Also add bare-name versions for module-qualified candidates.
-                // e.g. "diag-typo.height" → also add "height" so Levenshtein
-                // can match "hieght" → "height".
                 let mut extras: Vec<String> = Vec::new();
-                for c in &candidates {
+                for c in &tier1 {
                     if let Some(bare) = c.rsplit('.').next() {
                         if bare != *c {
                             extras.push(bare.to_string());
@@ -398,13 +454,45 @@ impl ScopeOps for Checker {
                     }
                 }
                 for e in &extras {
-                    candidates.push(e);
+                    tier1.push(e);
+                }
+                // Tier 2: stdlib bare function names, but only when they share
+                // at least 2 leading characters with the lookup name. This
+                // prevents unrelated stdlib names (e.g. `bg_256` for
+                // `black_box`) while still suggesting genuine typos
+                // (`printn` → `println` shares "print").
+                let tier2: Vec<&str> = self
+                    .funcs
+                    .keys()
+                    .map(|k| k.as_str())
+                    .filter(|k| {
+                        let bare = k.rsplit('.').next().unwrap_or(k);
+                        bare.len() >= 2
+                            && name.len() >= 2
+                            && zz_suggest::common_prefix_len_ci(name, bare) >= 2
+                    })
+                    .collect();
+
+                // Try tier 1 first; fall back to tier 2 only if nothing
+                // matched locally (keeps suggestions relevant).
+                let top = suggest_top3(name, &tier1);
+                let top = if top.is_empty() {
+                    suggest_top3(name, &tier2)
+                } else {
+                    top
+                };
+                // If `name` is an import-alias head (`import std.fs as f`),
+                // it's a namespace not a value — don't report "undefined
+                // variable". The qualified call `f.write()` is resolved
+                // via alias resolution in check_call_direct_name.
+                if self.import_aliases.contains_key(name) || self.module_aliases.contains_key(name)
+                {
+                    return Type::Error;
                 }
                 let mut diag =
                     error_at(format!("undefined variable `{name}`"), span).with_code(ErrorCode(1));
                 // Suggest up to 3 closest matches when ambiguous; a missing
                 // hint is better than a wrong one.
-                let top = suggest_top3(name, &candidates);
                 match top.len() {
                     0 => {}
                     1 => {
@@ -450,7 +538,9 @@ impl ScopeOps for Checker {
                             diag = diag.with_note(format!(
                                 "add `{import_stmt}` at the top of the file to use `{name}`"
                             ));
-                            // Create an "add import" fixit that inserts at the top.
+                            // Create an "add import" fixit that inserts at the top of the file.
+                            // Span (0,0) marks it as an insert-at-top, not a replacement at the
+                            // variable's location; the renderer must not draw it under carets.
                             diag = diag.with_fixit(FixIt::safe(
                                 Span::new(0, 0),
                                 format!("{import_stmt}\n"),
@@ -608,22 +698,93 @@ impl ScopeOps for Checker {
                 return Some(t);
             }
         }
-        if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
+        //
+        // Resolve import aliases: bare names (f → math.add via selective
+        // import) and dotted heads (v.len → std.vec.len via full import).
+        let alias_name = if name.contains('.') {
+            name.split_once('.')
+                .and_then(|(head, rest)| {
+                    self.import_aliases
+                        .get(head)
+                        .map(|a| format!("{}.{}", a, rest))
+                })
+                .unwrap_or_else(|| name.to_string())
+        } else {
+            self.import_aliases
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| name.to_string())
+        };
+        let std_name = if alias_name != name {
+            &alias_name
+        } else {
+            name
+        };
+
+        // Whether the canonical std fallback (math.sin → std.math.sin) is
+        // allowed: only when the module head is imported.
+        let std_lookup_ok = if alias_name != name {
+            true
+        } else if std_name.contains('.') {
+            std_module_of(std_name)
+                .is_some_and(|m| is_std_module_imported(&self.imports, &self.module_aliases, m))
+        } else {
+            true
+        };
+
+        // Direct lookup for user-qualified names (app.math.add) — always works.
+        if let Some(sig) = self.funcs.get(std_name) {
             self.used_names.insert(name.to_string());
-            if !sig.generics.is_empty() {
-                return None;
+            // Non-std namespaced generics can't be used as bare values, but
+            // `std.*` namespaced generics (e.g. `std.vec.len`) are namespace
+            // references and must return `Type::Named` so call sites like
+            // `v.len([1])` resolve to `std.vec.len([1])` instead of treating
+            // `v` as a receiver.
+            if sig.generics.is_empty() || std_name.starts_with("std.") {
+                // Math constants (`math.PI`, `std.math.PI`, bare `PI` via a
+                // selective import) are true `Float` values, not function
+                // values — `println(math.PI)` must not suggest `()`.
+                if sig.params.is_empty()
+                    && matches!(sig.ret, Type::Float)
+                    && self.is_math_const(std_name)
+                {
+                    return Some(Type::Float);
+                }
+                // Function used as a value: give its (uninstantiated) type. Call
+                // sites handle generic instantiation via the Named path below.
+                return Some(Type::Named(std_name.to_string()));
             }
-            // Math constants (`math.PI`, `std.math.PI`, bare `PI` via a
-            // selective import) are true `Float` values, not function
-            // values — `println(math.PI)` must not suggest `()`.
-            if sig.params.is_empty() && matches!(sig.ret, Type::Float) && self.is_math_const(name) {
-                return Some(Type::Float);
-            }
-            // Function used as a value: give its (uninstantiated) type. Call
-            // sites handle generic instantiation via the Named path below.
-            return Some(Type::Named(name.to_string()));
         }
-        // State bindings (module-level `state`) live in the shared registry,
+        // Canonical std fallback only for imported modules (math.sin → std.math.sin).
+        if std_lookup_ok {
+            if let Some(canonical) = zz_checker_core::canonical_std_name(std_name) {
+                if let Some(sig) = self.funcs.get(&canonical) {
+                    self.used_names.insert(name.to_string());
+                    if !sig.generics.is_empty() {
+                        return None;
+                    }
+                    if sig.params.is_empty()
+                        && matches!(sig.ret, Type::Float)
+                        && self.is_math_const(&canonical)
+                    {
+                        return Some(Type::Float);
+                    }
+                    return Some(Type::Named(canonical));
+                }
+            }
+            // Namespace alias: `v` → `std.vec` or `tkeys` → `tui.keys`. If
+            // there are funcs members under this prefix, return the namespace
+            // as a Named type so field access (`tkeys.up` → `tui.keys.up`)
+            // works in lookup_path and check_call_field_callee.
+            if alias_name != name
+                && self
+                    .funcs
+                    .keys()
+                    .any(|k| k.starts_with(&format!("{}.", std_name)))
+            {
+                return Some(Type::Named(std_name.to_string()));
+            }
+        }
         // not in env scopes. If a state name was not found in env (e.g. inside
         // an `atomic { }` block where env scopes are nested), fall back to
         // `state_names` with a fresh inference variable; the type will be
@@ -676,6 +837,16 @@ impl ScopeOps for Checker {
         let joined = parts.join(".");
         if let Some(t) = self.lookup_opt(&joined) {
             return t;
+        }
+        // Import alias resolution for dotted paths: `v.len` → `std.vec.len`
+        // when `v` is an import alias of `std.vec`.
+        if parts.len() >= 2 {
+            if let Some(alias_target) = self.import_aliases.get(&parts[0]) {
+                let alias_joined = format!("{}.{}", alias_target, parts[1..].join("."));
+                if let Some(t) = self.lookup_opt(&alias_joined) {
+                    return t;
+                }
+            }
         }
         let Some(root) = self.lookup_opt(&parts[0]) else {
             // Suggest typo corrections for the root name.
@@ -841,6 +1012,24 @@ impl ScopeOps for Checker {
                     // (#711). Keep the error type so downstream accesses
                     // also stay silent.
                     ty = Type::Error;
+                }
+                Type::Named(ns) if ns.starts_with("std.") => {
+                    // Namespace member access: `v.len` where `v` resolved
+                    // to `Type::Named("std.vec")`. Look up `std.vec.len`
+                    // in funcs.
+                    let field_key = format!("{}.{}", ns, field);
+                    if self.funcs.contains_key(&field_key) {
+                        ty = Type::Named(field_key);
+                    } else {
+                        self.errors.push(
+                            error_at(
+                                format!("no such member `{field}` on namespace `{ns}`"),
+                                span,
+                            )
+                            .with_code(ErrorCode(1)),
+                        );
+                        return Type::Error;
+                    }
                 }
                 other => {
                     let mut diag = error_at(

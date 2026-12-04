@@ -1300,9 +1300,6 @@ fn setup_interp(
     if let Some(t) = timer {
         t.stage("pure-ZZ stdlib");
     }
-    // Canonical `std.*` aliases for pure-ZZ helpers: sources declare short
-    // names (`json.is_null`) while the checker advertises both spellings.
-    zz_stdlib::define_canonical_purezz_aliases(&mut interp.env, &mut interp.funcs);
     // Mirror pure-ZZ Env bindings for `import std.X as alias` renames
     // (e.g. `colors.red` → `cl.red`). Natives are already aliased via
     // `loaded.natives`; pure-ZZ funcs live in Env and need the same.

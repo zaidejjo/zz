@@ -1082,7 +1082,16 @@ fn check_program_impl(
     for (name, span) in std::mem::take(&mut checker.deferred_type_errors) {
         if let Some(ty) = checker.new_bindings.get(&name) {
             let rt = checker.unifier.resolve_deep(ty);
-            if zz_infer::contains_var(&rt) {
+            // Error only when the unresolved var is at the top level of the
+            // type (e.g. `n := task.join(h2)` → `Type::Var(fresh_var_T)` or
+            // `f := |x| x` → `Type::Func([Var(_)], Var(_))`). Nested vars
+            // inside containers (e.g. `[]` → `Type::Array(Var(fresh_var))`)
+            // are OK: they represent empty containers with unknown element
+            // types.
+            let is_top_level_var = matches!(rt, Type::Var(_))
+                || matches!(rt, Type::Func(ref ps, _) if ps.iter().any(|p| matches!(p, Type::Var(_))))
+                || matches!(rt, Type::Func(_, ref ret) if matches!(ret.as_ref(), Type::Var(_)));
+            if is_top_level_var {
                 checker.errors.push(
                     zz_diag_core::error_at(
                         format!("cannot infer the type of `{name}`; add a type annotation"),

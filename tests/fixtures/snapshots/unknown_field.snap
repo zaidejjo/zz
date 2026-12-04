@@ -5,7 +5,7 @@ error: Z0010: struct `unknown_field.Point` has no field `z`
 --> <path>
 |
 6 | println(p.z)
-| ^^^ help: replace with `x`
+| ^^^ help: replace field
 
 = did you mean field `x`?
 warning: unused struct field `unknown_field.Point.x`, consider prefixing with `_x` or removing it

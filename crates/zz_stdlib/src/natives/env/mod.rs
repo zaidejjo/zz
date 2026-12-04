@@ -2,7 +2,7 @@
 //!
 //! Thin wrappers over [`std::env`]: every fallible syscall surfaces as
 //! `Result<_, str>` so VM and AOT (`zz_env_*` in `core.c`) agree
-//! byte-for-byte. Pure queries (`temp_dir`, `os`) are total.
+//! byte-for-byte. Pure queries (`tmp_dir`, `os`) are total.
 
 use crate::natives::expect_str;
 use zz_runtime::{EvalError, Interp, Span, Value};
@@ -178,7 +178,7 @@ pub(crate) fn env_home_dir(
     }
 }
 
-/// `env.temp_dir() -> str`: total (`std::env::temp_dir` never fails —
+/// `env.tmp_dir() -> str`: total (`std::env::temp_dir` never fails —
 /// `$TMPDIR` / `/tmp` on Unix, `TMP`/`TEMP`/Windows dir on Windows).
 pub(crate) fn env_temp_dir(
     _interp: &mut Interp,
@@ -311,7 +311,7 @@ mod tests {
         let mut interp = Interp::new();
         // `current_dir()` reports the resolved path: macOS resolves the
         // `/var` → `/private/var` symlink, so comparing against the raw
-        // `temp_dir()` spelling fails there even when `set_cwd` worked.
+        // `tmp_dir()` spelling fails there even when `set_cwd` worked.
         let start = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
         let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         let mut args = vec![Value::Str(tmp.to_string_lossy().into_owned().into())];

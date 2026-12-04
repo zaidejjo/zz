@@ -12,6 +12,6 @@ warning: unused variable `bad` is never read, consider prefixing with `_bad`
 --> <path>
 |
 3 | state bad := |x: int| x + 1
-| ^^^ help: replace with `_bad`
+| ^^^ help: rename to
 
 zz: 1 file(s) failed type-check

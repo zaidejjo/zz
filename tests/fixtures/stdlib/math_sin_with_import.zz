@@ -1,0 +1,5 @@
+// features: std-math
+// E2E: math.sin() works with import std.math.
+import std.math
+
+println(math.sin(0.0))

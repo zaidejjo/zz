@@ -7,6 +7,11 @@
 // → `\`, everything else → `/`); both separators are accepted as input on
 // either style, matching the native `std.fs` path functions.
 
+import std.env
+import std.path
+import std.str
+import std.vec
+
 // ── Separator queries ────────────────────────────────────────────────────────
 
 func path.is_absolute(p: str) -> bool {
@@ -81,7 +86,7 @@ func path.normalize(p: str) -> str {
             }
         }
     }
-    stack: [str] = []
+    stack:[str] = []
     i := start
     n := vec.len(parts)
     while i < n {
@@ -104,6 +109,8 @@ func path.normalize(p: str) -> str {
                     } else {
                         if absolute {
                             // Clamped at the root: drop.
+                            
+                            
                         } else {
                             stack = vec.push(stack, seg)
                         }

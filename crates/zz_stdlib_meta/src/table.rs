@@ -172,25 +172,12 @@ pub fn build() -> HashMap<String, FuncSig> {
         s.readonly = true;
         s
     });
-    // Unicode scalar conversions (#276, #263): `ord` reads the codepoint of
-    // a single-character string, `chr` builds one (both reject bad input at
-    // runtime). Bare like `len`; `str.*` forms below enable method syntax.
-    m.insert("ord".into(), {
-        let mut s = sig(vec![("ch", Type::Str)], Type::Int);
-        s.readonly = true;
-        s
-    });
-    m.insert("chr".into(), {
-        let mut s = sig(vec![("cp", Type::Int)], Type::Str);
-        s.readonly = true;
-        s
-    });
     // Union of array-of-T and range-of-T so T stays as element type.
     let iterable_t = Type::Union(vec![
         Type::Array(Box::new(t.clone())),
         Type::Range(Box::new(t.clone())),
     ]);
-    m.insert("map".into(), {
+    m.insert("std.vec.map".into(), {
         let u = Type::Named("U".to_string());
         sig_tu(
             vec![
@@ -201,7 +188,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         )
     });
     m.insert(
-        "filter".into(),
+        "std.vec.filter".into(),
         sig_t(
             vec![
                 ("arr", iterable_t.clone()),
@@ -211,13 +198,13 @@ pub fn build() -> HashMap<String, FuncSig> {
         ),
     );
     m.insert(
-        "enumerate".into(),
+        "std.vec.enumerate".into(),
         sig_t(
             vec![("arr", iterable_t.clone())],
             Type::Array(Box::new(Type::Tuple(vec![Type::Int, t.clone()]))),
         ),
     );
-    m.insert("zip".into(), {
+    m.insert("std.vec.zip".into(), {
         let t2 = Type::Named("U".to_string());
         let iterable_t2 = Type::Union(vec![
             Type::Array(Box::new(t2.clone())),
@@ -923,13 +910,6 @@ pub fn build() -> HashMap<String, FuncSig> {
     // `xs.enumerate()` and `enumerate(xs)` type-check to `[(int, T)]`.
     // Pairs unpack directly in 2-variable `for` loops.
     // (Single canonical seed; the bare spelling resolves via fallback.)
-    m.insert(
-        "std.vec.enumerate".into(),
-        sig_t(
-            vec![("v", Type::Array(Box::new(t.clone())))],
-            Type::Array(Box::new(Type::Tuple(vec![Type::Int, t.clone()]))),
-        ),
-    );
 
     // Pure-ZZ stdlib: vec helpers (compiled from zz/collections/vec.zz)
     // min_val/max_val are generic <T> returning Option<T>;
@@ -2546,33 +2526,6 @@ pub fn build() -> HashMap<String, FuncSig> {
             vec![("fsys", fs_t.clone()), ("path", Type::Str)],
             result_unit(),
         ),
-        (
-            "File.open",
-            vec![("path", Type::Str), ("mode", Type::Str)],
-            result_file(),
-        ),
-        (
-            "file.read_chunk",
-            vec![("f", file_t.clone()), ("n", Type::Int)],
-            result_str(),
-        ),
-        (
-            "file.read_chunk_bytes",
-            vec![("f", file_t.clone()), ("n", Type::Int)],
-            result_bytes(),
-        ),
-        (
-            "file.write_chunk",
-            vec![("f", file_t.clone()), ("data", Type::Str)],
-            result_int(),
-        ),
-        (
-            "file.seek",
-            vec![("f", file_t.clone()), ("pos", Type::Int)],
-            result_int(),
-        ),
-        ("file.flush", vec![("f", file_t.clone())], result_unit()),
-        ("file.close", vec![("f", file_t.clone())], result_unit()),
     ] {
         m.insert(name.into(), sig(params, ret));
     }
@@ -2638,7 +2591,7 @@ pub fn build() -> HashMap<String, FuncSig> {
     );
     m.insert("std.env.exe_path".into(), sig(vec![], res_str()));
     m.insert("std.env.home_dir".into(), sig(vec![], opt_str()));
-    m.insert("std.env.temp_dir".into(), sig(vec![], Type::Str));
+    m.insert("std.env.tmp_dir".into(), sig(vec![], Type::Str));
     m.insert("std.env.user".into(), sig(vec![], opt_str()));
     m.insert("std.env.os".into(), sig(vec![], Type::Str));
     m.insert("std.env.arch".into(), sig(vec![], Type::Str));
@@ -3727,7 +3680,7 @@ pub fn build() -> HashMap<String, FuncSig> {
     );
 
     // ── Test assertions (lockstep with natives/assert) ──────────────
-    // Top-level builtins available without import; also `std.test.*`.
+    // Top-level builtins available without import.
     let assert_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3738,9 +3691,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert", "std.test.assert"] {
-        m.insert(name.into(), assert_sig.clone());
-    }
+    m.insert("assert".into(), assert_sig.clone());
     let t_eq = Type::Named("T".to_string());
     let assert_eq_sig = FuncSig {
         generics: vec!["T".to_string()],
@@ -3755,9 +3706,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_eq", "std.test.assert_eq"] {
-        m.insert(name.into(), assert_eq_sig.clone());
-    }
+    m.insert("assert_eq".into(), assert_eq_sig.clone());
     let assert_ne_sig = FuncSig {
         generics: vec!["T".to_string()],
         bounds: Vec::new(),
@@ -3771,9 +3720,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_ne", "std.test.assert_ne"] {
-        m.insert(name.into(), assert_ne_sig.clone());
-    }
+    m.insert("assert_ne".into(), assert_ne_sig.clone());
     let approx_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3788,12 +3735,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_approx_eq", "std.test.assert_approx_eq"] {
-        m.insert(name.into(), approx_sig.clone());
-    }
+    m.insert("assert_approx_eq".into(), approx_sig.clone());
     // ── std.test pro assertions (P1) ─────────────────────────────
-    // All dual-spelling (bare + `std.test.*`), lockstep with
-    // `natives/assert`, `runtime/core.c`, `lower/native_impl`.
+    // Top-level builtins available without import.
     let str_pair_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3835,15 +3779,12 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_contains", "std.test.assert_contains"] {
-        m.insert(name.into(), str_pair_sig.clone());
-    }
-    for name in ["assert_starts_with", "std.test.assert_starts_with"] {
-        m.insert(name.into(), starts_sig.clone());
-    }
-    for name in ["assert_ends_with", "std.test.assert_ends_with"] {
-        m.insert(name.into(), ends_sig.clone());
-    }
+    m.insert("assert_contains".into(), str_pair_sig.clone());
+    m.insert("std.test.assert_contains".into(), str_pair_sig.clone());
+    m.insert("assert_starts_with".into(), starts_sig.clone());
+    m.insert("std.test.assert_starts_with".into(), starts_sig.clone());
+    m.insert("assert_ends_with".into(), ends_sig.clone());
+    m.insert("std.test.assert_ends_with".into(), ends_sig.clone());
     // assert_len accepts any value (array/str/dict/bytes); runtime validates.
     // Generic `T` keeps the checker permissive, mirrors `len`.
     let len_sig = FuncSig {
@@ -3859,9 +3800,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_len", "std.test.assert_len"] {
-        m.insert(name.into(), len_sig.clone());
-    }
+    m.insert("assert_len".into(), len_sig.clone());
+    m.insert("std.test.assert_len".into(), len_sig.clone());
     // Numeric comparisons accept int|float (mixed ok); runtime uses to_float.
     let cmp_sig = FuncSig {
         generics: vec!["T".to_string(), "U".to_string()],
@@ -3876,12 +3816,10 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_gt", "std.test.assert_gt"] {
-        m.insert(name.into(), cmp_sig.clone());
-    }
-    for name in ["assert_lt", "std.test.assert_lt"] {
-        m.insert(name.into(), cmp_sig.clone());
-    }
+    m.insert("assert_gt".into(), cmp_sig.clone());
+    m.insert("std.test.assert_gt".into(), cmp_sig.clone());
+    m.insert("assert_lt".into(), cmp_sig.clone());
+    m.insert("std.test.assert_lt".into(), cmp_sig.clone());
     let opt_t = Type::Named("T".to_string());
     let is_some_sig = FuncSig {
         generics: vec!["T".to_string()],
@@ -3893,12 +3831,10 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_is_some", "std.test.assert_is_some"] {
-        m.insert(name.into(), is_some_sig.clone());
-    }
-    for name in ["assert_is_none", "std.test.assert_is_none"] {
-        m.insert(name.into(), is_some_sig.clone());
-    }
+    m.insert("assert_is_some".into(), is_some_sig.clone());
+    m.insert("std.test.assert_is_some".into(), is_some_sig.clone());
+    m.insert("assert_is_none".into(), is_some_sig.clone());
+    m.insert("std.test.assert_is_none".into(), is_some_sig.clone());
     let res_t = Type::Named("T".to_string());
     let res_e = Type::Named("E".to_string());
     let is_ok_sig = FuncSig {
@@ -3914,14 +3850,12 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_is_ok", "std.test.assert_is_ok"] {
-        m.insert(name.into(), is_ok_sig.clone());
-    }
-    for name in ["assert_is_err", "std.test.assert_is_err"] {
-        m.insert(name.into(), is_ok_sig.clone());
-    }
+    m.insert("assert_is_ok".into(), is_ok_sig.clone());
+    m.insert("std.test.assert_is_ok".into(), is_ok_sig.clone());
+    m.insert("assert_is_err".into(), is_ok_sig.clone());
+    m.insert("std.test.assert_is_err".into(), is_ok_sig.clone());
     // ── std.test pro helpers (P2) ──────────────────────────────
-    // Bare builtins + `std.test.*` (lockstep with `natives/test_helpers`,
+    // `std.test.*` canonical spellings (lockstep with `natives/test_helpers`,
     // `runtime/core.c` `zz_test_*`, `lower/native_impl`).
     let temp_dir_sig = FuncSig {
         generics: Vec::new(),
@@ -3933,9 +3867,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["temp_dir", "std.test.temp_dir"] {
-        m.insert(name.into(), temp_dir_sig.clone());
-    }
+    m.insert("std.test.tmp_dir".into(), temp_dir_sig.clone());
     let free_port_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3946,9 +3878,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["free_port", "std.test.free_port"] {
-        m.insert(name.into(), free_port_sig.clone());
-    }
+    m.insert("std.test.free_port".into(), free_port_sig.clone());
     // Optimization barrier for benchmarks: identity function the AOT C
     // compiler cannot see through (lockstep with `natives/test_helpers`
     // + `zz_black_box` C twin, which escapes the value via asm).
@@ -3962,9 +3892,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["black_box", "std.test.black_box"] {
-        m.insert(name.into(), black_box_sig.clone());
-    }
+    m.insert("std.test.black_box".into(), black_box_sig.clone());
     // Snapshot assertion: file-backed golden values under a snapshots dir.
     // Lockstep with `natives/assert::assert_snapshot_fn` + C twin.
     let snapshot_sig = FuncSig {
@@ -3980,9 +3908,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["assert_snapshot", "std.test.assert_snapshot"] {
-        m.insert(name.into(), snapshot_sig.clone());
-    }
+    m.insert("std.test.assert_snapshot".into(), snapshot_sig.clone());
     let fail_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3993,9 +3919,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    for name in ["fail", "panic", "std.test.fail", "std.test.panic"] {
-        m.insert(name.into(), fail_sig.clone());
-    }
+    m.insert("fail".into(), fail_sig.clone());
 
     m.into_rows()
 }

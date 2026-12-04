@@ -1,0 +1,10 @@
+first module that broke: <path> <path>
+
+error: `std.math.sin` requires `import std.math`
+
+--> <path>
+|
+3 | println(std.math.sin(0.0))
+| ^^^^^^^^^^^^
+= add `import std.math` at the top of the file to use `std.math.sin`
+zz: 1 file(s) failed type-check

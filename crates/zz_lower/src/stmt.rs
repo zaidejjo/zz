@@ -4061,6 +4061,13 @@ impl Lowerer {
                     out.push_str(&format!("        return {};\n", self.ret_unit()));
                 }
                 out.push_str("    }\n");
+                // #350 / branch-join soundness: a variable may have been
+                // reassigned in either branch, so literal-length knowledge
+                // (`array_len`) is stale at the join point. Clearing here
+                // mirrors the while-guard firewall
+                // (expr.rs:1327) so `len(x)` at the join is a live read,
+                // not a folded constant from an untaken branch.
+                names.clear_array_lens();
             }
             _ => {
                 let val = self.emit_tail_value(e, names, out);

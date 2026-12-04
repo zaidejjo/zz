@@ -38,37 +38,38 @@ impl Interp {
             Stmt::Import {
                 path, alias, items, ..
             } => {
-                // Record selective-import aliases (bare → `ns.sym`) for
-                // miss-only fallback in Ident resolution. Generic functions
-                // have no value binding, so this map is their only runtime
-                // path; everything else resolves before consulting it.
-                if !items.is_empty() {
+                // Record import alias: `import std.fs as f` maps `f → "std.fs"`.
+                if path.len() >= 2 {
+                    let module = path[1..].join(".");
                     let ns = alias
-                        .as_ref()
-                        .cloned()
-                        .or_else(|| path.last().cloned())
-                        .unwrap_or_default();
-                    for item in items {
-                        match item {
-                            ImportItem::Named { name, alias, .. } => {
-                                let target = alias.clone().unwrap_or_else(|| name.clone());
-                                self.import_aliases
-                                    .entry(target)
-                                    .or_insert_with(|| format!("{ns}.{name}"));
-                            }
-                            ImportItem::Wildcard { .. } => {
-                                let prefix = format!("{ns}.");
-                                for key in self.funcs.keys().cloned().collect::<Vec<_>>() {
-                                    if let Some(bare) = key.strip_prefix(&prefix) {
-                                        if !bare.is_empty() && !bare.contains('.') {
-                                            self.import_aliases
-                                                .entry(bare.to_string())
-                                                .or_insert(key);
+                        .clone()
+                        .unwrap_or_else(|| path.last().cloned().unwrap_or_default());
+                    if !items.is_empty() {
+                        for item in items {
+                            match item {
+                                ImportItem::Named { name, alias, .. } => {
+                                    let target = alias.clone().unwrap_or_else(|| name.clone());
+                                    self.import_aliases
+                                        .entry(target)
+                                        .or_insert_with(|| format!("{ns}.{name}"));
+                                }
+                                ImportItem::Wildcard { .. } => {
+                                    let prefix = format!("{ns}.");
+                                    for key in self.funcs.keys().cloned().collect::<Vec<_>>() {
+                                        if let Some(bare) = key.strip_prefix(&prefix) {
+                                            if !bare.is_empty() && !bare.contains('.') {
+                                                self.import_aliases
+                                                    .entry(bare.to_string())
+                                                    .or_insert(key);
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    } else {
+                        // Full-module import: `import std.fs as f` → `f → "std.fs"`
+                        self.import_aliases.entry(ns.clone()).or_insert(module);
                     }
                 }
                 Ok(Flow::Value(Value::Unit))
@@ -861,6 +862,22 @@ impl Interp {
         if let Some(nv) = crate::c_abi::native_value(&name) {
             return Ok(nv);
         }
+        // Import alias resolution for path values: `f.write` → `std.fs.write`
+        // when `f` is an import alias (`import std.fs as f`).
+        if parts.len() >= 2 {
+            if let Some(canon) = self.import_aliases.get(&parts[0]) {
+                let alias_resolved = format!("{}.{}", canon, parts[1..].join("."));
+                if let Some(fv) = zz_checker::lookup_std(&self.funcs, &alias_resolved) {
+                    return Ok(Value::Func(std::rc::Rc::clone(fv)));
+                }
+                if let Some(entry) = zz_checker::lookup_std(&self.natives, &alias_resolved) {
+                    return Ok(Value::Native(Box::new(NativeFunc {
+                        name: alias_resolved,
+                        arity: entry.arity,
+                    })));
+                }
+            }
+        }
         if let Some(mut v) = self.env.get(&parts[0]) {
             for field in &parts[1..] {
                 v = object_field(&v, field, span)?;
@@ -906,7 +923,13 @@ impl Interp {
         if let Some(nv) = crate::c_abi::native_value(name) {
             return Ok(nv);
         }
-        Err(EvalError::new(format!("undefined method `{name}`"), span))
+        Err(EvalError::new(
+            format!(
+                "undefined method `{name}` (parts: {:?})",
+                name.split('.').collect::<Vec<_>>()
+            ),
+            span,
+        ))
     }
 
     pub(crate) fn lookup_method(

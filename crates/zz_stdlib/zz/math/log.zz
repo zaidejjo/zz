@@ -4,6 +4,8 @@
 // 
 // sqrt via Newton's method. exp/log via Taylor series. pow/hypot/root derived.
 
+import std.math
+
 // ── Square root ────────────────────────────────────────────────────────────
 
 func math.sqrt(v: float) -> float {

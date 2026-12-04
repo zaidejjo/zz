@@ -160,7 +160,7 @@ fn fs_streaming_handle_roundtrip() {
     let path = dir.join(format!("zz_fs_stream_{}.txt", std::process::id()));
     let path_str = zz_path(&path);
 
-    let v = run(&format!("import std.fs\nFile.open(\"{path_str}\", \"w\")")).unwrap();
+    let v = run(&format!("import std.fs\nfs.open(\"{path_str}\", \"w\")")).unwrap();
     let id = match v {
         Value::Result(r) => match &*r {
             Ok(Value::Opaque(h)) => {
@@ -175,7 +175,7 @@ fn fs_streaming_handle_roundtrip() {
     // The pool owns the handle; exercise write/flush/seek/read/close through
     // the public surface.
     let v = run(&format!(
-        "import std.fs\nf := File.open(\"{path_str}\", \"w\").expect(\"open\"); f.write_chunk(\"ab\")"
+        "import std.fs\nf := fs.open(\"{path_str}\", \"w\").expect(\"open\"); std.fs.write_chunk(f, \"ab\")"
     ));
     assert!(v.is_ok(), "method write_chunk failed: {v:?}");
 

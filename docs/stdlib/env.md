@@ -1,6 +1,6 @@
 # Env — `std.env`
 
-Cross-platform environment + OS identity. `get`/`home_dir`/`user` return `Option`; `temp_dir` is total; `var`/`set`/`cwd`/`set_cwd`/`exe_path` are fallible (`Result`).
+Cross-platform environment + OS identity. `get`/`home_dir`/`user` return `Option`; `tmp_dir` is total; `var`/`set`/`cwd`/`set_cwd`/`exe_path` are fallible (`Result`).
 
 ```zz
 import std.env
@@ -30,7 +30,7 @@ match env.cwd() {
     .err(e) => println(e),
 }
 println(env.os())          // linux / macos / windows
-println(env.temp_dir())    // always succeeds
+println(env.tmp_dir())    // always succeeds
 
 for arg in env.args() { println(arg) }
 ```
@@ -48,7 +48,7 @@ for arg in env.args() { println(arg) }
 | `env.set_cwd` | `env.set_cwd(path: str) -> Result<unit, str>` | Change directory (`.err` on failure) | |
 | `env.exe_path` | `env.exe_path() -> Result<str, str>` | Absolute path of this binary | |
 | `env.home_dir` | `env.home_dir() -> Option<str>` | `HOME` / `USERPROFILE` | |
-| `env.temp_dir` | `env.temp_dir() -> str` | System temp dir (total) | |
+| `env.tmp_dir` | `env.tmp_dir() -> str` | System temp dir (total) | |
 | `env.user` | `env.user() -> Option<str>` | `USER`/`LOGNAME` / `USERNAME` | |
 | `env.os` | `env.os() -> str` | `"linux"` / `"macos"` / `"windows"` | |
 | `env.arch` | `env.arch() -> str` | Architecture string | |

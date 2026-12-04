@@ -139,13 +139,108 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         ("assert_is_none", 1, assert::assert_is_none_fn),
         ("assert_is_ok", 1, assert::assert_is_ok_fn),
         ("assert_is_err", 1, assert::assert_is_err_fn),
-        ("temp_dir", 1, test_helpers::test_temp_dir),
-        ("free_port", 0, test_helpers::test_free_port),
-        ("assert_snapshot", 2, assert::assert_snapshot_fn),
-        ("black_box", 1, test_helpers::test_black_box),
     ] {
         m.insert(name.into(), NativeEntry { arity, f: func });
     }
+    // `std.test` namespace — canonical spellings only.
+    m.insert(
+        "std.test.tmp_dir".into(),
+        NativeEntry {
+            arity: 1,
+            f: test_helpers::test_temp_dir,
+        },
+    );
+    m.insert(
+        "std.test.free_port".into(),
+        NativeEntry {
+            arity: 0,
+            f: test_helpers::test_free_port,
+        },
+    );
+    m.insert(
+        "std.test.assert_contains".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_contains_fn as zz_runtime::NativeFn,
+        },
+    );
+    m.insert(
+        "std.test.assert_starts_with".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_starts_with_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_ends_with".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_ends_with_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_len".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_len_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_gt".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_gt_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_lt".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_lt_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_some".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_some_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_none".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_none_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_ok".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_ok_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_is_err".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::assert_is_err_fn,
+        },
+    );
+    m.insert(
+        "std.test.assert_snapshot".into(),
+        NativeEntry {
+            arity: 2,
+            f: assert::assert_snapshot_fn,
+        },
+    );
+    m.insert(
+        "std.test.black_box".into(),
+        NativeEntry {
+            arity: 1,
+            f: test_helpers::test_black_box,
+        },
+    );
     m.insert(
         "fail".into(),
         NativeEntry {
@@ -153,46 +248,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: assert::fail_fn,
         },
     );
-    m.insert(
-        "panic".into(),
-        NativeEntry {
-            arity: 1,
-            f: assert::fail_fn,
-        },
-    );
-    // `std.test` namespace — same implementations.
-    for (short, arity, func) in [
-        (
-            "std.test.assert",
-            1_usize,
-            assert::assert_fn as zz_runtime::NativeFn,
-        ),
-        ("std.test.assert_eq", 2, assert::assert_eq_fn),
-        ("std.test.assert_ne", 2, assert::assert_ne_fn),
-        ("std.test.assert_approx_eq", 3, assert::assert_approx_eq_fn),
-        ("std.test.fail", 1, assert::fail_fn),
-        ("std.test.panic", 1, assert::fail_fn),
-        ("std.test.assert_contains", 2, assert::assert_contains_fn),
-        (
-            "std.test.assert_starts_with",
-            2,
-            assert::assert_starts_with_fn,
-        ),
-        ("std.test.assert_ends_with", 2, assert::assert_ends_with_fn),
-        ("std.test.assert_len", 2, assert::assert_len_fn),
-        ("std.test.assert_gt", 2, assert::assert_gt_fn),
-        ("std.test.assert_lt", 2, assert::assert_lt_fn),
-        ("std.test.assert_is_some", 1, assert::assert_is_some_fn),
-        ("std.test.assert_is_none", 1, assert::assert_is_none_fn),
-        ("std.test.assert_is_ok", 1, assert::assert_is_ok_fn),
-        ("std.test.assert_is_err", 1, assert::assert_is_err_fn),
-        ("std.test.temp_dir", 1, test_helpers::test_temp_dir),
-        ("std.test.free_port", 0, test_helpers::test_free_port),
-        ("std.test.assert_snapshot", 2, assert::assert_snapshot_fn),
-        ("std.test.black_box", 1, test_helpers::test_black_box),
-    ] {
-        m.insert(short.into(), NativeEntry { arity, f: func });
-    }
 
     // Range and iterator builtins
     m.insert(
@@ -211,27 +266,20 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     );
     // Unicode scalar conversions (#276, #263) — bare like `len`.
     m.insert(
-        "ord".into(),
+        "std.str.ord".into(),
         NativeEntry {
             arity: 1,
             f: str_mod::str_ord,
         },
     );
     m.insert(
-        "chr".into(),
+        "std.str.chr".into(),
         NativeEntry {
             arity: 1,
             f: str_mod::str_chr,
         },
     );
-    // bytes.* methods (for method dispatch: `b.len()` on byte buffers).
-    m.insert(
-        "std.bytes.len".into(),
-        NativeEntry {
-            arity: 1,
-            f: iterators::len,
-        },
-    );
+    // std.str.bytes / std.str.byte_len
     m.insert(
         "std.str.bytes".into(),
         NativeEntry {
@@ -247,24 +295,17 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         },
     );
     m.insert(
-        "std.str.ord".into(),
-        NativeEntry {
-            arity: 1,
-            f: str_mod::str_ord,
-        },
-    );
-    m.insert(
-        "std.str.chr".into(),
-        NativeEntry {
-            arity: 1,
-            f: str_mod::str_chr,
-        },
-    );
-    m.insert(
         "std.str.classify".into(),
         NativeEntry {
             arity: 6,
             f: str_mod::str_classify,
+        },
+    );
+    m.insert(
+        "std.bytes.len".into(),
+        NativeEntry {
+            arity: 1,
+            f: iterators::len,
         },
     );
     m.insert(
@@ -320,28 +361,28 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // NOTE: no bare `cell.*` natives — `std.cell.*` is canonical;
     // the bare spellings resolve via fallback.
     m.insert(
-        "map".into(),
+        "std.vec.map".into(),
         NativeEntry {
             arity: 2,
             f: iterators::map,
         },
     );
     m.insert(
-        "filter".into(),
+        "std.vec.filter".into(),
         NativeEntry {
             arity: 2,
             f: iterators::filter,
         },
     );
     m.insert(
-        "enumerate".into(),
+        "std.vec.enumerate".into(),
         NativeEntry {
             arity: 1,
             f: iterators::enumerate,
         },
     );
     m.insert(
-        "zip".into(),
+        "std.vec.zip".into(),
         NativeEntry {
             arity: 2,
             f: iterators::zip,
@@ -590,14 +631,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     );
     // NOTE: `vec.append` was removed — canonical spelling is `vec.push`
     // plus the method form `xs.push(x)`. No bare `push`/`append` builtin.
-    // vec.enumerate / std.vec.enumerate — method spellings of `enumerate`.
-    m.insert(
-        "std.vec.enumerate".into(),
-        NativeEntry {
-            arity: 1,
-            f: iterators::enumerate,
-        },
-    );
 
     // option.* methods (for method dispatch: .some(1).unwrap_or(0))
     m.insert(
@@ -1429,15 +1462,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         ("std.fs.read_dir_at", 2, fs::vfs::fs_read_dir_at),
         ("std.fs.mkdir_all_at", 2, fs::vfs::fs_mkdir_all_at),
         ("std.fs.remove_file_at", 2, fs::vfs::fs_remove_file_at),
-        // `File.open` constructor namespace (mirrors `Regexp.new`).
-        ("File.open", 2, fs::fs_open),
-        // `file.*` method namespace for open-handle dispatch.
-        ("file.read_chunk", 2, fs::file_read_chunk),
-        ("file.read_chunk_bytes", 2, fs::file_read_chunk_bytes),
-        ("file.write_chunk", 2, fs::file_write_chunk),
-        ("file.seek", 2, fs::file_seek),
-        ("file.flush", 1, fs::file_flush),
-        ("file.close", 1, fs::file_close),
     ] {
         m.insert(name.into(), NativeEntry { arity, f: func });
     }
@@ -1470,7 +1494,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         ("std.env.set_cwd", 1, env::env_set_cwd),
         ("std.env.exe_path", 0, env::env_exe_path),
         ("std.env.home_dir", 0, env::env_home_dir),
-        ("std.env.temp_dir", 0, env::env_temp_dir),
+        ("std.env.tmp_dir", 0, env::env_temp_dir),
         ("std.env.user", 0, env::env_user),
         ("std.env.os", 0, env::env_os),
         ("std.env.arch", 0, env::env_arch),
@@ -2423,7 +2447,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        456,
+        435,
         "natives registry count drifted; update this assertion"
     );
 

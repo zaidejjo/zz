@@ -4,7 +4,7 @@
 use crate::check_stmt::find_union_violation;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
-use zz_checker_core::Checker;
+use zz_checker_core::{is_std_module_head, Checker};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
@@ -330,6 +330,17 @@ pub(crate) fn check_call_field_callee(
     named: &[(Ident, Expr)],
     span: Span,
 ) -> Option<Type> {
+    // Namespace-qualified field call like `f.write()` where `f` is an
+    // import alias head (`import std.fs as f`): don't resolve `f` as a
+    // value — it's a module alias. Return None so direct_name resolution
+    // can rewrite `f.write` → `std.fs.write` via alias resolution.
+    if let Expr::Ident { name: obj_name, .. } = obj {
+        if checker.module_aliases.contains_key(obj_name)
+            || checker.import_aliases.contains_key(obj_name)
+        {
+            return None;
+        }
+    }
     let recv_t = checker.check_expr(obj);
     let recv_t = checker.unifier.resolve(&recv_t);
     // Two trait bounds that both declare `method` make the call ambiguous:
@@ -606,6 +617,15 @@ pub(crate) fn check_call_path_method(
         return None;
     };
     if parts.len() < 2 {
+        return None;
+    }
+    // If the path head is a module alias (e.g. `f` in `import std.fs as f`),
+    // don't resolve it as a value — alias-qualified calls like `f.write()`
+    // are handled by check_call_direct_name or check_call_callee_type via
+    // alias resolution.
+    if checker.module_aliases.contains_key(&parts[0])
+        || checker.import_aliases.contains_key(&parts[0])
+    {
         return None;
     }
     let joined = parts.join(".");
@@ -1121,6 +1141,75 @@ pub(crate) fn check_call_callee_type(
     named: &[(Ident, Expr)],
     span: Span,
 ) -> Type {
+    // Handle alias-qualified field calls like `f.write()` where `f` is a
+    // module alias (`import std.fs as f`). The callee can't be evaluated
+    // as an expression because `f` is not a value — resolve through the
+    // canonical name directly in funcs/natives.
+    if let Expr::Field { obj, name, .. } = callee {
+        if let Expr::Ident { name: obj_name, .. } = &**obj {
+            if let Some(canon) = checker
+                .module_aliases
+                .get(obj_name)
+                .or_else(|| checker.import_aliases.get(obj_name))
+            {
+                let canonical = format!("{canon}.{name}");
+                // Try funcs first (pure-ZZ functions have full signatures)
+                if let Some(sig) = checker.funcs.get(&canonical).cloned() {
+                    let (ps, ret, subs) = checker.instantiate(&sig);
+                    let param_names: Vec<String> =
+                        sig.params.iter().map(|(n, _)| n.clone()).collect();
+                    checker.check_args_against(
+                        Some(&canonical),
+                        &param_names,
+                        &ps,
+                        &sig.has_default,
+                        args,
+                        named,
+                        span,
+                    );
+                    checker.validate_bounds(&sig, &subs, span);
+                    return ret.clone();
+                }
+                // Fall back to natives: accept any arity, return Unit
+                return Type::Unit;
+            }
+        }
+    }
+    // Handle alias-qualified path calls like `f.write()` where `f` is a
+    // module alias. The callee is `Expr::Path { parts: ["f", "write"] }`
+    // and can't be evaluated as an expression because `f` is a namespace.
+    if let Expr::Path { parts, .. } = callee {
+        if parts.len() >= 2 {
+            if let Some(canon) = checker
+                .module_aliases
+                .get(&parts[0])
+                .or_else(|| checker.import_aliases.get(&parts[0]))
+            {
+                let canonical = format!("{canon}.{}", parts[1..].join("."));
+                // Pure-ZZ functions have full signatures
+                if let Some(sig) = checker.funcs.get(&canonical).cloned() {
+                    let (ps, ret, subs) = checker.instantiate(&sig);
+                    let param_names: Vec<String> =
+                        sig.params.iter().map(|(n, _)| n.clone()).collect();
+                    checker.check_args_against(
+                        Some(&canonical),
+                        &param_names,
+                        &ps,
+                        &sig.has_default,
+                        args,
+                        named,
+                        span,
+                    );
+                    checker.validate_bounds(&sig, &subs, span);
+                    checker.used_names.insert(canonical.clone());
+                    return ret.clone();
+                }
+                // Canonical name not found in funcs: fall through to normal
+                // error reporting (e.g. undefined variable `fs.delete`).
+                // reporting (e.g. undefined variable `fs.delete`).
+            }
+        }
+    }
     let callee_t = checker.check_expr(callee);
     let callee_t = checker.unifier.resolve(&callee_t);
     match callee_t {
@@ -1237,10 +1326,39 @@ pub(crate) fn check_call_direct_name(
     let Some(name) = direct_name else {
         return None;
     };
-    // Mark the callee as used so the unused-private-function warning
-    // doesn't fire on legitimately-called functions.
-    if checker.funcs.contains_key(name) {
-        checker.used_names.insert(name.clone());
+    // Resolve import-alias heads for dotted names (`tkeys.up` → `tui.keys.up`)
+    // and bare names imported selectively (`up` → `tui.keys.up`) so calls
+    // resolve under the canonical namespace the function was registered under.
+    // Local definitions take precedence: try `name` as-is first, then the
+    // alias-resolved canonical path.
+    // Both import_aliases (selective/wildcard imports) and module_aliases
+    // (full `import X as Y` imports) are checked for alias resolution.
+    let resolved = if name.contains('.') {
+        if let Some((head, rest)) = name.split_once('.') {
+            let canon = checker
+                .import_aliases
+                .get(head)
+                .or_else(|| checker.module_aliases.get(head))
+                .cloned();
+            canon
+                .map(|c| format!("{c}.{rest}"))
+                .unwrap_or_else(|| name.clone())
+        } else {
+            name.clone()
+        }
+    } else {
+        checker
+            .import_aliases
+            .get(name)
+            .or_else(|| checker.module_aliases.get(name))
+            .cloned()
+            .unwrap_or_else(|| name.clone())
+    };
+    // Mark the callee as used under whichever spelling is registered.
+    for candidate in [name.clone(), resolved.clone()] {
+        if checker.funcs.contains_key(&candidate) {
+            checker.used_names.insert(candidate);
+        }
     }
     if let Some(ret) = check_call_removed_api(checker, name, args, named, span) {
         return Some(ret);
@@ -1258,26 +1376,83 @@ pub(crate) fn check_call_direct_name(
         return Some(t);
     }
     if !checker.method_shadow_call(callee, args, named) {
-        if let Some(sig) = zz_checker_core::lookup_std(&checker.funcs, name).cloned() {
-            checker.used_names.insert(name.clone());
-            let (ps, ret, subs) = checker.instantiate(&sig);
-            if let Some(t) =
-                check_call_input_range(checker, name, args, named, &sig, ret.clone(), &subs, span)
-            {
-                return Some(t);
+        // Gate the std.* canonical fallback on import: `math.sin` without
+        // `import std.math` must not resolve via canonical_std_name.
+        // Alias-resolved names (e.g. `tkeys.up` → `tui.keys.up`) are already
+        // gated because the alias implies the module is imported.
+        let name_for_std = if resolved != *name { &resolved } else { name };
+        let std_gated = if name_for_std.contains('.') {
+            // The module head is the first component, or the second for
+            // `std.*` names (`std.math.sin` → head = "math").
+            let head = if name_for_std.starts_with("std.") {
+                name_for_std.split('.').nth(1).unwrap_or(name_for_std)
+            } else {
+                name_for_std.split('.').next().unwrap_or(name_for_std)
+            };
+            if is_std_module_head(head) {
+                let module_key = format!("std.{head}");
+                // 1. Full import: `import std.math` → imports has ("math", _).
+                // 2. Module alias: `import std.math as m` → module_aliases has m → "std.math".
+                // 3. Aliased full import: `import std.math as m` → imports has ("m", _), module_aliases has m → "std.math".
+                // 4. Selective/wildcard import: `import std.math(sin)` → import_aliases has sin → "std.math.sin".
+                checker.imports.iter().any(|(alias, _)| alias == head)
+                    || checker.module_aliases.values().any(|v| v == &module_key)
+                    || checker.imports.iter().any(|(alias, _)| {
+                        checker
+                            .module_aliases
+                            .get(alias)
+                            .is_some_and(|v| v == &module_key)
+                    })
+                    || checker
+                        .import_aliases
+                        .values()
+                        .any(|v| v == &module_key || v.starts_with(&format!("{module_key}.")))
+            } else {
+                true // Non-std dotted names (e.g. app.foo) are not gated
             }
-            let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
-            checker.check_args_against(
-                Some(short_name(name)),
-                &pnames,
-                &ps,
-                &sig.has_default,
-                args,
-                named,
-                span,
-            );
-            checker.validate_bounds(&sig, &subs, span);
-            return Some(ret);
+        } else {
+            true // Bare names are builtins, always available
+        };
+
+        if std_gated {
+            // Try the name as-is first (local module definitions), then the
+            // alias-resolved canonical path (cross-module imports).
+            let sig = zz_checker_core::lookup_std(&checker.funcs, name)
+                .cloned()
+                .or_else(|| zz_checker_core::lookup_std(&checker.funcs, &resolved).cloned());
+            if let Some(sig) = sig {
+                let used = if checker.funcs.contains_key(name) {
+                    name.clone()
+                } else {
+                    resolved.clone()
+                };
+                checker.used_names.insert(used);
+                let (ps, ret, subs) = checker.instantiate(&sig);
+                if let Some(t) = check_call_input_range(
+                    checker,
+                    name,
+                    args,
+                    named,
+                    &sig,
+                    ret.clone(),
+                    &subs,
+                    span,
+                ) {
+                    return Some(t);
+                }
+                let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
+                checker.check_args_against(
+                    Some(short_name(name)),
+                    &pnames,
+                    &ps,
+                    &sig.has_default,
+                    args,
+                    named,
+                    span,
+                );
+                checker.validate_bounds(&sig, &subs, span);
+                return Some(ret);
+            }
         }
     }
     check_call_unknown_suggestion(checker, name, callee, span)

@@ -1,0 +1,17 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `math.PI`
+
+--> <path>
+|
+5 | println(math.PI)
+| ^^^^^^^
+= add `import std.math` at the top of the file to use `math.PI`
+warning: unused import `PI`
+
+--> <path>
+|
+3 | import std.math(PI)
+| ^^^^^^^^^^^^^^^^^^^
+= remove this import or use it in the program
+zz: 1 file(s) failed type-check
