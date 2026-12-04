@@ -1110,13 +1110,52 @@ impl ScopeOps for Checker {
                     if self.funcs.contains_key(&field_key) {
                         ty = Type::Named(field_key);
                     } else {
-                        self.errors.push(
-                            error_at(
-                                format!("no such member `{field}` on namespace `{ns}`"),
-                                span,
-                            )
-                            .with_code(ErrorCode(1)),
-                        );
+                        // Suggest the closest member with a description,
+                        // e.g. `fs.remve` → `fs.remove` — "removes a file or
+                        // empty directory".
+                        let module = ns.strip_prefix("std.").unwrap_or(ns.as_str());
+                        let prefix = format!("{ns}.");
+                        let members: Vec<&str> = self
+                            .funcs
+                            .keys()
+                            .chain(self.structs.keys())
+                            .filter(|k| k.starts_with(&prefix) && !k[prefix.len()..].contains('.'))
+                            .map(|k| k.strip_prefix(&prefix).unwrap())
+                            .collect();
+                        if let Some((suggestion, _dist)) = suggest_all(field, &members).first() {
+                            let qualified = format!("{ns}.{suggestion}");
+                            let desc = zz_checker_core::meta_for(&qualified)
+                                .and_then(|m| m.description)
+                                .unwrap_or("");
+                            let note = if desc.is_empty() {
+                                format!(
+                                    "no such member `{field}` on namespace `{ns}`; did you mean `{ns}.{suggestion}`?"
+                                )
+                            } else {
+                                format!(
+                                    "no such member `{field}` on namespace `{ns}`; did you mean `{ns}.{suggestion}`? — {desc}"
+                                )
+                            };
+                            self.errors.push(
+                                error_at(
+                                    format!("no such member `{field}` on namespace `{ns}`"),
+                                    span,
+                                )
+                                .with_code(ErrorCode(1))
+                                .with_note(note),
+                            );
+                            // Record the hit so the unused-import pass skips
+                            // this module — the import *is* being used.
+                            self.import_suggestion_hits.insert(module.to_string());
+                        } else {
+                            self.errors.push(
+                                error_at(
+                                    format!("no such member `{field}` on namespace `{ns}`"),
+                                    span,
+                                )
+                                .with_code(ErrorCode(1)),
+                            );
+                        }
                         return Type::Error;
                     }
                 }
