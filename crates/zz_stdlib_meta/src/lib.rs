@@ -15,10 +15,13 @@ use zz_checker::FuncSig;
 pub mod c_impl;
 pub mod ffi_impl;
 pub mod inventory;
+pub mod meta;
 pub mod table;
 
 pub use c_impl::native_impl;
 pub use ffi_impl::{ffi_decl, ffi_impl};
+
+pub use meta::{meta_for, stdlib_meta, StdMeta};
 
 /// Build the complete stdlib signature table.
 ///
