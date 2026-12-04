@@ -618,6 +618,11 @@ e2e_success_test!(
     "move_append_struct_copy.zz"
 );
 e2e_success_test!(
+    e2e_regression_move_append_frozen_chain,
+    "regression",
+    "move_append_frozen_chain.zz"
+);
+e2e_success_test!(
     e2e_regression_fuzz_smoke_00,
     "regression",
     "fuzz_smoke_00.zz"

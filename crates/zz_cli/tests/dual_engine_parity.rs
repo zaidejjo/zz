@@ -1186,6 +1186,11 @@ parity_strict!(
     "move_append_struct_copy.zz"
 );
 parity_strict!(
+    parity_regression_move_append_frozen_chain,
+    "regression",
+    "move_append_frozen_chain.zz"
+);
+parity_strict!(
     parity_regression_closure_capture_destructure,
     "regression",
     "closure_capture_destructure.zz"
