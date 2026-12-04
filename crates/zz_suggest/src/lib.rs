@@ -244,6 +244,40 @@ fn candidate_module(cand: &str) -> Option<&str> {
     cand.split('.').next()
 }
 
+/// Compute a signature-fit score (lower is a better fit).
+///
+/// - `n_params` — number of parameters the candidate function expects
+/// - `n_args` — number of arguments at the call site
+/// - `type_matches` — for each position up to `min(n_params, n_args)`,
+///   whether the argument's type matches the parameter's type
+/// - `ret_matches` — whether the return type fits the expected context
+///
+/// A perfect match (same arity, all types match, return fits) returns `0`.
+/// Each arity difference costs 3 points; each type mismatch costs 1 point;
+/// a return-type mismatch costs 2 points.
+pub fn signature_fit_for(
+    n_params: usize,
+    n_args: usize,
+    type_matches: &[bool],
+    ret_matches: bool,
+) -> u32 {
+    let mut score: u32 = 0;
+    // Arity mismatch is the strongest signal.
+    score += n_params.abs_diff(n_args) as u32 * 3;
+    // Type mismatches at shared positions.
+    let limit = n_params.min(n_args);
+    for &m in type_matches.iter().take(limit) {
+        if !m {
+            score += 1;
+        }
+    }
+    // Return-type mismatch.
+    if !ret_matches {
+        score += 2;
+    }
+    score
+}
+
 /// Ranked suggestions blending spelling distance with caller signals.
 ///
 /// Lower `effective` is a better suggestion. The blend is:
@@ -629,5 +663,50 @@ mod tests {
     fn suggest_ranked_top3_capped() {
         let many = suggest_ranked_top3("abc", &["abcd", "abce", "abcf", "abcg", "abch"], None);
         assert_eq!(many.len(), 3);
+    }
+
+    #[test]
+    fn signature_fit_for_perfect_match() {
+        // Same arity, all types match, return fits → score 0.
+        let score = signature_fit_for(2, 2, &[true, true], true);
+        assert_eq!(score, 0);
+    }
+
+    #[test]
+    fn signature_fit_for_arity_mismatch() {
+        // Candidate expects 2 params, call site passes 4 → arity diff of 2 costs 6.
+        let score = signature_fit_for(2, 4, &[true, true], true);
+        assert_eq!(score, 6);
+    }
+
+    #[test]
+    fn signature_fit_for_type_mismatch() {
+        // Same arity, one type mismatch → cost 1.
+        let score = signature_fit_for(2, 2, &[true, false], true);
+        assert_eq!(score, 1);
+    }
+
+    #[test]
+    fn signature_fit_for_return_mismatch() {
+        // Same arity, all types match, return doesn't fit → cost 2.
+        let score = signature_fit_for(1, 1, &[true], false);
+        assert_eq!(score, 2);
+    }
+
+    #[test]
+    fn signature_fit_for_combined() {
+        // Arity diff of 1 (cost 3) + one type mismatch (cost 1) + return mismatch (cost 2) = 6.
+        let score = signature_fit_for(2, 3, &[true, false], false);
+        assert_eq!(score, 6);
+    }
+
+    #[test]
+    fn signature_fit_for_empty() {
+        // Zero-arg function called with zero args → score 0.
+        let score = signature_fit_for(0, 0, &[], true);
+        assert_eq!(score, 0);
+        // Zero-arg function called with 2 args → cost 6.
+        let score = signature_fit_for(0, 2, &[], true);
+        assert_eq!(score, 6);
     }
 }

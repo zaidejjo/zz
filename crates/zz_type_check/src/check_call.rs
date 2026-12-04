@@ -13,7 +13,9 @@ use zz_sigs::enums::EnumOps;
 use zz_span_ast::ast::{Expr, Ident};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
-use zz_suggest::suggest_top3;
+use zz_suggest::{
+    common_prefix_len_ci, signature_fit_for, suggest_ranked, suggest_top3, RankSignals,
+};
 use zz_types::Type;
 use zz_unify::{Unifier, UnifyError};
 
@@ -547,10 +549,19 @@ pub(crate) fn check_call_input_range(
 /// Smart suggestion for unknown qualified function calls with a one-edit
 /// fixit when unambiguous. Returns `Some(Type::Unit)` when a suggestion was
 /// reported, `None` otherwise.
+/// A candidate function for suggestion scoring, cloned from `checker.funcs`
+/// so we can borrow `checker` mutably for type-checking call arguments.
+#[derive(Clone)]
+struct SuggestionCandidate {
+    name: String,
+    params: Vec<(String, Type)>,
+}
+
 pub(crate) fn check_call_unknown_suggestion(
     checker: &mut Checker,
     name: &str,
     callee: &Expr,
+    args: &[Expr],
     span: Span,
 ) -> Option<Type> {
     let head = name.split('.').next().unwrap_or(name);
@@ -562,21 +573,64 @@ pub(crate) fn check_call_unknown_suggestion(
     {
         return None;
     }
-    let candidates: Vec<String> = checker
+    // Phase 1: Collect candidate names and their signatures (cloned so we
+    // can borrow checker mutably for type-checking args below).
+    let candidates: Vec<SuggestionCandidate> = checker
         .funcs
-        .keys()
-        .flat_map(|k| {
-            let mut v = vec![k.clone()];
+        .iter()
+        .flat_map(|(k, sig)| {
+            let mut v = vec![SuggestionCandidate {
+                name: k.clone(),
+                params: sig.params.clone(),
+            }];
             if let Some(bare) = k.rsplit('.').next() {
                 if bare != k {
-                    v.push(bare.to_string());
+                    v.push(SuggestionCandidate {
+                        name: bare.to_string(),
+                        params: sig.params.clone(),
+                    });
                 }
             }
             v
         })
         .collect();
-    let refs: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
-    let top = suggest_top3(name, &refs);
+    // Phase 2: Type-check arguments (borrows checker mutably). Since no
+    // function was found, this is the first/only time the args are checked.
+    let arg_types: Vec<Type> = args.iter().map(|arg| checker.check_expr(arg)).collect();
+    // Phase 3: Resolve arg types and compute signature-fit scores.
+    let resolved_arg_types: Vec<Type> = arg_types
+        .iter()
+        .map(|t| checker.unifier.resolve(t).clone())
+        .collect();
+    let candidate_names: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
+    let mut fit_scores: Vec<u32> = Vec::with_capacity(candidates.len());
+    for candidate in &candidates {
+        let n_params = candidate.params.len();
+        let n_args = resolved_arg_types.len();
+        let type_matches: Vec<bool> = candidate
+            .params
+            .iter()
+            .zip(resolved_arg_types.iter())
+            .map(|((_, param_ty), arg_ty)| param_ty == arg_ty)
+            .collect();
+        // Return-type context is unknown at this point; assume it fits
+        // (cost 0). A future enhancement could check the expected return type.
+        let score = signature_fit_for(n_params, n_args, &type_matches, true);
+        fit_scores.push(score);
+    }
+    let signals = RankSignals {
+        signature_fit: Some(&fit_scores),
+        imported_modules: &[],
+    };
+    let ranked = suggest_ranked(name, &candidate_names, Some(&signals));
+    // Confident matches share a leading character and are within the max
+    // edit distance; cap at three for display.
+    let top: Vec<&str> = ranked
+        .iter()
+        .filter(|s| common_prefix_len_ci(name, s.candidate) >= 1)
+        .take(3)
+        .map(|s| s.candidate)
+        .collect();
     if top.is_empty() {
         return None;
     }
@@ -584,24 +638,52 @@ pub(crate) fn check_call_unknown_suggestion(
         Expr::Path { span, .. } => *span,
         _ => span,
     };
-    if top.len() == 1 {
-        checker.errors.push(
-            error_at(format!("unknown function `{name}`"), callee_span)
-                .with_code(ErrorCode(20))
-                .with_note(format!("did you mean `{}`?", top[0]))
-                .with_fixit(FixIt::safe(
-                    callee_span,
-                    top[0].to_string(),
-                    "replace with suggested function",
-                )),
-        );
-    } else {
-        let names: Vec<String> = top.iter().map(|s| s.to_string()).collect();
-        checker.errors.push(
-            error_at(format!("unknown function `{name}`"), callee_span)
-                .with_code(ErrorCode(20))
-                .with_note(format!("did you mean `{}`?", names.join("`, `"))),
-        );
+    let desc = |cand: &str| -> String {
+        zz_checker_core::meta_for(cand)
+            .and_then(|m| m.description)
+            .unwrap_or("")
+            .to_string()
+    };
+    match top.len() {
+        1 => {
+            let desc = desc(top[0]);
+            let note = if desc.is_empty() {
+                format!("did you mean `{}`?", top[0])
+            } else {
+                format!("did you mean `{}`? — {desc}", top[0])
+            };
+            checker.errors.push(
+                error_at(format!("unknown function `{name}`"), callee_span)
+                    .with_code(ErrorCode(20))
+                    .with_note(note)
+                    .with_fixit(FixIt::safe(
+                        callee_span,
+                        top[0].to_string(),
+                        "replace with suggested function",
+                    )),
+            );
+        }
+        _ => {
+            let alternatives: Vec<String> = top.iter().map(|s| s.to_string()).collect();
+            let desc = desc(top[0]);
+            let note = if desc.is_empty() {
+                format!("did you mean `{}`?", top[0])
+            } else {
+                format!("did you mean `{}`? — {desc}", top[0])
+            };
+            let alt_list = alternatives.join("`, `");
+            checker.errors.push(
+                error_at(format!("unknown function `{name}`"), callee_span)
+                    .with_code(ErrorCode(20))
+                    .with_note(format!("{note} (`{alt_list}`)"))
+                    .with_fixit(FixIt::ambiguous(
+                        callee_span,
+                        top[0].to_string(),
+                        "replace with suggested function",
+                        alternatives,
+                    )),
+            );
+        }
     }
     Some(Type::Unit)
 }
@@ -1455,5 +1537,5 @@ pub(crate) fn check_call_direct_name(
             }
         }
     }
-    check_call_unknown_suggestion(checker, name, callee, span)
+    check_call_unknown_suggestion(checker, name, callee, args, span)
 }

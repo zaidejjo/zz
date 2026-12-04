@@ -2452,6 +2452,63 @@ fn typo_suggestion_ambiguous_alternatives() {
 }
 
 #[test]
+fn typo_suggestion_signature_fit_breaks_spelling_tie() {
+    // `std.add(int, int)` and `std.adde(str, str)` are both edit distance 1
+    // from `std.addd` and share the same prefix. Calling with str args:
+    // `adde` (types match) ranks higher than `add` (types mismatch).
+    let mut funcs = HashMap::new();
+    for (name, params, ret) in [
+        (
+            "std.add",
+            vec![("a", Type::Int), ("b", Type::Int)],
+            Type::Int,
+        ),
+        (
+            "std.adde",
+            vec![("a", Type::Str), ("b", Type::Str)],
+            Type::Str,
+        ),
+    ] {
+        let param_pairs: Vec<(String, Type)> = params
+            .into_iter()
+            .map(|(n, t)| (n.to_string(), t))
+            .collect();
+        funcs.insert(
+            name.to_string(),
+            FuncSig {
+                is_extern: false,
+                readonly: false,
+                extern_c_symbol: None,
+                generics: vec![],
+                bounds: Vec::new(),
+                params: param_pairs.clone(),
+                has_default: vec![false; param_pairs.len()],
+                ret,
+            },
+        );
+    }
+    let parsed = zz_frontend::parse("std.addd(\"hello\", \"world\")");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("adde")),
+        "expected `adde` suggestion (str args match spelling tie), got: {notes:?}"
+    );
+}
+
+#[test]
 fn unclosed_paren_in_parser() {
     let parsed = zz_frontend::parse("func add(a: int, b: int) -> int {\n    a +\n");
     assert!(
