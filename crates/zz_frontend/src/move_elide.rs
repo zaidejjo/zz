@@ -52,6 +52,8 @@ pub enum MoveKind {
     VecPush(String),
     /// `s.f = vec.push(s.f, e)`.
     FieldPush { obj: String, field: String },
+    /// `x = vec.insert(x, i, v)` or `x = x.insert(i, v)`.
+    VecInsert(String),
     /// `x = f(x, ...)`.
     ThreadCall(String),
 }
@@ -60,7 +62,7 @@ impl MoveKind {
     /// The moved variable (bare name; for fields, the container).
     pub fn var(&self) -> &str {
         match self {
-            MoveKind::VecPush(v) | MoveKind::ThreadCall(v) => v,
+            MoveKind::VecPush(v) | MoveKind::ThreadCall(v) | MoveKind::VecInsert(v) => v,
             MoveKind::FieldPush { obj, .. } => obj,
         }
     }
@@ -74,6 +76,17 @@ fn is_push_callee(callee: &Expr) -> bool {
         Expr::Ident { name, .. } => name == "vec.push" || name == "std.vec.push",
         Expr::Path { parts, .. } => {
             parts.as_slice() == ["vec", "push"] || parts.as_slice() == ["std", "vec", "push"]
+        }
+        _ => false,
+    }
+}
+
+/// `vec.insert` / `std.vec.insert` callee spellings (3-arg form: arr, idx, elem).
+fn is_insert_callee(callee: &Expr) -> bool {
+    match callee {
+        Expr::Ident { name, .. } => name == "vec.insert" || name == "std.vec.insert",
+        Expr::Path { parts, .. } => {
+            parts.as_slice() == ["vec", "insert"] || parts.as_slice() == ["std", "vec", "insert"]
         }
         _ => false,
     }
@@ -992,6 +1005,71 @@ fn count_stmt_field_refs(s: &Stmt, obj: &str, field: &str) -> usize {
 /// so all engines classify identically.
 pub fn classify_self_assign(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
     classify_with(target, rhs, &is_push_callee)
+}
+
+/// Classify `target = rhs` for `vec.insert` take: `x = vec.insert(x, i, v)`
+/// or `x = x.insert(i, v)`. Mirrors [`classify_with`] but for the 3-arg
+/// insert form. Returns `MoveKind::VecInsert(var)` when eligible.
+pub fn classify_self_insert(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
+    // `s.f = ...` field shape first (target is not a bare Ident).
+    if let Some((obj, field)) = as_field_path(target) {
+        if let Expr::Call {
+            callee,
+            args,
+            named,
+            ..
+        } = rhs
+        {
+            if named.is_empty()
+                && is_insert_callee(callee)
+                && args.len() == 3
+                && as_field_path(&args[0]) == Some((obj, field))
+                && count_field_refs(rhs, obj, field) == 1
+            {
+                return Some(MoveKind::VecInsert(obj.to_string()));
+            }
+        }
+        return None;
+    }
+    let var: &String = match target {
+        Expr::Ident { name, .. } => name,
+        _ => return None,
+    };
+    let (callee, args, named): (&Expr, &Vec<Expr>, &Vec<(Ident, Expr)>) = match rhs {
+        Expr::Call {
+            callee,
+            args,
+            named,
+            ..
+        } => (callee, args, named),
+        _ => return None,
+    };
+    if !named.is_empty() || count_refs(rhs, var) != 1 {
+        return None;
+    }
+    // `x = vec.insert(x, i, v)`: x is args[0], index args[1], elem args[2].
+    if is_insert_callee(callee) && args.len() == 3 {
+        if matches!(&args[0], Expr::Ident { name: n, .. } if n == var) {
+            return Some(MoveKind::VecInsert(var.clone()));
+        }
+        return None;
+    }
+    // `x = x.insert(i, v)`: receiver is the callee, index args[0], elem args[1].
+    if is_insert_method_on(callee, var) && args.len() == 2 {
+        return Some(MoveKind::VecInsert(var.clone()));
+    }
+    None
+}
+
+/// `vec.insert` / `std.vec.insert` method-call spelling: `x.insert(i, v)`.
+fn is_insert_method_on(callee: &Expr, var: &str) -> bool {
+    match callee {
+        Expr::Path { parts, .. } => parts.len() == 2 && parts[0] == var && parts[1] == "insert",
+        Expr::Field { obj, name, .. } => {
+            name == "insert" && matches!(obj.as_ref(), Expr::Ident { name: n, .. } if n == var)
+        }
+        _ => false,
+    }
 }
 
 fn classify_with(target: &Expr, rhs: &Expr, is_push: &dyn Fn(&Expr) -> bool) -> Option<MoveKind> {

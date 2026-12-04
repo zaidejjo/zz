@@ -540,6 +540,9 @@ zz_value zz_vec_push(zz_value arr, zz_value item, int *err);
 // the copy-on-write fallback (`zz_vec_push` + release of the taken share,
 // which balances the take exactly like the old assign-release did).
 zz_value zz_vec_push_take(zz_value taken, zz_value item, int *err);
+// Move-aware insert for `x = vec.insert(x, i, v)`: same in-place rule
+// (`refs == 1`), copy fallback otherwise.
+zz_value zz_vec_insert_take(zz_value taken, zz_value idx, zz_value item, int *err);
 // Move-aware field push for `s.f = vec.push(s.f, e)` on boxed structs:
 // same in-place rule for the field array, copy fallback otherwise.
 void zz_object_push_field_take(zz_value *obj, const char *field, zz_value item, int *err);

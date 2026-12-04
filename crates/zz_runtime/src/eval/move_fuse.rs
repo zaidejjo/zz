@@ -35,7 +35,8 @@
 
 use zz_frontend::ast::Expr;
 use zz_frontend::move_elide::{
-    classify_self_assign, count_refs, has_call, has_closure_or_spawn, has_early_exit, MoveKind,
+    classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
+    has_early_exit, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -138,8 +139,9 @@ impl Interp {
         target: &Expr,
         value: &Expr,
     ) -> Result<bool, EvalError> {
-        match classify_self_assign(target, value) {
+        match classify_self_assign(target, value).or_else(|| classify_self_insert(target, value)) {
             Some(MoveKind::VecPush(var)) => self.fuse_vec_push(&var, value),
+            Some(MoveKind::VecInsert(var)) => self.fuse_vec_insert(&var, value),
             Some(MoveKind::FieldPush { obj, field }) => self.fuse_field_push(&obj, &field, value),
             Some(MoveKind::ThreadCall(var)) => self.fuse_thread_call(&var, value),
             None => self.try_pure_store(target, value),
@@ -193,6 +195,68 @@ impl Interp {
         // `vec.push` is infallible on arrays: inline the wrap instead of
         // re-entering the native (identical value, zero dispatch).
         vs.push(elem);
+        restore(self, var, Value::Array(std::sync::Arc::new(vs)))?;
+        Ok(true)
+    }
+
+    /// `x = vec.insert(x, i, v)`, free form only. Method spellings keep
+    /// the generic path. Takes `x`, inserts `elem` at `idx` in place when
+    /// uniquely owned, restores `x` with the result.
+    fn fuse_vec_insert(&mut self, var: &str, value: &Expr) -> Result<bool, EvalError> {
+        let (callee, args) = match value {
+            Expr::Call {
+                callee,
+                args,
+                named,
+                ..
+            } if named.is_empty() && args.len() == 3 => (callee, args),
+            _ => return Ok(false),
+        };
+        // The callee must be the real insert native.
+        match resolve_fusable_callee(self, callee, args[2].span()) {
+            Some(Value::Native(nf)) if nf.name == "vec.insert" || nf.name == "std.vec.insert" => {}
+            _ => return Ok(false),
+        }
+        if self.env.owner_link(var).is_none() {
+            return Ok(false);
+        }
+        let idx = self.eval(&args[0])?.into_value()?;
+        let elem = self.eval(&args[1])?.into_value()?;
+        let taken = match self.env.take(var) {
+            Some(v) => v,
+            None => {
+                return Err(EvalError::new(
+                    format!("undefined variable `{var}`"),
+                    args[0].span(),
+                ));
+            }
+        };
+        let mut vs = match taken {
+            Value::Array(vs) => std::sync::Arc::try_unwrap(vs).unwrap_or_else(|a| (*a).clone()),
+            other => {
+                let msg = format!("`vec.insert` expects an array, found `{other}`");
+                restore(self, var, other)?;
+                return Err(EvalError::new(msg, Span::new(0, 0)));
+            }
+        };
+        let len = vs.len() as i64;
+        let mut i = match idx {
+            Value::Int(n) => n,
+            _ => {
+                let msg = "`vec.insert` expects an int index".to_string();
+                restore(self, var, Value::Array(std::sync::Arc::new(vs)))?;
+                return Err(EvalError::new(msg, Span::new(0, 0)));
+            }
+        };
+        if i < 0 {
+            i += len;
+        }
+        if i < 0 || i > len {
+            let msg = format!("`vec.insert`: index {i} out of bounds for length {len}");
+            restore(self, var, Value::Array(std::sync::Arc::new(vs)))?;
+            return Err(EvalError::new(msg, Span::new(0, 0)));
+        }
+        vs.insert(i as usize, elem);
         restore(self, var, Value::Array(std::sync::Arc::new(vs)))?;
         Ok(true)
     }

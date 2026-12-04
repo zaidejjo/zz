@@ -383,6 +383,9 @@ pub enum Op {
     UnpackTuple(u8),
     /// Pop a value and an array; push the array with the value appended.
     ArrayPush,
+    /// Pop an index, a value, and an array; push the array with the value
+    /// inserted at the index.
+    ArrayInsert,
     /// Pop `2n` values (key/value pairs), push a dict.
     MakeDict(u16),
     /// Pop an index and an object; push `object[index]`.
@@ -615,6 +618,7 @@ impl Op {
             Op::MakeArray(_) => 35,
             Op::UnpackTuple(_) => 36,
             Op::ArrayPush => 37,
+            Op::ArrayInsert => 107,
             Op::MakeDict(_) => 38,
             Op::IndexOp => 39,
             Op::StoreIndexOp => 40,
@@ -727,6 +731,7 @@ impl Op {
             Op::MakeArray(_) => "makearray",
             Op::UnpackTuple(_) => "unpack",
             Op::ArrayPush => "arraypush",
+            Op::ArrayInsert => "arrayinsert",
             Op::MakeDict(_) => "makedict",
             Op::IndexOp => "index",
             Op::StoreIndexOp => "storeindex",

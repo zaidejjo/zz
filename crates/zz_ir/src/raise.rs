@@ -565,6 +565,7 @@ impl<'a> Raiser<'a> {
             Op::MakeArray(n) => Ok(VmOp::MakeArray(*n)),
             Op::UnpackTuple(n) => Ok(VmOp::UnpackTuple(*n)),
             Op::ArrayPush => Ok(VmOp::ArrayPush(VmSpan::default())),
+            Op::ArrayInsert => Ok(VmOp::ArrayPush(VmSpan::default())),
             Op::MakeDict(n) => Ok(VmOp::MakeDict(*n)),
             Op::IndexOp => Ok(VmOp::IndexOp(VmSpan::default())),
             Op::StoreIndexOp => Ok(VmOp::StoreIndexOp(VmSpan::default())),

@@ -1469,6 +1469,52 @@ zz_value zz_vec_push_take(zz_value taken, zz_value item, int *err) {
     return out;
 }
 
+// Move-aware insert for `x = vec.insert(x, i, v)`. Takes `taken` (the slot
+// now holds unit), inserts `item` at `idx` in place when uniquely owned
+// (`arr->refs == 1`), falling back to `zz_vec_insert` (dup + insert) otherwise.
+// The fallback releases the taken share to balance the take exactly like the
+// old assign-release did.
+zz_value zz_vec_insert_take(zz_value taken, zz_value idx, zz_value item, int *err) {
+    if (taken.tag == ZZ_ARRAY && taken.arr && taken.arr->refs == 1) {
+        zz_array *a = taken.arr;
+        int64_t i = idx.tag == ZZ_INT ? idx.i : 0;
+        int64_t len = (int64_t)a->len;
+        if (i < 0) i += len;
+        if (i < 0 || i > len) {
+            if (err) *err = 1;
+            zz_release(&taken);
+            return zz_unit();
+        }
+        if (a->len >= a->cap) {
+            size_t new_cap;
+            if (a->cap == 0) {
+                new_cap = 8;
+            } else if (a->cap > SIZE_MAX / 2) {
+                if (err) *err = 1;
+                zz_release(&taken);
+                return zz_unit();
+            } else {
+                new_cap = a->cap * 2;
+            }
+            zz_value *new_items = (zz_value *)malloc(new_cap * sizeof(zz_value));
+            if (!new_items) { if (err) *err = 1; zz_release(&taken); return zz_unit(); }
+            for (size_t j = 0; j < a->len; j++) new_items[j] = a->items[j];
+            free(a->items);
+            a->items = new_items;
+            a->cap = new_cap;
+        }
+        for (size_t j = a->len; j > (size_t)i; j--) {
+            a->items[j] = a->items[j - 1];
+        }
+        a->items[i] = item;
+        a->len += 1;
+        return taken;
+    }
+    zz_value out = zz_vec_insert(taken, idx, item, err);
+    zz_release(&taken);
+    return out;
+}
+
 // Move-aware field push for `s.f = vec.push(s.f, e)` (see collections.h).
 // Same in-place rule for the field array; the fallback heals like above
 // (drops the getter's share the old lowering leaked, adopts the dup

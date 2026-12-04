@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
-    classify_self_assign, count_refs, has_call, has_closure_or_spawn, has_early_exit,
-    unqualify_expr, MoveKind,
+    classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
+    has_early_exit, unqualify_expr, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -794,7 +794,10 @@ impl Compiler {
             Op::TakeSlot(_) | Op::TakeVar(..) => 1,
             Op::DefineVar(_) => 0,
             Op::StoreVar(..) | Op::StorePath(..) | Op::StoreSlot(_) => -1,
-            Op::VecPush { .. } | Op::VecPushField { .. } | Op::VecPushMethod { .. } => -1,
+            Op::VecPush { .. }
+            | Op::VecInsert { .. }
+            | Op::VecPushField { .. }
+            | Op::VecPushMethod { .. } => -1,
             Op::SetFieldTake { .. } | Op::FieldBinopTake { .. } => -1,
             Op::SetFieldIndexTake { .. } => -2,
             Op::StoreIndexTake { .. } => -2,
@@ -1348,6 +1351,68 @@ impl Compiler {
         };
         self.compile_expr(elem);
         self.emit(Op::VecPush { home, span });
+        true
+    }
+
+    /// Check whether `callee` is `vec.insert` / `std.vec.insert` native spelling.
+    fn move_insert_native(&self, callee: &Expr) -> bool {
+        match callee {
+            Expr::Ident { name, .. } => name == "vec.insert" || name == "std.vec.insert",
+            Expr::Path { parts, .. } => {
+                parts.as_slice() == ["vec", "insert"]
+                    || parts.as_slice() == ["std", "vec", "insert"]
+            }
+            _ => false,
+        }
+    }
+
+    /// Extract `(index_expr, elem_expr)` from a `vec.insert` call classified
+    /// as `MoveKind::VecInsert`.
+    fn insert_args<'a>(&self, var: &str, value: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+        let Expr::Call { callee, args, .. } = value else {
+            return None;
+        };
+        if !self.move_insert_native(callee) || args.len() != 3 {
+            return None;
+        }
+        match &args[0] {
+            Expr::Ident { name, .. } if name == var => Some((&args[1], &args[2])),
+            Expr::Path { parts, .. }
+                if parts.len() == 2 && parts[1] == var && self.is_global_key(&parts.join(".")) =>
+            {
+                Some((&args[1], &args[2]))
+            }
+            _ => None,
+        }
+    }
+
+    /// Fused `x = vec.insert(x, i, v)` for an Ident target.
+    /// Returns true when emitted (caller pushes the statement value and returns).
+    fn try_emit_move_insert_ident(&mut self, name: &str, span: Span, value: &Expr) -> bool {
+        let nv = self.normalize_move_value(value);
+        let v2 = nv.as_ref().unwrap_or(value);
+        let target = Expr::Ident {
+            name: name.to_string(),
+            span,
+        };
+        if !matches!(
+            classify_self_insert(&target, v2),
+            Some(MoveKind::VecInsert(_))
+        ) {
+            return false;
+        }
+        let (idx, elem) = match self.insert_args(name, value) {
+            Some(a) => a,
+            None => return false,
+        };
+        let home = match self.move_home_of(name) {
+            Some(h) => h,
+            None => return false,
+        };
+        // Index first, then element: both observe the slot while intact.
+        self.compile_expr(idx);
+        self.compile_expr(elem);
+        self.emit(Op::VecInsert { home, span });
         true
     }
 
@@ -3377,7 +3442,9 @@ impl Compiler {
                     } else if let Some(op) = self.try_slot_binop(name, value) {
                         self.emit(op);
                         self.stmt_unit(value_discarded)
-                    } else if self.try_emit_move_push_ident(name, *span, value) {
+                    } else if self.try_emit_move_push_ident(name, *span, value)
+                        || self.try_emit_move_insert_ident(name, *span, value)
+                    {
                         self.stmt_unit(value_discarded)
                     } else if let Resolved::Slot(dst_slot) = self.resolve(name) {
                         // `x = s.f` -> GetFieldSlotIdx: copy field straight
