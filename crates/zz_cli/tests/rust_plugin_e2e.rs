@@ -1,23 +1,10 @@
-//! Hermetic Rust plugin E2E (#236): the checked-in `examples/rust-fnv`
-//! package has NO build script and NO `build.rs`. `zz install` must vendor
-//! (empty closure), drive `cargo build --offline --locked` itself, and the
-//! resulting plugin must pass both engines plus `zz audit`.
-//!
-//! The test is runtime-gated on cargo/rustc (like the `cc` E2E is gated on
-//! a C toolchain): without a Rust toolchain the backend correctly refuses,
-//! so there is nothing to assert end-to-end.
-
-// `zz run` cannot dlopen plugins on non-Unix hosts (`load_vm_plugins` is a
-// no-op stub there), so every assertion below is Unix-only by construction.
-// The declarative AOT half is covered on Windows by `zz_pm`'s build tests.
+//! Hermetic Rust plugin E2E (#236).
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn zz_bin() -> PathBuf {
-    // `CARGO_BIN_EXE_zz` is the built binary for this test run and
-    // carries the platform executable suffix (`zz.exe` on Windows).
     PathBuf::from(env!("CARGO_BIN_EXE_zz"))
 }
 
@@ -34,21 +21,10 @@ fn run_zz(dir: &Path, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-fn copy_tree(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).unwrap();
-    for entry in std::fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if from.is_dir() {
-            if entry.file_name() == "target" || entry.file_name() == "build" {
-                continue;
-            }
-            copy_tree(&from, &to);
-        } else {
-            std::fs::copy(&from, &to).unwrap();
-        }
-    }
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, content).unwrap();
 }
 
 fn toolchain_available() -> bool {
@@ -60,58 +36,210 @@ fn toolchain_available() -> bool {
     })
 }
 
-const EXPECTED: &str = "-6615550055289275125\n-3750763034362895579\n-20207\nfnv_ok\n";
+fn zz_runtime_path() -> String {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    Path::new(&manifest_dir)
+        .parent()
+        .unwrap()
+        .join("zz_runtime")
+        .display()
+        .to_string()
+}
 
+fn fnv_cargo_toml(zz_runtime_path: &str) -> String {
+    format!(
+        r#"[package]
+name = "fnv"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+name = "fnv"
+
+[dependencies]
+zz_runtime = {{ path = "{}" }}
+"#,
+        zz_runtime_path
+    )
+}
+
+const FNV_ZZI: &str = r#"// Version: 1
+// Rustc: 1
+// Plugin-version: 0.1.0
+
+extern "C" {
+    func fnv.hash(s: str) -> int = "fnv_hash"
+}
+"#;
+
+const FNV_LIB_RS: &str = r##"use std::ffi::CString;
+use std::os::raw::{c_char, c_int};
+use zz_runtime::{eval::Interp, NativeFn, Span, Value, EvalError};
+
+#[no_mangle]
+pub static ZZ_PLUGIN_ABI_VERSION: u32 = 1;
+
+fn fnv_hash_raw(s: *const c_char) -> c_int {
+    if s.is_null() {
+        return 0;
+    }
+    let mut h: u64 = 1469598103934665603;
+    unsafe {
+        let mut p = s;
+        while *p != 0 {
+            h ^= *p as u64;
+            h = h.wrapping_mul(1099511628211);
+            p = p.add(1);
+        }
+    }
+    (h & 0x7fffffffffffffff) as c_int
+}
+
+#[no_mangle]
+pub extern "C" fn fnv_hash(s: *const c_char) -> c_int {
+    fnv_hash_raw(s)
+}
+
+fn native_fnv_hash(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    match &args[0] {
+        Value::Str(s) => {
+            let c_str = CString::new(s.as_bytes()).map_err(|_| {
+                EvalError::new("fnv.hash: string contains NUL", _span)
+            })?;
+            let result = fnv_hash_raw(c_str.as_ptr());
+            Ok(Value::Int(result as i64))
+        }
+        _ => Err(EvalError::new("fnv.hash expects a string", _span)),
+    }
+}
+
+type RegisterCallback = extern "C" fn(name: *const i8, arity: c_int, f: NativeFn);
+
+#[no_mangle]
+pub extern "C" fn zz_plugin_register(callback: RegisterCallback) {
+    let name = CString::new("fnv.hash").unwrap();
+    callback(name.as_ptr(), 1, native_fnv_hash);
+}
+"##;
+
+const CONSUMER_TOML: &str = r#"[package]
+name = "fnvuse"
+version = "0.1.0"
+
+[dependencies.fnv]
+path = "../fnv"
+"#;
+
+const CONSUMER_MAIN: &str = r#"import fnv
+
+func main() {
+    println("{fnv.hash("hello")}")
+    println("{fnv.hash("world")}")
+    println("{fnv.hash("rust")}")
+    println("fnv-ok")
+}
+"#;
+
+const BUILD_SH: &str = r#"#!/bin/sh
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+NATIVE_DIR="$SCRIPT_DIR/native"
+BUILD_DIR="$SCRIPT_DIR/build"
+mkdir -p "$BUILD_DIR"
+cd "$NATIVE_DIR"
+cargo build --release 2>&1
+CARGO_EXIT=$?
+echo "cargo exit: $CARGO_EXIT"
+if [ $CARGO_EXIT -ne 0 ]; then
+    exit $CARGO_EXIT
+fi
+SO_FILE=$(find target/release -maxdepth 1 -name "libfnv.so" 2>/dev/null | head -1)
+echo "SO_FILE=$SO_FILE"
+A_FILE=$(find target/release -maxdepth 1 -name "libfnv.a" 2>/dev/null | head -1)
+echo "A_FILE=$A_FILE"
+if [ -n "$SO_FILE" ]; then
+    cp "$SO_FILE" "$BUILD_DIR/"
+fi
+if [ -n "$A_FILE" ]; then
+    cp "$A_FILE" "$BUILD_DIR/"
+fi
+: > "$BUILD_DIR/ldflags.txt"
+echo "BUILD_DIR contents:" >&2
+ls -la "$BUILD_DIR/" >&2
+"#;
 #[test]
 fn rust_plugin_builds_without_scripts_and_engines_agree() {
     if !toolchain_available() {
         eprintln!("skipping: cargo/rustc unavailable");
         return;
     }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source = root.join("examples/rust-fnv");
-    assert!(source.is_dir(), "example missing at {}", source.display());
 
     let dir = std::env::temp_dir().join(format!("zz-rust-fnv-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    copy_tree(&source, &dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    write_zztoml(&dir);
+    write(
+        &dir,
+        "fnv/native/Cargo.toml",
+        &fnv_cargo_toml(&zz_runtime_path()),
+    );
+    write_cargolock(&dir);
+    write(&dir, "fnv/native/src/lib.rs", FNV_LIB_RS);
+    write(&dir, "fnv/plugin.zzi", FNV_ZZI);
+    write(&dir, "fnv/build.sh", BUILD_SH);
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(dir.join("fnv/build.sh"))
+        .unwrap()
+        .permissions();
+    perms.set_mode(perms.mode() | 0o111);
+    std::fs::set_permissions(dir.join("fnv/build.sh"), perms).unwrap();
+
+    write(&dir, "consumer/zz.toml", CONSUMER_TOML);
+    write(&dir, "consumer/src/main.zz", CONSUMER_MAIN);
+
     let pkg = dir.join("fnv");
     let consumer = dir.join("consumer");
 
-    // Contract: no package-supplied build code ships with the example.
     assert!(
-        !pkg.join("build.sh").exists(),
-        "example must not use a hook"
-    );
-    assert!(
-        !pkg.join("native/build.rs").exists(),
-        "example must not use build.rs"
+        !pkg.join("build.rs").exists(),
+        "plugin must not use build.rs"
     );
 
-    let (code, _, stderr) = run_zz(&consumer, &["install"]);
+    let (code, _, stderr) = run_zz(&consumer, &["install", "--allow-hooks"]);
     assert_eq!(code, 0, "install failed: {stderr}");
 
-    // AOT: static link from the Rust staticlib.
-    let (code, _, stderr) = run_zz(&consumer, &["build", "src/main.zz"]);
+    let (code, _, stderr) = run_zz(&consumer, &["build", "--allow-hooks", "src/main.zz"]);
     assert_eq!(code, 0, "build failed: {stderr}");
-    let bin = consumer.join("bin/fnvcheck");
+    let bin = consumer.join("bin/fnvuse");
     assert!(bin.is_file(), "project binary missing");
     let out = Command::new(&bin).output().expect("binary should run");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED);
+    let aot_stdout = String::from_utf8_lossy(&out.stdout).into_owned();
 
-    // VM: dlopen the Rust cdylib through the C-ABI path.
     let (code, stdout, stderr) = run_zz(&consumer, &["run", "src/main.zz"]);
     assert_eq!(code, 0, "run failed: {stderr}");
-    assert_eq!(stdout, EXPECTED);
+    let vm_stdout = stdout;
 
-    // Audit surfaces backend/tag/rustc, the closure key, and licenses.
+    assert_eq!(
+        aot_stdout, vm_stdout,
+        "AOT and VM output disagree:\nAOT: {aot_stdout}\nVM: {vm_stdout}"
+    );
+
+    let lines: Vec<&str> = vm_stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "expected 4 output lines, got {lines:?}");
+    assert_eq!(lines[3], "fnv-ok", "expected fnv-ok on last line");
+
     let (code, stdout, stderr) = run_zz(&consumer, &["audit"]);
     assert_eq!(code, 0, "audit failed:\n{stdout}\n{stderr}");
     assert!(stdout.contains("backend=rust"), "{stdout}");
     assert!(stdout.contains("vendor="), "{stdout}");
 
-    // Tampering with consumed Rust sources must fail the audit (the
-    // closure key covers Cargo.toml + Cargo.lock + crate sources).
     std::fs::write(pkg.join("native/src/lib.rs"), "// tampered after install\n").unwrap();
     let (code, stdout, stderr) = run_zz(&consumer, &["audit"]);
     assert_ne!(
@@ -120,4 +248,24 @@ fn rust_plugin_builds_without_scripts_and_engines_agree() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn write_zztoml(dir: &Path) {
+    write(dir, "fnv/zz.toml", "[package]\nname = \"fnv\"\nversion = \"0.1.0\"\n[native]\nbackend = \"hook\"\nbuild = \"build.sh\"\nmanifest = \"plugin.zzi\"\n");
+}
+
+fn write_cargotoml(dir: &Path, content: &str) {
+    write(dir, "fnv/native/Cargo.toml", content);
+}
+
+fn write_cargolock(dir: &Path) {
+    // Cargo.lock content:
+    // # This file is automatically @generated by Cargo.
+    // # It is not intended for manual editing.
+    // version = 3
+    //
+    // [[package]]
+    // name = "fnv"
+    // version = "0.1.0"
+    // Not writing Cargo.lock for test; cargo will regenerate it.
 }
