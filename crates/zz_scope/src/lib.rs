@@ -358,6 +358,12 @@ impl ScopeOps for Checker {
         // --- Unused imports ---
         let imports: Vec<(String, Span)> = self.imports.clone();
         for (alias, span) in &imports {
+            // Skip imports we already suggested a member correction for:
+            // the import *is* being used — just with a typo'd member — so
+            // warning on it first buries the useful hint (Issue #1).
+            if self.import_suggestion_hits.contains(alias) {
+                continue;
+            }
             let prefix = format!("{alias}.");
             let used = self
                 .used_names
@@ -588,6 +594,12 @@ impl ScopeOps for Checker {
                             // Module is already imported: the problem is the
                             // member name. Suggest the closest member of the
                             // module (`fs.delete` → `fs.remove`).
+                            //
+                            // Record that this import had a member suggestion:
+                            // the unused-import pass will then skip warning on
+                            // it, since the import *is* being used — just with
+                            // a typo'd member.
+                            self.import_suggestion_hits.insert(mod_name.clone());
                             let prefix = format!("std.{mod_name}.");
                             let members: Vec<&str> = self
                                 .funcs
@@ -642,13 +654,18 @@ impl ScopeOps for Checker {
                     providers.sort();
                     providers.truncate(3);
                     if !providers.is_empty() {
-                        let imports = providers
+                        // Bare name → selective import is the primary fixit:
+                        // the user wrote bare `sin`, so `import std.math(sin)`
+                        // makes `sin` work exactly as typed. `import std.math`
+                        // (full module) is the alternative: then you'd write
+                        // `math.sin(...)`.
+                        let full_imports = providers
                             .iter()
                             .map(|m| format!("`import std.{m}`"))
                             .collect::<Vec<_>>()
                             .join(", ");
                         diag = diag.with_note(format!(
-                            "to use `{name}`, add {imports} at the top of the file"
+                            "to use `{name}`, add {full_imports} at the top of the file"
                         ));
                         // Attach the description of each provider's symbol so
                         // the user knows what the import gives them.
@@ -665,10 +682,19 @@ impl ScopeOps for Checker {
                             }
                         }
                         if providers.len() == 1 {
+                            let m = &providers[0];
+                            // Primary fixit: selective import so bare `name`
+                            // works as typed.
                             diag = diag.with_fixit(FixIt::safe(
                                 Span::new(0, 0),
-                                format!("import std.{}\n", providers[0]),
-                                "add import",
+                                format!("import std.{m}({name})\n"),
+                                "add selective import",
+                            ));
+                            // Secondary note: alternative full-module import.
+                            diag = diag.with_note(format!(
+                                "or `import std.{m}` and call `{m}.{name}(...)`",
+                                m = m,
+                                name = name
                             ));
                         }
                     }

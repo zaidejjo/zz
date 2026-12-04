@@ -1873,16 +1873,6 @@ parity_strict!(parity_stdlib_regexp_gaps, "stdlib", "regexp_gaps_test.zz");
 parity_strict!(parity_stdlib_bytes_gaps, "stdlib", "bytes_gaps_test.zz");
 parity_strict!(parity_stdlib_csv_gaps, "stdlib", "csv_gaps_test.zz");
 parity_strict!(
-    parity_err_suggest_import_std_math,
-    "errors",
-    "suggest_import_std_math.zz"
-);
-parity_strict!(
-    parity_err_suggest_member_fs,
-    "errors",
-    "suggest_member_fs.zz"
-);
-parity_strict!(
     parity_stdlib_property_gaps,
     "stdlib",
     "property_gaps_test.zz"

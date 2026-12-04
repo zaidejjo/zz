@@ -1,6 +1,8 @@
 // features: error-case, std-fs
 // E2E: wrong member of an imported std module suggests the closest member
-// with a description (`fs.delate` -> `fs.delete`).
+// with a description (`fs.delate` -> `fs.delete`). `fs.cwd()` keeps the
+// import marked as used.
 import std.fs
 
+fs.cwd()
 fs.delate("x")
