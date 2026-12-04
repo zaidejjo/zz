@@ -1596,6 +1596,11 @@ e2e_error_test!(e2e_err_str_chr_surrogate, "str_chr_err.zz");
 e2e_error_test!(e2e_err_math_sin_no_import, "math_sin_no_import.zz");
 e2e_error_test!(e2e_err_std_math_sin_no_import, "std_math_sin_no_import.zz");
 e2e_error_test!(
+    e2e_err_suggest_import_std_math,
+    "suggest_import_std_math.zz"
+);
+e2e_error_test!(e2e_err_suggest_member_fs, "suggest_member_fs.zz");
+e2e_error_test!(
     e2e_err_math_pi_selective_no_qualified,
     "math_pi_selective_no_qualified.zz"
 );

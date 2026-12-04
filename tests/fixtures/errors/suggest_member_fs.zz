@@ -1,0 +1,6 @@
+// features: error-case, std-fs
+// E2E: wrong member of an imported std module suggests the closest member
+// with a description (`fs.delate` -> `fs.delete`).
+import std.fs
+
+fs.delate("x")
