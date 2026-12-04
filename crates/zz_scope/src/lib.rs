@@ -1122,40 +1122,33 @@ impl ScopeOps for Checker {
                             .filter(|k| k.starts_with(&prefix) && !k[prefix.len()..].contains('.'))
                             .map(|k| k.strip_prefix(&prefix).unwrap())
                             .collect();
+                        let mut diag = error_at(
+                            format!("no such member `{field}` on namespace `{ns}`"),
+                            span,
+                        )
+                        .with_code(ErrorCode(30));
                         if let Some((suggestion, _dist)) = suggest_all(field, &members).first() {
                             let qualified = format!("{ns}.{suggestion}");
                             let desc = zz_checker_core::meta_for(&qualified)
                                 .and_then(|m| m.description)
                                 .unwrap_or("");
+                            // Main note: the missing member.
+                            diag = diag
+                                .with_note(format!("no such member `{field}` on namespace `{ns}`"));
+                            // Separate note: "did you mean" on its own line,
+                            // using the unqualified spelling the user typed
+                            // (`fs.remove`, not `std.fs.remove`).
                             let note = if desc.is_empty() {
-                                format!(
-                                    "no such member `{field}` on namespace `{ns}`; did you mean `{ns}.{suggestion}`?"
-                                )
+                                format!("did you mean `{module}.{suggestion}`?")
                             } else {
-                                format!(
-                                    "no such member `{field}` on namespace `{ns}`; did you mean `{ns}.{suggestion}`? — {desc}"
-                                )
+                                format!("did you mean `{module}.{suggestion}`? — {desc}")
                             };
-                            self.errors.push(
-                                error_at(
-                                    format!("no such member `{field}` on namespace `{ns}`"),
-                                    span,
-                                )
-                                .with_code(ErrorCode(1))
-                                .with_note(note),
-                            );
+                            diag = diag.with_note(note);
                             // Record the hit so the unused-import pass skips
                             // this module — the import *is* being used.
                             self.import_suggestion_hits.insert(module.to_string());
-                        } else {
-                            self.errors.push(
-                                error_at(
-                                    format!("no such member `{field}` on namespace `{ns}`"),
-                                    span,
-                                )
-                                .with_code(ErrorCode(1)),
-                            );
                         }
+                        self.errors.push(diag);
                         return Type::Error;
                     }
                 }
