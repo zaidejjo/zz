@@ -8,6 +8,7 @@
 // Performance note: `Dict` is insertion-ordered. All ops below are
 
 import std.map
+import std.vec
 
 // O(n) scans. API is stable so a future hashed native can drop in
 // without breaking callers. For compiler symbol tables prefer

@@ -4,7 +4,7 @@
 use crate::check_stmt::find_union_violation;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
-use zz_checker_core::Checker;
+use zz_checker_core::{is_std_module_head, Checker};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
@@ -1376,36 +1376,83 @@ pub(crate) fn check_call_direct_name(
         return Some(t);
     }
     if !checker.method_shadow_call(callee, args, named) {
-        // Try the name as-is first (local module definitions), then the
-        // alias-resolved canonical path (cross-module imports).
-        let sig = zz_checker_core::lookup_std(&checker.funcs, name)
-            .cloned()
-            .or_else(|| zz_checker_core::lookup_std(&checker.funcs, &resolved).cloned());
-        if let Some(sig) = sig {
-            let used = if checker.funcs.contains_key(name) {
-                name.clone()
+        // Gate the std.* canonical fallback on import: `math.sin` without
+        // `import std.math` must not resolve via canonical_std_name.
+        // Alias-resolved names (e.g. `tkeys.up` → `tui.keys.up`) are already
+        // gated because the alias implies the module is imported.
+        let name_for_std = if resolved != *name { &resolved } else { name };
+        let std_gated = if name_for_std.contains('.') {
+            // The module head is the first component, or the second for
+            // `std.*` names (`std.math.sin` → head = "math").
+            let head = if name_for_std.starts_with("std.") {
+                name_for_std.split('.').nth(1).unwrap_or(name_for_std)
             } else {
-                resolved.clone()
+                name_for_std.split('.').next().unwrap_or(name_for_std)
             };
-            checker.used_names.insert(used);
-            let (ps, ret, subs) = checker.instantiate(&sig);
-            if let Some(t) =
-                check_call_input_range(checker, name, args, named, &sig, ret.clone(), &subs, span)
-            {
-                return Some(t);
+            if is_std_module_head(head) {
+                let module_key = format!("std.{head}");
+                // 1. Full import: `import std.math` → imports has ("math", _).
+                // 2. Module alias: `import std.math as m` → module_aliases has m → "std.math".
+                // 3. Aliased full import: `import std.math as m` → imports has ("m", _), module_aliases has m → "std.math".
+                // 4. Selective/wildcard import: `import std.math(sin)` → import_aliases has sin → "std.math.sin".
+                checker.imports.iter().any(|(alias, _)| alias == head)
+                    || checker.module_aliases.values().any(|v| v == &module_key)
+                    || checker.imports.iter().any(|(alias, _)| {
+                        checker
+                            .module_aliases
+                            .get(alias)
+                            .is_some_and(|v| v == &module_key)
+                    })
+                    || checker
+                        .import_aliases
+                        .values()
+                        .any(|v| v == &module_key || v.starts_with(&format!("{module_key}.")))
+            } else {
+                true // Non-std dotted names (e.g. app.foo) are not gated
             }
-            let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
-            checker.check_args_against(
-                Some(short_name(name)),
-                &pnames,
-                &ps,
-                &sig.has_default,
-                args,
-                named,
-                span,
-            );
-            checker.validate_bounds(&sig, &subs, span);
-            return Some(ret);
+        } else {
+            true // Bare names are builtins, always available
+        };
+
+        if std_gated {
+            // Try the name as-is first (local module definitions), then the
+            // alias-resolved canonical path (cross-module imports).
+            let sig = zz_checker_core::lookup_std(&checker.funcs, name)
+                .cloned()
+                .or_else(|| zz_checker_core::lookup_std(&checker.funcs, &resolved).cloned());
+            if let Some(sig) = sig {
+                let used = if checker.funcs.contains_key(name) {
+                    name.clone()
+                } else {
+                    resolved.clone()
+                };
+                checker.used_names.insert(used);
+                let (ps, ret, subs) = checker.instantiate(&sig);
+                if let Some(t) = check_call_input_range(
+                    checker,
+                    name,
+                    args,
+                    named,
+                    &sig,
+                    ret.clone(),
+                    &subs,
+                    span,
+                ) {
+                    return Some(t);
+                }
+                let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
+                checker.check_args_against(
+                    Some(short_name(name)),
+                    &pnames,
+                    &ps,
+                    &sig.has_default,
+                    args,
+                    named,
+                    span,
+                );
+                checker.validate_bounds(&sig, &subs, span);
+                return Some(ret);
+            }
         }
     }
     check_call_unknown_suggestion(checker, name, callee, span)

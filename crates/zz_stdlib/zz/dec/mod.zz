@@ -6,6 +6,8 @@
 // extra digits truncate (bankers round later, not now).
 
 import std.dec
+import std.str
+import std.vec
 
 func dec.is_valid(s: str) -> bool {
     t := str.trim(s)

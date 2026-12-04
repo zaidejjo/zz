@@ -2,6 +2,8 @@
 // E2E: B6 — arena-backed arrays migrated to heap (refs reset to 0 by
 // zz_vec_append) must be freed with free(), never free()d as arena memory.
 // Build, push (migrate), and drop arrays in a loop under ASan/UBSan.
+import std.vec
+
 func main() {
     i := 0
     s := 0

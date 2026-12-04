@@ -5,6 +5,7 @@
 // O(n) membership; API stable for a future hashed native.
 
 import std.set
+import std.vec
 
 func set.has(s: [str], x: str) -> bool {
     for v in s {

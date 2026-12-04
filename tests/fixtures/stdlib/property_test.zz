@@ -2,6 +2,7 @@
 // E2E: std.property generators are deterministic + in range, shrinking
 // terminates, and passing properties check quietly on both engines.
 import std.property
+import std.str
 
 func is_small(x: int) -> bool {
     return x < 100

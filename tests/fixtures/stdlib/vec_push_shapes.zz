@@ -2,6 +2,8 @@
 // E2E: push shapes with struct elements and field receivers — regression
 // cover for two native-only bugs (struct-literal elements miscompiled,
 // field pushes silently dropped). VM and AOT must agree exactly.
+import std.vec
+
 struct Pt {
     x: int,
     y: int,

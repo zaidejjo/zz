@@ -8,6 +8,7 @@
 // 
 
 import std.str
+import std.vec
 
 // Performance notes:
 //   - str.repeat uses doubling strategy: O(n log n) instead of O(n^2).

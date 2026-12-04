@@ -8,6 +8,9 @@
 // Unterminated trailing quote is treated as end-of-field.
 
 import std.csv
+import std.json
+import std.str
+import std.vec
 
 // Fields assemble by repeated concat (O(n^2) worst case on huge
 // single fields); split giant cells upstream if that matters.

@@ -8,6 +8,8 @@
 //
 
 import std.colors
+import std.str
+import std.vec
 
 //   "TEST FAIL" |> colors.red() |> colors.bold()
 //   println(colors.green("ok") + " done in {ms}ms")

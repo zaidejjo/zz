@@ -2132,25 +2132,29 @@ fn stdlib_import_kinds_recorded_for_scoped_runs() {
     // method` (the HIR backend merged everything and silently succeeded).
     // Bare *natives* are always registered and must not drag anything in —
     // `vec.push` here must add neither `vec` nor `str`.
+    // Under strict import gating, bare `ns.func` requires `import std.ns`.
     let dir = temp_project(&[(
         "bare.zz",
-        "func main() {\n    println(str.repeat(\"ab\", 2))\n    println(math.min(1, 2))\n    println(vec.push([1], 2))\n    println(str.length(\"abc\"))\n    println(\"bare_ok\")\n}\n",
+        "import std.str\nimport std.math\nimport std.vec\nfunc main() {\n    println(str.repeat(\"ab\", 2))\n    println(math.min(1, 2))\n    println(vec.push([1], 2))\n    println(str.length(\"abc\"))\n    println(\"bare_ok\")\n}\n",
     )]);
     let result = load_program(&dir.join("bare.zz")).unwrap();
     assert!(no_errors(&result), "errors: {:?}", result.errors);
-    assert_eq!(result.stdlib_modules, vec!["math", "str"]);
+    assert_eq!(result.stdlib_modules, vec!["math", "str", "vec"]);
 
     // …and a program that only uses bare *natives* stays closure-free, so
     // the scan cannot turn an import-free program into a stdlib compile.
+    // Under strict import gating, bare `ns.func` requires `import std.ns`;
+    // the modules are still recorded from the explicit imports.
     let dir = temp_project(&[(
         "native.zz",
-        "func main() {\n    println(str.length(\"abc\"))\n    println(vec.push([1], 2))\n}\n",
+        "import std.str\nimport std.vec\nfunc main() {\n    println(str.length(\"abc\"))\n    println(vec.push([1], 2))\n}\n",
     )]);
     let result = load_program(&dir.join("native.zz")).unwrap();
     assert!(no_errors(&result), "errors: {:?}", result.errors);
-    assert!(
-        result.stdlib_modules.is_empty(),
-        "bare natives must not pull stdlib modules: {:?}",
+    assert_eq!(
+        result.stdlib_modules,
+        vec!["str", "vec"],
+        "stdlib modules recorded from explicit imports: {:?}",
         result.stdlib_modules
     );
 

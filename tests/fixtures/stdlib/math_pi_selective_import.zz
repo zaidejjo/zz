@@ -1,0 +1,5 @@
+// features: std-math
+// E2E: PI works with import std.math(PI) (selective import binds bare name).
+import std.math(PI)
+
+println(PI)

@@ -6,7 +6,9 @@
 // zz_native_rt/src/time_ext.rs (AOT FFI). Everything below is pure
 // composition over those primitives.
 
+import std.str
 import std.time
+import std.vec
 
 //
 // Durations are plain `int` microseconds (struct methods do not lower

@@ -1,0 +1,3 @@
+// features: error-case, std-math
+// E2E: math.sin() without import std.math is a hard error with "add import" fixit.
+println(math.sin(0.0))

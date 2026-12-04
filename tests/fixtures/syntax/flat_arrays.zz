@@ -77,6 +77,7 @@ func main() {
     println(neg[j])
     // Constant fills lower to one memset (both push spellings): length and
     // values must match the element-by-element loop exactly.
+    import std.vec
     filled:[bool] = []
     for i in 0..7 {
         filled.push(true)

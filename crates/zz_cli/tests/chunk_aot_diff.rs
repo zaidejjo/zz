@@ -216,6 +216,8 @@ func main() {
 "#;
 
 const ARRAY_IO: &str = r#"
+import std.vec
+
 func main() {
     a := []
     for i in 0..10000 {
@@ -275,6 +277,8 @@ func main() {
 // rebind inside the body must not affect visited elements or trip
 // count (VM ground truth: 3/60/4/99, 3/60/200, 3/60/2/7/8).
 const LOOP_MUTATE: &str = r#"
+import std.vec
+
 func main() {
     a := [10, 20, 30]
     n := 0
@@ -340,6 +344,8 @@ func main() {
 // inner loop, and int accumulation. Same shapes as bench/ir_gate/sieve.zz
 // (n=200000 there); n=20000 here keeps both dynamic builds + runs fast.
 const SIEVE_SMALL: &str = r#"
+import std.vec
+
 func main() {
     n := 20000
     is_prime := []
@@ -366,6 +372,8 @@ func main() {
 // Nested vectors at test scale: take-push fusion on two live array
 // slots (row + grid) plus value-semantics on inner capture.
 const NESTED_VEC: &str = r#"
+import std.vec
+
 func main() {
     a := []
     for i in 0..50 {
@@ -389,6 +397,8 @@ func main() {
 // Bool-array iteration through the boxed path (branchy body: never a
 // single fused int window, so no peel — parity must hold without it).
 const BOOL_ITER: &str = r#"
+import std.vec
+
 func main() {
     a := []
     for i in 0..1000 {

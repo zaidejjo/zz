@@ -9,6 +9,8 @@
 
 import std.env
 import std.path
+import std.str
+import std.vec
 
 // ── Separator queries ────────────────────────────────────────────────────────
 
@@ -107,6 +109,7 @@ func path.normalize(p: str) -> str {
                     } else {
                         if absolute {
                             // Clamped at the root: drop.
+                            
                             
                         } else {
                             stack = vec.push(stack, seg)

@@ -923,7 +923,13 @@ impl Interp {
         if let Some(nv) = crate::c_abi::native_value(name) {
             return Ok(nv);
         }
-        Err(EvalError::new(format!("undefined method `{name}`"), span))
+        Err(EvalError::new(
+            format!(
+                "undefined method `{name}` (parts: {:?})",
+                name.split('.').collect::<Vec<_>>()
+            ),
+            span,
+        ))
     }
 
     pub(crate) fn lookup_method(

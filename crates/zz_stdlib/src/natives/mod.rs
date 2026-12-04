@@ -631,14 +631,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     );
     // NOTE: `vec.append` was removed — canonical spelling is `vec.push`
     // plus the method form `xs.push(x)`. No bare `push`/`append` builtin.
-    // vec.enumerate / std.vec.enumerate — method spellings of `enumerate`.
-    m.insert(
-        "std.vec.enumerate".into(),
-        NativeEntry {
-            arity: 1,
-            f: iterators::enumerate,
-        },
-    );
 
     // option.* methods (for method dispatch: .some(1).unwrap_or(0))
     m.insert(
