@@ -1,0 +1,12 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `sin`
+
+--> <path>
+|
+4 | println(sin(0.0))
+| ^^^
+= to use `sin`, add `import std.math` at the top of the file
+= `std.math.sin` — sine of an angle in radians
+= or `import std.math` and call `math.sin(...)`
+zz: 1 file(s) failed type-check

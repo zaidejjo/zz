@@ -4,16 +4,23 @@
 // order on both engines: [1, 0, 9, 4, 5, 0, 1, 7, 0].
 // The trailing 0 is the documented chained-store double evaluation:
 // the outer write-back re-evaluates the inner index after the value.
+import std.vec
+
 log := []
 func rec(n: int) -> int {
     log = vec.push(log, n)
     return n
 }
+
 func mkarr() {
     rec(1)
     return [10, 20, 30]
 }
-struct P { x: int }
+
+struct P {
+    x: int,
+}
+
 func mkp() {
     rec(4)
     return P{x: 0}

@@ -7,6 +7,7 @@ import std.env
 import std.http
 import std.process
 import std.process(pid)
+import std.str
 import std.task
 import std.time
 

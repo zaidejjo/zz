@@ -1,0 +1,16 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `fs`
+
+--> <path>
+|
+4 | fs.remove("x")
+| ^^^^^^^^^
+error: Z0001: undefined variable `fs.remove`
+
+--> <path>
+|
+4 | fs.remove("x")
+| ^^^^^^^^^
+= add `import std.fs` at the top of the file to use `fs.remove`
+zz: 1 file(s) failed type-check

@@ -1,0 +1,11 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `prnt`
+
+--> <path>
+|
+3 | println(prnt)
+| ^^^^ help: replace variable
+
+= did you mean `print`? — prints a value to stdout
+zz: 1 file(s) failed type-check

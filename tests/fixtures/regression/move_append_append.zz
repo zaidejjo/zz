@@ -2,6 +2,8 @@
 // VM + native: assign-form `vec.push` returns the new array on both
 // engines (push is `vec.push` plus the method form `xs.push(x)` — the
 // old `vec.append` / bare `append` spellings were removed).
+import std.vec
+
 d := []
 for i in 0..5 {
     d = vec.push(d, i)

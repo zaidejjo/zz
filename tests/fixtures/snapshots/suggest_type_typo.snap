@@ -1,0 +1,16 @@
+first module that broke: <path> <path>
+
+error: unknown type `strng`
+
+--> <path>
+|
+3 | x:strng = "hello"
+| ^^^^^
+warning: unused variable `x` is never read, consider prefixing with `_x`
+
+--> <path>
+|
+3 | x:strng = "hello"
+| ^ help: rename to
+
+zz: 1 file(s) failed type-check
