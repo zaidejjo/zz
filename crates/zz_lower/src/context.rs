@@ -1501,6 +1501,16 @@ impl Lowerer {
             let head = path.join(".");
             if let Some(a) = alias {
                 nss.entry(a.clone()).or_insert_with(|| head.clone());
+            } else if items.is_empty() && path.len() >= 2 {
+                // Full-module import without `as`: bind the bare last segment
+                // to the canonical dotted namespace (mirrors the VM's
+                // import_aliases). `import collect.commands` → `commands` →
+                // `collect.commands` so that `commands.all()` resolves to
+                // `collect.commands.all` instead of the bodyless alias
+                // spelling. #404
+                if let Some(last) = path.last() {
+                    nss.entry(last.clone()).or_insert_with(|| head.clone());
+                }
             }
             for item in items {
                 match item {

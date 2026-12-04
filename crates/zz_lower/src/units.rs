@@ -219,7 +219,8 @@ impl Lowerer {
                     is_state,
                     ..
                 } => {
-                    let ns = current_ns.clone();
+                    let ns = ns_of(&name.name).to_string();
+                    current_ns = ns.clone();
                     if !is_pkg_ns(&ns) {
                         program_ns.insert(ns.clone());
                     }
