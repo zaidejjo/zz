@@ -368,6 +368,13 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         fixed_example: "func f<T: NewTrait>(x: T) {}\nf(42)",
     },
     ErrorCatalogEntry {
+        code: ErrorCode(30),
+        title: "no such member on namespace",
+        description: "A member access on a namespace uses a name that is not a member of that namespace.",
+        bad_example: "import std.fs\nfs.remve(\"x\")",
+        fixed_example: "import std.fs\nfs.remove(\"x\")",
+    },
+    ErrorCatalogEntry {
         code: ErrorCode(50),
         title: "`state` used outside module level",
         description: "`state` declarations are only allowed at module level in v1.",

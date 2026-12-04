@@ -207,6 +207,139 @@ pub fn suggest_top3<'a>(name: &str, candidates: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Optional ranking signals the caller can supply to break spelling ties.
+///
+/// All fields are optional; passing `None` for a field means "no signal".
+#[derive(Debug, Clone, Default)]
+pub struct RankSignals<'a> {
+    /// Per-candidate signature-fit score (0 = the call-site args match the
+    /// candidate's params well; higher = worse fit). Must parallel
+    /// `candidates` in length if provided.
+    pub signature_fit: Option<&'a [u32]>,
+    /// Module heads already imported by the caller. Candidates whose module
+    /// head is in this list get a module-match bonus.
+    pub imported_modules: &'a [&'a str],
+}
+
+/// A scored suggestion: lower `effective` ranks higher.
+#[derive(Debug, Clone)]
+pub struct Scored<'a> {
+    /// The candidate name.
+    pub candidate: &'a str,
+    /// Raw Levenshtein distance.
+    pub edit_dist: u32,
+    /// Effective distance after the prefix bonus.
+    pub edit_effective: u32,
+    /// Signature-fit score supplied by the caller (0 if none).
+    pub signature_fit: u32,
+    /// Module-match bonus (0 if the candidate's module is imported, else 1).
+    pub module_match: u32,
+    /// Blended score: lower is a better suggestion.
+    pub effective: u32,
+}
+
+/// The module head of a qualified candidate name (`fs` in `fs.delete`),
+/// or `None` for bare builtins (`println`).
+fn candidate_module(cand: &str) -> Option<&str> {
+    cand.split('.').next()
+}
+
+/// Ranked suggestions blending spelling distance with caller signals.
+///
+/// Lower `effective` is a better suggestion. The blend is:
+///
+/// ```text
+/// effective = edit_effective + signature_fit + module_match
+/// ```
+///
+/// where `edit_effective` is the Levenshtein distance minus the prefix
+/// bonus (as in [`suggest_all`]), `signature_fit` is caller-supplied (0 if
+/// absent), and `module_match` is 0 when the candidate's module is already
+/// imported and 1 otherwise.
+pub fn suggest_ranked<'a>(
+    name: &str,
+    candidates: &[&'a str],
+    signals: Option<&RankSignals<'a>>,
+) -> Vec<Scored<'a>> {
+    let default_signals = RankSignals::default();
+    let signals = signals.unwrap_or(&default_signals);
+    let threshold = max_distance(name);
+    let mut results: Vec<Scored<'a>> = Vec::new();
+
+    for (i, &cand) in candidates.iter().enumerate() {
+        if cand == name {
+            continue;
+        }
+        let dist = levenshtein(name, cand);
+        if dist > threshold {
+            continue;
+        }
+        let prefix_len = common_prefix_len(name, cand);
+        let prefix_bonus = (prefix_len / 2) as u32;
+        let edit_effective = dist.saturating_sub(prefix_bonus);
+
+        // Signature fit: 0 if no signal, else the caller's score.
+        let signature_fit = signals
+            .signature_fit
+            .and_then(|fit| fit.get(i).copied())
+            .unwrap_or(0);
+
+        // Module match: 0 if the candidate's module is imported, else 1.
+        let module_match = candidate_module(cand)
+            .map(|mod_| {
+                if signals.imported_modules.contains(&mod_) {
+                    0
+                } else {
+                    1
+                }
+            })
+            .unwrap_or(0);
+
+        let effective = edit_effective
+            .saturating_add(signature_fit)
+            .saturating_add(module_match);
+
+        results.push(Scored {
+            candidate: cand,
+            edit_dist: dist,
+            edit_effective,
+            signature_fit,
+            module_match,
+            effective,
+        });
+    }
+
+    results.sort_by(|a, b| {
+        a.effective
+            .cmp(&b.effective)
+            .then_with(|| a.edit_dist.cmp(&b.edit_dist))
+            .then_with(|| {
+                let pa = common_prefix_len(name, a.candidate);
+                let pb = common_prefix_len(name, b.candidate);
+                pb.cmp(&pa)
+            })
+            .then_with(|| a.candidate.len().cmp(&b.candidate.len()))
+            .then_with(|| a.candidate.cmp(b.candidate))
+    });
+
+    results
+}
+
+/// Top ranked suggestions, filtered to confident matches (shared leading
+/// character, within the max edit distance). Returns up to 3.
+pub fn suggest_ranked_top3<'a>(
+    name: &str,
+    candidates: &[&'a str],
+    signals: Option<&RankSignals<'a>>,
+) -> Vec<&'a str> {
+    suggest_ranked(name, candidates, signals)
+        .into_iter()
+        .filter(|s| common_prefix_len_ci(name, s.candidate) >= 1)
+        .take(3)
+        .map(|s| s.candidate)
+        .collect()
+}
+
 /// Suggest a correction for a dotted path (`env.tmp_dir` → `env.temp_dir`).
 ///
 /// Plain Levenshtein over the whole string misses these: the shared
@@ -442,5 +575,59 @@ mod tests {
         // vs `line` is distance 1 but shares no case-sensitive prefix.
         let top = suggest_top3("Line", &["line"]);
         assert_eq!(top, vec!["line"]);
+    }
+
+    #[test]
+    fn suggest_ranked_orders_by_effective_score() {
+        // All distance-1 from "printn", but "println" shares the longest
+        // prefix ("print"), so it ranks first.
+        let ranked = suggest_ranked("printn", &["println", "print", "format", "panic"], None);
+        assert!(!ranked.is_empty());
+        let top2: Vec<&str> = ranked.iter().take(2).map(|s| s.candidate).collect();
+        assert!(top2.contains(&"print"));
+        assert!(top2.contains(&"println"));
+        // Effective scores are ascending.
+        let scores: Vec<u32> = ranked.iter().map(|s| s.effective).collect();
+        let mut sorted = scores.clone();
+        sorted.sort();
+        assert_eq!(scores, sorted);
+    }
+
+    #[test]
+    fn suggest_ranked_module_match_bonus() {
+        // Both candidates qualify; "fs" is imported so "fs.remove" gets the
+        // module-match bonus and ranks first.
+        let signals = RankSignals {
+            signature_fit: None,
+            imported_modules: &["fs"],
+        };
+        let ranked = suggest_ranked("xs.remove", &["std.remove", "fs.remove"], Some(&signals));
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].candidate, "fs.remove");
+        assert_eq!(ranked[0].module_match, 0);
+        assert_eq!(ranked[1].candidate, "std.remove");
+        assert_eq!(ranked[1].module_match, 1);
+    }
+
+    #[test]
+    fn suggest_ranked_signature_fit_breaks_tie() {
+        // "abc" and "abd" are both distance 1 from "ab" with the same
+        // prefix, so they tie on spelling; signature fit breaks the tie.
+        let signals = RankSignals {
+            signature_fit: Some(&[0, 5]),
+            imported_modules: &[],
+        };
+        let ranked = suggest_ranked("ab", &["abc", "abd"], Some(&signals));
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].candidate, "abc");
+        assert_eq!(ranked[0].signature_fit, 0);
+        assert_eq!(ranked[1].candidate, "abd");
+        assert_eq!(ranked[1].signature_fit, 5);
+    }
+
+    #[test]
+    fn suggest_ranked_top3_capped() {
+        let many = suggest_ranked_top3("abc", &["abcd", "abce", "abcf", "abcg", "abch"], None);
+        assert_eq!(many.len(), 3);
     }
 }

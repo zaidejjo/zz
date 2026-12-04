@@ -1,0 +1,4 @@
+// features: error-case, std-math
+// E2E: bare `sin` is undefined and suggests `import std.math` with a
+// description of what `std.math.sin` does.
+println(sin(0.0))

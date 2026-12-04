@@ -2364,6 +2364,94 @@ fn typo_suggestion_dotted_path() {
 }
 
 #[test]
+fn import_suggestion_includes_description() {
+    // Bare `sin` is not in scope; `std.math.sin` is seeded, so the checker
+    // should suggest adding `import std.math` and describe what it does.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.math.sin".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![],
+            has_default: vec![],
+            ret: Type::Float,
+        },
+    );
+    let parsed = zz_frontend::parse("x = sin");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("import std.math")),
+        "expected import hint, got: {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("sine of an angle")),
+        "expected function description, got: {notes:?}"
+    );
+}
+
+#[test]
+fn typo_suggestion_ambiguous_alternatives() {
+    // `printn` is one edit from both `print` and `println`: an ambiguous
+    // fixit with both alternatives (no wrong hint).
+    let mut funcs = HashMap::new();
+    for name in ["print", "println"] {
+        funcs.insert(
+            name.to_string(),
+            FuncSig {
+                is_extern: false,
+                readonly: false,
+                extern_c_symbol: None,
+                generics: vec![],
+                bounds: Vec::new(),
+                params: vec![("msg".to_string(), Type::Str)],
+                has_default: vec![false],
+                ret: Type::Unit,
+            },
+        );
+    }
+    let parsed = zz_frontend::parse("printn");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
+    assert!(
+        fixits.iter().any(|f| {
+            matches!(f.safety, zz_diag_core::FixSafety::Ambiguous)
+                && f.alternatives.contains(&"print".to_string())
+                && f.alternatives.contains(&"println".to_string())
+        }),
+        "expected ambiguous fixit with `print` and `println`, got: {fixits:?}"
+    );
+}
+
+#[test]
 fn unclosed_paren_in_parser() {
     let parsed = zz_frontend::parse("func add(a: int, b: int) -> int {\n    a +\n");
     assert!(

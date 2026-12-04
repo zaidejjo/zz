@@ -4,7 +4,7 @@ use zz_checker_core::{Checker, DefinedBinding};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
-use zz_suggest::{suggest_all, suggest_dotted, suggest_top3};
+use zz_suggest::{common_prefix_len_ci, suggest_all, suggest_dotted, suggest_ranked, suggest_top3};
 use zz_types::Type;
 
 // Import suggestions and canonical resolution derive from the single
@@ -358,6 +358,12 @@ impl ScopeOps for Checker {
         // --- Unused imports ---
         let imports: Vec<(String, Span)> = self.imports.clone();
         for (alias, span) in &imports {
+            // Skip imports we already suggested a member correction for:
+            // the import *is* being used — just with a typo'd member — so
+            // warning on it first buries the useful hint (Issue #1).
+            if self.import_suggestion_hits.contains(alias) {
+                continue;
+            }
             let prefix = format!("{alias}.");
             let used = self
                 .used_names
@@ -475,12 +481,20 @@ impl ScopeOps for Checker {
 
                 // Try tier 1 first; fall back to tier 2 only if nothing
                 // matched locally (keeps suggestions relevant).
-                let top = suggest_top3(name, &tier1);
-                let top = if top.is_empty() {
-                    suggest_top3(name, &tier2)
+                let ranked = suggest_ranked(name, &tier1, None);
+                let ranked = if ranked.is_empty() {
+                    suggest_ranked(name, &tier2, None)
                 } else {
-                    top
+                    ranked
                 };
+                // Confident matches share a leading character and are within
+                // the max edit distance; cap at three for display.
+                let top: Vec<&str> = ranked
+                    .iter()
+                    .filter(|s| common_prefix_len_ci(name, s.candidate) >= 1)
+                    .take(3)
+                    .map(|s| s.candidate)
+                    .collect();
                 // If `name` is an import-alias head (`import std.fs as f`),
                 // it's a namespace not a value — don't report "undefined
                 // variable". The qualified call `f.write()` is resolved
@@ -491,18 +505,48 @@ impl ScopeOps for Checker {
                 }
                 let mut diag =
                     error_at(format!("undefined variable `{name}`"), span).with_code(ErrorCode(1));
-                // Suggest up to 3 closest matches when ambiguous; a missing
-                // hint is better than a wrong one.
+                // Suggest up to 3 closest matches. One clear winner → a safe
+                // fixit; several plausible → an ambiguous fixit with the
+                // alternatives so the caller/LSP can offer a pick-list.
+                // A missing hint is better than a misleading one.
+                let desc = |cand: &str| -> String {
+                    zz_checker_core::meta_for(cand)
+                        .and_then(|m| m.description)
+                        .unwrap_or("")
+                        .to_string()
+                };
                 match top.len() {
                     0 => {}
                     1 => {
-                        diag = diag
-                            .with_note(format!("did you mean `{}`?", top[0]))
-                            .with_fixit(FixIt::safe(span, top[0].to_string(), "replace variable"));
+                        let desc = desc(top[0]);
+                        let note = if desc.is_empty() {
+                            format!("did you mean `{}`?", top[0])
+                        } else {
+                            format!("did you mean `{}`? — {desc}", top[0])
+                        };
+                        diag = diag.with_note(note).with_fixit(FixIt::safe(
+                            span,
+                            top[0].to_string(),
+                            "replace variable",
+                        ));
                     }
                     _ => {
-                        let names: Vec<String> = top.iter().map(|s| s.to_string()).collect();
-                        diag = diag.with_note(format!("did you mean `{}`?", names.join("`, `")));
+                        let alternatives: Vec<String> = top.iter().map(|s| s.to_string()).collect();
+                        let desc = desc(top[0]);
+                        let note = if desc.is_empty() {
+                            format!("did you mean `{}`?", top[0])
+                        } else {
+                            format!("did you mean `{}`? — {desc}", top[0])
+                        };
+                        let alt_list = alternatives.join("`, `");
+                        diag = diag.with_note(format!("{note} (`{alt_list}`)")).with_fixit(
+                            FixIt::ambiguous(
+                                span,
+                                top[0].to_string(),
+                                "replace variable",
+                                alternatives,
+                            ),
+                        );
                     }
                 }
 
@@ -550,6 +594,12 @@ impl ScopeOps for Checker {
                             // Module is already imported: the problem is the
                             // member name. Suggest the closest member of the
                             // module (`fs.delete` → `fs.remove`).
+                            //
+                            // Record that this import had a member suggestion:
+                            // the unused-import pass will then skip warning on
+                            // it, since the import *is* being used — just with
+                            // a typo'd member.
+                            self.import_suggestion_hits.insert(mod_name.clone());
                             let prefix = format!("std.{mod_name}.");
                             let members: Vec<&str> = self
                                 .funcs
@@ -561,9 +611,20 @@ impl ScopeOps for Checker {
                                 .map(|k| k.strip_prefix(&prefix).unwrap())
                                 .collect();
                             if let Some((suggestion, _dist)) = suggest_all(func, &members).first() {
-                                diag = diag.with_note(format!(
-                                    "`{mod_name}` is imported; did you mean `{mod_name}.{suggestion}`?"
-                                ));
+                                let qualified = format!("std.{mod_name}.{suggestion}");
+                                let desc = zz_checker_core::meta_for(&qualified)
+                                    .and_then(|m| m.description)
+                                    .unwrap_or("");
+                                let note = if desc.is_empty() {
+                                    format!(
+                                        "`{mod_name}` is imported; did you mean `{mod_name}.{suggestion}`?"
+                                    )
+                                } else {
+                                    format!(
+                                        "`{mod_name}` is imported; did you mean `{mod_name}.{suggestion}`? — {desc}"
+                                    )
+                                };
+                                diag = diag.with_note(note);
                             } else {
                                 diag = diag.with_note(format!(
                                     "`{mod_name}` is imported; `{member}` is not a member of `{mod_name}`",
@@ -593,19 +654,47 @@ impl ScopeOps for Checker {
                     providers.sort();
                     providers.truncate(3);
                     if !providers.is_empty() {
-                        let imports = providers
+                        // Bare name → selective import is the primary fixit:
+                        // the user wrote bare `sin`, so `import std.math(sin)`
+                        // makes `sin` work exactly as typed. `import std.math`
+                        // (full module) is the alternative: then you'd write
+                        // `math.sin(...)`.
+                        let full_imports = providers
                             .iter()
                             .map(|m| format!("`import std.{m}`"))
                             .collect::<Vec<_>>()
                             .join(", ");
                         diag = diag.with_note(format!(
-                            "to use `{name}`, add {imports} at the top of the file"
+                            "to use `{name}`, add {full_imports} at the top of the file"
                         ));
+                        // Attach the description of each provider's symbol so
+                        // the user knows what the import gives them.
+                        for m in &providers {
+                            let qualified = format!("std.{m}.{name}");
+                            if let Some(desc) =
+                                zz_checker_core::meta_for(&qualified).and_then(|m| m.description)
+                            {
+                                diag = diag.with_note(format!(
+                                    "`std.{m}.{name}` — {desc}",
+                                    m = m,
+                                    name = name
+                                ));
+                            }
+                        }
                         if providers.len() == 1 {
+                            let m = &providers[0];
+                            // Primary fixit: selective import so bare `name`
+                            // works as typed.
                             diag = diag.with_fixit(FixIt::safe(
                                 Span::new(0, 0),
-                                format!("import std.{}\n", providers[0]),
-                                "add import",
+                                format!("import std.{m}({name})\n"),
+                                "add selective import",
+                            ));
+                            // Secondary note: alternative full-module import.
+                            diag = diag.with_note(format!(
+                                "or `import std.{m}` and call `{m}.{name}(...)`",
+                                m = m,
+                                name = name
                             ));
                         }
                     }
@@ -1021,13 +1110,45 @@ impl ScopeOps for Checker {
                     if self.funcs.contains_key(&field_key) {
                         ty = Type::Named(field_key);
                     } else {
-                        self.errors.push(
-                            error_at(
-                                format!("no such member `{field}` on namespace `{ns}`"),
-                                span,
-                            )
-                            .with_code(ErrorCode(1)),
-                        );
+                        // Suggest the closest member with a description,
+                        // e.g. `fs.remve` → `fs.remove` — "removes a file or
+                        // empty directory".
+                        let module = ns.strip_prefix("std.").unwrap_or(ns.as_str());
+                        let prefix = format!("{ns}.");
+                        let members: Vec<&str> = self
+                            .funcs
+                            .keys()
+                            .chain(self.structs.keys())
+                            .filter(|k| k.starts_with(&prefix) && !k[prefix.len()..].contains('.'))
+                            .map(|k| k.strip_prefix(&prefix).unwrap())
+                            .collect();
+                        let mut diag = error_at(
+                            format!("no such member `{field}` on namespace `{ns}`"),
+                            span,
+                        )
+                        .with_code(ErrorCode(30));
+                        if let Some((suggestion, _dist)) = suggest_all(field, &members).first() {
+                            let qualified = format!("{ns}.{suggestion}");
+                            let desc = zz_checker_core::meta_for(&qualified)
+                                .and_then(|m| m.description)
+                                .unwrap_or("");
+                            // Main note: the missing member.
+                            diag = diag
+                                .with_note(format!("no such member `{field}` on namespace `{ns}`"));
+                            // Separate note: "did you mean" on its own line,
+                            // using the unqualified spelling the user typed
+                            // (`fs.remove`, not `std.fs.remove`).
+                            let note = if desc.is_empty() {
+                                format!("did you mean `{module}.{suggestion}`?")
+                            } else {
+                                format!("did you mean `{module}.{suggestion}`? — {desc}")
+                            };
+                            diag = diag.with_note(note);
+                            // Record the hit so the unused-import pass skips
+                            // this module — the import *is* being used.
+                            self.import_suggestion_hits.insert(module.to_string());
+                        }
+                        self.errors.push(diag);
                         return Type::Error;
                     }
                 }
