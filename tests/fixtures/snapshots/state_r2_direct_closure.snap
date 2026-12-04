@@ -1,11 +1,10 @@
 first module that broke: <path> <path>
 
-error: Z0028: cannot infer type of `c`
+error: Z0017: global `plain` is reachable from a task; declare it `state`
+hint: change `plain := ...` to `state plain := ...`
 
 --> <path>
 |
-11 | c := |_| {
-| ^ help: add type annotation
-
-= write `c := func(...) -> ...` or add a type annotation
+7 | plain := 0
+| ^^^^^^^^^^
 zz: 1 file(s) failed type-check

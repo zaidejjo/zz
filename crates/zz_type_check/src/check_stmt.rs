@@ -241,42 +241,19 @@ fn check_stmt_decl(
         let mut d = rt.clone();
         default_variant_vars(&mut d);
         if contains_var(&d) {
-            // Empty collections like `[]` or `{}` get a fresh var for
-            // element/key/value types. Defer inference — the var may be
-            // resolved later by usage context (e.g. function calls).
-            let may_defer = matches!(
-                &d,
-                Type::Array(inner) if matches!(inner.as_ref(), Type::Var(_))
-            ) || matches!(
-                &d,
-                Type::Dict(k, v) if matches!(k.as_ref(), Type::Var(_)) || matches!(v.as_ref(), Type::Var(_))
-            );
-            if !may_defer {
-                // Defer until after function bodies are checked: a callee's
-                // return-type variable may still be unresolved at this
-                // point (e.g. `z := five()` before `func five() { return 5 }`).
-                checker
-                    .deferred_type_errors
-                    .push((name.name.clone(), name.span));
-            } else {
-                // Empty collections like `[]` or `{}`: the fresh element/key/value
-                // var is intentionally deferred — it may be resolved later by
-                // usage context. Define the binding but do not error here.
-                checker.define_var_at(&name.name, rt.clone(), name.span, is_const);
-                if checker.env.len() == 1 {
-                    checker.new_bindings.insert(name.name.clone(), vt.clone());
-                }
-                return rt;
-            }
-        } else {
-            checker.define_var_at(&name.name, d.clone(), name.span, is_const);
-            if is_const && checker.env.len() == 1 {
-                checker.local_consts.insert(name.name.clone());
-            }
+            // Defer ALL types with unresolved vars: a bare name like
+            // `n := task.join(h2)` gets a fresh var for the return type,
+            // which may be constrained by later usages (e.g. `n + 1` binds
+            // it to `int`). If nothing constrains it, the error is reported
+            // at module end (see check_program_impl).
+            checker
+                .deferred_type_errors
+                .push((name.name.clone(), name.span));
+            checker.define_var_at(&name.name, rt.clone(), name.span, is_const);
             if checker.env.len() == 1 {
-                checker.new_bindings.insert(name.name.clone(), d.clone());
+                checker.new_bindings.insert(name.name.clone(), vt.clone());
             }
-            return d;
+            return rt;
         }
     }
     if checker.env.len() == 1 {
