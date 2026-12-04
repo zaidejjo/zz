@@ -142,7 +142,12 @@ pub fn zz_temp_dir() -> PathBuf {
     if let Some(dir) = env_var_os("ZZ_TEMP_DIR") {
         return PathBuf::from(dir);
     }
-    std::env::temp_dir()
+    // Default to `$HOME/.zz/tmp` rather than `/tmp`: `/tmp` is often a small
+    // tmpfs with a per-user quota (EDQUOT on publish), while `$HOME` is a
+    // real filesystem with far more headroom. Every temp dir zz creates is
+    // short-lived scratch, rebuildable on demand, so nothing precious lives
+    // here.
+    zz_home().join(".zz").join("tmp")
 }
 
 /// `~/.zz/packages/` — CAS source storage.
@@ -248,6 +253,28 @@ pub fn dir_usage(dir: &std::path::Path) -> (usize, u64) {
     (entries, bytes)
 }
 
+/// If the build cache exceeds `max_bytes`, remove the entire cache tree.
+/// Every entry under `~/.zz/cache` is rebuildable on demand (`zz cache clean`
+/// does exactly this), so this is always safe. Returns bytes freed.
+///
+/// Called automatically by `zz build` before publishing so the cache can
+/// never grow unbounded and push a quota-limited host over the edge.
+pub fn reap_cache_if_large(max_bytes: u64) -> u64 {
+    let cache = build_cache_dir();
+    if !cache.exists() {
+        return 0;
+    }
+    let (_entries, bytes) = dir_usage(&cache);
+    if bytes <= max_bytes {
+        return 0;
+    }
+    if std::fs::remove_dir_all(&cache).is_ok() {
+        bytes
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,9 +301,10 @@ mod tests {
     }
 
     #[test]
-    fn zz_temp_dir_defaults_to_std_temp_dir() {
+    fn zz_temp_dir_defaults_to_home_zz_tmp() {
         let _scope = env_scope(&[("ZZ_TEMP_DIR", None)]);
-        assert_eq!(zz_temp_dir(), std::env::temp_dir());
+        let expected = zz_home().join(".zz").join("tmp");
+        assert_eq!(zz_temp_dir(), expected);
     }
 
     #[test]

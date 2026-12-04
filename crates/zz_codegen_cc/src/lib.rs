@@ -133,7 +133,11 @@ fn static_syslibs_probe(clang: &Clang, need_curl: bool, need_sqlite: bool) -> bo
     use std::sync::atomic::{AtomicU64, Ordering};
     static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
     let uniq = PROBE_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("zz-static-probe-{}-{}", std::process::id(), uniq));
+    let dir = zz_paths::paths::zz_temp_dir().join(format!(
+        "zz-static-probe-{}-{}",
+        std::process::id(),
+        uniq
+    ));
     if std::fs::create_dir_all(&dir).is_err() {
         return true;
     }
@@ -1324,8 +1328,9 @@ pub fn compile_units_with_sink(
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let tmpdir =
-        TempDir(std::env::temp_dir().join(format!("zz-units-{}-{uniq}", std::process::id())));
+    let tmpdir = TempDir(
+        zz_paths::paths::zz_temp_dir().join(format!("zz-units-{}-{uniq}", std::process::id())),
+    );
     std::fs::create_dir_all(&tmpdir.0)?;
     let dump_dir = std::env::var("ZZ_DUMP_C").ok().map(PathBuf::from);
     // Per-unit object cache (`~/.zz/cache/objects/units/<slug>/`): a TU's
@@ -1718,7 +1723,7 @@ fn transient_dir(prefix: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("{prefix}-{}-{uniq}", std::process::id()))
+    zz_paths::paths::zz_temp_dir().join(format!("{prefix}-{}-{uniq}", std::process::id()))
 }
 
 /// Returns the temp binary path without deleting it (for `zz build`).
