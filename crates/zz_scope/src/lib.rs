@@ -4,7 +4,7 @@ use zz_checker_core::{Checker, DefinedBinding};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
-use zz_suggest::{suggest_all, suggest_dotted, suggest_top3};
+use zz_suggest::{common_prefix_len_ci, suggest_all, suggest_dotted, suggest_ranked, suggest_top3};
 use zz_types::Type;
 
 // Import suggestions and canonical resolution derive from the single
@@ -475,12 +475,20 @@ impl ScopeOps for Checker {
 
                 // Try tier 1 first; fall back to tier 2 only if nothing
                 // matched locally (keeps suggestions relevant).
-                let top = suggest_top3(name, &tier1);
-                let top = if top.is_empty() {
-                    suggest_top3(name, &tier2)
+                let ranked = suggest_ranked(name, &tier1, None);
+                let ranked = if ranked.is_empty() {
+                    suggest_ranked(name, &tier2, None)
                 } else {
-                    top
+                    ranked
                 };
+                // Confident matches share a leading character and are within
+                // the max edit distance; cap at three for display.
+                let top: Vec<&str> = ranked
+                    .iter()
+                    .filter(|s| common_prefix_len_ci(name, s.candidate) >= 1)
+                    .take(3)
+                    .map(|s| s.candidate)
+                    .collect();
                 // If `name` is an import-alias head (`import std.fs as f`),
                 // it's a namespace not a value — don't report "undefined
                 // variable". The qualified call `f.write()` is resolved
@@ -491,18 +499,48 @@ impl ScopeOps for Checker {
                 }
                 let mut diag =
                     error_at(format!("undefined variable `{name}`"), span).with_code(ErrorCode(1));
-                // Suggest up to 3 closest matches when ambiguous; a missing
-                // hint is better than a wrong one.
+                // Suggest up to 3 closest matches. One clear winner → a safe
+                // fixit; several plausible → an ambiguous fixit with the
+                // alternatives so the caller/LSP can offer a pick-list.
+                // A missing hint is better than a misleading one.
+                let desc = |cand: &str| -> String {
+                    zz_checker_core::meta_for(cand)
+                        .and_then(|m| m.description)
+                        .unwrap_or("")
+                        .to_string()
+                };
                 match top.len() {
                     0 => {}
                     1 => {
-                        diag = diag
-                            .with_note(format!("did you mean `{}`?", top[0]))
-                            .with_fixit(FixIt::safe(span, top[0].to_string(), "replace variable"));
+                        let desc = desc(top[0]);
+                        let note = if desc.is_empty() {
+                            format!("did you mean `{}`?", top[0])
+                        } else {
+                            format!("did you mean `{}`? — {desc}", top[0])
+                        };
+                        diag = diag.with_note(note).with_fixit(FixIt::safe(
+                            span,
+                            top[0].to_string(),
+                            "replace variable",
+                        ));
                     }
                     _ => {
-                        let names: Vec<String> = top.iter().map(|s| s.to_string()).collect();
-                        diag = diag.with_note(format!("did you mean `{}`?", names.join("`, `")));
+                        let alternatives: Vec<String> = top.iter().map(|s| s.to_string()).collect();
+                        let desc = desc(top[0]);
+                        let note = if desc.is_empty() {
+                            format!("did you mean `{}`?", top[0])
+                        } else {
+                            format!("did you mean `{}`? — {desc}", top[0])
+                        };
+                        let alt_list = alternatives.join("`, `");
+                        diag = diag.with_note(format!("{note} (`{alt_list}`)")).with_fixit(
+                            FixIt::ambiguous(
+                                span,
+                                top[0].to_string(),
+                                "replace variable",
+                                alternatives,
+                            ),
+                        );
                     }
                 }
 
