@@ -176,7 +176,12 @@ pub struct NameCtx {
     /// free `scalar_operand_type` classifier recognizes specialized calls
     /// (and their nested arithmetic) without a signature change. Never
     /// cleared by push/pop_scope: it is program-global.
-    pub(crate) scalar_fn_sigs: HashMap<String, (&'static str, usize)>,
+    /// zz var name → (C return type, arity, is_generic) for scalar-specialized
+    /// functions (`zz_fn_f_u` variants taking/returning raw C scalars).
+    /// `is_generic` is true for monomorphized generic calls (which need the
+    /// `_T_<types>` C suffix) and false for plain scalar functions
+    /// (which use the plain `zz_fn_<name>` C symbol).
+    pub(crate) scalar_fn_sigs: HashMap<String, (&'static str, usize, bool)>,
     /// Maps flat struct loop var names to (array C id, index var name) for
     /// SROA: `p.x` in `for p in pts { sum += p.x }` rewrites to
     /// `({pts})[_idx].x` directly, eliminating the per-iteration struct copy.
@@ -190,6 +195,10 @@ pub struct NameCtx {
     /// element ctype). Set by ListComp lowering, consumed by Decl handler to
     /// declare the target variable as a flat local instead of zz_value.
     pub(crate) last_flat_comp: Option<(String, String)>,
+    /// True while lowering inside a monomorphized `_u` function body. Args
+    /// are already raw C scalars there — box_scalar_operand must not re-box
+    /// them (would produce `zz_int(1)` where `int64_t` is expected).
+    pub(crate) in_monomorphized_body: bool,
 }
 
 impl NameCtx {
@@ -221,6 +230,7 @@ impl NameCtx {
             flat_struct_loop_vars: HashMap::new(),
             flat_backing: HashMap::new(),
             last_flat_comp: None,
+            in_monomorphized_body: false,
         }
     }
 
@@ -771,6 +781,17 @@ pub struct Lowerer {
     /// Scalar-specialized callees as (name, C ret, arity), computed once
     /// (was: refiltered from `specialized` per emitted function).
     pub(crate) scalar_fn_list: Vec<(String, &'static str, usize)>,
+    /// Generic functions that need monomorphization for concrete scalar
+    /// type arguments: (ZZ function name, concrete ZZ type args).
+    /// Collected during `emit_call` when a generic function is called with
+    /// raw-provable scalar arguments. Emitted after all regular functions
+    /// in `lower()`.
+    pub(crate) monomorphizations_needed:
+        std::cell::RefCell<std::collections::HashSet<(String, Vec<zz_checker::Type>)>>,
+    /// Monomorphized functions already emitted: (ZZ function name, concrete
+    /// ZZ type args). Prevents duplicate emission.
+    pub(crate) monomorphized_emitted:
+        std::cell::RefCell<std::collections::HashSet<(String, Vec<zz_checker::Type>)>>,
     /// Per-parameter read-only verdicts for user functions (name →
     /// one bool per signature parameter, in order), computed once in
     /// `new` by [`param_escape::analyze`]. A read-only parameter never
@@ -850,6 +871,8 @@ impl Lowerer {
             state_set: std::collections::HashSet::new(),
             state_list: Vec::new(),
             scalar_fn_list: Vec::new(),
+            monomorphizations_needed: std::cell::RefCell::new(std::collections::HashSet::new()),
+            monomorphized_emitted: std::cell::RefCell::new(std::collections::HashSet::new()),
             readonly_params,
             trait_impl_types,
             unit_mode: std::cell::Cell::new(false),
@@ -1405,7 +1428,9 @@ impl Lowerer {
     /// (function bodies, top-level code, closures).
     pub(crate) fn seed_scalar_fns(&self, names: &mut NameCtx) {
         for (fname, ret, arity) in &self.scalar_fn_list {
-            names.scalar_fn_sigs.insert(fname.clone(), (*ret, *arity));
+            names
+                .scalar_fn_sigs
+                .insert(fname.clone(), (*ret, *arity, false));
         }
     }
 
@@ -3389,6 +3414,95 @@ pub(crate) fn auto_box(expr: &str, ctype: Option<&str>) -> String {
     }
 }
 
+/// C scalar type of a raw (unboxed) local by its emitted C identifier.
+fn raw_local_ctype(emitted: &str, names: &NameCtx) -> Option<&'static str> {
+    for entries in names.stack.values() {
+        if let Some((cid, ctype)) = entries.last() {
+            if cid == emitted {
+                return match ctype.as_str() {
+                    "int64_t" => Some("int64_t"),
+                    "double" => Some("double"),
+                    "bool" => Some("bool"),
+                    _ => None,
+                };
+            }
+        }
+    }
+    for (cid, ctype) in names.globals.values() {
+        if cid == emitted {
+            return match ctype.as_str() {
+                "int64_t" => Some("int64_t"),
+                "double" => Some("double"),
+                "bool" => Some("bool"),
+                _ => None,
+            };
+        }
+    }
+    for (cid, ctype) in names.cap_deref.values() {
+        if cid == emitted {
+            return match ctype.as_str() {
+                "int64_t" => Some("int64_t"),
+                "double" => Some("double"),
+                "bool" => Some("bool"),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// C return type of a scalar-specialized call by its emitted symbol text
+/// (`zz_fn_<mangled>_u(...)` or a monomorphized `zz_fn_<mangled>_T_<types>(...)`).
+fn raw_call_ctype(emitted: &str, names: &NameCtx) -> Option<&'static str> {
+    // `emit_expr` may wrap a call in parens; the call itself starts at the
+    // first `zz_fn_`.
+    let start = emitted.find("zz_fn_")?;
+    let callee = emitted[start..].strip_prefix("zz_fn_")?.split('(').next()?;
+    if start > 0 && !emitted[..start].chars().all(|c| c == '(') {
+        return None;
+    }
+    for (name, (ret, _arity, is_generic)) in names.scalar_fn_sigs.iter() {
+        let mangled = mangle(name);
+        let hit = if *is_generic {
+            callee.starts_with(&format!("{mangled}_T_"))
+        } else {
+            callee == format!("{mangled}_u")
+        };
+        if hit {
+            return Some(ret);
+        }
+    }
+    None
+}
+
+/// True when an already-emitted expression is a raw C scalar (cast marker,
+/// raw local/global, or scalar-specialized call) rather than a `zz_value`.
+pub(crate) fn emitted_is_raw_c_scalar(emitted: &str, names: &NameCtx) -> bool {
+    emitted.starts_with("(int64_t)(")
+        || emitted.starts_with("(double)(")
+        || emitted.starts_with("(bool)(")
+        || raw_local_ctype(emitted, names).is_some()
+        || raw_call_ctype(emitted, names).is_some()
+}
+
+/// Box an already-emitted value for storage in a `zz_value` slot. Raw C
+/// scalar emissions get the matching `zz_value` constructor; emissions that
+/// already are `zz_value` pass through unchanged. `ctype` is the static C
+/// scalar type of the expression when known.
+pub(crate) fn box_emitted_scalar(emitted: &str, ctype: Option<&str>, names: &NameCtx) -> String {
+    let ctor = match ctype {
+        Some("int64_t") => "zz_int",
+        Some("double") => "zz_float",
+        Some("bool") => "zz_bool",
+        _ => return emitted.to_string(),
+    };
+    if emitted_is_raw_c_scalar(emitted, names) {
+        format!("{ctor}({emitted})")
+    } else {
+        emitted.to_string()
+    }
+}
+
 /// True if an expression can be duplicated in generated C without
 /// changing program semantics (no side effects, no captured temporaries).
 /// Used by pow strength reduction (`x ** 2` → `x * x`), which emits the
@@ -3537,8 +3651,6 @@ pub(crate) fn scalar_operand_type(e: &Expr, names: &NameCtx) -> Option<&'static 
                 zz_frontend::ast::UnOp::Neg => Some(inner),
                 zz_frontend::ast::UnOp::Pos => Some(inner),
                 zz_frontend::ast::UnOp::Not => Some("bool"),
-                // `~x` on a raw int64 lowers to C `~x` (well-defined
-                // two's complement); anything else goes boxed.
                 zz_frontend::ast::UnOp::BitNot => {
                     if inner == "int64_t" {
                         Some("int64_t")
@@ -3550,17 +3662,20 @@ pub(crate) fn scalar_operand_type(e: &Expr, names: &NameCtx) -> Option<&'static 
         }
         Expr::Paren { expr, .. } => scalar_operand_type(expr, names),
         Expr::Call { callee, args, .. } => {
-            // Calls to scalar-specialized user functions (`zz_fn_f_u`
-            // variants) yield raw C scalars. Only direct `Ident` callees:
-            // shadowing locals hold closure values (indirect dispatch),
-            // and Path/method callees keep the boxed path. Arity must
-            // match exactly (specialized functions take no defaults).
-            if let Expr::Ident { name, .. } = callee.as_ref() {
-                if names.lookup(name).is_none() {
-                    if let Some(&(ret, arity)) = names.scalar_fn_sigs.get(name) {
-                        if arity == args.len() {
-                            return Some(ret);
-                        }
+            // Calls to scalar-specialized user functions yield raw C scalars.
+            // Only direct `Ident` callees: shadowing locals hold closure values
+            // (indirect dispatch), and Path/method callees keep the boxed path.
+            // Arity must match exactly (specialized functions take no defaults).
+            let callee_name: String = match callee.as_ref() {
+                Expr::Ident { name, .. } => name.to_string(),
+                Expr::Path { parts, .. } => parts.join("."),
+                _ => return None,
+            };
+            let name = callee_name.as_str();
+            if names.lookup(name).is_none() {
+                if let Some(&(ret, arity, _)) = names.scalar_fn_sigs.get(name) {
+                    if arity == args.len() {
+                        return Some(ret);
                     }
                 }
             }
@@ -3569,72 +3684,32 @@ pub(crate) fn scalar_operand_type(e: &Expr, names: &NameCtx) -> Option<&'static 
         Expr::Binary {
             op, left, right, ..
         } => {
-            // Fold nested integer/float arithmetic so strength-reduced
-            // forms (e.g. `(i * i) % 97`) stay raw: both sides must be
-            // the same numeric scalar type. Div is excluded (division
-            // keeps boxed runtime error semantics); Rem with a literal
-            // zero divisor is excluded (boxed div-by-zero guard).
-            // `&`/`|`/`^` fold the same way (pure int64, no UB);
-            // shifts never fold (they need the masked boxed path).
-            use zz_frontend::ast::BinOp::{Add, BitAnd, BitOr, BitXor, Elvis, Mul, Rem, Sub};
+            // Binary ops on scalar operands stay scalar, so arithmetic in
+            // generic call args (e.g. `math.exp(x * 0.5)`) classifies as
+            // raw C scalar and can be passed to `_u`/monomorphized functions
+            // without boxing.
+            let lt = scalar_operand_type(left, names)?;
+            let rt = scalar_operand_type(right, names)?;
             match op {
-                Elvis => {
-                    // `int(X) ?? default` with scalar X: `zz_int_cast` always
-                    // returns `Some` for int/float inputs, so the fallback is
-                    // unreachable and the result is a raw int64_t. Mirrors
-                    // the emission fast path in `emit_expr`'s Elvis arm.
-                    // The fallback expression must still have a raw int type
-                    // so the declared result type matches the raw conversion.
-                    let Expr::Call { callee, args, .. } = left.as_ref() else {
-                        return None;
-                    };
-                    let Expr::Ident { name, .. } = callee.as_ref() else {
-                        return None;
-                    };
-                    if !(name == "int" || name == "std.int") || args.len() != 1 {
-                        return None;
-                    }
-                    let t = scalar_operand_type(&args[0], names)?;
-                    if !(t == "int64_t" || t == "double") {
-                        return None;
-                    }
-                    if scalar_operand_type(right, names) != Some("int64_t") {
-                        return None;
-                    }
-                    Some("int64_t")
-                }
-                Add | Sub | Mul | Rem | BitAnd | BitOr | BitXor => {
-                    if matches!(op, Rem) && matches!(right.as_ref(), Expr::Int { value: 0, .. }) {
-                        return None;
-                    }
-                    let lt = scalar_operand_type(left, names)?;
-                    let rt = scalar_operand_type(right, names)?;
-                    if lt == rt && (lt == "int64_t" || lt == "double") {
-                        Some(lt)
-                    } else {
-                        None
-                    }
-                }
-                // Scalar comparisons lower to a raw C `bool` (the result is
-                // consumed by `if`/`while` and by `zz_bool(...)` boxing).
-                // Both sides must be the same scalar type; mixed numeric
-                // comparisons keep the boxed runtime promotion semantics.
+                zz_frontend::ast::BinOp::Add
+                | zz_frontend::ast::BinOp::Sub
+                | zz_frontend::ast::BinOp::Mul
+                | zz_frontend::ast::BinOp::Div
+                | zz_frontend::ast::BinOp::Rem
+                | zz_frontend::ast::BinOp::BitAnd
+                | zz_frontend::ast::BinOp::BitOr
+                | zz_frontend::ast::BinOp::BitXor => match (lt, rt) {
+                    ("int64_t", "int64_t") => Some("int64_t"),
+                    ("double", "double") => Some("double"),
+                    ("double", "int64_t") | ("int64_t", "double") => Some("double"),
+                    _ => None,
+                },
                 zz_frontend::ast::BinOp::Lt
                 | zz_frontend::ast::BinOp::Le
                 | zz_frontend::ast::BinOp::Gt
                 | zz_frontend::ast::BinOp::Ge
                 | zz_frontend::ast::BinOp::Eq
-                | zz_frontend::ast::BinOp::Ne => {
-                    let lt = scalar_operand_type(left, names)?;
-                    let rt = scalar_operand_type(right, names)?;
-                    if (lt == rt && (lt == "int64_t" || lt == "double"))
-                        || (lt == "bool" && rt == "bool")
-                    {
-                        Some("bool")
-                    } else {
-                        None
-                    }
-                }
+                | zz_frontend::ast::BinOp::Ne => Some("bool"),
                 _ => None,
             }
         }
@@ -3884,10 +3959,62 @@ pub(crate) fn raw_scalar_text(
         }
     }
     let ident = match e {
-        Expr::Ident { name, .. } => Some(name.as_str()),
+        Expr::Ident { name, .. } => {
+            // Return the raw C identifier only when the local is a raw scalar
+            // (C type int64_t/double/bool, not boxed zz_value). Boxed locals
+            // must go through the boxed path — returning the emitted zz_value
+            // expression here would cause _u functions to receive zz_value
+            // args instead of raw scalars.
+            if let Some((cid, ctype)) = names.stack.get(name).and_then(|v| v.last()) {
+                match ctype.as_str() {
+                    "int64_t" => return Some((cid.to_string(), "int64_t")),
+                    "double" => return Some((cid.to_string(), "double")),
+                    "bool" => return Some((cid.to_string(), "bool")),
+                    _ => return None,
+                }
+            }
+            None
+        }
+        Expr::Call { callee, args, .. } => {
+            let callee_name: String = match callee.as_ref() {
+                Expr::Ident { name, .. } => name.to_string(),
+                Expr::Path { parts, .. } => parts.join("."),
+                _ => return None,
+            };
+            let &(ret_str, arity, is_generic) = names.scalar_fn_sigs.get(callee_name.as_str())?;
+            if names.lookup(callee_name.as_str()).is_some() || args.len() != arity {
+                return None;
+            }
+            // The emitted text is authoritative: a scalar-specialized call
+            // that emitted raw (`_u` / monomorphized form) is exactly the
+            // raw text callers need, with no name reconstruction.
+            if emitted_is_raw_c_scalar(emitted, names) {
+                return Some((emitted.to_string(), ret_str));
+            }
+            if is_generic {
+                // Generic calls only emit raw through the monomorphized
+                // path; a boxed emission means the raw variant is unknown.
+                return None;
+            }
+            // Non-generic call emitted boxed (outside `_u` bodies): the
+            // `_u` variant is still valid raw C text for raw contexts.
+            let mangled = mangle(&callee_name);
+            let mut raws: Vec<String> = Vec::with_capacity(args.len());
+            for arg in args.iter() {
+                raws.push(scalar_operand_c(arg, names)?);
+            }
+            return Some((format!("zz_fn_{}_u({})", mangled, raws.join(", ")), ret_str));
+        }
+        Expr::Path { parts, .. } => {
+            let joined = parts.join(".");
+            names
+                .checker_types
+                .get(&joined)
+                .map(|_| parts.join(".").to_string())
+        }
         _ => None,
     };
-    if emitted_is_raw_scalar(emitted, names, ident) {
+    if emitted_is_raw_scalar(emitted, names, ident.as_deref()) {
         let t = if emitted.starts_with("(double)(") {
             "double"
         } else if emitted.starts_with("(bool)(") {
@@ -3895,7 +4022,27 @@ pub(crate) fn raw_scalar_text(
         } else {
             "int64_t"
         };
-        return Some((emitted.to_string(), t));
+        // Unbox a `zz_int(raw)`/`zz_float(raw)`/`zz_bool(raw)` emission
+        // produced by `auto_box` so callers (e.g. the scalar-specialized
+        // `_u` fast path, which needs a true raw `int64_t`/`double`/`bool`
+        // argument) receive the real scalar instead of a boxed `zz_value`.
+        // Cast-form emissions like `(int64_t)(2 * 3)` are already raw and
+        // pass through unchanged.
+        let raw = emitted
+            .strip_prefix("zz_int(")
+            .and_then(|s| s.strip_suffix(')'))
+            .or_else(|| {
+                emitted
+                    .strip_prefix("zz_float(")
+                    .and_then(|s| s.strip_suffix(')'))
+            })
+            .or_else(|| {
+                emitted
+                    .strip_prefix("zz_bool(")
+                    .and_then(|s| s.strip_suffix(')'))
+            })
+            .unwrap_or(emitted);
+        return Some((raw.to_string(), t));
     }
     None
 }
@@ -3925,12 +4072,13 @@ pub(crate) fn box_scalar_operand(e: &Expr, names: &NameCtx, emitted: &str) -> St
     // expression whose emission is already boxed — e.g. a specialized
     // call that fell back to the boxed convention — must pass through.
     // Wrapping it again double-boxes (`zz_int(zz_fn_…(…))`).
-    match raw_scalar_text(e, emitted, names) {
+    let result = match raw_scalar_text(e, emitted, names) {
         Some((raw, "double")) => format!("zz_float({raw})"),
         Some((raw, "bool")) => format!("zz_bool({raw})"),
         Some((raw, _)) => format!("zz_int({raw})"),
         None => raw_fallback_box(e, names, emitted),
-    }
+    };
+    result
 }
 
 /// Legacy fallbacks for expressions the classifier does not recognize:
@@ -4018,28 +4166,34 @@ pub(crate) fn emit_guard_expr(
         Expr::Ident { name, .. } => {
             // Look up via stack first, then globals. Scalar globals emit raw.
             if let Some(cid) = names.lookup(name) {
-                let ty = names.lookup_type(name);
-                match ty {
+                // Flat (unboxed) scalar locals inside monomorphized bodies are
+                // raw C scalars — emit the CID directly.
+                if names.flat_locals.contains(name) {
+                    return cid.to_string();
+                }
+                // `lookup_type` reports the storage ctype (`zz_value` for
+                // boxed locals, `int64_t`/`double`/`bool` for raw scalar
+                // locals). `checker_types` reports the logical ZZ type
+                // (`Int`/`Float`/`Bool`) used to pick `.i`/`.f`/`.b` when
+                // unboxing a `zz_value`. The two can differ: guard-hoisted
+                // payload bindings are declared `zz_value {cid}` but are
+                // logically scalars, so storage is `zz_value` while the
+                // logical type is `Int` — they must unbox, not emit raw.
+                let storage_ty = names.lookup_type(name);
+                let logical_ty = names.checker_types.get(name).cloned();
+                match storage_ty {
                     Some("int64_t") | Some("double") | Some("bool") => {
-                        // Globals are raw scalars; locals may be boxed zz_value.
-                        // If cid is a global (zz_global_), use directly.
-                        if cid.starts_with("zz_global_") {
-                            cid.to_string()
-                        } else if let Some((_, t)) = names.stack.get(name).and_then(|v| v.last()) {
-                            match t.as_str() {
-                                "int64_t" => format!("({cid}).i"),
-                                "double" => format!("({cid}).f"),
-                                "bool" => format!("({cid}).b"),
-                                _ => scrut_tmp.to_string(),
-                            }
-                        } else if let Some((_, t)) = names.cap_deref.get(name) {
-                            // Closure capture: scalar captures already read raw.
-                            match t.as_str() {
-                                "int64_t" | "double" | "bool" => cid.to_string(),
-                                _ => scrut_tmp.to_string(),
-                            }
-                        } else {
-                            cid.to_string()
+                        // Raw scalar storage: emit CID directly.
+                        cid.to_string()
+                    }
+                    Some("zz_value") => {
+                        // Boxed zz_value storage: extract the scalar before
+                        // comparing in the guard.
+                        match logical_ty.as_ref() {
+                            Some(zz_checker::Type::Int) => format!("({cid}).i"),
+                            Some(zz_checker::Type::Float) => format!("({cid}).f"),
+                            Some(zz_checker::Type::Bool) => format!("({cid}).b"),
+                            _ => scrut_tmp.to_string(),
                         }
                     }
                     _ => scrut_tmp.to_string(),
@@ -4137,10 +4291,30 @@ pub(crate) fn scalar_operand_c(e: &Expr, names: &NameCtx) -> Option<String> {
                 None
             }
         }
-        Expr::Ident { name, .. } => names.lookup(name).map(|s| s.to_string()),
+        Expr::Ident { name, .. } => {
+            // Only locals whose C storage is a raw scalar qualify. Boxed
+            // `zz_value` locals must go through the boxed path; flat arrays
+            // hold raw C pointers, not scalars.
+            match names.stack.get(name).and_then(|v| v.last()) {
+                Some((cid, ctype)) => match ctype.as_str() {
+                    "int64_t" | "double" | "bool" => Some(cid.to_string()),
+                    _ => None,
+                },
+                None => None,
+            }
+        }
         Expr::Path { parts, .. } => {
             let joined = parts.join(".");
-            names.lookup(&joined).map(|s| s.to_string())
+            if names.stack.contains_key(&joined) {
+                return None;
+            }
+            match names.globals.get(&joined) {
+                Some((cid, ctype)) => match ctype.as_str() {
+                    "int64_t" | "double" | "bool" => Some(cid.to_string()),
+                    _ => None,
+                },
+                None => None,
+            }
         }
         Expr::Unary { op, expr, .. } => {
             let inner = scalar_operand_c(expr, names)?;
@@ -4207,11 +4381,28 @@ pub(crate) fn scalar_operand_c(e: &Expr, names: &NameCtx) -> Option<String> {
             debug_assert!(t == "int64_t" || t == "double");
             let l = scalar_operand_c(left, names)?;
             let r = scalar_operand_c(right, names)?;
+            // `%` is only equivalent to the runtime op for integers with a
+            // non-zero constant divisor: `zz_binop` traps on a zero divisor
+            // and on `INT64_MIN % -1`, and C `%` on a double does not
+            // compile. Float remainder mirrors `fmod` (what `zz_binop`
+            // calls). Everything else must stay boxed.
+            if matches!(op, zz_frontend::ast::BinOp::Rem) {
+                if t == "double" {
+                    return Some(format!("(fmod({l}, {r}))"));
+                }
+                let safe_divisor = matches!(
+                    right.as_ref(),
+                    Expr::Int { value, .. } if *value != 0
+                );
+                if !safe_divisor {
+                    return None;
+                }
+                return Some(format!("({l} % {r})"));
+            }
             let c_op = match op {
                 zz_frontend::ast::BinOp::Add => "+",
                 zz_frontend::ast::BinOp::Sub => "-",
                 zz_frontend::ast::BinOp::Mul => "*",
-                zz_frontend::ast::BinOp::Rem => "%",
                 zz_frontend::ast::BinOp::BitAnd => "&",
                 zz_frontend::ast::BinOp::BitOr => "|",
                 zz_frontend::ast::BinOp::BitXor => "^",

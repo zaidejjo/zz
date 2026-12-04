@@ -30,7 +30,7 @@ func main() -> Result<int, str> {
     h1 := task.spawn(|_| { spinner() })
     h2 := task.spawn(|_| { printer(50) })
     task.join(h1)
-    n := task.join(h2)
+    n: int = task.join(h2)
     println("printer_loops={n}")
     println("no_deadlock_no_z0018")
     return .ok(0)

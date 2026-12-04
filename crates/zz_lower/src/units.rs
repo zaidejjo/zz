@@ -138,6 +138,7 @@ impl Lowerer {
         self.seed_scalar_fns(&mut names);
         let mut global_init_done: HashSet<String> = HashSet::new();
         let mut current_ns = PRELUDE_NS.to_string();
+        let mut mono_funcs = String::new();
 
         for stmt in self.tp.stmts() {
             match stmt {
@@ -311,6 +312,39 @@ impl Lowerer {
                         before_fwd,
                     );
                 }
+            }
+        }
+        // ---- Emit monomorphized generic functions -----------------------
+        // Generic functions called with concrete scalar args were recorded
+        // during `emit_call`. Emit their monomorphized bodies here. Loop
+        // until stable: emitting one monomorphized function may require
+        // another (calls from its body to other generic functions).
+        loop {
+            let needed: Vec<(String, Vec<zz_checker::Type>)> = self
+                .monomorphizations_needed
+                .borrow()
+                .iter()
+                .cloned()
+                .collect();
+            let mut any_new = false;
+            for (fname, concrete_tys) in needed {
+                if self
+                    .monomorphized_emitted
+                    .borrow()
+                    .contains(&(fname.clone(), concrete_tys.clone()))
+                {
+                    continue;
+                }
+                if let Some(mono_src) = self.emit_monomorphized_function(&fname, &concrete_tys) {
+                    mono_funcs.push_str(&mono_src);
+                    self.monomorphized_emitted
+                        .borrow_mut()
+                        .insert((fname.clone(), concrete_tys));
+                    any_new = true;
+                }
+            }
+            if !any_new {
+                break;
             }
         }
         // ---- `state` initialization under the lock ----------------------
@@ -549,6 +583,63 @@ impl Lowerer {
         } else {
             format!("// ---- trait dispatch prototypes ----\n{trait_protos}")
         };
+        // Monomorphized generic functions: forward declarations so call sites
+        // in any unit can reference `_T_<types>` symbols before their
+        // definitions trail the unit code. C requires a declaration before
+        // first use.
+        let mut mono_decls = String::new();
+        let mut seen_mono: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (fname, concrete_tys) in self.monomorphizations_needed.borrow().iter() {
+            if !seen_mono.insert(format!("{fname}:{concrete_tys:?}")) {
+                continue;
+            }
+            let Some(sig) = self.tp.funcs.get(fname) else {
+                continue;
+            };
+            let ret_ty = if let zz_checker::Type::Named(ret_name) = &sig.ret {
+                sig.generics
+                    .iter()
+                    .position(|g| g == ret_name)
+                    .map(|i| concrete_tys[i].clone())
+                    .unwrap_or_else(|| sig.ret.clone())
+            } else {
+                sig.ret.clone()
+            };
+            let ret_c = match Self::scalar_ctype(&ret_ty) {
+                Some(c) => c.to_string(),
+                None => continue,
+            };
+            let params: Vec<String> = concrete_tys
+                .iter()
+                .map(|t| Self::scalar_ctype(t).unwrap_or("zz_value").to_string())
+                .collect();
+            let psig = if params.is_empty() {
+                "void".to_string()
+            } else {
+                params.join(", ")
+            };
+            let mangled = mangle(fname);
+            let mono_name = format!(
+                "zz_fn_{}_T_{}",
+                mangled,
+                concrete_tys
+                    .iter()
+                    .map(|t| match t {
+                        zz_checker::Type::Int => "int",
+                        zz_checker::Type::Float => "float",
+                        zz_checker::Type::Bool => "bool",
+                        _ => "unknown",
+                    })
+                    .collect::<Vec<_>>()
+                    .join("_")
+            );
+            mono_decls.push_str(&format!("static {ret_c} {mono_name}({psig});\n"));
+        }
+        let mono_section = if mono_decls.is_empty() {
+            String::new()
+        } else {
+            format!("\n// ---- monomorphized forward declarations ----\n{mono_decls}")
+        };
         // Process-global arenas used by unit code (e.g. collection array
         // initializers, per-function scratch). In single-TU mode they're
         // declared `static` in `globals_decl`/`emit_function`; in unit mode
@@ -563,7 +654,7 @@ impl Lowerer {
         // reference them. A zeroed arena makes the first allocation take the
         // overflow path with `cap == 0`, overrunning the heap.
         let base_header = format!(
-            "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}\n{struct_debug_fns}{trait_section}// ---- stdlib forward declarations ----\n{stdlib_decls}// ---- dependency forward declarations ----\n{dep_decls}{glob_ext_dep}extern zz_arena _static_arena;\nextern zz_arena _func_arena;\n",
+            "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}\n{struct_debug_fns}{trait_section}{mono_section}// ---- stdlib forward declarations ----\n{stdlib_decls}// ---- dependency forward declarations ----\n{dep_decls}{glob_ext_dep}extern zz_arena _static_arena;\nextern zz_arena _func_arena;\n",
             runtime_h = RUNTIME_H,
             runtime_c = runtime_c,
             ffi_section = ffi_section,
@@ -571,6 +662,7 @@ impl Lowerer {
             struct_preamble = struct_preamble,
             struct_debug_fns = struct_debug_fns,
             trait_section = trait_section,
+            mono_section = mono_section,
             stdlib_decls = stdlib_decls,
             dep_decls = dep_decls,
             glob_ext_dep = glob_ext_dep,
@@ -622,6 +714,10 @@ impl Lowerer {
                 "void zz_init_{mns}(void) {{\n{init_body}}}\n",
                 mns = mangle(ns)
             ));
+            // Monomorphized generic functions are `static`, so every unit
+            // gets its own copy — safe across units since each TU compiles
+            // them independently.
+            code.push_str(&mono_funcs);
             units.push(CodeUnit {
                 ns: ns.clone(),
                 header: make_header(ns),

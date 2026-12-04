@@ -38,6 +38,21 @@ fn closure_ignores_param(params: &[Param], body: &Expr) -> bool {
     !mentions_ident(body, &p.name.name)
 }
 
+/// True when a call argument of type `Int` should be coerced to `Float` at the
+/// monomorphized call site. Returns true when:
+/// 1. `param_ty` is concrete `Type::Float` (e.g. `root(x: float, ...)`).
+/// 2. `param_ty` is `Named(T)` generic AND `ret_ty` is concrete `Type::Float`
+///    (e.g. `root(x: T, n: T) -> float` whose body does float C math — passing
+///    `Int` args would otherwise monomorphize to `int64_t` params doing float
+///    arithmetic on integer bits, causing garbage/infinite loops).
+fn is_floatish_param(param_ty: Option<&zz_checker::Type>, ret_ty: &zz_checker::Type) -> bool {
+    match param_ty {
+        Some(zz_checker::Type::Float) => true,
+        Some(zz_checker::Type::Named(_)) => matches!(ret_ty, zz_checker::Type::Float),
+        _ => false,
+    }
+}
+
 pub(crate) fn mentions_ident(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Int { .. }
@@ -232,6 +247,20 @@ impl Lowerer {
     /// bodies so both agree on what a branch yields. A trailing `if`
     /// tail recurses through value-position if lowering, so elif chains
     /// yield branch values instead of unit.
+    /// Static C scalar type of a block's tail value, when the tail is a
+    /// single expression. `None` means the block value is already boxed (or
+    /// comes from a non-expression tail such as a trailing declaration).
+    pub(crate) fn block_tail_scalar_type(
+        &self,
+        b: &Block,
+        names: &NameCtx,
+    ) -> Option<&'static str> {
+        match b.stmts.last()? {
+            Stmt::Expr(e) => crate::context::scalar_operand_type(e, names),
+            _ => None,
+        }
+    }
+
     pub(crate) fn emit_block_value(
         &self,
         b: &Block,
@@ -1154,10 +1183,57 @@ impl Lowerer {
                                 || right_type == Some("int64_t"))
                                 || (left_type == Some("double") || right_type == Some("double"))
                             {
-                                // Mixed: one scalar, one boxed. Box both
-                                // sides and dispatch through zz_binop.
-                                // Struct operands (never scalar-typed) box
-                                // from raw structs to runtime objects here.
+                                // Both operands are scalar (int64_t and/or double).
+                                // Emit raw C arithmetic with casts to double,
+                                // avoiding the zz_value box/unbox round-trip through
+                                // zz_binop. Only falls back to zz_binop when one
+                                // side is boxed (non-scalar) and the other is scalar.
+                                if left_type.is_some() && right_type.is_some() {
+                                    // left_raw/right_raw already hold the raw C
+                                    // text from try_emit_math_native_raw or
+                                    // scalar_operand_c; don't re-emit (which
+                                    // would double-wrap calls like floor()).
+                                    let lc =
+                                        left_raw.as_ref().map(|(c, _)| c.clone()).unwrap_or_else(
+                                            || scalar_operand_c(left, names).unwrap_or_default(),
+                                        );
+                                    let rc =
+                                        right_raw.as_ref().map(|(c, _)| c.clone()).unwrap_or_else(
+                                            || scalar_operand_c(right, names).unwrap_or_default(),
+                                        );
+                                    // If either side couldn't be emitted as raw C
+                                    // (e.g. math.abs which stays boxed), fall
+                                    // through to the boxed zz_binop path below.
+                                    if lc.is_empty() || rc.is_empty() {
+                                        let boxed_l = box_scalar_operand(left, names, &l);
+                                        let boxed_l =
+                                            self.box_struct_operand(left, boxed_l, &l, names, out);
+                                        let boxed_r = box_scalar_operand(right, names, &r);
+                                        let boxed_r =
+                                            self.box_struct_operand(right, boxed_r, &r, names, out);
+                                        return format!("zz_binop({cop}, {boxed_l}, {boxed_r})");
+                                    }
+                                    let lc = if left_type == Some("int64_t") {
+                                        format!("(double)({lc})")
+                                    } else {
+                                        lc
+                                    };
+                                    let rc = if right_type == Some("int64_t") {
+                                        format!("(double)({rc})")
+                                    } else {
+                                        rc
+                                    };
+                                    let c_op = match op {
+                                        zz_frontend::ast::BinOp::Add => "+",
+                                        zz_frontend::ast::BinOp::Sub => "-",
+                                        zz_frontend::ast::BinOp::Mul => "*",
+                                        zz_frontend::ast::BinOp::Div => "/",
+                                        _ => "+",
+                                    };
+                                    return format!("(double)({lc} {c_op} {rc})");
+                                }
+                                // One scalar, one boxed: box both sides and
+                                // dispatch through zz_binop.
                                 let boxed_l = box_scalar_operand(left, names, &l);
                                 let boxed_l =
                                     self.box_struct_operand(left, boxed_l, &l, names, out);
@@ -1530,14 +1606,23 @@ impl Lowerer {
                 let tmp = names.fresh("_ifv");
                 out.push_str(&format!("    zz_value {tmp} = zz_unit();\n"));
                 out.push_str(&format!("    if ({c}) {{\n"));
+                let then_tail_ty = self.block_tail_scalar_type(then, names);
                 let tv = self.emit_block_value(then, names, out);
+                let tv = crate::context::box_emitted_scalar(&tv, then_tail_ty, names);
                 out.push_str(&format!("        {tmp} = {tv};\n"));
                 if let Some(el) = els {
                     out.push_str("    } else {\n");
-                    let ev = match el.as_ref() {
-                        Expr::Block(b) => self.emit_block_value(b, names, out),
-                        other => self.emit_expr(other, names, out),
+                    let (ev, else_tail_ty) = match el.as_ref() {
+                        Expr::Block(b) => {
+                            let ty = self.block_tail_scalar_type(b, names);
+                            (self.emit_block_value(b, names, out), ty)
+                        }
+                        other => (
+                            self.emit_expr(other, names, out),
+                            crate::context::scalar_operand_type(other, names),
+                        ),
                     };
+                    let ev = crate::context::box_emitted_scalar(&ev, else_tail_ty, names);
                     out.push_str(&format!("        {tmp} = {ev};\n"));
                     out.push_str("    }\n");
                 } else {
@@ -3062,6 +3147,8 @@ impl Lowerer {
         ("zz_math_log", "log", 1),
         ("zz_math_log10", "log10", 1),
         ("zz_math_exp", "exp", 1),
+        ("zz_math_sqrt", "sqrt", 1),
+        ("zz_math_pow", "pow", 2),
     ];
 
     /// Try to emit a math native call as raw C on unboxed `double`s, bypassing
@@ -3099,6 +3186,36 @@ impl Lowerer {
                 c_args.push(c);
             }
             return Some(format!("(double)({c_func}({}))", c_args.join(", ")));
+        }
+
+        // --- math.abs → fabs(x) for float args ------------------------------
+        // math.abs<T: Num + Ord> returns T. For int input, the pure-ZZ body
+        // returns int; fabs() returns double, so abs must NOT use the fast
+        // path (would change return type for int args, breaking VM/AOT
+        // bit-identity). Keep abs on the pure-ZZ lowered body for AOT.
+        if effective_name == "zz_math_abs" {
+            return None;
+        }
+
+        // --- math.floor/ceil → (int64_t)floor/ceil(x) -----------------------
+        // ZZ floor/ceil return Int (int64_t). Emit raw C cast so the result
+        // stays unboxed; emit_binop casts int64_t→double when adding to a
+        // double accumulator, keeping the whole chain raw.
+        if effective_name == "zz_math_floor" || effective_name == "zz_math_ceil" {
+            if args.len() != 1 {
+                return None;
+            }
+            let t = scalar_operand_type(&args[0], names)?;
+            if t != "double" {
+                return None;
+            }
+            let c = scalar_operand_c(&args[0], names)?;
+            let c_func = if effective_name == "zz_math_floor" {
+                "floor"
+            } else {
+                "ceil"
+            };
+            return Some(format!("(int64_t){c_func}({c})"));
         }
 
         // --- math.clamp(val, min, max) → ternary --------------------------
@@ -3166,6 +3283,7 @@ impl Lowerer {
         }
 
         let mut c_args = Vec::with_capacity(n_args);
+        let mut concrete_tys: Vec<zz_checker::Type> = Vec::with_capacity(args.len());
         for arg in args {
             let zz_ty = match arg {
                 Expr::Ident { name, .. } => names.checker_types.get(name)?,
@@ -3182,10 +3300,15 @@ impl Lowerer {
                 zz_checker::Type::Int => format!("(double)({cid}).i"),
                 _ => return None,
             };
+            concrete_tys.push(zz_ty.clone());
             c_args.push(unboxed);
         }
 
         // All math functions in this list return double. Box as zz_float.
+        // Also record for monomorphized function emission.
+        self.monomorphizations_needed
+            .borrow_mut()
+            .insert((effective_name.to_string(), concrete_tys.clone()));
         Some(format!("zz_float({}({}))", c_func, c_args.join(", ")))
     }
 
@@ -4980,13 +5103,17 @@ impl Lowerer {
                 }
             }
             // ── Len native inlining: raw C field access ──────────────────
-            // Bypass zz_call_native1(zz_len, ...) box/unbox round-trip for
-            // `len(arr)`, `len(s)`, `len(d)`, `len(bytes)` where the argument
-            // type is known at compile time.
-            if matches!(
-                effective_name,
-                "zz_len" | "zz_vec_len" | "std.vec.len" | "std.len"
-            ) && args.len() == 1
+            // Bypass zz_call_native1(zz_vec_len, ...) box/unbox round-trip for
+            // `vec.len(arr)` / `std.vec.len(arr)` / `std.len(arr)` where the
+            // argument type is known at compile time.
+            //
+            // `len()` (zz_len) is deliberately NOT inlined here: a dynamic
+            // `len(local)` must emit `zz_call_native1(zz_len, local)` so the
+            // borrowed-arg fast path above applies (no `zz_clone` temporary,
+            // no leaked share) and so post-control-flow reads (post-if/join)
+            // stay a live native call rather than a baked field read (#1941d709
+            // repaired the tests to assert exactly that shape).
+            if matches!(effective_name, "zz_vec_len" | "std.vec.len" | "std.len") && args.len() == 1
             {
                 if let Some(c_expr) = self.try_emit_len_raw(&args[0], names) {
                     return c_expr;
@@ -4994,13 +5121,122 @@ impl Lowerer {
             }
             // Math native inlining: raw libm calls on unboxed doubles,
             // bypassing the zz_value box/unbox round-trip through zz_call_nativeN.
+            // try_emit_math_native_raw returns raw C expressions (e.g.
+            // "(double)(sin(v))" or "(int64_t)(floor(v))"), so wrap them in
+            // zz_float()/zz_int() to produce valid zz_value expressions.
             if let Some(c_expr) = Self::try_emit_math_native_raw(effective_name, args, names) {
-                return c_expr;
+                let wrapped = match effective_name {
+                    "zz_math_floor" | "zz_math_ceil" => format!("zz_int({c_expr})"),
+                    _ => format!("zz_float({c_expr})"),
+                };
+                return wrapped;
             }
             // Boxed-argument variant: unbox zz_value args based on ZZ type,
             // call libm directly, rebox as zz_float.
             if let Some(c_expr) = self.try_emit_math_native_raw_boxed(effective_name, args, names) {
                 return c_expr;
+            }
+            // Monomorphized generic call: generic function called with
+            // concrete scalar args → emit call to monomorphized version.
+            // The monomorphized body is emitted after all regular functions
+            // in lower(). Only fires when the ZZ body is available in this
+            // compilation unit (stdlib generics keep the boxed path).
+            if method_receiver.is_none() && named.is_empty() && !self.green_active() {
+                if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
+                    if !sig.generics.is_empty()
+                        && ordered_args.len() == sig.params.len()
+                        && self.find_body(&cname_for_native).is_some()
+                    {
+                        let mut concrete_tys: Vec<zz_checker::Type> =
+                            Vec::with_capacity(args.len());
+                        let mut all_scalar = true;
+                        for (i, arg) in args.iter().enumerate() {
+                            let param_ty = sig.params.get(i).map(|(_, t)| t);
+                            let zz_ty = match arg {
+                                Expr::Ident { name, .. } => names.checker_types.get(name).cloned(),
+                                Expr::Path { parts, .. } => {
+                                    names.checker_types.get(&parts.join(".")).cloned()
+                                }
+                                Expr::Int { .. } if is_floatish_param(param_ty, &sig.ret) => {
+                                    Some(zz_checker::Type::Float)
+                                }
+                                Expr::Int { .. } => Some(zz_checker::Type::Int),
+                                Expr::Float { .. } => Some(zz_checker::Type::Float),
+                                Expr::Bool { .. } => Some(zz_checker::Type::Bool),
+                                _ => None,
+                            };
+                            match zz_ty {
+                                Some(
+                                    zz_checker::Type::Int
+                                    | zz_checker::Type::Float
+                                    | zz_checker::Type::Bool,
+                                ) => concrete_tys.push(zz_ty.unwrap()),
+                                _ => {
+                                    all_scalar = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all_scalar {
+                            let mono_name = format!(
+                                "zz_fn_{}_T_{}",
+                                mangle(&cname_for_native),
+                                concrete_tys
+                                    .iter()
+                                    .map(|t| match t {
+                                        zz_checker::Type::Int => "int",
+                                        zz_checker::Type::Float => "float",
+                                        zz_checker::Type::Bool => "bool",
+                                        _ => "unknown",
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("_")
+                            );
+                            self.monomorphizations_needed
+                                .borrow_mut()
+                                .insert((cname_for_native.clone(), concrete_tys));
+                            // Emit call to monomorphized version.
+                            let ret_c = Self::scalar_ctype(&sig.ret).unwrap_or("zz_value");
+                            let mcf = mono_name;
+                            let mut raws: Vec<String> = Vec::with_capacity(args.len());
+                            for (i, arg) in args.iter().enumerate() {
+                                let param_ty = sig.params.get(i).map(|(_, t)| t);
+                                if let Some(raw) = scalar_operand_c(arg, names) {
+                                    let raw = if is_floatish_param(param_ty, &sig.ret) {
+                                        matches!(arg, Expr::Int { .. })
+                                            .then(|| format!("(double){raw}"))
+                                            .unwrap_or(raw)
+                                    } else {
+                                        raw
+                                    };
+                                    raws.push(raw);
+                                } else {
+                                    break;
+                                }
+                            }
+                            // Only emit the monomorphized raw call when every
+                            // arg lowered to a raw scalar; otherwise fall
+                            // through to the boxed native-call path below.
+                            if raws.len() == args.len() {
+                                // Box the raw scalar result as a zz_value so
+                                // the caller (emit_call's general convention)
+                                // sees a boxed value, not a raw C scalar.
+                                let call = if raws.is_empty() {
+                                    format!("({mcf}())")
+                                } else {
+                                    format!("({mcf}({}))", raws.join(", "))
+                                };
+                                let boxed = match ret_c {
+                                    "int64_t" => format!("zz_int{call}"),
+                                    "double" => format!("zz_float{call}"),
+                                    "bool" => format!("zz_bool{call}"),
+                                    _ => call,
+                                };
+                                return boxed;
+                            }
+                        }
+                    }
+                }
             }
             // Cast inlining: `float(int)` → `(double)(x)`, `int(float)` →
             // `(int64_t)(x)` — bypass the zz_value tag-dispatch + Option
@@ -5351,10 +5587,161 @@ impl Lowerer {
                         }
                         if all_raw {
                             let args_s = raws.join(", ");
-                            if raws.is_empty() {
-                                return format!("({ret_c})({cf}_u())");
+                            let call = if raws.is_empty() {
+                                format!("{cf}_u()")
+                            } else {
+                                format!("{cf}_u({args_s})")
+                            };
+                            // Inside a _u body, args are raw scalars and the
+                            // result must also be a raw C scalar (not boxed
+                            // zz_value). Outside _u bodies, box the result.
+                            if names.in_monomorphized_body {
+                                return call;
                             }
-                            return format!("({ret_c})({cf}_u({args_s}))");
+                            // Box the raw scalar result as a zz_value so the
+                            // caller (emit_call's general convention) sees a
+                            // boxed value, not a raw C scalar.
+                            let boxed = match ret_c {
+                                "int64_t" => format!("zz_int({call})"),
+                                "double" => format!("zz_float({call})"),
+                                "bool" => format!("zz_bool({call})"),
+                                _ => call,
+                            };
+                            return boxed;
+                        }
+                    }
+                }
+            }
+            // ── Monomorphized generic call ──────────────────────────────
+            // Generic function called with concrete scalar args: emit a call
+            // to the monomorphized _mono variant with raw args. The
+            // monomorphized function body is emitted after all regular
+            // functions in lower().
+            if method_receiver.is_none() && named.is_empty() && !self.green_active() {
+                if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
+                    if !sig.generics.is_empty()
+                        && ordered_args.len() == sig.params.len()
+                        && self.find_body(&cname_for_native).is_some()
+                    {
+                        let mut concrete_tys: Vec<zz_checker::Type> =
+                            Vec::with_capacity(ordered_args.len());
+                        let mut all_scalar = true;
+                        for (i, arg) in ordered_args.iter().enumerate() {
+                            let param_ty = sig.params.get(i).map(|(_, t)| t);
+                            let zz_ty = match arg {
+                                Expr::Ident { name, .. } => names.checker_types.get(name).cloned(),
+                                Expr::Path { parts, .. } => {
+                                    names.checker_types.get(&parts.join(".")).cloned()
+                                }
+                                Expr::Int { .. } if is_floatish_param(param_ty, &sig.ret) => {
+                                    Some(zz_checker::Type::Float)
+                                }
+                                Expr::Int { .. } => Some(zz_checker::Type::Int),
+                                Expr::Float { .. } => Some(zz_checker::Type::Float),
+                                Expr::Bool { .. } => Some(zz_checker::Type::Bool),
+                                _ => self.ty_at(names, arg.span()).cloned(),
+                            };
+                            match zz_ty {
+                                Some(
+                                    zz_checker::Type::Int
+                                    | zz_checker::Type::Float
+                                    | zz_checker::Type::Bool,
+                                ) => {
+                                    concrete_tys.push(zz_ty.unwrap());
+                                }
+                                _ => {
+                                    all_scalar = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all_scalar {
+                            let mono_name = format!(
+                                "{}_T_{}",
+                                cf,
+                                concrete_tys
+                                    .iter()
+                                    .map(|t| match t {
+                                        zz_checker::Type::Int => "int".to_string(),
+                                        zz_checker::Type::Float => "float".to_string(),
+                                        zz_checker::Type::Bool => "bool".to_string(),
+                                        _ => "unknown".to_string(),
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("_")
+                            );
+                            // Record for emission after all regular functions.
+                            // Substitute the return type: if it names a generic
+                            // parameter, use the concrete type from concrete_tys.
+                            let ret_ty = if let zz_checker::Type::Named(ret_name) = &sig.ret {
+                                sig.generics
+                                    .iter()
+                                    .position(|g| g == ret_name)
+                                    .map(|i| concrete_tys[i].clone())
+                                    .unwrap_or_else(|| sig.ret.clone())
+                            } else {
+                                sig.ret.clone()
+                            };
+                            let ret_c = Self::scalar_ctype(&ret_ty).unwrap_or("zz_value");
+                            // Emit call to monomorphized version. Every
+                            // argument must be a raw C scalar — the
+                            // monomorphized signature takes raw scalars, so
+                            // a boxed argument must fall through to the
+                            // generic boxed entry point below.
+                            let mut raws: Vec<String> = Vec::with_capacity(ordered_args.len());
+                            let mut all_raw = true;
+                            for (i, (arg, emitted)) in
+                                ordered_args.iter().zip(arg_items.iter()).enumerate()
+                            {
+                                let param_ty = sig.params.get(i).map(|(_, t)| t);
+                                let raw = match crate::context::raw_scalar_text(arg, emitted, names)
+                                {
+                                    Some((raw, _)) => raw,
+                                    None => {
+                                        all_raw = false;
+                                        break;
+                                    }
+                                };
+                                let raw = if is_floatish_param(param_ty, &sig.ret) {
+                                    matches!(arg, Expr::Int { .. })
+                                        .then(|| format!("(double){raw}"))
+                                        .unwrap_or(raw)
+                                } else {
+                                    raw
+                                };
+                                raws.push(raw);
+                            }
+                            if all_raw && ret_c != "zz_value" {
+                                let cname_for_key = cname_for_native.clone();
+                                self.monomorphizations_needed
+                                    .borrow_mut()
+                                    .insert((cname_for_key.clone(), concrete_tys));
+                                names
+                                    .scalar_fn_sigs
+                                    .insert(cname_for_key, (ret_c, ordered_args.len(), true));
+                                let mcf = mono_name;
+                                let call = if raws.is_empty() {
+                                    format!("{mcf}()")
+                                } else {
+                                    format!("{mcf}({})", raws.join(", "))
+                                };
+                                // Inside a _u body, args are raw scalars and the
+                                // result must also be a raw C scalar (not boxed
+                                // zz_value). Outside _u bodies, box the result.
+                                if names.in_monomorphized_body {
+                                    return call;
+                                }
+                                // Box the raw scalar result as a zz_value so the
+                                // caller (emit_call's general convention) sees a
+                                // boxed value, not a raw C scalar.
+                                let boxed = match ret_c {
+                                    "int64_t" => format!("zz_int({call})"),
+                                    "double" => format!("zz_float({call})"),
+                                    "bool" => format!("zz_bool({call})"),
+                                    _ => call,
+                                };
+                                return boxed;
+                            }
                         }
                     }
                 }

@@ -627,21 +627,62 @@ impl Lowerer {
                 // UNLESS the emitted expression is already unboxed (a binary
                 // op on unboxed scalars produces a raw int64_t, not a zz_value;
                 // a raw scalar variable likewise needs no extraction).
-                let ident = match value {
-                    Expr::Ident { name, .. } => Some(name.as_str()),
-                    _ => None,
-                };
-                let val_is_unboxed = crate::context::emitted_is_raw_scalar(&val, names, ident);
-                let final_val = match ctype.as_str() {
-                    "int64_t" if !val_is_unboxed => format!("({val}).i"),
-                    "double" if !val_is_unboxed => {
-                        // Unbox a boxed `zz_value` to a C double, coercing an
-                        // int argument to float (matching the VM's `to_float`)
-                        // so `math.log(1)` (int arg, float param) reads a valid
-                        // value instead of uninitialized `.f` memory.
-                        format!("zz_val_to_double({val})")
+                // Use raw_scalar_text (not emitted_is_raw_scalar) to detect
+                // raw scalars: binary expressions like `x * 0.5` emit as
+                // `zz_binop(...)` (boxed zz_value) but are genuinely raw
+                // scalars under the hood. raw_scalar_text sees through the
+                // boxed emission to the actual scalar type.
+                let raw_scalar = crate::context::raw_scalar_text(value, &val, names);
+                let val_is_unboxed = raw_scalar.is_some();
+                let raw_ctype = raw_scalar.as_ref().map(|(_, t)| *t);
+                let effective_ctype = raw_ctype.unwrap_or(ctype.as_str());
+                let final_val = match effective_ctype {
+                    "int64_t" => {
+                        if val_is_unboxed {
+                            raw_scalar
+                                .as_ref()
+                                .map(|(raw, _)| raw.clone())
+                                .unwrap_or_else(|| format!("({val}).i"))
+                        } else {
+                            format!("({val}).i")
+                        }
                     }
-                    "bool" if !val_is_unboxed => format!("({val}).b"),
+                    "double" => {
+                        if val_is_unboxed {
+                            raw_scalar
+                                .as_ref()
+                                .map(|(raw, _)| raw.clone())
+                                .unwrap_or_else(|| format!("zz_val_to_double({val})"))
+                        } else {
+                            // Unbox a boxed `zz_value` to a C double, coercing an
+                            // int argument to float (matching the VM's `to_float`)
+                            // so `math.log(1)` (int arg, float param) reads a valid
+                            // value instead of uninitialized `.f` memory.
+                            format!("zz_val_to_double({val})")
+                        }
+                    }
+                    "bool" => {
+                        if val_is_unboxed {
+                            raw_scalar
+                                .as_ref()
+                                .map(|(raw, _)| raw.clone())
+                                .unwrap_or_else(|| format!("({val}).b"))
+                        } else {
+                            format!("({val}).b")
+                        }
+                    }
+                    "zz_value" if val_is_unboxed => {
+                        // Raw scalar (e.g. from binary fold or _u call) assigned
+                        // to a boxed `zz_value` variable: box the raw text with
+                        // the constructor matching its C type.
+                        let (raw, t) = raw_scalar.as_ref().unwrap();
+                        let ctor = match *t {
+                            "double" => "zz_float",
+                            "bool" => "zz_bool",
+                            _ => "zz_int",
+                        };
+                        format!("{ctor}({raw})")
+                    }
                     _ => val,
                 };
                 // Captured bindings become shared heap cells instead of plain
@@ -682,7 +723,7 @@ impl Lowerer {
                     // the VM's block scoping), not reassigned: only a binding
                     // in the *current* scope is a redeclaration.
                     let is_redecl = names.lookup(&name.name).is_some()
-                        && names.lookup_type(&name.name) == Some(ctype.as_str())
+                        && names.lookup_type(&name.name) == Some(effective_ctype)
                         && names.is_in_current_scope(&name.name);
                     if is_redecl {
                         // `is_redecl` (above) guarantees `lookup` is Some;
@@ -690,8 +731,8 @@ impl Lowerer {
                         let cid = names.lookup(&name.name).unwrap_or("");
                         out.push_str(&format!("    {cid} = {final_val};\n"));
                     } else {
-                        let cid = if matches!(ctype.as_str(), "int64_t" | "double" | "bool") {
-                            names.enter_with_type(&name.name, &ctype)
+                        let cid = if matches!(effective_ctype, "int64_t" | "double" | "bool") {
+                            names.enter_with_type(&name.name, effective_ctype)
                         } else {
                             names.enter(&name.name)
                         };
@@ -699,7 +740,7 @@ impl Lowerer {
                         // types and any type not yet set).
                         if let Some(vec) = names.stack.get_mut(&name.name) {
                             if let Some((_, existing_ty)) = vec.last_mut() {
-                                *existing_ty = ctype.clone();
+                                *existing_ty = effective_ctype.to_string();
                             }
                         }
                         // Function-scope locals (declared outside any
@@ -718,14 +759,16 @@ impl Lowerer {
                         // slot for non-DB tags — a second cleanup would
                         // double-free.
                         let cleanup_attr =
-                            if self.loop_scope_depth.get() == 0 && ctype == "zz_value" {
+                            if self.loop_scope_depth.get() == 0 && effective_ctype == "zz_value" {
                                 " __attribute__((cleanup(zz_release)))"
                             } else if db_local {
                                 " __attribute__((cleanup(zz_db_value_cleanup)))"
                             } else {
                                 ""
                             };
-                        out.push_str(&format!("    {ctype} {cid}{cleanup_attr} = {final_val};\n"));
+                        out.push_str(&format!(
+                            "    {effective_ctype} {cid}{cleanup_attr} = {final_val};\n"
+                        ));
                     }
                 }
                 // Track array literals so `len(v)` can fold to the arity,

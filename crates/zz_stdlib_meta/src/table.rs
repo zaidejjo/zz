@@ -2631,9 +2631,9 @@ pub fn build() -> HashMap<String, FuncSig> {
     // `float(v)` — widen an int to float, identity for float, parse from str.
     m.insert("float".into(), sig_t(vec![("v", t.clone())], Type::Float));
 
-    // std.math — pure-ZZ integer implementations (from zz/math/mod.zz)
-    // These shadow the native Rust versions at type-check time.
-    // Native Rust versions still handle float overloads at runtime.
+    // std.math — pure-ZZ implementations (from zz/math/{scalar,int,stats,linalg,rounding,log,trig}.zz,
+    // reconciled into zz/math/mod.zz). No Rust native bodies and no C twins exist for these functions;
+    // they are lowered to C directly by the AOT codegen. The VM interprets the pure-ZZ bodies.
     m.insert(
         "std.math.abs".into(),
         sig_t_bound(

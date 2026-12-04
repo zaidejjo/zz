@@ -286,11 +286,12 @@ fn generic_call_site_bound_violation() {
 }
 
 #[test]
-fn generic_mixed_int_float_still_rejects() {
-    errors_contain(
-        "func add<T: Num>(x: T, y: T) -> T { return x + y }\nadd(2.1, 3)",
-        "type mismatch",
-    );
+fn generic_mixed_int_float_coerces() {
+    // Int→Float coercion is allowed: an Int argument coerces to a Float
+    // parameter (codegen inserts a `(double)` cast at monomorphized call
+    // sites), so mixed int/float generic arguments type-check.
+    let r = check_src("func add<T: Num>(x: T, y: T) -> T { return x + y }\nadd(2.1, 3)");
+    assert!(!has_errors(&r), "errors: {:?}", r.errors);
 }
 
 #[test]

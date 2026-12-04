@@ -46,7 +46,7 @@ pub(crate) mod vec_mod;
 
 /// All standard library native functions, keyed by qualified name.
 ///
-/// Built once per process and cloned per call (362 `Copy` entries — the
+/// Built once per process and cloned per call (456 `Copy` entries — the
 /// clone is `memcpy`-cheap; the build is not). Hot paths should prefer
 /// [`stdlib_natives_cached`] to skip even the clone.
 pub fn stdlib_natives() -> HashMap<String, NativeEntry> {
@@ -1516,7 +1516,13 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // Rust bodies removed; symbols resolved from libzz_stdlib.a in AOT.
     // VM uses Rust bodies during transition.
 
-    // ── std.math trigonometry ──
+    // ── std.math trigonometry & logarithms ──
+    // sin/cos/tan/asin/acos/atan/log/log10/exp have Rust VM natives that
+    // call the system libm (matching the AOT C twins in math.c), so VM and
+    // AOT produce bit-identical results for transcendentals.
+    for (name, entry) in math::MATH_NATIVES {
+        m.insert((*name).into(), *entry);
+    }
 
     // ── std.math logarithms & exponents ──
 
@@ -2441,7 +2447,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        421,
+        435,
         "natives registry count drifted; update this assertion"
     );
 
