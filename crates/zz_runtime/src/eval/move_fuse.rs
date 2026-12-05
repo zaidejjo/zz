@@ -36,7 +36,7 @@
 use zz_frontend::ast::Expr;
 use zz_frontend::move_elide::{
     classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
-    has_early_exit, MoveKind,
+    has_early_exit, is_insert_method_on, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -199,9 +199,9 @@ impl Interp {
         Ok(true)
     }
 
-    /// `x = vec.insert(x, i, v)`, free form only. Method spellings keep
-    /// the generic path. Takes `x`, inserts `elem` at `idx` in place when
-    /// uniquely owned, restores `x` with the result.
+    /// `x = vec.insert(x, i, v)` / `x = x.insert(i, v)`. Takes `x`, inserts
+    /// `elem` at `idx` in place when uniquely owned, restores `x` with the
+    /// result. Both free-form and method spellings are supported.
     fn fuse_vec_insert(&mut self, var: &str, value: &Expr) -> Result<bool, EvalError> {
         let (callee, args) = match value {
             Expr::Call {
@@ -209,13 +209,22 @@ impl Interp {
                 args,
                 named,
                 ..
-            } if named.is_empty() && args.len() == 3 => (callee, args),
+            } if named.is_empty() => (callee, args),
             _ => return Ok(false),
         };
-        // The callee must be the real insert native.
-        match resolve_fusable_callee(self, callee, args[2].span()) {
-            Some(Value::Native(nf)) if nf.name == "vec.insert" || nf.name == "std.vec.insert" => {}
-            _ => return Ok(false),
+        // Free form: `vec.insert(x, i, v)` — 3 args.
+        if args.len() == 3 {
+            match resolve_fusable_callee(self, callee, args[2].span()) {
+                Some(Value::Native(nf))
+                    if nf.name == "vec.insert" || nf.name == "std.vec.insert" => {}
+                _ => return Ok(false),
+            }
+        // Method form: `x.insert(i, v)` — 2 args.
+        } else if args.len() == 2 && is_insert_method_on(callee, var) {
+            // Callee is `var.insert`; the type checker already validated
+            // that this resolves to `vec.insert` native.
+        } else {
+            return Ok(false);
         }
         if self.env.owner_link(var).is_none() {
             return Ok(false);

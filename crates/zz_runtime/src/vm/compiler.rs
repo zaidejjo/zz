@@ -4,7 +4,7 @@ use std::sync::Arc;
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
     classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
-    has_early_exit, unqualify_expr, MoveKind,
+    has_early_exit, is_insert_method_on, unqualify_expr, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -1372,27 +1372,42 @@ impl Compiler {
         let Expr::Call { callee, args, .. } = value else {
             return None;
         };
-        if !self.move_insert_native(callee) || args.len() != 3 {
-            return None;
-        }
-        match &args[0] {
-            Expr::Ident { name, .. } if name == var => Some((&args[1], &args[2])),
-            Expr::Path { parts, .. }
-                if parts.len() == 2 && parts[1] == var && self.is_global_key(&parts.join(".")) =>
-            {
-                Some((&args[1], &args[2]))
+        // `vec.insert(x, i, v)` / `std.vec.insert(x, i, v)` — 3-arg free form.
+        if args.len() == 3 && self.move_insert_native(callee) {
+            match &args[0] {
+                Expr::Ident { name, .. } if name == var => Some((&args[1], &args[2])),
+                Expr::Path { parts, .. }
+                    if parts.len() == 2
+                        && parts[1] == var
+                        && self.is_global_key(&parts.join(".")) =>
+                {
+                    Some((&args[1], &args[2]))
+                }
+                _ => None,
             }
-            _ => None,
+        // `x.insert(i, v)` — 2-arg method form.
+        } else if args.len() == 2 && is_insert_method_on(callee, var) {
+            Some((&args[0], &args[1]))
+        } else {
+            None
         }
     }
 
-    /// Fused `x = vec.insert(x, i, v)` for an Ident target.
-    /// Returns true when emitted (caller pushes the statement value and returns).
-    fn try_emit_move_insert_ident(&mut self, name: &str, span: Span, value: &Expr) -> bool {
+    /// Fused `x = vec.insert(x, i, v)` / `x = x.insert(i, v)`.
+    /// `var` is the bare variable name; `home_key` is the name used to
+    /// resolve the slot/env home (bare name for locals, dotted name for
+    /// module-qualified top-level bindings). Returns true when emitted.
+    fn try_emit_move_insert(
+        &mut self,
+        var: &str,
+        home_key: &str,
+        span: Span,
+        value: &Expr,
+    ) -> bool {
         let nv = self.normalize_move_value(value);
         let v2 = nv.as_ref().unwrap_or(value);
         let target = Expr::Ident {
-            name: name.to_string(),
+            name: var.to_string(),
             span,
         };
         if !matches!(
@@ -1401,11 +1416,11 @@ impl Compiler {
         ) {
             return false;
         }
-        let (idx, elem) = match self.insert_args(name, value) {
+        let (idx, elem) = match self.insert_args(var, value) {
             Some(a) => a,
             None => return false,
         };
-        let home = match self.move_home_of(name) {
+        let home = match self.move_home_of(home_key) {
             Some(h) => h,
             None => return false,
         };
@@ -3443,7 +3458,7 @@ impl Compiler {
                         self.emit(op);
                         self.stmt_unit(value_discarded)
                     } else if self.try_emit_move_push_ident(name, *span, value)
-                        || self.try_emit_move_insert_ident(name, *span, value)
+                        || self.try_emit_move_insert(name, name, *span, value)
                     {
                         self.stmt_unit(value_discarded)
                     } else if let Resolved::Slot(dst_slot) = self.resolve(name) {
@@ -3528,6 +3543,14 @@ impl Compiler {
                         }
                     }
                     let full = parts.join(".");
+                    // `bare.e = vec.insert(bare.e, i, v)` / `bare.e = bare.e.insert(i, v)` —
+                    // module-qualified insert take fusion for top-level variables.
+                    if parts.len() == 2 {
+                        let var = &parts[1];
+                        if self.try_emit_move_insert(var, &full, *span, value) {
+                            return self.stmt_unit(value_discarded);
+                        }
+                    }
                     // Take-restore field stores (#242): pure stores and
                     // self-read-modify-write skip the container clone.
                     // Module-namespace targets fall through (their heads

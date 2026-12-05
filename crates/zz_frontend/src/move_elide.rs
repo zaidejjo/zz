@@ -1044,6 +1044,12 @@ pub fn classify_self_insert(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
         } => (callee, args, named),
         _ => return None,
     };
+    // `x = x.insert(i, v)`: receiver is the callee, index args[0], elem args[1].
+    // The moved name lives in the callee path, not in args, so skip the
+    // single-occurrence check (is_insert_method_on already binds it to var).
+    if is_insert_method_on(callee, var) && args.len() == 2 {
+        return Some(MoveKind::VecInsert(var.clone()));
+    }
     if !named.is_empty() || count_refs(rhs, var) != 1 {
         return None;
     }
@@ -1054,17 +1060,20 @@ pub fn classify_self_insert(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
         }
         return None;
     }
-    // `x = x.insert(i, v)`: receiver is the callee, index args[0], elem args[1].
-    if is_insert_method_on(callee, var) && args.len() == 2 {
-        return Some(MoveKind::VecInsert(var.clone()));
-    }
     None
 }
 
 /// `vec.insert` / `std.vec.insert` method-call spelling: `x.insert(i, v)`.
-fn is_insert_method_on(callee: &Expr, var: &str) -> bool {
+pub fn is_insert_method_on(callee: &Expr, var: &str) -> bool {
     match callee {
-        Expr::Path { parts, .. } => parts.len() == 2 && parts[0] == var && parts[1] == "insert",
+        Expr::Path { parts, .. } => {
+            parts.len() == 2
+                && parts[1] == "insert"
+                && parts[0]
+                    .rsplit_once('.')
+                    .map_or(parts[0].as_str(), |(_, v)| v)
+                    == var
+        }
         Expr::Field { obj, name, .. } => {
             name == "insert" && matches!(obj.as_ref(), Expr::Ident { name: n, .. } if n == var)
         }
