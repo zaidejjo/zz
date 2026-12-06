@@ -3939,6 +3939,60 @@ impl Compiler {
                             }
                         }
                     }
+                    // Handle `vec.push(arr, x)` / `std.vec.push(arr, x)`
+                    // as a bare statement: the result (new array) must be
+                    // written back to `arr` so the mutation is visible.
+                    // Mirrors the AOT void-context flat-push fast path and
+                    // the tree-walker write-back. `vec.push`/`std.vec.push`
+                    // are stdlib natives, so they bypass the method write-back
+                    // guard above (which skips stdlib natives).
+                    if let Expr::Path { parts, .. } = callee.as_ref() {
+                        let is_vec_push =
+                            (parts.len() == 2 && parts[0] == "vec" && parts[1] == "push")
+                                || (parts.len() == 3
+                                    && parts[0] == "std"
+                                    && parts[1] == "vec"
+                                    && parts[2] == "push");
+                        if is_vec_push && args.len() == 2 && named.is_empty() {
+                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                let is_native = self
+                                    .native_names
+                                    .as_ref()
+                                    .is_some_and(|n| zz_checker::contains_std(n, &parts.join(".")));
+                                if is_native {
+                                    match self.resolve(arr_name) {
+                                        Resolved::Slot(slot) => {
+                                            self.emit(Op::LoadSlot(slot as u16));
+                                        }
+                                        Resolved::Env => {
+                                            self.emit(Op::LoadVar(arr_name.clone(), e.span()));
+                                        }
+                                        Resolved::State => {
+                                            self.emit(Op::LoadState(arr_name.clone(), e.span()));
+                                        }
+                                    }
+                                    self.compile_expr(&args[1]);
+                                    self.emit(Op::CallNative {
+                                        name: "vec.push".to_string(),
+                                        argc: 2,
+                                        span: e.span(),
+                                    });
+                                    match self.resolve(arr_name) {
+                                        Resolved::Slot(slot) => {
+                                            self.emit(Op::StoreSlot(slot as u16));
+                                        }
+                                        Resolved::Env => {
+                                            self.emit(Op::StoreVar(arr_name.clone(), e.span()));
+                                        }
+                                        Resolved::State => {
+                                            self.emit(Op::StoreState(arr_name.clone(), e.span()));
+                                        }
+                                    }
+                                    return StmtValue::None;
+                                }
+                            }
+                        }
+                    }
                     // Handle `obj.method(x)` — parsed as Field { obj, name }
                     if let Expr::Field {
                         obj: field_obj,
