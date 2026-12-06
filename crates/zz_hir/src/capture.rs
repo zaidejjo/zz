@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use zz_frontend::ast::{Block, Expr, Pattern, Stmt};
+use zz_frontend::ast::{Block, Expr, FmtPart, Pattern, Stmt};
 
 /// Lexical walker tracking closure boundaries.
 ///
@@ -416,4 +416,211 @@ pub fn closure_free_vars(params: &[String], body: &Expr, globals: &HashSet<Strin
     let mut vars: Vec<String> = w.out.into_iter().collect();
     vars.sort();
     vars
+}
+
+/// Global (module-level) names referenced directly in `body`, for the
+/// native `task.spawn` fast path: these are snapshotted into the worker
+/// environment by value at spawn time, matching the VM's freeze semantics.
+///
+/// Globals appear in the AST either as bare `Ident`s or namespaced
+/// `Path`s whose joined dotted name is a member of `globals`. Both are
+/// collected; nested closure literals are environment boundaries, so their
+/// globals are snapshotted when *they* are created, not here.
+pub fn globals_used_in_expr(
+    _params: &[String],
+    body: &Expr,
+    globals: &HashSet<String>,
+) -> Vec<String> {
+    let mut out = HashSet::new();
+    collect_globals_expr(body, globals, &mut out);
+    let mut vars: Vec<String> = out.into_iter().collect();
+    vars.sort();
+    vars
+}
+
+fn collect_globals_expr(expr: &Expr, globals: &HashSet<String>, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Ident { name, .. } => {
+            if globals.contains(name) {
+                out.insert(name.clone());
+            }
+        }
+        Expr::Path { parts, .. } => {
+            let joined = parts.join(".");
+            if globals.contains(&joined) {
+                out.insert(joined);
+            }
+        }
+        // A nested closure literal is its own environment boundary: its
+        // globals are snapshotted when that closure is created, not here.
+        Expr::Closure { .. } => {}
+        Expr::Block(b) => collect_globals_block(b, globals, out),
+        Expr::Paren { expr: i, .. }
+        | Expr::Unary { expr: i, .. }
+        | Expr::Is { expr: i, .. }
+        | Expr::Try { expr: i, .. } => collect_globals_expr(i, globals, out),
+        Expr::Binary { left, right, .. } => {
+            collect_globals_expr(left, globals, out);
+            collect_globals_expr(right, globals, out);
+        }
+        Expr::Call {
+            callee,
+            args,
+            named,
+            ..
+        } => {
+            collect_globals_expr(callee, globals, out);
+            for a in args {
+                collect_globals_expr(a, globals, out);
+            }
+            for (_, v) in named {
+                collect_globals_expr(v, globals, out);
+            }
+        }
+        Expr::If {
+            cond, then, els, ..
+        } => {
+            collect_globals_expr(cond, globals, out);
+            collect_globals_block(then, globals, out);
+            if let Some(e) = els {
+                collect_globals_expr(e, globals, out);
+            }
+        }
+        Expr::While { cond, body, .. } => {
+            collect_globals_expr(cond, globals, out);
+            collect_globals_block(body, globals, out);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_globals_expr(scrutinee, globals, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_globals_expr(g, globals, out);
+                }
+                collect_globals_expr(&arm.body, globals, out);
+            }
+        }
+        Expr::IfLet {
+            value, then, els, ..
+        } => {
+            collect_globals_expr(value, globals, out);
+            collect_globals_block(then, globals, out);
+            if let Some(e) = els {
+                collect_globals_expr(e, globals, out);
+            }
+        }
+        Expr::Array { elems, .. } => {
+            for e in elems {
+                collect_globals_expr(e, globals, out);
+            }
+        }
+        Expr::Tuple { items, .. } => {
+            for e in items {
+                collect_globals_expr(e, globals, out);
+            }
+        }
+        Expr::Dict { entries, .. } => {
+            for (k, v) in entries {
+                collect_globals_expr(k, globals, out);
+                collect_globals_expr(v, globals, out);
+            }
+        }
+        Expr::Fmt { parts, .. } => {
+            for part in parts {
+                if let FmtPart::Expr(e, _) = part {
+                    collect_globals_expr(e, globals, out);
+                }
+            }
+        }
+        Expr::Field { obj, .. } => collect_globals_expr(obj, globals, out),
+        Expr::Range { start, end, .. } => {
+            collect_globals_expr(start, globals, out);
+            collect_globals_expr(end, globals, out);
+        }
+        Expr::Index { obj, index, .. } => {
+            collect_globals_expr(obj, globals, out);
+            collect_globals_expr(index, globals, out);
+        }
+        Expr::Slice {
+            obj, start, end, ..
+        } => {
+            collect_globals_expr(obj, globals, out);
+            if let Some(s) = start {
+                collect_globals_expr(s, globals, out);
+            }
+            if let Some(e) = end {
+                collect_globals_expr(e, globals, out);
+            }
+        }
+        Expr::StructInit { fields, .. } => {
+            for (_, v) in fields {
+                collect_globals_expr(v, globals, out);
+            }
+        }
+        Expr::ListComp {
+            body, iter, filter, ..
+        } => {
+            collect_globals_expr(iter, globals, out);
+            collect_globals_expr(body, globals, out);
+            if let Some(f) = filter {
+                collect_globals_expr(f, globals, out);
+            }
+        }
+        Expr::Variant { arg, .. } => {
+            if let Some(a) = arg {
+                collect_globals_expr(a, globals, out);
+            }
+        }
+        Expr::Int { .. }
+        | Expr::Float { .. }
+        | Expr::Str { .. }
+        | Expr::Bool { .. }
+        | Expr::Break { .. }
+        | Expr::Continue { .. } => {}
+    }
+}
+
+fn collect_globals_block(block: &Block, globals: &HashSet<String>, out: &mut HashSet<String>) {
+    for stmt in &block.stmts {
+        collect_globals_stmt(stmt, globals, out);
+    }
+}
+
+fn collect_globals_stmt(stmt: &Stmt, globals: &HashSet<String>, out: &mut HashSet<String>) {
+    match stmt {
+        Stmt::Decl { value, .. } => {
+            collect_globals_expr(value, globals, out);
+        }
+        Stmt::Expr(e) => collect_globals_expr(e, globals, out),
+        Stmt::Assign { target, value, .. } | Stmt::CompoundAssign { target, value, .. } => {
+            collect_globals_expr(target, globals, out);
+            collect_globals_expr(value, globals, out);
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                collect_globals_expr(v, globals, out);
+            }
+        }
+        Stmt::Defer { expr, .. } => collect_globals_expr(expr, globals, out),
+        Stmt::Atomic { body, .. } => collect_globals_block(body, globals, out),
+        Stmt::For { iter, body, .. } => {
+            collect_globals_expr(iter, globals, out);
+            collect_globals_block(body, globals, out);
+        }
+        Stmt::Destructure { value, .. } => {
+            collect_globals_expr(value, globals, out);
+        }
+        Stmt::Break { .. }
+        | Stmt::Continue { .. }
+        | Stmt::Struct { .. }
+        | Stmt::Enum { .. }
+        | Stmt::TypeAlias { .. }
+        | Stmt::Trait { .. }
+        | Stmt::Import { .. }
+        | Stmt::ExternBlock { .. }
+        | Stmt::Link { .. }
+        | Stmt::Func { .. }
+        | Stmt::Impl { .. } => {}
+    }
 }
