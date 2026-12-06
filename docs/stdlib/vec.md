@@ -1,6 +1,11 @@
 # Vector — `std.vec`
 
-Generic array operations over `[T]`. Arrays are values (copy-on-write under the hood): mutating a parameter mutates a copy, so you re-bind the result. All functions return a new array. `vec.*` short form works after `import std.vec`. Fully generic over element type `T`. Byte-identical on VM and AOT.
+Generic array operations over `[T]`. Arrays are values (copy-on-write under the
+hood): mutating a parameter mutates a copy, so you re-bind the result. All
+functions return a new array; when `vec.push` (or the equivalent method form)
+is used as a **discarded statement** it additionally mutates the receiver array
+in place. `vec.*` short form works after `import std.vec`. Fully generic over
+element type `T`. Byte-identical on VM and AOT.
 
 ```zz
 import std.vec
@@ -8,18 +13,27 @@ import std.vec
 
 ## Purpose
 
-`std.vec` is the canonical home for array pipelines. It provides immutable-style operations (each returns a new array) plus method-call syntax (`[1,2].push(3)`). Because arrays are values, `vec.push` does not mutate in place — use `xs = vec.push(xs, x)` or `xs = xs.push(x)`.
+`std.vec` is the canonical home for array pipelines. It provides immutable-style
+operations (each returns a new array) plus method-call syntax (`[1,2].push(3)`).
+Used as a **discarded statement**, `vec.push(v, x)` mutates `v` in place on both
+the VM and AOT; when the **result is used** (`xs = vec.push(xs, x)`,
+`c = vec.push(xs, x)`, `println(vec.push(xs, x))`) it returns a new array and
+leaves `xs` unchanged — re-bind to capture the result.
 
 ## Conceptual model
 
 Arrays in ZZ are copy-on-write values. A `vec.*` call shares storage with the input until a write occurs, then copies (CoW). This makes chained operations cheap until the final result is materialized.
 
-Method-call form (`xs.push(x)`) is sugar for `std.vec.push(xs, x)` and returns the new array — you must re-bind:
+Method-call form (`xs.push(x)`) is sugar for `std.vec.push(xs, x)`. Used as a
+discarded statement it mutates `xs` in place — no re-bind needed:
 
 ```zz
 xs := [1, 2]
-xs = xs.push(3)        // [1, 2, 3] — re-bind required!
+xs.push(3)        // xs is now [1, 2, 3] — mutated in place
 ```
+
+To capture the result in a new binding, re-bind: `ys = xs.push(3)` leaves `xs`
+unchanged and binds `ys` to `[1, 2, 3]`.
 
 ## Quickstart
 
@@ -27,16 +41,16 @@ xs = xs.push(3)        // [1, 2, 3] — re-bind required!
 import std.vec
 
 nums := [3, 1, 2]
-vec.push(nums, 4)         // [3, 1, 2, 4]
-vec.pop(nums)             // [3, 1]
-vec.sort(nums)            // [1, 2, 3]
-vec.reverse(nums)         // [2, 1, 3]
-vec.join(nums, ", ")      // "3, 1, 2"
+vec.push(nums, 4)         // nums is now [3, 1, 2, 4] — mutated in place
+vec.pop(nums)             // nums is now [3, 1]
+vec.sort(nums)            // nums is now [1, 2, 3]
+vec.reverse(nums)         // nums is now [3, 2, 1]
+vec.join(nums, ", ")      // "3, 2, 1"
 vec.contains(nums, 1)     // true
-vec.insert(nums, 0, 99)   // [99, 3, 1, 2]
-vec.remove(nums, 1)       // [3, 2]
+vec.insert(nums, 0, 99)   // nums is now [99, 3, 2, 1]
+vec.remove(nums, 1)       // nums is now [99, 2, 1]
 
-// Method syntax (re-bind!)
+// Method syntax (mutates in place as a statement):
 [3, 1, 2].sort()          // [1, 2, 3]
 [3, 1, 2].push(4)         // [3, 1, 2, 4]
 [3, 1, 2].contains(1)     // true
@@ -111,17 +125,22 @@ import std.vec
 
 [3, 1, 2].sort()          // [1, 2, 3]
 [3, 1, 2].reverse()       // [2, 1, 3]
-[3, 1, 2].push(4)         // [3, 1, 2, 4]  — re-bind: xs = xs.push(4)
+[3, 1, 2].push(4)         // [3, 1, 2, 4] — mutated in place as a statement
 [3, 1, 2].contains(1)     // true
 ["a", "b"].join(", ")     // "a, b"
 ["a","b"].enumerate()     // [(0,"a"),(1,"b")]
 ```
 
-> **Important:** `push`/`pop`/`insert`/`remove`/`sort`/`reverse` return new arrays. Without re-binding, the original is unchanged.
+> **Important:** `push`/`pop`/`insert`/`remove`/`sort`/`reverse` return a new
+> array. Used as a **discarded statement** they additionally mutate the receiver
+> in place; when the **result is used** (`xs = xs.push(4)`, `c = xs.push(4)`),
+> the original is unchanged — re-bind to capture the result.
 
 ## Edge cases & gotchas
 
-- **Arrays are values.** `vec.push(nums, 4)` does not mutate `nums`. Re-bind: `nums = vec.push(nums, 4)` or `nums = nums.push(4)`.
+- **Statement form mutates in place.** `vec.push(nums, 4)` as a discarded
+  statement appends to `nums` directly (VM and AOT agree). Use
+  `nums = vec.push(nums, 4)` only when you need to capture the returned array.
 - **`sort` requires comparable `T`.** For custom types, use `sort_by`/`sort_key`.
 - **`sort_by` comparator contract:** return `-1`/`0`/`1` (any negative/zero/positive works). Inconsistent comparators yield unspecified order.
 - **`sort_key` key `K` must be `int`\|`str`\|`float`.**

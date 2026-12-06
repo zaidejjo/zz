@@ -855,6 +855,13 @@ e2e_success_test!(
     "regression",
     "array_push_growth_test.zz"
 );
+// Bare-statement `vec.push(v, x)` must mutate `v` in place on the VM (match
+// AOT and the method form `v.push(x)`).
+e2e_success_test!(
+    e2e_regression_vec_push_statement_mut,
+    "regression",
+    "vec_push_statement_mut.zz"
+);
 e2e_success_test!(
     e2e_syntax_method_shadow_free,
     "syntax",
