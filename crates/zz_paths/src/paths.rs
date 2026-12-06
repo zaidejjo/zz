@@ -253,26 +253,54 @@ pub fn dir_usage(dir: &std::path::Path) -> (usize, u64) {
     (entries, bytes)
 }
 
-/// If the build cache exceeds `max_bytes`, remove the entire cache tree.
-/// Every entry under `~/.zz/cache` is rebuildable on demand (`zz cache clean`
-/// does exactly this), so this is always safe. Returns bytes freed.
+/// If the build cache exceeds `max_bytes`, remove the oldest entries first
+/// until under the limit. Every entry under `~/.zz/cache` is rebuildable on
+/// demand (`zz cache clean` does exactly this), so this is always safe.
+/// Returns bytes freed.
 ///
 /// Called automatically by `zz build` before publishing so the cache can
 /// never grow unbounded and push a quota-limited host over the edge.
+/// Unlike a wholesale `remove_dir_all`, this preserves as much of the warm
+/// cache as possible while still reaping when needed.
 pub fn reap_cache_if_large(max_bytes: u64) -> u64 {
     let cache = build_cache_dir();
     if !cache.exists() {
         return 0;
     }
-    let (_entries, bytes) = dir_usage(&cache);
+    let (_entries, mut bytes) = dir_usage(&cache);
     if bytes <= max_bytes {
         return 0;
     }
-    if std::fs::remove_dir_all(&cache).is_ok() {
-        bytes
-    } else {
-        0
+    // Collect entries with modification times, oldest first.
+    let mut entries: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(&cache) {
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(mtime) = meta.modified() {
+                    entries.push((path, mtime));
+                }
+            }
+        }
     }
+    entries.sort_by_key(|(_, mtime)| *mtime);
+    let mut freed: u64 = 0;
+    for (path, _) in entries {
+        if bytes <= max_bytes {
+            break;
+        }
+        let entry_bytes = dir_usage(&path).1;
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path).is_ok()
+        } else {
+            std::fs::remove_file(&path).is_ok()
+        };
+        if removed {
+            freed += entry_bytes;
+            bytes = bytes.saturating_sub(entry_bytes);
+        }
+    }
+    freed
 }
 
 #[cfg(test)]

@@ -270,7 +270,13 @@ pub fn build_native_units_with_sink(
         if needed_stdlib_ns.contains(&unit.ns) && !cached_stdlib.contains_key(&unit.ns) {
             if let Some(&hash) = ns_hashes.get(&unit.ns) {
                 let cache_file = stdlib_cache_dir.join(format!("{}-{hash:x}", unit.ns));
-                let _ = std::fs::write(&cache_file, serialize_stdlib_unit(unit));
+                // Write atomically: temp file in the same directory, then rename.
+                // A concurrent crash or `zz cache clean` must never leave a
+                // half-written cache unit that would panic the next build.
+                let tmp_file = cache_file.with_extension("tmp");
+                if std::fs::write(&tmp_file, serialize_stdlib_unit(unit)).is_ok() {
+                    let _ = std::fs::rename(&tmp_file, &cache_file);
+                }
             }
         }
     }
@@ -349,11 +355,17 @@ fn deserialize_stdlib_unit(data: &[u8]) -> Result<units::CodeUnit, String> {
     let ns_end = ns_start
         .checked_add(nl)
         .ok_or("namespace length overflow")?;
+    if ns_end > data.len() {
+        return Err("truncated: namespace body exceeds data".to_string());
+    }
     let ns = std::str::from_utf8(&data[ns_start..ns_end])
         .map_err(|e| format!("bad namespace: {e}"))?
         .to_string();
 
     // Read header length
+    if ns_end > data.len() {
+        return Err("truncated: header length offset beyond data".to_string());
+    }
     let hl_start = ns_end;
     let hl_end = data[hl_start..]
         .iter()
@@ -361,6 +373,9 @@ fn deserialize_stdlib_unit(data: &[u8]) -> Result<units::CodeUnit, String> {
         .ok_or("missing header length")?
         .checked_add(hl_start)
         .ok_or("header length offset overflow")?;
+    if hl_end > data.len() {
+        return Err("truncated: header length value exceeds data".to_string());
+    }
     let hl: usize = std::str::from_utf8(&data[hl_start..hl_end])
         .map_err(|e| format!("bad header length: {e}"))?
         .parse()
@@ -369,6 +384,9 @@ fn deserialize_stdlib_unit(data: &[u8]) -> Result<units::CodeUnit, String> {
     let header_end = header_start
         .checked_add(hl)
         .ok_or("header length overflow")?;
+    if header_end > data.len() {
+        return Err("truncated: header body exceeds data".to_string());
+    }
     let header = std::str::from_utf8(&data[header_start..header_end])
         .map_err(|e| format!("bad header: {e}"))?
         .to_string();
