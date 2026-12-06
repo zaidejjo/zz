@@ -1933,6 +1933,13 @@ impl Lowerer {
                     "zz_value".to_string()
                 }
             }
+            zz_checker::Type::Enum(name, _) => {
+                if self.is_variable_enum(name) {
+                    self.enum_c_type(name)
+                } else {
+                    "zz_value".to_string()
+                }
+            }
             _ => "zz_value".to_string(),
         }
     }
@@ -2474,6 +2481,30 @@ impl Lowerer {
     /// `zz_struct_mod.Rectangle`.
     pub(crate) fn struct_c_type(&self, name: &str) -> String {
         format!("zz_struct_{}", mangle(name))
+    }
+
+    /// Is `name` a variable-mode enum (`enum Name.. { ... }`)? Variable
+    /// mode lays values out as tag + the active variant's payload only
+    /// (flat C struct, no heap object, no padding to the largest variant).
+    /// Fixed mode (`enum Name { ... }`) keeps the boxed `ObjectValue`
+    /// representation and is the default.
+    pub(crate) fn is_variable_enum(&self, name: &str) -> bool {
+        self.tp.enums.get(name).map(|e| e.variable).unwrap_or(false)
+    }
+
+    /// C typedef name for a variable-mode enum: `zz_enum_<mangled>`.
+    pub(crate) fn enum_c_type(&self, name: &str) -> String {
+        format!("zz_enum_{}", mangle(name))
+    }
+
+    /// Tag constant name for a variant of a variable-mode enum, derived
+    /// from the variant's declaration index: `ZZ_ENUM_<ENUM>_<VARIANT>`.
+    pub(crate) fn enum_tag_const(&self, enum_name: &str, variant: &str) -> String {
+        format!(
+            "ZZ_ENUM_{}_{}",
+            mangle(enum_name).to_ascii_uppercase(),
+            variant.to_ascii_uppercase()
+        )
     }
 
     /// If `ctype` is a flat array pointer (`zz_struct_X *`) produced by the

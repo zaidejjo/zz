@@ -417,6 +417,7 @@ impl Lowerer {
         // debug helpers are program-wide and layout-sensitive: keep them in
         // the stable base so a body edit never invalidates a unit.
         let struct_preamble = self.lower_structs_preamble();
+        let enum_preamble = self.lower_variable_enums_preamble();
         let struct_debug_fns = self.lower_struct_debug_fns();
         let mut glob_ext = String::new();
         let mut glob_ext_dep = String::new();
@@ -654,12 +655,13 @@ impl Lowerer {
         // reference them. A zeroed arena makes the first allocation take the
         // overflow path with `cap == 0`, overrunning the heap.
         let base_header = format!(
-            "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}\n{struct_debug_fns}{trait_section}{mono_section}// ---- stdlib forward declarations ----\n{stdlib_decls}// ---- dependency forward declarations ----\n{dep_decls}{glob_ext_dep}extern zz_arena _static_arena;\nextern zz_arena _func_arena;\n",
+            "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}{enum_preamble}{struct_debug_fns}{trait_section}{mono_section}// ---- stdlib forward declarations ----\n{stdlib_decls}// ---- dependency forward declarations ----\n{dep_decls}{glob_ext_dep}extern zz_arena _static_arena;\nextern zz_arena _func_arena;\n",
             runtime_h = RUNTIME_H,
             runtime_c = runtime_c,
             ffi_section = ffi_section,
             extern_section = extern_section,
             struct_preamble = struct_preamble,
+            enum_preamble = enum_preamble,
             struct_debug_fns = struct_debug_fns,
             trait_section = trait_section,
             mono_section = mono_section,

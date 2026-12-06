@@ -4724,6 +4724,23 @@ impl Lowerer {
                 }
             }
             let emitted = self.emit_expr(a, names, out);
+            // Variable-mode enum construction: `emitted` is a flat
+            // tagged-union (`zz_enum_<mangled>`). Box it into a `zz_value`
+            // ObjectValue so the callee (which takes boxed args) receives
+            // the same `Object` shape the VM builds.
+            if let Some((ename, evariant)) = self.enum_box_name(a, names) {
+                arg_items.push(self.box_enum_operand(&ename, &evariant, &emitted, names, out));
+                continue;
+            }
+            // Variable-mode enum value passed by reference (a local / field /
+            // other non-construction expression of flat enum type): box it at
+            // the `zz_value` boundary via a runtime tag switch, so the callee
+            // receives the same Object shape the VM builds.
+            let arg_enum = self.enum_arg_type(a, names);
+            if let Some(ename) = arg_enum {
+                arg_items.push(self.box_enum_value(&emitted, &ename, names, out));
+                continue;
+            }
             // Display builtins (`println`, `print`, `str`, ...) render
             // unboxed structs through their generated `debug_string`
             // function (a raw C struct is not a `zz_value`).
@@ -6094,10 +6111,15 @@ impl Lowerer {
         box_scalar_operand(e, names, &v)
     }
 
-    /// Lower a user-enum construction (`Token.IntLit(1)`) to a boxed
-    /// object named `Enum.Variant` with a single `value` field (or no
-    /// fields for unit variants) — the same runtime shape the VM and
-    /// tree-walker build, so all engines agree on representation.
+    /// Lower a user-enum construction (`Token.IntLit(1)`).
+    ///
+    /// Fixed mode (`enum Token { ... }`): a boxed runtime `ObjectValue`,
+    /// identical to the VM/tree-walker representation — all engines agree.
+    /// Variable mode (`enum Name.. { ... }`): a flat tagged-union C struct
+    /// `{ tag, payload }` sized to the active variant, with no heap object
+    /// and no padding to the largest variant. The flat expression is used
+    /// directly in flat contexts (locals, params, returns, match); callers
+    /// that need a `zz_value` box it via [`Self::box_enum_operand`].
     /// `enum_name` arrives canonicalized from the HIR type.
     pub(crate) fn emit_enum_construction(
         &self,
@@ -6109,6 +6131,11 @@ impl Lowerer {
         out: &mut String,
     ) -> String {
         let qualified = format!("{enum_name}.{variant}");
+        // Variable mode: flat tagged-union value `{ tag, payload }`.
+        if self.is_variable_enum(enum_name) {
+            return self.emit_enum_construction_flat(enum_name, &variant, args, names, out);
+        }
+        // Fixed mode: boxed object (unchanged representation).
         let obj_tmp = names.fresh("__enum");
         if args.is_empty() && named.is_empty() {
             out.push_str(&format!(
@@ -6151,6 +6178,267 @@ impl Lowerer {
                 "    zz_object_set_field(&{obj_tmp}, \"{field_name}\", {boxed});\n",
             ));
         }
+        obj_tmp
+    }
+
+    /// Lower a variable-mode enum construction to a flat tagged-union
+    /// expression: `({ .tag = ZZ_ENUM_Enum_Variant, .payload = { .member_v = <arg> } })`.
+    /// The result has type `zz_enum_<mangled>` and is used directly in flat
+    /// contexts; `box_enum_operand` converts it to a `zz_value` when needed.
+    fn emit_enum_construction_flat(
+        &self,
+        enum_name: &str,
+        variant: &str,
+        args: &[Expr],
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        let sig = self
+            .tp
+            .enums
+            .get(enum_name)
+            .expect("variable enum registered");
+        let tag_const = self.enum_tag_const(enum_name, variant);
+        let member = format!("{}_v", variant);
+        let payload = match sig
+            .variants
+            .iter()
+            .find(|(v, _)| v == variant)
+            .and_then(|(_, p)| p.as_ref())
+        {
+            None => "{}".to_string(),
+            Some(ty) => {
+                // Evaluate each positional arg once, in order, then build the
+                // payload union member. Single payload → `.member_v = <arg>`;
+                // tuple payload → anonymous struct `{ .f0 = <a0>, .f1 = <a1> }`.
+                let payload_expr = if args.is_empty() {
+                    String::new()
+                } else {
+                    match ty {
+                        zz_checker::Type::Tuple(ts) => {
+                            // Tuple payload → anonymous struct `{ .f0 = <a0>, .f1 = <a1> }`.
+                            let mut inits = Vec::new();
+                            for (i, (t, arg)) in ts.iter().zip(args.iter()).enumerate() {
+                                let raw = self.emit_expr(arg, names, out);
+                                let ident = if let Expr::Ident { name, .. } = arg {
+                                    Some(name.as_str())
+                                } else {
+                                    None
+                                };
+                                let val = self.enum_payload_value(t, &raw, names, ident);
+                                inits.push(format!(".f{} = {}", i, val));
+                            }
+                            format!("{{ {} }}", inits.join(", "))
+                        }
+                        _ => {
+                            // Single payload → the value, extracting scalars
+                            // from their boxed `zz_value` form (args arrive
+                            // boxed from `emit_expr`).
+                            let arg = &args[0];
+                            let raw = self.emit_expr(arg, names, out);
+                            let ident = if let Expr::Ident { name, .. } = arg {
+                                Some(name.as_str())
+                            } else {
+                                None
+                            };
+                            self.enum_payload_value(ty, &raw, names, ident)
+                        }
+                    }
+                };
+                format!("{{ .{} = {} }}", member, payload_expr)
+            }
+        };
+        let c_type = self.enum_c_type(enum_name);
+        let flat_expr = format!(
+            "({c_type}) {{ .tag = {}, .payload = {} }}",
+            tag_const, payload
+        );
+        // Declaration statement when there are side-effecting args: the args
+        // were already emitted inline above (each `emit_expr` pushes to `out`),
+        // so the flat_expr is a pure composite of the emitted temps. No extra
+        // statement needed.
+        flat_expr
+    }
+
+    /// Build the C value for one payload field of type `ty`, given the
+    /// already-emitted operand `raw`. Scalars pass through raw (they are the
+    /// union member's C type); structs/enums use their flat/representative
+    /// form; anything else is boxed into a `zz_value` (union members typed
+    /// `zz_value` hold a boxed object).
+    /// Build the C value for one payload field of type `ty`, given the
+    /// already-emitted operand `raw` (an `emit_expr` result, so scalars arrive
+    /// boxed as `zz_value`). Extracts `.i`/`.f`/`.b` for scalars unless `raw`
+    /// is already a raw scalar; structs/enums pass through as-is.
+    fn enum_payload_value(
+        &self,
+        ty: &zz_checker::Type,
+        raw: &str,
+        names: &NameCtx,
+        ident: Option<&str>,
+    ) -> String {
+        let is_raw = crate::context::emitted_is_raw_scalar(raw, names, ident);
+        match ty {
+            zz_checker::Type::Int if !is_raw => format!("({raw}).i"),
+            zz_checker::Type::Float if !is_raw => format!("({raw}).f"),
+            zz_checker::Type::Bool if !is_raw => format!("({raw}).b"),
+            _ => raw.to_string(),
+        }
+    }
+
+    /// Like [`Self::struct_box_name`] for variable-mode enums: returns
+    /// `(enum_name, variant)` when `e` is an enum construction expression
+    /// whose type is a variable-mode enum, else `None`. Used to box a flat
+    /// enum operand back into a `zz_value` at call/return/local boundaries.
+    pub(crate) fn enum_box_name(&self, e: &Expr, _names: &NameCtx) -> Option<(String, String)> {
+        if let Expr::Call { callee, .. } = e {
+            if let Expr::Path { parts, .. } = callee.as_ref() {
+                if parts.len() >= 2 {
+                    let head = parts[..parts.len() - 1].join(".");
+                    let variant = parts.last().cloned().unwrap_or_default();
+                    if self
+                        .tp
+                        .enums
+                        .get(&head)
+                        .map(|s| s.variable)
+                        .unwrap_or(false)
+                        && self
+                            .tp
+                            .enums
+                            .get(&head)
+                            .map(|s| s.variants.iter().any(|(v, _)| *v == variant))
+                            .unwrap_or(false)
+                    {
+                        return Some((head, variant));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the enum name when `e`'s type is a variable-mode enum, else
+    /// `None`. Used to decide whether a call argument of flat enum type needs
+    /// runtime tag-switch boxing at the `zz_value` boundary.
+    pub(crate) fn enum_arg_type(&self, e: &Expr, names: &NameCtx) -> Option<String> {
+        let enum_name = self.ty_at(names, e.span()).and_then(|t| match t {
+            zz_checker::Type::Enum(name, _) => Some(name.clone()),
+            _ => None,
+        })?;
+        self.is_variable_enum(enum_name.as_str())
+            .then_some(enum_name)
+    }
+
+    /// Box an already-emitted flat variable-mode enum operand (`raw`, of
+    /// type `zz_enum_<enum>`) into a runtime `zz_value` ObjectValue carrying
+    /// the variant's tag and payload field — mirroring fixed-mode enum
+    /// construction so all engines see the same `Object` shape.
+    pub(crate) fn box_enum_operand(
+        &self,
+        enum_name: &str,
+        variant: &str,
+        raw: &str,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        let qualified = format!("{enum_name}.{variant}");
+        let sig = self
+            .tp
+            .enums
+            .get(enum_name)
+            .expect("variable enum registered");
+        let has_payload = sig
+            .variants
+            .iter()
+            .find(|(v, _)| v == variant)
+            .map(|(_, p)| p.is_some())
+            .unwrap_or(false);
+        let n = if has_payload { 1 } else { 0 };
+        let obj_tmp = names.fresh("__enumbox");
+        let names_arr_tmp = names.fresh("__enumbox_fields");
+        out.push_str(&format!("    zz_value {names_arr_tmp}[{n}];\n"));
+        for (i, _arg) in (0..n).enumerate() {
+            out.push_str(&format!(
+                "    {names_arr_tmp}[{i}] = zz_str_static(\"value\");\n",
+            ));
+        }
+        out.push_str(&format!(
+            "    zz_value {obj_tmp} = zz_object_new(\"{qualified}\", {names_arr_tmp}, {n});\n",
+        ));
+        if has_payload {
+            // Extract the payload from the flat operand: `({raw}).payload.<member_v>`.
+            let member = format!("{}_v", variant);
+            out.push_str(&format!(
+                "    zz_object_set_field(&{obj_tmp}, \"value\", ({raw}).payload.{member});\n",
+            ));
+        }
+        obj_tmp
+    }
+
+    /// Box an arbitrary flat variable-mode enum value (`raw`, type
+    /// `zz_enum_<enum>`) into a runtime `zz_value` ObjectValue at a
+    /// `zz_value` boundary (call argument, return, local stored as zz_value).
+    /// The variant is determined at runtime from `raw.tag`, so this works for
+    /// locals and values whose variant isn't statically known. `raw` is
+    /// evaluated once into a temp to avoid duplicating side effects.
+    pub(crate) fn box_enum_value(
+        &self,
+        raw: &str,
+        enum_name: &str,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        let sig = self
+            .tp
+            .enums
+            .get(enum_name)
+            .expect("variable enum registered");
+        let val_tmp = names.fresh("_ebox_val");
+        out.push_str(&format!(
+            "    zz_enum_{} {val_tmp} = ({raw});\n",
+            mangle(enum_name)
+        ));
+        let obj_tmp = names.fresh("__enumboxval");
+        out.push_str(&format!("    zz_value {obj_tmp} = zz_unit();\n"));
+        out.push_str(&format!("    switch ({val_tmp}.tag) {{\n"));
+        for (_i, (vname, payload)) in sig.variants.iter().enumerate() {
+            let tag_const = self.enum_tag_const(enum_name, vname.as_str());
+            let has_payload = payload.is_some();
+            out.push_str(&format!("        case {}: {{\n", tag_const));
+            let n = if has_payload { 1 } else { 0 };
+            let fields_tmp = names.fresh("_ebox_fields");
+            out.push_str(&format!("            zz_value {fields_tmp}[{n}];\n"));
+            for k in 0..n {
+                out.push_str(&format!(
+                    "            {fields_tmp}[{k}] = zz_str_static(\"value\");\n",
+                ));
+            }
+            out.push_str(&format!(
+                "            {obj_tmp} = zz_object_new(\"{enum_name}.{vname}\", {fields_tmp}, {n});\n",
+                enum_name = enum_name,
+                vname = vname.as_str(),
+            ));
+            if has_payload {
+                let member = format!("{}_v", vname.as_str());
+                let raw_payload = format!("({val_tmp}).payload.{member}");
+                // The payload union member holds the raw C scalar; box it into
+                // a `zz_value` for `zz_object_set_field`.
+                let payload_ctor = match payload {
+                    None => unreachable!(),
+                    Some(ty) => match ty {
+                        zz_checker::Type::Int => format!("zz_int({raw_payload})"),
+                        zz_checker::Type::Float => format!("zz_float({raw_payload})"),
+                        zz_checker::Type::Bool => format!("zz_bool({raw_payload})"),
+                        _ => raw_payload,
+                    },
+                };
+                out.push_str(&format!(
+                    "            zz_object_set_field(&{obj_tmp}, \"value\", {payload_ctor});\n",
+                ));
+            }
+            out.push_str("            break;\n");
+            out.push_str("        }\n");
+        }
+        out.push_str("    }\n");
         obj_tmp
     }
 

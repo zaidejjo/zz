@@ -669,6 +669,10 @@ impl Lowerer {
         // Generate struct typedefs preamble
         let struct_preamble = self.lower_structs_preamble();
 
+        // Variable-mode enum typedefs (tag + active payload only). Fixed
+        // enums stay boxed and are not emitted here.
+        let enum_preamble = self.lower_variable_enums_preamble();
+
         // Auto-generated struct debug_string functions (VM-identical
         // display for println/f-strings/str()). Empty when the program
         // defines no unboxed structs.
@@ -867,10 +871,11 @@ impl Lowerer {
             "    return 0;".to_string()
         };
         let source = format!(
-            "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}\n{struct_debug_fns}\n// ---- module globals ----\n{globals_decl}\n// ---- forward declarations ----\n{forward_decls}{closure_fwd}\n// ---- generated code ----\n{funcs}\n// ---- closures ----\n{closure_defs}\nvoid zz_main(void) {{\n{body}}}\n\nint zz_call_main(void) {{\n    {main_decl}\n{main_tail}\n}}\n",
+            "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}{enum_preamble}{struct_debug_fns}\n// ---- module globals ----\n{globals_decl}\n// ---- forward declarations ----\n{forward_decls}{closure_fwd}\n// ---- generated code ----\n{funcs}\n// ---- closures ----\n{closure_defs}\nvoid zz_main(void) {{\n{body}}}\n\nint zz_call_main(void) {{\n    {main_decl}\n{main_tail}\n}}\n",
             runtime_h = RUNTIME_H,
             runtime_c = runtime_c,
             struct_preamble = struct_preamble,
+            enum_preamble = enum_preamble,
             struct_debug_fns = struct_debug_fns,
             globals_decl = globals_decl,
             funcs = funcs,
@@ -1109,30 +1114,10 @@ fn expr_emits_raw_scalar(e: &Expr) -> bool {
 }
 
 /// Convert a zz_type to a C type string for variable declarations.
-fn ty_to_ctype(ty: &zz_hir::Type) -> String {
-    match ty {
-        zz_hir::Type::Int => "int64_t".to_string(),
-        zz_hir::Type::Float => "double".to_string(),
-        zz_hir::Type::Bool => "bool".to_string(),
-        zz_hir::Type::Unit => "zz_value".to_string(), // Unit is represented as zz_value
-        zz_hir::Type::Str => "zz_value".to_string(),  // Strings are heap-allocated
-        zz_hir::Type::Tuple(_) => "zz_value".to_string(), // Tuples are heap-allocated
-        zz_hir::Type::Option(_) => "zz_value".to_string(), // Options are heap-allocated
-        zz_hir::Type::Result(_, _) => "zz_value".to_string(), // Results are heap-allocated
-        zz_hir::Type::Func(_, _) => "zz_value".to_string(), // Functions are heap-allocated
-        zz_hir::Type::Array(_) => "zz_value".to_string(), // Arrays are heap-allocated
-        zz_hir::Type::Dict(_, _) => "zz_value".to_string(), // Dicts are heap-allocated
-        zz_hir::Type::Union(_) => "zz_value".to_string(), // Unions are heap-allocated
-        zz_hir::Type::Json => "zz_value".to_string(), // JSON is heap-allocated
-        zz_hir::Type::HttpServer => "zz_value".to_string(), // HTTP server is heap-allocated
-        zz_hir::Type::TcpStream => "zz_value".to_string(), // TcpStream is heap-allocated
-        zz_hir::Type::TcpListener => "zz_value".to_string(), // TcpListener is heap-allocated
-        zz_hir::Type::Response => "zz_value".to_string(), // Response is heap-allocated
-        zz_hir::Type::HttpRequest => "zz_value".to_string(), // Request is heap-allocated
-        _ => "zz_value".to_string(),                  // All other types are heap-allocated
-    }
-}
-
+/// C type for a checker/HIR type at a declaration/param/return site.
+/// Variable-mode enums lower to their flat tagged-union C struct
+/// (`zz_enum_<mangled>`); everything else matches the existing rules
+/// (fixed enums and all heap types stay `zz_value`).
 pub use zz_codegen_ffi::native_supported;
 
 /// Required value-count for a stdlib native (params minus trailing
