@@ -175,6 +175,11 @@ impl Lowerer {
                     // a pre-compiled unit from a previous build, skip
                     // re-lowering its body. The cached unit provides the
                     // definition.
+                    if is_stdlib_fn(&fname) && cached_stdlib.contains_key(&ns) {
+                        skipped_stdlib_ns.insert(ns.clone());
+                        current_ns = PRELUDE_NS.to_string();
+                        continue;
+                    }
                     // Reset current_ns to _prelude after processing a top-level
                     // Func so that subsequent top-level Decl/Expr statements
                     // land in _prelude (not in the Func's namespace). Method
