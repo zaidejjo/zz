@@ -221,6 +221,7 @@ impl<'a> FmtCtx<'a> {
                 generics,
                 variants,
                 pub_,
+                variable,
                 ..
             } => {
                 self.write_indent();
@@ -238,6 +239,9 @@ impl<'a> FmtCtx<'a> {
                         self.write_str(&g.name);
                     }
                     self.write_str(">");
+                }
+                if *variable {
+                    self.write_str("..");
                 }
                 self.write_str(" {");
                 if variants.is_empty() {

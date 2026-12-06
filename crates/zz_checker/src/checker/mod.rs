@@ -268,10 +268,16 @@ fn check_program_impl(
                     fields: Vec::new(),
                 });
             }
-            Stmt::Enum { name, generics, .. } => {
+            Stmt::Enum {
+                name,
+                generics,
+                variable,
+                ..
+            } => {
                 checker.enums.entry(name.join(".")).or_insert(EnumSig {
                     generics: generics.iter().map(|g| g.name.clone()).collect(),
                     variants: Vec::new(),
+                    variable: *variable,
                 });
             }
             _ => {}
@@ -384,6 +390,7 @@ fn check_program_impl(
             variants,
             span,
             pub_,
+            variable,
         } = stmt
         {
             let full_name = name.join(".");
@@ -442,6 +449,7 @@ fn check_program_impl(
                 EnumSig {
                     generics: gen_names,
                     variants: resolved,
+                    variable: *variable,
                 },
             );
             if *pub_ {

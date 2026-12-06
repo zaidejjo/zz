@@ -1511,6 +1511,10 @@ impl<'a> Parser<'a> {
         let enum_tok = self.advance(); // `enum`
         let name = self.parse_dotted_ident();
         let generics = self.parse_struct_generics();
+        // Opt-in variable mode: `enum Name.. { ... }` lays values out as
+        // tag + the active variant's payload only (no heap object, no
+        // padding to the largest variant). Fixed mode is the default.
+        let variable = self.eat(TokenKind::DotDot);
         if !self.eat(TokenKind::LBrace) {
             self.error_here(
                 "expected `{` to start enum body (e.g. `enum Token { Eof, IntLit(int) }`)",
@@ -1585,6 +1589,7 @@ impl<'a> Parser<'a> {
             variants,
             span,
             pub_,
+            variable,
         }
     }
 

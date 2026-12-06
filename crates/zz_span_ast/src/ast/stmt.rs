@@ -244,12 +244,19 @@ pub enum Stmt {
     /// constructed qualified (`Token.IntLit(1)`), matched by short name
     /// (`.IntLit(v)`), and erase to qualified `Object` values
     /// (`Token.IntLit`) so all engines share struct machinery.
+    ///
+    /// `variable` is true for the opt-in variable-mode form
+    /// `enum Name.. { ... }`: values are laid out as tag + the active
+    /// variant's payload only (no heap object, no padding to the largest
+    /// variant). Fixed mode (`enum Name { ... }`, `variable == false`) is
+    /// the default and keeps the boxed `ObjectValue` representation.
     Enum {
         name: Vec<String>,
         generics: Vec<Ident>,
         variants: Vec<(Ident, Option<Ty>)>,
         span: Span,
         pub_: bool,
+        variable: bool,
     },
     /// `for x in xs { ... }` or `for k, v in dict { ... }` — iterate an
     /// array, range, or dictionary.
