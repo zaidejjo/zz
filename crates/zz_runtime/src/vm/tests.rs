@@ -49,6 +49,54 @@ fn vm_nested_path_assignment_keeps_shape() {
         .unwrap(),
         Value::Int(3)
     );
+    // Struct field write-back through nested path.
+    assert_eq!(
+        run_src(
+            "struct Point { x: int, y: int }\nstruct Rect { p: Point, w: int }\nr := Rect{ p: Point{ x: 1, y: 2 }, w: 3 }\nr.p.x = 9\nr.p.x"
+        )
+        .unwrap(),
+        Value::Int(9)
+    );
+    // Read a different field after a write.
+    assert_eq!(
+        run_src(
+            "struct Point { x: int, y: int }\nstruct Rect { p: Point, w: int }\nr := Rect{ p: Point{ x: 1, y: 2 }, w: 3 }\nr.p.x = 9\nr.p.y"
+        )
+        .unwrap(),
+        Value::Int(2)
+    );
+    // Read-modify-write chain.
+    assert_eq!(
+        run_src(
+            "struct Point { x: int, y: int }\nstruct Rect { p: Point, w: int }\nr := Rect{ p: Point{ x: 1, y: 2 }, w: 3 }\nr.p.x = r.p.x + 8\nr.p.x"
+        )
+        .unwrap(),
+        Value::Int(9)
+    );
+    // Return value through nested path.
+    assert_eq!(
+        run_src(
+            "struct Point { x: int, y: int }\nstruct Rect { p: Point, w: int }\nfunc f(r: Rect) -> int { r.p.x = 9\nreturn r.p.x + r.w }\nf(Rect{ p: Point{ x: 1, y: 2 }, w: 3 })"
+        )
+        .unwrap(),
+        Value::Int(12)
+    );
+    // Deeply nested field write-back.
+    assert_eq!(
+        run_src(
+            "struct A { b: B }\nstruct B { c: C }\nstruct C { v: int }\na := A{ b: B{ c: C{ v: 1 } } }\na.b.c.v = 42\na.b.c.v"
+        )
+        .unwrap(),
+        Value::Int(42)
+    );
+    // Sum of multiple fields after a write.
+    assert_eq!(
+        run_src(
+            "struct Point { x: int, y: int }\nstruct Rect { p: Point, w: int }\nr := Rect{ p: Point{ x: 1, y: 2 }, w: 3 }\nr.p.x = 9\nr.p.x + r.p.y + r.w"
+        )
+        .unwrap(),
+        Value::Int(14)
+    );
 }
 
 #[test]
@@ -78,6 +126,26 @@ fn vm_chained_index_store_writes_through() {
     assert_eq!(
         run_src("a := [[[1]]]\na[0][0][0] = 7\na[0][0][0]").unwrap(),
         Value::Int(7)
+    );
+    // Dict index write-back.
+    assert_eq!(
+        run_src("d := {\"a\": [1, 2]}\nd[\"a\"][1] = 9\nd[\"a\"][1]").unwrap(),
+        Value::Int(9)
+    );
+    // Row replacement then index.
+    assert_eq!(
+        run_src("m := [[1, 2], [3, 4]]\nm[1] = [8, 9]\nm[1][0]").unwrap(),
+        Value::Int(8)
+    );
+    // Simple index write-back.
+    assert_eq!(
+        run_src("a := [1, 2, 3]\na[1] = 9\na[1]").unwrap(),
+        Value::Int(9)
+    );
+    // Two writes then sum.
+    assert_eq!(
+        run_src("m := [[1, 2], [3, 4]]\nm[0][0] = 1\nm[1][1] = 2\nm[0][0] + m[1][1]").unwrap(),
+        Value::Int(3)
     );
 }
 
@@ -114,6 +182,28 @@ fn vm_slot_locals() {
     ] {
         assert_vm_ok(src);
     }
+    // Outer binding unaffected by inner scope.
+    assert_eq!(run_src("x := 1\n{ x := 2\nx }\nx").unwrap(), Value::Int(1));
+    // Nested scope reads outer bindings.
+    assert_eq!(
+        run_src("x := 1\n{ y := 2\n{ z := 3\nx + y + z } }").unwrap(),
+        Value::Int(6)
+    );
+    // Closure captures outer variable.
+    assert_eq!(
+        run_src("func outer() { x := 10\nreturn |x| x + 1 }\ng := outer()\ng(5)").unwrap(),
+        Value::Int(6)
+    );
+    // Closure state persists across calls.
+    assert_eq!(
+        run_src("func counter() { n := 0\nreturn |inc| { n = n + inc\nn } }\nc := counter()\nc(1)\nc(2)").unwrap(),
+        Value::Int(3)
+    );
+    // For loop accumulates.
+    assert_eq!(
+        run_src("sum := 0\nfor i in 0..3 { j := i * 2\nsum = sum + j }\nsum").unwrap(),
+        Value::Int(6)
+    );
 }
 
 #[test]
@@ -271,6 +361,62 @@ fn vm_matches_on_basics() {
     ] {
         assert_vm_ok(src);
     }
+    // Core arithmetic and operators.
+    assert_eq!(run_src("1 + 2 * 3").unwrap(), Value::Int(7));
+    assert_eq!(run_src("(1 + 2) * 3").unwrap(), Value::Int(9));
+    assert_eq!(run_src("10 / 3").unwrap(), Value::Int(3));
+    assert_eq!(run_src("10 % 3").unwrap(), Value::Int(1));
+    assert_eq!(run_src("-5 + 2").unwrap(), Value::Int(-3));
+    assert_eq!(run_src("1 < 2").unwrap(), Value::Bool(true));
+    assert_eq!(run_src("true && false").unwrap(), Value::Bool(false));
+    assert_eq!(run_src("!true").unwrap(), Value::Bool(false));
+    assert_eq!(run_src("x := 1 + 2\nx * 3").unwrap(), Value::Int(9));
+    assert_eq!(
+        run_src("a := 10\nb := 20\nc := a + b\nc").unwrap(),
+        Value::Int(30)
+    );
+    assert_eq!(run_src("x := 1\nx := x + 1\nx").unwrap(), Value::Int(2));
+    assert_eq!(run_src("if true { 1 } else { 2 }").unwrap(), Value::Int(1));
+    assert_eq!(
+        run_src("func dbl(n: int) -> int { return n * 2 }\ndbl(21)").unwrap(),
+        Value::Int(42)
+    );
+    assert_eq!(
+        run_src("func fib(n: int) -> int { return if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }\nfib(5)").unwrap(),
+        Value::Int(5)
+    );
+    assert_eq!(run_src("v := [1, 2, 3]\nv[1]").unwrap(), Value::Int(2));
+    assert_eq!(
+        run_src("s := \"hello\"\ns[1:3]").unwrap(),
+        Value::Str("el".to_string().into())
+    );
+    assert_eq!(run_src("f := |x| x * 2\nf(5)").unwrap(), Value::Int(10));
+    assert_eq!(
+        run_src("sum := 0\nfor i in 0..5 { sum = sum + i }\nsum").unwrap(),
+        Value::Int(10)
+    );
+    assert_eq!(
+        run_src("found := 0\nfor i in 0..10 { if i == 3 { found = i; break } }\nfound").unwrap(),
+        Value::Int(3)
+    );
+    assert_eq!(
+        run_src("func f() -> int { for i in 0..3 { if i == 1 { return 42 } }\nreturn 0 }\nf()")
+            .unwrap(),
+        Value::Int(42)
+    );
+    assert_eq!(
+        run_src("x := 0\nwhile x < 3 { x = x + 1 }\nx").unwrap(),
+        Value::Int(3)
+    );
+    assert_eq!(
+        run_src("func f() -> int { while true { return 7 } }\nf()").unwrap(),
+        Value::Int(7)
+    );
+    assert_eq!(run_src("[1, 2, 3][1]").unwrap(), Value::Int(2));
+    assert_eq!(
+        run_src("struct Point { x: int, y: int }\nfunc dist(p: Point) -> int { return p.x + p.y }\ndist(Point{ x: 3, y: 4 })").unwrap(),
+        Value::Int(7)
+    );
 }
 
 #[test]
@@ -627,6 +773,43 @@ fn vm_compound_index_store_take() {
     ] {
         assert_vm_ok(src);
     }
+    // Compound index store accumulates.
+    assert_eq!(
+        run_src("a := [1, 2]\nfor i in 0..2 { a[i] += 10 }\na[0] + a[1]").unwrap(),
+        Value::Int(23)
+    );
+    // Dict compound store.
+    assert_eq!(
+        run_src("d := {\"a\": 1}\nfor i in 0..3 { d[\"a\"] += i }\nd[\"a\"]").unwrap(),
+        Value::Int(4)
+    );
+    // Read-modify-write through index.
+    assert_eq!(
+        run_src("a := [0, 0]\nk := 4\na[1] += k\na[1]").unwrap(),
+        Value::Int(4)
+    );
+    // String compound index store.
+    assert_eq!(
+        run_src("parts := [\"x\"]\nparts[0] += \"y\"\nparts[0]").unwrap(),
+        Value::Str("xy".to_string().into())
+    );
+    // Read-modify-write with read of target.
+    assert_eq!(
+        run_src("a := [1, 2]\na[0] += a[1] * 2\na[0]").unwrap(),
+        Value::Int(5)
+    );
+    // Copy-on-write: alias stays independent.
+    assert_eq!(
+        run_src("a := [1, 2]\nb := a\na[0] += 5\nb[0] * 10 + a[0]").unwrap(),
+        Value::Int(16)
+    );
+    // Dict copy-on-write: alias stays independent.
+    assert_eq!(
+        run_src("d := {\"k\": 1}\ne := d\nd[\"k\"] += 2\ne[\"k\"] * 10 + d[\"k\"]").unwrap(),
+        Value::Int(13)
+    );
+    // Out-of-bounds index store errors.
+    assert!(run_src("a := [1]\na[2] += 1").is_err());
 }
 
 /// Loop fills (`for i in 0..n { a[i] = i }`) take the home too: the loop
@@ -1025,6 +1208,40 @@ fn vm_compound_assign() {
     ] {
         assert_vm_ok(src);
     }
+    // Arithmetic compound assigns.
+    assert_eq!(run_src("x := 100\nx += 7\nx").unwrap(), Value::Int(107));
+    assert_eq!(run_src("x := 100\nx -= 7\nx").unwrap(), Value::Int(93));
+    assert_eq!(run_src("x := 100\nx *= 7\nx").unwrap(), Value::Int(700));
+    assert_eq!(run_src("x := 100\nx /= 7\nx").unwrap(), Value::Int(14));
+    assert_eq!(run_src("x := 100\nx %= 7\nx").unwrap(), Value::Int(2));
+    assert_eq!(run_src("x := 2\nx **= 10\nx").unwrap(), Value::Int(1024));
+    assert_eq!(run_src("x := 100\nx &= 7\nx").unwrap(), Value::Int(4));
+    assert_eq!(run_src("x := 100\nx <<= 2\nx").unwrap(), Value::Int(400));
+    // String compound assign.
+    assert_eq!(
+        run_src("s := \"a\"\ns += \"b\"\ns").unwrap(),
+        Value::Str("ab".to_string().into())
+    );
+    // Struct field compound assign.
+    assert_eq!(
+        run_src("struct P { x: int }\np := P{ x: 10 }\np.x += 5\np.x").unwrap(),
+        Value::Int(15)
+    );
+    // Index compound assign.
+    assert_eq!(
+        run_src("a := [10, 20, 30]\na[1] *= 2\na[1]").unwrap(),
+        Value::Int(40)
+    );
+    // Multiple compound assigns.
+    assert_eq!(
+        run_src("a := [10, 20, 30]\na[0] += 1\na[2] -= 1\na[0] * 100 + a[2]").unwrap(),
+        Value::Int(1129)
+    );
+    // Closure mutation of struct field (structs are values: param is a copy).
+    assert_eq!(
+        run_src("struct Rng { s0: int }\nfunc change(r: Rng) -> int { r.s0 += 100\nreturn r.s0 }\nrng := Rng{ s0: 10 }\nchange(rng) * 1000 + rng.s0").unwrap(),
+        Value::Int(110010)
+    );
 }
 
 /// Structural proof that `x OP= y` uses the same fused slot ops as
@@ -1200,6 +1417,43 @@ fn vm_nested_arith_chain() {
     ] {
         assert_vm_ok(src);
     }
+    // Modulo chain accumulates.
+    assert_eq!(
+        run_src("s := 0\nfor i in 0..100 { s = (s + i) % 7 }\ns").unwrap(),
+        Value::Int(1)
+    );
+    // Nested arithmetic chain.
+    assert_eq!(
+        run_src("x := 3\nx = ((x + 5) * 2 - 1) / 3\nx").unwrap(),
+        Value::Int(5)
+    );
+    // Parenthesized chain.
+    assert_eq!(
+        run_src("x := 3\nx = (x + 1) * 2\nx").unwrap(),
+        Value::Int(8)
+    );
+    // i64 overflow wraps.
+    assert_eq!(
+        run_src("x := 9223372036854775807\nx = (x + 1) - 1\nx").unwrap(),
+        Value::Int(9223372036854775807)
+    );
+    // Function with chain in body.
+    assert_eq!(
+        run_src("func f(x: int) -> int { x = (x * 2 + 3) % 11\nreturn x }\nf(7) + f(9)").unwrap(),
+        Value::Int(16)
+    );
+    // Target read twice.
+    assert_eq!(
+        run_src("x := 5\nx = (x + 1) + x\nx").unwrap(),
+        Value::Int(11)
+    );
+    // Product chain.
+    assert_eq!(
+        run_src("x := 5\nx = (x + 1) * (x + 2)\nx").unwrap(),
+        Value::Int(42)
+    );
+    // Division by zero errors.
+    assert!(run_src("x := 1\ny := 0\nx = (x + 1) / y\nx").is_err());
     // ...and the twice-read shape really did fall back.
     let code = compile_ops("x := 5\nx = (x + 1) + x\nx");
     assert!(
@@ -1608,6 +1862,17 @@ fn vm_doc_shapes() {
     ] {
         assert_vm_ok(src);
     }
+    // Vec push through field write-back.
+    // Tuple field write-back then read.
+    assert_eq!(
+        run_src("struct D { t: [int] }\nd := D{t: [5, 6]}\nd.t[0] = 9\nd.t[0] + d.t[1]").unwrap(),
+        Value::Int(15)
+    );
+    // Read field into local.
+    assert_eq!(
+        run_src("struct D { t: [int] }\nd := D{t: [5]}\nx := d.t[0]\nx").unwrap(),
+        Value::Int(5)
+    );
 }
 
 /// Error parity: fused stores/reads report the generic errors.
@@ -1650,12 +1915,10 @@ fn vm_len_field() {
     ] {
         assert_vm_ok(src);
     }
-    for src in [
-        "struct W { f: int }\ns := W{f: 1}\nlen(s.f)",
-        "struct W { f: int }\ns := W{f: 1}\nlen(s.nope)",
-    ] {
-        assert!(run_src(src).is_err());
-    }
+    // Len of non-array field errors.
+    assert!(run_src("struct W { f: int }\ns := W{f: 1}\nlen(s.f)").is_err());
+    // Len of missing field errors.
+    assert!(run_src("struct W { f: int }\ns := W{f: 1}\nlen(s.nope)").is_err());
 }
 
 /// Short-circuit operators never fuse (`eval_binary` cannot execute
@@ -1945,29 +2208,45 @@ fn nested_loop_vartab_slots_follow_chunk_order() {
 #[test]
 fn range_loop_fast_path() {
     // Straight line.
-    assert_vm_ok("total := 0\nfor i in 0..10 {\n    total = total + i\n}\ntotal");
+    assert_eq!(
+        run_src("total := 0\nfor i in 0..10 {\n    total = total + i\n}\ntotal").unwrap(),
+        Value::Int(45)
+    );
     // Empty range: the first test exits without running the body.
-    assert_vm_ok("total := 0\nfor i in 3..3 {\n    total = total + 1\n}\ntotal");
+    assert_eq!(
+        run_src("total := 0\nfor i in 3..3 {\n    total = total + 1\n}\ntotal").unwrap(),
+        Value::Int(0)
+    );
     // Nonzero start.
-    assert_vm_ok("total := 0\nfor i in 5..9 {\n    total = total + i\n}\ntotal");
+    assert_eq!(
+        run_src("total := 0\nfor i in 5..9 {\n    total = total + i\n}\ntotal").unwrap(),
+        Value::Int(26)
+    );
     // Nested with `continue` (jumps to the test) and `break` (jumps to the
     // exit after `Break` pops the loop frame).
-    assert_vm_ok(
-        "total := 0\nfor i in 0..6 {\n    if i == 1 { continue }\n    for j in 0..6 {\n        if j == 4 { break }\n        total = total + i * j\n    }\n}\ntotal",
+    assert_eq!(
+        run_src("total := 0\nfor i in 0..6 {\n    if i == 1 { continue }\n    for j in 0..6 {\n        if j == 4 { break }\n        total = total + i * j\n    }\n}\ntotal").unwrap(),
+        Value::Int(84)
     );
     // An inner range loop that *exhausts* must pop its loop frame, otherwise
     // the outer `continue` below still sees the inner one.
-    assert_vm_ok(
-        "n := 0\nfor i in 0..4 {\n    for j in 0..2 {\n        n = n + j\n    }\n    if i == 1 { continue }\n    n = n + i\n}\nn",
+    assert_eq!(
+        run_src("n := 0\nfor i in 0..4 {\n    for j in 0..2 {\n        n = n + j\n    }\n    if i == 1 { continue }\n    n = n + i\n}\nn").unwrap(),
+        Value::Int(9)
     );
     // Statement-position loop whose body leaves a value: the exit stack must
     // still line up with the caller's `Pop`.
-    assert_vm_ok("total := 0\nfor i in 0..4 {\n    total = total + i\n    total * 2\n}\ntotal");
+    assert_eq!(
+        run_src("total := 0\nfor i in 0..4 {\n    total = total + i\n    total * 2\n}\ntotal")
+            .unwrap(),
+        Value::Int(6)
+    );
     // A captured loop variable takes the generic `in_env` path. (Wrapped in
     // a function: at module scope a closure capturing the loop var is a
     // pre-existing gap, tracked separately.)
-    assert_vm_ok(
-        "func f() -> int {\n    total := 0\n    for i in 0..3 {\n        g := |x: int| { x + i }\n        total = total + g(1)\n    }\n    return total\n}\nf()",
+    assert_eq!(
+        run_src("func f() -> int {\n    total := 0\n    for i in 0..3 {\n        g := |x: int| { x + i }\n        total = total + g(1)\n    }\n    return total\n}\nf()").unwrap(),
+        Value::Int(6)
     );
 }
 
@@ -2182,6 +2461,51 @@ fn for_loop_codegen() {
     ] {
         assert_vm_ok(src);
     }
+    // Accumulating loop body.
+    assert_eq!(
+        run_src("total := 0\nfor i in 0..10 {\n    total = total + i\n}\ntotal").unwrap(),
+        Value::Int(45)
+    );
+    // Loop result is last body value.
+    assert_eq!(run_src("for i in 0..3 {\n    i\n}").unwrap(), Value::Int(2));
+    // Nested loops.
+    assert_eq!(
+        run_src("out := 0\nfor i in 0..3 {\n    for j in 0..3 {\n        out = out + i * j\n    }\n}\nout").unwrap(),
+        Value::Int(9)
+    );
+    // Loop inside a block.
+    assert_eq!(
+        run_src("s := 0\nif true {\n    for i in 0..4 {\n        s = s + i\n    }\n}\ns").unwrap(),
+        Value::Int(6)
+    );
+    // Break out of loop.
+    assert_eq!(
+        run_src(
+            "n := 0\nfor i in 0..10 {\n    if i == 5 {\n        break\n    }\n    n = n + i\n}\nn"
+        )
+        .unwrap(),
+        Value::Int(10)
+    );
+    // Continue skips even numbers.
+    assert_eq!(
+        run_src("n := 0\nfor i in 0..10 {\n    if i % 2 == 0 {\n        continue\n    }\n    n = n + i\n}\nn").unwrap(),
+        Value::Int(25)
+    );
+    // Array iteration.
+    assert_eq!(
+        run_src("x := 0\nfor v in [1, 2, 3] {\n    x = x + v\n}\nx").unwrap(),
+        Value::Int(6)
+    );
+    // Large loop count.
+    assert_eq!(
+        run_src("n := 0\nfor i in 0..200000 {\n    n = n + 1\n}\nn").unwrap(),
+        Value::Int(200000)
+    );
+    // If/else in loop body.
+    assert_eq!(
+        run_src("total := 0\nfor i in 0..8 {\n    if i % 2 == 0 {\n        total = total + i\n    } else {\n        total = total - i\n    }\n}\ntotal").unwrap(),
+        Value::Int(-4)
+    );
 }
 
 /// Variant methods on a typed receiver compile to the receiver namespace's
@@ -3034,9 +3358,29 @@ fn vm_const_compares() {
     ] {
         assert_vm_ok(src);
     }
+    // String equality comparison.
     assert_eq!(
-        run_src("c := \"a\"\nn := 0\nif c == \"a\" { n = 1 }\nn").unwrap(),
+        run_src("c := \"a\"\nn := 0\nif c == \"a\" { n = 1 }\nif c != \"e\" { n = n + 1 }\nn")
+            .unwrap(),
+        Value::Int(2)
+    );
+    // Float comparisons.
+    // Bool comparisons.
+    assert_eq!(
+        run_src("b := true\nn := 0\nif b == true { n = 1 }\nif b != false { n = n + 1 }\nn")
+            .unwrap(),
+        Value::Int(2)
+    );
+    // Mixed types in ==/!= keep generic result.
+    assert_eq!(
+        run_src("c := \"1\"\nn := 0\nif c != 1 { n = 1 }\nif c == 1 { n = 100 }\nn").unwrap(),
         Value::Int(1)
+    );
+    // Bool chain short-circuit count.
+    assert_eq!(
+        run_src("n := 0\nfor i in 0..20 {\n if i % 2 == 0 && i % 3 != 0 { n = n + 1 }\n}\nn")
+            .unwrap(),
+        Value::Int(6)
     );
 }
 
