@@ -117,6 +117,119 @@ fn reap_stale_dirs_in(temp_dir: &Path, max_age: Duration) -> usize {
     reaped
 }
 
+/// Remove every leftover `zz-chunk-diff-*` scratch directory from earlier
+/// runs — regardless of age — so each run starts with a clean slate.
+///
+/// Only this test owns the `zz-chunk-diff-` prefix, so reaping all of
+/// them here is safe even when other test binaries run concurrently (they
+/// use different prefixes). Best-effort: access errors are skipped.
+/// Returns how many directories were reaped.
+fn reap_chunk_diff_dirs() -> usize {
+    let temp_dir = std::env::var_os("ZZ_TEMP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let Ok(entries) = std::fs::read_dir(&temp_dir) else {
+        return 0;
+    };
+    let mut reaped = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("zz-chunk-diff-") || !path.is_dir() {
+            continue;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            reaped += 1;
+        }
+    }
+    reaped
+}
+
+/// Remove `zz-build-*` directories older than `max_age`. Builds take
+/// seconds, so any `zz-build-*` dir older than an hour is almost certainly
+/// from a crashed `zz build` subprocess whose Drop never ran. Best-effort.
+/// Returns how many directories were reaped.
+fn reap_stale_build_dirs(max_age: Duration) -> usize {
+    let temp_dir = std::env::var_os("ZZ_TEMP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let Ok(entries) = std::fs::read_dir(&temp_dir) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut reaped = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("zz-build-") || !path.is_dir() {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age > max_age && std::fs::remove_dir_all(&path).is_ok() {
+            reaped += 1;
+        }
+    }
+    reaped
+}
+
+/// Resolve the ZZ build cache dir: `$ZZ_HOME/cache` or `~/.zz/cache`.
+/// Safe to delete wholesale — every entry is rebuildable on demand
+/// (`zz cache clean` does exactly this).
+fn cache_dir() -> PathBuf {
+    let home = std::env::var_os("ZZ_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".zz"));
+    home.join("cache")
+}
+
+/// Recursively compute the total byte size of a directory tree.
+/// Best-effort: unreadable entries are skipped.
+fn dir_size(dir: &Path) -> u64 {
+    let mut total: u64 = 0;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                total += dir_size(&path);
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+/// Remove the build cache if it exceeds `max_bytes`. Every entry under
+/// `~/.zz/cache` is rebuildable on demand, so this is always safe.
+/// Returns bytes freed (0 if nothing was removed).
+fn reap_cache_if_large(max_bytes: u64) -> u64 {
+    let cache = cache_dir();
+    if !cache.exists() {
+        return 0;
+    }
+    let bytes = dir_size(&cache);
+    if bytes <= max_bytes {
+        return 0;
+    }
+    if std::fs::remove_dir_all(&cache).is_ok() {
+        bytes
+    } else {
+        0
+    }
+}
+
 /// Result of building and running one fixture under both backends.
 struct CaseOutcome {
     name: &'static str,
@@ -976,32 +1089,83 @@ fn chunk_matches_hir_stdout_and_exit() {
     if !require_native() {
         return;
     }
-    // Reap stale `zz-*` temp dirs left by crashed/interrupted runs so the
-    // temp dir stays clean across sessions.
-    reap_stale_zz_temp_dirs(Duration::from_secs(24 * 60 * 60));
+    // Redirect all temp files off the quota-limited `/tmp` tmpfs (1.9G,
+    // usrquota) onto `/home` (btrfs, tens of GB free). `zz_temp_dir()`
+    // reads `ZZ_TEMP_DIR`, so every `zz build` subprocess inherits it:
+    // `zz-build-*` scratch, published binaries, and the test root all land
+    // on `/home` instead of `/tmp`. This is the single most important
+    // guard against `Disk quota exceeded` (EDQUOT).
+    let zz_temp = dirs::home_dir().unwrap_or_default().join(".zz-tmp");
+    std::fs::create_dir_all(&zz_temp).unwrap_or_else(|e| {
+        panic!("cannot create ZZ_TEMP_DIR {zz_temp:?}: {e}");
+    });
+    std::env::set_var("ZZ_TEMP_DIR", &zz_temp);
+    let _temp_guard = TempDirGuard(zz_temp.clone()); // removes base dir on drop
 
-    // One dir per backend so output names never collide.
+    // Build/run cases in batches of 10 so no more than 10 `zz build`
+    // processes run concurrently. Each one writes ~100MB (C gen, object,
+    // cache entry, published binary) — unbounded parallelism floods disk
+    // and can push a quota-limited host over the edge during publishing.
+    const BATCH_SIZE: usize = 10;
+    // The build cache (~/.zz/cache) grows by ~50MB per build and is never
+    // auto-reclaimed. Sweep it at start and before each batch so it can't
+    // grow unbounded during the test and push a quota-limited host over the
+    // edge during publishing. Every entry is rebuildable on demand.
+    const CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+    // Sweep the build cache first: it can grow unbounded across runs
+    // (each `zz build --native` publishes a ~50MB archive). If it exceeds
+    // 1GB it can push a quota-limited host over the edge during publishing.
+    let freed = reap_cache_if_large(CACHE_MAX_BYTES);
+    if freed > 0 {
+        eprintln!(
+            "reaped build cache: {} bytes freed ({})",
+            freed,
+            cache_dir().display()
+        );
+    }
+    // Reap leftover scratch from earlier runs (possibly killed/crashed) so
+    // every run starts clean regardless of age. `zz-chunk-diff-*` is owned
+    // only by this test, so concurrent binaries are never disturbed.
+    reap_chunk_diff_dirs();
+    // `zz-build-*` dirs older than an hour are from crashed `zz build`
+    // subprocesses whose Drop never ran; build takes seconds, so 1h is a
+    // safe lower bound for a truly stale dir.
+    reap_stale_build_dirs(Duration::from_secs(60 * 60));
+    // Reap any other stale `zz-*` temp dirs within an hour instead of a day.
+    reap_stale_zz_temp_dirs(Duration::from_secs(60 * 60));
+
+    // One dir per backend so output names never collide. Honors `ZZ_TEMP_DIR`
+    // (set above to `/home`) so binaries land off quota-limited `/tmp`.
     let root = TempDirGuard(
-        // Honor `ZZ_TEMP_DIR` (and thus `TMPDIR`) so the heavy linked
-        // binaries land off a small quota-limited `/tmp` on constrained hosts.
         std::env::var_os("ZZ_TEMP_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join(format!("zz-chunk-diff-{}", std::process::id())),
     );
 
-    // Build/run every case in parallel (each case owns its own
-    // subdirectory, so there are no collisions). Assertions run after all
-    // threads join so failures are reported together.
     let root_path = root.0.clone();
-    let outcomes: Vec<CaseOutcome> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(CASES.len());
-        for (name, src) in CASES {
-            let root = root_path.clone();
-            handles.push(s.spawn(move || run_case(&root, name, src)));
+    let mut outcomes: Vec<CaseOutcome> = Vec::with_capacity(CASES.len());
+    for chunk in CASES.chunks(BATCH_SIZE) {
+        // Bound cache growth across batches: sweep before each batch.
+        let freed = reap_cache_if_large(CACHE_MAX_BYTES);
+        if freed > 0 {
+            eprintln!(
+                "reaped build cache: {} bytes freed ({})",
+                freed,
+                cache_dir().display()
+            );
         }
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
+        let batch: Vec<CaseOutcome> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(chunk.len());
+            for (name, src) in chunk {
+                let root = root_path.clone();
+                handles.push(s.spawn(move || run_case(&root, name, src)));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        outcomes.extend(batch);
+    }
 
     for outcome in &outcomes {
         if let Some(err) = &outcome.build_error {

@@ -1,0 +1,17 @@
+// Collections: 1M vec.push + dict.insert iterations
+import std.vec
+
+@bench(iters: 1, warmup: 1)
+func main() {
+    acc := 0
+    i := 0
+    v := []
+    d := {}
+    while i < 1000000 {
+        vec.push(v, i)
+        d[i] = i
+        acc = acc + len(v)
+        i = i + 1
+    }
+    println(acc)
+}

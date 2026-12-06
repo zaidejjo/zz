@@ -39,6 +39,14 @@ pub use zz_lower::{mangle, units, LoweredC, Lowerer};
 /// zero-dependency types crate so `zz_build` (and the CLI) need only this
 /// facade.
 pub use zz_codegen_types::{CodegenSink, NoopSink};
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+
+use zz_ir::build_stamp;
+use zz_paths::paths;
+use zz_stdlib::zz_std::ZZ_SOURCES;
 /// Intentional, tracked VM-only gaps: stdlib funcs the AOT runtime does not
 /// implement natively. The preflight in [`build_native_with`] /
 /// [`build_native_units_with`] filters these out before failing, so
@@ -190,7 +198,88 @@ pub fn build_native_units_with_sink(
     if !opts.plugin_link_args.is_empty() || !opts.plugin_artifacts.is_empty() {
         lowerer.set_has_extern_plugin(true);
     }
-    let mut lowered = lowerer.lower_units(&entry_ns);
+    // ── Phase 4: PNSA stdlib precompilation cache ──────────────────────
+    // Compute per-namespace source hashes from the embedded .zz sources,
+    // keyed by (namespace, source content, compiler build stamp). On
+    // subsequent builds, unchanged stdlib namespaces skip Rust→C lowering
+    // entirely: their pre-lowered CodeUnit is spliced into the unit list
+    // instead of re-lowering.
+    let ns_sources: HashMap<String, String> = {
+        let mut acc: HashMap<String, String> = HashMap::new();
+        for (qualified_name, source) in ZZ_SOURCES.iter() {
+            // "std:math.scalar.zz" → "math"; "std:collections.vec.zz" → "collections"
+            let ns = qualified_name
+                .strip_prefix("std:")
+                .and_then(|p| p.split('.').next())
+                .unwrap_or("");
+            if !ns.is_empty() {
+                acc.entry(ns.to_string()).or_default().push_str(source);
+            }
+        }
+        acc
+    };
+    let ns_hashes: HashMap<String, u64> = ns_sources
+        .iter()
+        .map(|(ns, src)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ns.hash(&mut h);
+            src.hash(&mut h);
+            build_stamp().hash(&mut h);
+            (ns.clone(), h.finish())
+        })
+        .collect();
+    // Which stdlib namespaces have at least one reachable function?
+    let needed_stdlib_ns: HashSet<String> = reach
+        .funcs
+        .iter()
+        .filter(|fname| {
+            ns_sources
+                .keys()
+                .any(|ns| fname.starts_with(&format!("{ns}.")))
+        })
+        .map(|fname| {
+            fname
+                .split('.')
+                .next()
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    // Read cached stdlib units from disk.
+    let stdlib_cache_dir = paths::build_cache_dir().join("stdlib_c");
+    let mut cached_stdlib: HashMap<String, units::CodeUnit> = HashMap::new();
+    for ns in &needed_stdlib_ns {
+        if let Some(&hash) = ns_hashes.get(ns) {
+            let cache_file = stdlib_cache_dir.join(format!("{ns}-{hash:x}"));
+            if let Ok(data) = std::fs::read(&cache_file) {
+                if let Ok(cached) = deserialize_stdlib_unit(&data) {
+                    cached_stdlib.insert(ns.clone(), cached);
+                }
+            }
+        }
+    }
+    let mut lowered = lowerer.lower_units(&entry_ns, &cached_stdlib);
+    // After lowering, persist newly-lowered stdlib units to the cache.
+    // Skip the entry namespace: its unit contains program-specific glue
+    // (zz_main, zz_call_main, arena init) that must not be cached.
+    let _ = std::fs::create_dir_all(&stdlib_cache_dir);
+    for unit in &lowered.units {
+        if unit.ns == entry_ns {
+            continue;
+        }
+        if needed_stdlib_ns.contains(&unit.ns) && !cached_stdlib.contains_key(&unit.ns) {
+            if let Some(&hash) = ns_hashes.get(&unit.ns) {
+                let cache_file = stdlib_cache_dir.join(format!("{}-{hash:x}", unit.ns));
+                // Write atomically: temp file in the same directory, then rename.
+                // A concurrent crash or `zz cache clean` must never leave a
+                // half-written cache unit that would panic the next build.
+                let tmp_file = cache_file.with_extension("tmp");
+                if std::fs::write(&tmp_file, serialize_stdlib_unit(unit)).is_ok() {
+                    let _ = std::fs::rename(&tmp_file, &cache_file);
+                }
+            }
+        }
+    }
     reject_unimplemented_natives(&lowered.unimplemented_natives)?;
     if verbose {
         eprintln!("zz: timing lower_units={}ms", t_lower.elapsed().as_millis());
@@ -229,6 +318,83 @@ pub fn build_native_units_with_sink(
         eprintln!("zz: timing units_cc_link={}ms", t_cc.elapsed().as_millis());
     }
     Ok(lowered)
+}
+
+/// Serialize a [`units::CodeUnit`] to bytes for the Phase 4 stdlib cache.
+///
+/// Format:
+///   `<ns_len>\n<ns><header_len>\n<header><code>`
+/// where all length fields are decimal ASCII and `<code>` is the remaining
+/// bytes after `<header>`.
+fn serialize_stdlib_unit(unit: &units::CodeUnit) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(unit.ns.len().to_string().as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(unit.ns.as_bytes());
+    out.extend_from_slice(unit.header.len().to_string().as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(unit.header.as_bytes());
+    out.extend_from_slice(unit.code.as_bytes());
+    out
+}
+
+/// Deserialize a [`units::CodeUnit`] from bytes produced by
+/// [`serialize_stdlib_unit`]. Returns `Err` if the data is truncated or
+/// malformed.
+fn deserialize_stdlib_unit(data: &[u8]) -> Result<units::CodeUnit, String> {
+    // Read namespace length
+    let nl_end = data
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or("missing namespace length")?;
+    let nl: usize = std::str::from_utf8(&data[..nl_end])
+        .map_err(|e| format!("bad namespace length: {e}"))?
+        .parse()
+        .map_err(|e| format!("bad namespace length: {e}"))?;
+    let ns_start = nl_end + 1;
+    let ns_end = ns_start
+        .checked_add(nl)
+        .ok_or("namespace length overflow")?;
+    if ns_end > data.len() {
+        return Err("truncated: namespace body exceeds data".to_string());
+    }
+    let ns = std::str::from_utf8(&data[ns_start..ns_end])
+        .map_err(|e| format!("bad namespace: {e}"))?
+        .to_string();
+
+    // Read header length
+    if ns_end > data.len() {
+        return Err("truncated: header length offset beyond data".to_string());
+    }
+    let hl_start = ns_end;
+    let hl_end = data[hl_start..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or("missing header length")?
+        .checked_add(hl_start)
+        .ok_or("header length offset overflow")?;
+    if hl_end > data.len() {
+        return Err("truncated: header length value exceeds data".to_string());
+    }
+    let hl: usize = std::str::from_utf8(&data[hl_start..hl_end])
+        .map_err(|e| format!("bad header length: {e}"))?
+        .parse()
+        .map_err(|e| format!("bad header length: {e}"))?;
+    let header_start = hl_end + 1;
+    let header_end = header_start
+        .checked_add(hl)
+        .ok_or("header length overflow")?;
+    if header_end > data.len() {
+        return Err("truncated: header body exceeds data".to_string());
+    }
+    let header = std::str::from_utf8(&data[header_start..header_end])
+        .map_err(|e| format!("bad header: {e}"))?
+        .to_string();
+
+    // Remaining bytes are the code
+    let code = String::from_utf8_lossy(&data[header_end..]).to_string();
+
+    Ok(units::CodeUnit { ns, header, code })
 }
 
 /// [`build_native`] with an explicit Clang provider (honors `--cc`).

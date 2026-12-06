@@ -605,7 +605,20 @@ impl EnvLink {
                         Some(fp) => {
                             let wrapped = EnvLink::Frozen(Arc::clone(fp));
                             let (ok, np) = Self::assign_rec(&wrapped, name, value);
-                            (ok, if ok { np } else { link.clone() })
+                            if ok {
+                                // Preserve this frozen link's vars: detach
+                                // it into an owned copy whose parent is the
+                                // replacement, so intermediate frozen vars
+                                // are not dropped.
+                                let owned = Env {
+                                    vars: f.vars.clone(),
+                                    parent: Some(np),
+                                    version: Cell::new(0),
+                                };
+                                (true, EnvLink::Owned(Arc::new(Mutex::new(owned))))
+                            } else {
+                                (false, link.clone())
+                            }
                         }
                         None => (false, link.clone()),
                     }
@@ -694,8 +707,20 @@ impl EnvLink {
                         Some(fp) => {
                             let wrapped = EnvLink::Frozen(Arc::clone(fp));
                             let (val, np) = Self::take_rec(&wrapped, name);
-                            let link2 = if val.is_some() { np } else { link.clone() };
-                            (val, link2)
+                            if val.is_some() {
+                                // Preserve this frozen link's vars: detach
+                                // it into an owned copy whose parent is the
+                                // replacement, so intermediate frozen vars
+                                // are not dropped.
+                                let owned = Env {
+                                    vars: f.vars.clone(),
+                                    parent: Some(np),
+                                    version: std::cell::Cell::new(0),
+                                };
+                                (val, EnvLink::Owned(Arc::new(Mutex::new(owned))))
+                            } else {
+                                (val, link.clone())
+                            }
                         }
                         None => (None, link.clone()),
                     }
@@ -753,8 +778,20 @@ impl EnvLink {
                         Some(fp) => {
                             let wrapped = EnvLink::Frozen(Arc::clone(fp));
                             let (res, np) = Self::try_assign_rec(&wrapped, name, value);
-                            let link2 = if res.is_ok() { np } else { link.clone() };
-                            (res, link2)
+                            if res.is_ok() {
+                                // Preserve this frozen link's vars: detach
+                                // it into an owned copy whose parent is the
+                                // replacement, so intermediate frozen vars
+                                // are not dropped.
+                                let owned = Env {
+                                    vars: f.vars.clone(),
+                                    parent: Some(np),
+                                    version: Cell::new(0),
+                                };
+                                (res, EnvLink::Owned(Arc::new(Mutex::new(owned))))
+                            } else {
+                                (res, link.clone())
+                            }
                         }
                         None => (Err(value), link.clone()),
                     }
@@ -966,6 +1003,30 @@ mod tests {
         root.assign("a", Value::Int(7));
         assert_eq!(frozen.get("a"), Some(Value::Int(99)));
         assert_eq!(root.get("a"), Some(Value::Int(7)));
+    }
+
+    #[test]
+    fn frozen_assign_preserves_intermediate_frozen_vars() {
+        // Chain: leaf (Owned) -> mid (Frozen, {a: 1}) -> root (Frozen, {x: 10}).
+        // Assigning to `x` (in root) through `leaf` must not drop `mid`'s
+        // var `a` — the intermediate frozen link must be preserved.
+        let mut root = EnvLink::new();
+        root.define("x", Value::Int(10));
+        let mut mid = Env::with_frozen_parent(&root.freeze_arc());
+        mid.define("a", Value::Int(1));
+        let mid_frozen = EnvLink::frozen_view(&mid);
+        let mut leaf = Env::with_parent(&mid_frozen);
+        leaf.define("leaf_only", Value::Int(2));
+
+        // Assign to `x` (in root) through `leaf`.
+        assert!(leaf.assign("x", Value::Int(99)));
+
+        // `x` was updated.
+        assert_eq!(leaf.get("x"), Some(Value::Int(99)));
+        // Intermediate frozen var `a` must still be accessible.
+        assert_eq!(leaf.get("a"), Some(Value::Int(1)));
+        // Leaf-only var still present.
+        assert_eq!(leaf.get("leaf_only"), Some(Value::Int(2)));
     }
 
     #[test]

@@ -652,7 +652,8 @@ impl Lowerer {
                 continue;
             }
             funcs.push_str(&format!(
-                "static zz_value zz_fn_{}(zz_value *args, size_t argc) {{ return zz_fn_{}(args, argc); }}\n",
+                "{} zz_value zz_fn_{}(zz_value *args, size_t argc) {{ return zz_fn_{}(args, argc); }}\n",
+                self.link_kw(),
                 mangle(alias),
                 mangle(canonical)
             ));
@@ -730,11 +731,13 @@ impl Lowerer {
                 .map(|t| self.type_to_c(&t));
             let proto = match first_struct_c {
                 Some(sct) => format!(
-                    "static zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    self.link_kw(),
                     mangle(fname)
                 ),
                 None => format!(
-                    "static zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    "{} zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    self.link_kw(),
                     mangle(fname)
                 ),
             };
@@ -816,8 +819,6 @@ impl Lowerer {
             mono_decls.push_str(&format!("static {ret_c} {mono_name}({psig});\n"));
         }
         forward_decls.push_str(&mono_decls);
-
-        let closure_fwd = self.closure_forward_decls.borrow().join("");
         // Trait dispatchers: prototypes join the forward declarations (any
         // bounded generic body may call one), definitions trail `funcs`
         // (every implementor they forward to is defined by then). Empty for
@@ -866,18 +867,41 @@ impl Lowerer {
         } else {
             "    return 0;".to_string()
         };
-        let source = format!(
-            "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}\n{struct_debug_fns}\n// ---- module globals ----\n{globals_decl}\n// ---- forward declarations ----\n{forward_decls}{closure_fwd}\n// ---- generated code ----\n{funcs}\n// ---- closures ----\n{closure_defs}\nvoid zz_main(void) {{\n{body}}}\n\nint zz_call_main(void) {{\n    {main_decl}\n{main_tail}\n}}\n",
-            runtime_h = RUNTIME_H,
-            runtime_c = runtime_c,
-            struct_preamble = struct_preamble,
-            struct_debug_fns = struct_debug_fns,
-            globals_decl = globals_decl,
-            funcs = funcs,
-            closure_defs = self.closure_defs.borrow().join("\n"),
-            body = body,
-            main_decl = main_decl,
-        );
+        let source = if self.skip_entry_glue.get() {
+            // Library mode: omit zz_main/zz_call_main so stdlib modules
+            // don't define entry points that conflict with user programs.
+            format!(
+                "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}\n{struct_debug_fns}\n// ---- module globals ----\n{globals_decl}\n// ---- forward declarations ----\n{forward_decls}{closure_fwd}\n// ---- generated code ----\n{funcs}\n// ---- closures ----\n{closure_defs}",
+                runtime_h = RUNTIME_H,
+                runtime_c = runtime_c,
+                ffi_section = ffi_section,
+                extern_section = extern_section,
+                struct_preamble = struct_preamble,
+                struct_debug_fns = struct_debug_fns,
+                globals_decl = globals_decl,
+                forward_decls = forward_decls,
+                closure_fwd = self.closure_forward_decls.borrow().join("\n"),
+                funcs = funcs,
+                closure_defs = self.closure_defs.borrow().join("\n"),
+            )
+        } else {
+            format!(
+                "{runtime_h}\n{runtime_c}\n{ffi_section}\n{extern_section}// ---- struct definitions ----\n{struct_preamble}\n{struct_debug_fns}\n// ---- module globals ----\n{globals_decl}\n// ---- forward declarations ----\n{forward_decls}{closure_fwd}\n// ---- generated code ----\n{funcs}\n// ---- closures ----\n{closure_defs}\nvoid zz_main(void) {{\n{body}}}\n\nint zz_call_main(void) {{\n    {main_decl}\n{main_tail}\n}}\n",
+                runtime_h = RUNTIME_H,
+                runtime_c = runtime_c,
+                ffi_section = ffi_section,
+                extern_section = extern_section,
+                struct_preamble = struct_preamble,
+                struct_debug_fns = struct_debug_fns,
+                globals_decl = globals_decl,
+                forward_decls = forward_decls,
+                closure_fwd = self.closure_forward_decls.borrow().join("\n"),
+                funcs = funcs,
+                closure_defs = self.closure_defs.borrow().join("\n"),
+                body = body,
+                main_decl = main_decl,
+            )
+        };
         // The runtime is split across modular headers/sources that
         // `#include` each other; since everything is inlined into a single
         // translation unit, strip every quoted include directive (system

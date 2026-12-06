@@ -64,6 +64,11 @@ pub enum Op {
     /// zero clones on the steady path. Restores the home on a type error
     /// (same error as `vec.push`).
     VecPush { home: TakeHome, span: Span },
+    /// Pop an element then an index; take the array home, insert the element
+    /// at the index in place (reusing the owned `Vec`), store it back.
+    /// Fused `x = vec.insert(x, i, v)`: zero clones on the steady path.
+    /// Restores the home on a type error (same error as `vec.insert`).
+    VecInsert { home: TakeHome, span: Span },
     /// Pop an element; take the named field out of the home object
     /// (leaving `Unit` in the field), push the element in, store the field
     /// back. Fused `s.f = vec.push(s.f, e)`.
@@ -737,6 +742,7 @@ impl Op {
             Op::TakeSlot(..) => "TakeSlot",
             Op::TakeVar(..) => "TakeVar",
             Op::VecPush { .. } => "VecPush",
+            Op::VecInsert { .. } => "VecInsert",
             Op::VecPushField { .. } => "VecPushField",
             Op::VecPushMethod { .. } => "VecPushMethod",
             Op::SetFieldTake { .. } => "SetFieldTake",
@@ -846,6 +852,7 @@ impl Op {
             Op::TakeSlot(..)
             | Op::TakeVar(..)
             | Op::VecPush { .. }
+            | Op::VecInsert { .. }
             | Op::VecPushField { .. }
             | Op::VecPushMethod { .. }
             | Op::SetFieldTake { .. }

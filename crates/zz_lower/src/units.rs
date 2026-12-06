@@ -30,7 +30,7 @@ pub const PRELUDE_NS: &str = "_prelude";
 /// program-only declarations (user prototypes, globals, the init driver),
 /// which is what keeps their objects reusable across unrelated edits and
 /// across projects.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CodeUnit {
     /// Module namespace (or `_prelude`).
     pub ns: String,
@@ -93,14 +93,29 @@ pub fn ns_of(dotted: &str) -> &str {
 
 impl Lowerer {
     /// Lower to per-module units. See module docs for the contract.
-    pub fn lower_units(&self, entry_ns: &str) -> LoweredUnits {
+    ///
+    /// `cached_stdlib` maps stdlib namespace → already-lowered [`CodeUnit`]
+    /// (from a previous build's content-addressed cache). When a stdlib
+    /// function's namespace has a cached unit, its body is not re-lowered;
+    /// the cached unit is spliced into the output instead. This is the
+    /// Phase 4 PNSA precompilation hook: unchanged stdlib modules skip the
+    /// Rust→C lowering step entirely on subsequent builds.
+    pub fn lower_units(
+        &self,
+        entry_ns: &str,
+        cached_stdlib: &std::collections::HashMap<String, CodeUnit>,
+    ) -> LoweredUnits {
         self.unit_mode.set(true);
-        let out = self.lower_units_inner(entry_ns);
+        let out = self.lower_units_inner(entry_ns, cached_stdlib);
         self.unit_mode.set(false);
         out
     }
 
-    fn lower_units_inner(&self, entry_ns: &str) -> LoweredUnits {
+    fn lower_units_inner(
+        &self,
+        entry_ns: &str,
+        cached_stdlib: &std::collections::HashMap<String, CodeUnit>,
+    ) -> LoweredUnits {
         use zz_frontend::ast::Stmt::*;
         // Per-namespace buffers, encounter order.
         let mut order: Vec<String> = Vec::new();
@@ -139,6 +154,12 @@ impl Lowerer {
         let mut global_init_done: HashSet<String> = HashSet::new();
         let mut current_ns = PRELUDE_NS.to_string();
         let mut mono_funcs = String::new();
+        // Stdlib namespaces whose bodies come from `cached_stdlib` instead
+        // of re-lowering. Their C was produced by a previous build and is
+        // keyed by .zz source hash + compiler version, so unchanged stdlib
+        // modules skip the Rust→C lowering step entirely.
+        let mut skipped_stdlib_ns: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         for stmt in self.tp.stmts() {
             match stmt {
@@ -149,20 +170,31 @@ impl Lowerer {
                     ..
                 } => {
                     let fname = name.join(".");
-                    // Include functions that are reachable OR have a body
-                    // definition. A function like `str.shout` (impl method on
-                    // a builtin type) may be callable via method-call syntax
-                    // (`"hi".shout()`) even though the callgraph doesn't edge
-                    // to it from `TOP`. Including it here emits both its body
-                    // and (below) its forward declaration so call sites can
-                    // reference it.
+                    let ns = ns_of(&fname).to_string();
+                    // Phase 4 PNSA: if this stdlib function's namespace has
+                    // a pre-compiled unit from a previous build, skip
+                    // re-lowering its body. The cached unit provides the
+                    // definition.
+                    if is_stdlib_fn(&fname) && cached_stdlib.contains_key(&ns) {
+                        skipped_stdlib_ns.insert(ns.clone());
+                        current_ns = PRELUDE_NS.to_string();
+                        continue;
+                    }
+                    // Reset current_ns to _prelude after processing a top-level
+                    // Func so that subsequent top-level Decl/Expr statements
+                    // land in _prelude (not in the Func's namespace). Method
+                    // calls on literals can create synthetic Func entries
+                    // (e.g. `vec.sort`, `str.join`) whose namespace would
+                    // otherwise capture following top-level code.
+                    current_ns = PRELUDE_NS.to_string();
+                    // Skip stdlib functions — they come from libzz_stdlib.a,
+                    // not from user code. The forward declaration is provided
+                    // by zz_stdlib.h (included via RUNTIME_H).
                     if !self.reachable_funcs.contains(&fname)
                         && self.find_func_def(&fname).is_none()
                     {
                         continue;
                     }
-                    let ns = ns_of(&fname).to_string();
-                    current_ns = ns.clone();
                     if !is_stdlib_fn(&fname) && !is_pkg_fn(&fname) {
                         program_ns.insert(ns.clone());
                     }
@@ -191,6 +223,11 @@ impl Lowerer {
                         } = m
                         {
                             let fname = format!("{tname}.{}", mname.join("."));
+                            // Phase 4 PNSA: skip cached stdlib impl methods.
+                            if is_stdlib_fn(&fname) && cached_stdlib.contains_key(&ns) {
+                                skipped_stdlib_ns.insert(ns.clone());
+                                continue;
+                            }
                             if !self.reachable_funcs.contains(&fname)
                                 && self.find_func_def(&fname).is_none()
                             {
@@ -694,6 +731,12 @@ impl Lowerer {
         // Assemble units: owned global defs + bodies + closures + init fn.
         let mut units: Vec<CodeUnit> = Vec::new();
         for ns in &all_ns {
+            // Phase 4 PNSA: namespaces whose bodies come from cached stdlib
+            // units are not re-generated here; their cached units are
+            // spliced in below.
+            if skipped_stdlib_ns.contains(ns) {
+                continue;
+            }
             let mut code = String::new();
             for (zz_name, cid, ctype, _) in &self.global_list {
                 if owners.get(zz_name).map(|o| o == ns).unwrap_or(false) {
@@ -723,6 +766,23 @@ impl Lowerer {
                 header: make_header(ns),
                 code,
             });
+        }
+        // Splice in cached stdlib units for namespaces we skipped lowering.
+        // Rebuild the header fresh (it depends on the current program's
+        // reachable set) but reuse the cached code (function bodies).
+        // Iterate in sorted order so unit emission order is deterministic
+        // (HashSet order varies per process, which would make build output
+        // and object-cache slugs nondeterministic run to run).
+        let mut skipped: Vec<&String> = skipped_stdlib_ns.iter().collect();
+        skipped.sort();
+        for ns in skipped {
+            if let Some(cached) = cached_stdlib.get(ns) {
+                units.push(CodeUnit {
+                    ns: ns.clone(),
+                    header: make_header(ns),
+                    code: cached.code.clone(),
+                });
+            }
         }
 
         // Entry glue: zz_main drives inits in encounter order. Trait
@@ -1059,7 +1119,7 @@ mod tests {
             pruned,
         );
         lowerer.set_precompiled(true);
-        lowerer.lower_units("main")
+        lowerer.lower_units("main", &HashMap::new())
     }
 
     /// Like [`lower_merged`] but tags each namespace with an origin so the
@@ -1122,7 +1182,7 @@ mod tests {
             pruned,
         );
         lowerer.set_precompiled(true);
-        lowerer.lower_units("main")
+        lowerer.lower_units("main", &HashMap::new())
     }
 
     fn unit<'a>(units: &'a LoweredUnits, ns: &str) -> &'a CodeUnit {
@@ -1660,7 +1720,7 @@ mod tests {
             "main".to_string(),
             pruned,
         );
-        let units = lowerer.lower_units("main");
+        let units = lowerer.lower_units("main", &HashMap::new());
         let prelude = unit(&units, PRELUDE_NS);
         assert!(prelude.header.contains("zz_fn_main_("));
         assert_eq!(units.header, unit(&units, "main").header);

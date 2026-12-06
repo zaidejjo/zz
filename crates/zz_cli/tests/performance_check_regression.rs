@@ -98,6 +98,78 @@ fn run_meas(bin: &Path) -> (String, Duration, u64) {
     (stdout, wall, peak_kib)
 }
 
+/// Build an inline source with the default static build into
+/// `target/zz-regress/`. Returns `None` when the toolchain is unavailable
+/// so the caller can skip (same convention as [`build_zz_bench`]).
+fn build_inline(name: &str, src: &str) -> Option<PathBuf> {
+    let root = workspace_root();
+    let dir = root.join("target/zz-regress");
+    if fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let src_path = dir.join(format!("{name}.zz"));
+    fs::write(&src_path, src).ok()?;
+    let out = dir.join(name);
+    let log = Command::new(zz_bin())
+        .arg("build")
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&out)
+        .current_dir(&root)
+        .output()
+        .expect("failed to invoke `zz build`");
+    if !log.status.success() {
+        eprintln!(
+            "skip {name}: zz build failed:\n{}",
+            String::from_utf8_lossy(&log.stderr)
+        );
+        return None;
+    }
+    out.exists().then_some(out)
+}
+
+/// Run a binary while sampling `/proc/<pid>/status` for its peak RSS.
+/// Unlike [`run_meas`], the high-water mark is read while the process is
+/// still alive, so a regression that balloons memory is measured instead
+/// of reported as 0 after the PID is reaped.
+fn run_meas_live(bin: &Path) -> (String, Duration, u64) {
+    use std::io::Read as _;
+    let start = Instant::now();
+    let mut child = Command::new(bin)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("failed to spawn benchmark binary");
+    let pid = child.id();
+    let mut pipe = child.stdout.take().expect("stdout piped");
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
+    let mut peak_kib = 0u64;
+    loop {
+        if let Ok(s) = fs::read_to_string(format!("/proc/{pid}/status")) {
+            if let Some(v) = s
+                .lines()
+                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                peak_kib = peak_kib.max(v);
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.wait();
+    let stdout = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    (stdout, start.elapsed(), peak_kib)
+}
+
 fn parse_marker(stdout: &str, marker: &str) -> Option<u64> {
     // Lines like `powmod_sum: 47999861`
     for line in stdout.lines() {
@@ -157,6 +229,65 @@ fn regression_bench_memory_leak_completes_and_stays_under_baseline() {
     // Optional check: pass1 and pass2 both reported in output.
     assert!(stdout.contains("pass1_ms:"), "missing pass1_ms line");
     assert!(stdout.contains("pass2_ms:"), "missing pass2_ms line");
+}
+
+// ----- module-global vec.insert growth -----------------------------
+//
+// Module globals are AST `Path`s after namespace rewriting. Native args
+// must borrow them (no `zz_clone`) exactly like `Ident` locals: a leaked
+// share keeps the array's refs above 1, so the in-place `vec.insert` /
+// `vec.push` take paths miss their refs==1 condition and copy the whole
+// array on every op — O(n²) time and memory (the pre-fix code grew past
+// 200 MB at 5k elements and segfaulted under a 500 MB cap near 5.8k).
+#[test]
+fn regression_module_global_vec_insert_stays_linear() {
+    const N: u64 = 20_000;
+    let src = "
+arr: [int] = []
+
+func main() {
+    n := 20000
+    for i in 0..n {
+        arr = vec.insert(arr, len(arr), i)
+    }
+    total := 0
+    for x in arr {
+        total = total + x
+    }
+    println(\"sum: \" + str(total))
+    println(\"len: \" + str(len(arr)))
+}
+";
+    let Some(bin) = build_inline("global_vec_insert_growth", src) else {
+        return;
+    };
+
+    let (stdout, wall, peak_kib) = run_meas_live(&bin);
+    let _ = bin; // keep alive
+
+    assert!(
+        stdout.contains("len: 20000"),
+        "missing length marker (crash or wrong result).\nstdout:\n{stdout}"
+    );
+    let sum = parse_marker(&stdout, "sum").expect("missing sum in output");
+    assert_eq!(
+        sum,
+        N * (N - 1) / 2,
+        "checksum drift (got {sum}); values corrupted"
+    );
+
+    let wall_ms = wall.as_millis();
+    assert!(
+        wall_ms < 60_000,
+        "global vec.insert wall time {wall_ms}ms exceeds 60s (O(n²) copy loop?)"
+    );
+
+    let peak_mb = peak_kib / 1024;
+    assert!(
+        peak_mb < 32,
+        "global vec.insert peak RSS {peak_mb}MB exceeds 32MB \
+         (leaked array shares — the take fast path is being missed)"
+    );
 }
 
 // ----- bench_cpu_intensive -----------------------------------------

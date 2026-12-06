@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
-    classify_self_assign, count_refs, has_call, has_closure_or_spawn, has_early_exit,
-    unqualify_expr, MoveKind,
+    classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
+    has_early_exit, is_insert_callee, is_insert_method_on, unqualify_expr, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -794,7 +794,10 @@ impl Compiler {
             Op::TakeSlot(_) | Op::TakeVar(..) => 1,
             Op::DefineVar(_) => 0,
             Op::StoreVar(..) | Op::StorePath(..) | Op::StoreSlot(_) => -1,
-            Op::VecPush { .. } | Op::VecPushField { .. } | Op::VecPushMethod { .. } => -1,
+            Op::VecPush { .. }
+            | Op::VecInsert { .. }
+            | Op::VecPushField { .. }
+            | Op::VecPushMethod { .. } => -1,
             Op::SetFieldTake { .. } | Op::FieldBinopTake { .. } => -1,
             Op::SetFieldIndexTake { .. } => -2,
             Op::StoreIndexTake { .. } => -2,
@@ -1351,6 +1354,83 @@ impl Compiler {
         true
     }
 
+    /// Check whether `callee` is `vec.insert` / `std.vec.insert` native spelling.
+    fn move_insert_native(&self, callee: &Expr) -> bool {
+        match callee {
+            Expr::Ident { name, .. } => name == "vec.insert" || name == "std.vec.insert",
+            Expr::Path { parts, .. } => {
+                parts.as_slice() == ["vec", "insert"]
+                    || parts.as_slice() == ["std", "vec", "insert"]
+            }
+            _ => false,
+        }
+    }
+
+    /// Extract `(index_expr, elem_expr)` from a `vec.insert` call classified
+    /// as `MoveKind::VecInsert`.
+    fn insert_args<'a>(&self, var: &str, value: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+        let Expr::Call { callee, args, .. } = value else {
+            return None;
+        };
+        // `vec.insert(x, i, v)` / `std.vec.insert(x, i, v)` — 3-arg free form.
+        if args.len() == 3 && self.move_insert_native(callee) {
+            match &args[0] {
+                Expr::Ident { name, .. } if name == var => Some((&args[1], &args[2])),
+                Expr::Path { parts, .. }
+                    if parts.len() == 2
+                        && parts[1] == var
+                        && self.is_global_key(&parts.join(".")) =>
+                {
+                    Some((&args[1], &args[2]))
+                }
+                _ => None,
+            }
+        // `x.insert(i, v)` — 2-arg method form.
+        } else if args.len() == 2 && is_insert_method_on(callee, var) {
+            Some((&args[0], &args[1]))
+        } else {
+            None
+        }
+    }
+
+    /// Fused `x = vec.insert(x, i, v)` / `x = x.insert(i, v)`.
+    /// `var` is the bare variable name; `home_key` is the name used to
+    /// resolve the slot/env home (bare name for locals, dotted name for
+    /// module-qualified top-level bindings). Returns true when emitted.
+    fn try_emit_move_insert(
+        &mut self,
+        var: &str,
+        home_key: &str,
+        span: Span,
+        value: &Expr,
+    ) -> bool {
+        let nv = self.normalize_move_value(value);
+        let v2 = nv.as_ref().unwrap_or(value);
+        let target = Expr::Ident {
+            name: var.to_string(),
+            span,
+        };
+        if !matches!(
+            classify_self_insert(&target, v2),
+            Some(MoveKind::VecInsert(_))
+        ) {
+            return false;
+        }
+        let (idx, elem) = match self.insert_args(var, value) {
+            Some(a) => a,
+            None => return false,
+        };
+        let home = match self.move_home_of(home_key) {
+            Some(h) => h,
+            None => return false,
+        };
+        // Index first, then element: both observe the slot while intact.
+        self.compile_expr(idx);
+        self.compile_expr(elem);
+        self.emit(Op::VecInsert { home, span });
+        true
+    }
+
     /// Take plan for `x = f(x, ...)` on an Ident target: `Some` home when
     /// every static clause holds (the caller sets `move_take`, compiles the
     /// RHS generically, then clears it). Slot homes of uncaptured,
@@ -1425,6 +1505,13 @@ impl Compiler {
         };
         match classify_self_assign(&target, v2) {
             Some(MoveKind::ThreadCall(var)) if var == parts[1] => {
+                // `vec.insert(x, i, v)` has its own fusion path; don't
+                // classify it as a generic thread call.
+                if let Expr::Call { callee, .. } = value {
+                    if is_insert_callee(callee) {
+                        return None;
+                    }
+                }
                 // The single occurrence must spell the target exactly
                 // (bare or identically qualified): a differently-spelled
                 // occurrence names another variable.
@@ -3377,7 +3464,9 @@ impl Compiler {
                     } else if let Some(op) = self.try_slot_binop(name, value) {
                         self.emit(op);
                         self.stmt_unit(value_discarded)
-                    } else if self.try_emit_move_push_ident(name, *span, value) {
+                    } else if self.try_emit_move_push_ident(name, *span, value)
+                        || self.try_emit_move_insert(name, name, *span, value)
+                    {
                         self.stmt_unit(value_discarded)
                     } else if let Resolved::Slot(dst_slot) = self.resolve(name) {
                         // `x = s.f` -> GetFieldSlotIdx: copy field straight
@@ -3461,6 +3550,14 @@ impl Compiler {
                         }
                     }
                     let full = parts.join(".");
+                    // `bare.e = vec.insert(bare.e, i, v)` / `bare.e = bare.e.insert(i, v)` —
+                    // module-qualified insert take fusion for top-level variables.
+                    if parts.len() == 2 {
+                        let var = &parts[1];
+                        if self.try_emit_move_insert(var, &full, *span, value) {
+                            return self.stmt_unit(value_discarded);
+                        }
+                    }
                     // Take-restore field stores (#242): pure stores and
                     // self-read-modify-write skip the container clone.
                     // Module-namespace targets fall through (their heads
@@ -3913,6 +4010,60 @@ impl Compiler {
                                 });
                                 self.compile_path_store(&recv_parts, e.span());
                                 return StmtValue::None;
+                            }
+                        }
+                    }
+                    // Handle `vec.push(arr, x)` / `std.vec.push(arr, x)`
+                    // as a bare statement: the result (new array) must be
+                    // written back to `arr` so the mutation is visible.
+                    // Mirrors the AOT void-context flat-push fast path and
+                    // the tree-walker write-back. `vec.push`/`std.vec.push`
+                    // are stdlib natives, so they bypass the method write-back
+                    // guard above (which skips stdlib natives).
+                    if let Expr::Path { parts, .. } = callee.as_ref() {
+                        let is_vec_push =
+                            (parts.len() == 2 && parts[0] == "vec" && parts[1] == "push")
+                                || (parts.len() == 3
+                                    && parts[0] == "std"
+                                    && parts[1] == "vec"
+                                    && parts[2] == "push");
+                        if is_vec_push && args.len() == 2 && named.is_empty() {
+                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                let is_native = self
+                                    .native_names
+                                    .as_ref()
+                                    .is_some_and(|n| zz_checker::contains_std(n, &parts.join(".")));
+                                if is_native {
+                                    match self.resolve(arr_name) {
+                                        Resolved::Slot(slot) => {
+                                            self.emit(Op::LoadSlot(slot as u16));
+                                        }
+                                        Resolved::Env => {
+                                            self.emit(Op::LoadVar(arr_name.clone(), e.span()));
+                                        }
+                                        Resolved::State => {
+                                            self.emit(Op::LoadState(arr_name.clone(), e.span()));
+                                        }
+                                    }
+                                    self.compile_expr(&args[1]);
+                                    self.emit(Op::CallNative {
+                                        name: "vec.push".to_string(),
+                                        argc: 2,
+                                        span: e.span(),
+                                    });
+                                    match self.resolve(arr_name) {
+                                        Resolved::Slot(slot) => {
+                                            self.emit(Op::StoreSlot(slot as u16));
+                                        }
+                                        Resolved::Env => {
+                                            self.emit(Op::StoreVar(arr_name.clone(), e.span()));
+                                        }
+                                        Resolved::State => {
+                                            self.emit(Op::StoreState(arr_name.clone(), e.span()));
+                                        }
+                                    }
+                                    return StmtValue::None;
+                                }
                             }
                         }
                     }

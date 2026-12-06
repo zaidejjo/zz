@@ -3588,7 +3588,7 @@ pub fn load_vm_plugins(
                 _ => None,
             };
 
-        // Look for shared library in build/ directory
+        // Look for shared library in the package directory.
         let build_dir = pkg_dir.join("build");
         if !build_dir.exists() {
             continue;
@@ -3596,6 +3596,8 @@ pub fn load_vm_plugins(
 
         // Try the platform's canonical shared-library names, then any
         // `.so`/`.dylib`/`.dll` the build hook actually produced.
+        // Recursively search because Rust cargo builds place artifacts in
+        // nested target/ directories (e.g. build/rust-src/target/release/libfoo.so).
         let mut lib_paths: Vec<PathBuf> = Vec::new();
         let base = dep.name.replace('-', "_");
         let lib_names = [
@@ -3607,27 +3609,34 @@ pub fn load_vm_plugins(
             format!("{base}{}", std::env::consts::DLL_SUFFIX),
         ];
 
+        // First try canonical names in build/
         for lib_name in &lib_names {
             let lib_path = build_dir.join(lib_name);
             if lib_path.exists() && !lib_paths.contains(&lib_path) {
                 lib_paths.push(lib_path);
             }
         }
-        if let Ok(entries) = std::fs::read_dir(&build_dir) {
-            let is_shared_lib = |p: &Path| {
-                matches!(
-                    p.extension().and_then(|e| e.to_str()),
-                    Some(ext) if ext == "so" || ext == "dylib" || ext == "dll"
-                )
-            };
-            let mut scanned: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| is_shared_lib(p) && !lib_paths.contains(p))
-                .collect();
-            scanned.sort();
-            lib_paths.extend(scanned);
+
+        // Recursively scan for shared libraries under the package directory.
+        fn collect_shared_libs(dir: &Path, out: &mut Vec<PathBuf>) {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        collect_shared_libs(&path, out);
+                    } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                        if matches!(ext, "so" | "dylib" | "dll") {
+                            out.push(path);
+                        }
+                    }
+                }
+            }
         }
+        let mut scanned: Vec<PathBuf> = Vec::new();
+        collect_shared_libs(&build_dir, &mut scanned);
+        scanned.sort();
+        scanned.dedup();
+        lib_paths.extend(scanned);
 
         for lib_path in &lib_paths {
             let loaded: Result<(), String> = match &c_funcs {

@@ -1801,6 +1801,11 @@ pub fn build_release(
     };
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create cache: {e}"))?;
+    // Automatically reclaim the build cache if it exceeds 2GB: every entry
+    // is rebuildable on demand (`zz cache clean` does exactly this), so this
+    // keeps the cache from pushing a quota-limited host over the edge during
+    // publishing.
+    let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
     let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
 
     // Cache probe BEFORE the frontend (#629): a warm cache must not pay for

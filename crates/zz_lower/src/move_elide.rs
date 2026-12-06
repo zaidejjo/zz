@@ -26,7 +26,9 @@
 //!   slot is the local (shadowing), so the attempt is abandoned.
 
 use zz_frontend::ast::Expr;
-use zz_frontend::move_elide::{classify_self_assign, unqualify_expr, MoveKind};
+use zz_frontend::move_elide::{
+    classify_self_assign, classify_self_insert, unqualify_expr, MoveKind,
+};
 
 use super::{box_scalar_operand, mangle, Lowerer, NameCtx};
 
@@ -58,7 +60,8 @@ impl Lowerer {
         let nv = unqualify_expr(value, &is_global);
         let t2 = nt.as_ref().unwrap_or(target);
         let v2 = nv.as_ref().unwrap_or(value);
-        let Some(kind) = classify_self_assign(t2, v2) else {
+        let Some(kind) = classify_self_assign(t2, v2).or_else(|| classify_self_insert(t2, v2))
+        else {
             return false;
         };
         // Shadowing: a rewrite plus a live same-named local means the
@@ -72,6 +75,7 @@ impl Lowerer {
         }
         match kind {
             MoveKind::VecPush(var) => self.emit_push_take(&var, value, names, out),
+            MoveKind::VecInsert(var) => self.emit_insert_take(&var, value, names, out),
             MoveKind::FieldPush { obj, field } => {
                 self.emit_field_push_take(&obj, &field, value, names, out)
             }
@@ -204,25 +208,133 @@ impl Lowerer {
             None => return false,
         };
         // Element first, take second: the element observes the slot while
-        // intact, so even impure siblings (calls/closures) are sound here
-        // and the take→push→store window runs no user code at all.
+        // intact; the take→push→store window runs no user code at all.
+        // Compute the element into a temporary BEFORE the take, so expressions
+        // like `d[0]` or `len(d)` observe `d` while it still holds its array
+        // value — the raw inline would read a NULL arr if `d` were already unit.
         let elem_c = self.emit_expr(elem, names, out);
         let elem_boxed = box_scalar_operand(elem, names, &elem_c);
         // Unboxed struct elements (e.g. `arr.push(Pt { ... })`) lower to
         // raw C structs; push takes boxed `zz_value`. Same wrap the
         // binop/native-call paths apply (no-op for anything else).
         let elem_boxed = self.box_struct_operand(elem, elem_boxed, &elem_c, names, out);
+        let elem_tmp = names.fresh("__elem");
+        out.push_str(&format!("    zz_value {elem_tmp} = {elem_boxed};\n"));
         let mv = names.fresh("__mv");
         let err = names.fresh("_e");
         out.push_str(&format!("    zz_value {mv} = {cid};\n"));
-        out.push_str(&format!("    {cid} = zz_unit();\n"));
+        // NOTE: do NOT set cid = zz_unit() before the take — that would
+        // release the array and mv would dangle. The take function adopts
+        // mv's share and returns the same handle (or a new one on fallback).
         out.push_str(&format!(
-            "    {{ int {err} = 0; {cid} = zz_vec_push_take({mv}, {elem_boxed}, &{err}); }}\n"
+            "    {{ int {err} = 0; {cid} = zz_vec_push_take({mv}, {elem_tmp}, &{err}); }}\n"
         ));
         names.invalidate_array_len(var);
         names.invalidate_dict_len(var);
         names.invalidate_stack_array_elems(var);
         true
+    }
+
+    /// Emit `x = vec.insert(x, i, v)` as take→insert→store on the native backend.
+    /// Same rules as push take: element+index first, take second, then
+    /// `zz_vec_insert_take` grows in place when `refs == 1`.
+    fn emit_insert_take(
+        &self,
+        var: &str,
+        original: &Expr,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> bool {
+        let (idx, elem) = match self.insert_args(var, original, names) {
+            Some(a) => a,
+            None => return false,
+        };
+        let (cid, _local) = match self.takeable_slot(names, var) {
+            Some(slot) => slot,
+            None => return false,
+        };
+        // Index and element first, take second: both observe the slot while
+        // intact; the take→insert→store window runs no user code.
+        // Compute idx/elem into temporaries BEFORE the take, so expressions
+        // like `len(d)` observe `d` while it still holds its array value —
+        // the raw `len` inline `d.arr->len` would read a NULL arr if `d`
+        // were already unit.
+        let idx_c = self.emit_expr(idx, names, out);
+        let elem_c = self.emit_expr(elem, names, out);
+        let idx_boxed = box_scalar_operand(idx, names, &idx_c);
+        let elem_boxed = box_scalar_operand(elem, names, &elem_c);
+        let elem_boxed = self.box_struct_operand(elem, elem_boxed, &elem_c, names, out);
+        let idx_tmp = names.fresh("__idx");
+        let elem_tmp = names.fresh("__elem");
+        out.push_str(&format!("    zz_value {idx_tmp} = {idx_boxed};\n"));
+        out.push_str(&format!("    zz_value {elem_tmp} = {elem_boxed};\n"));
+        let mv = names.fresh("__mv");
+        let err = names.fresh("_e");
+        out.push_str(&format!("    zz_value {mv} = {cid};\n"));
+        // NOTE: do NOT set cid = zz_unit() before the take — that would
+        // release the array and mv would dangle. The take function adopts
+        // mv's share and returns the same handle (or a new one on fallback).
+        out.push_str(&format!(
+            "    {{ int {err} = 0; {cid} = zz_vec_insert_take({mv}, {idx_tmp}, {elem_tmp}, &{err}); }}\n"
+        ));
+        names.invalidate_array_len(var);
+        names.invalidate_dict_len(var);
+        names.invalidate_stack_array_elems(var);
+        true
+    }
+
+    /// Extract `(index_expr, elem_expr)` from a `vec.insert` call classified
+    /// as [`MoveKind::VecInsert`]. Read off the *original* RHS.
+    fn insert_args<'a>(
+        &self,
+        var: &str,
+        original: &'a Expr,
+        names: &NameCtx,
+    ) -> Option<(&'a Expr, &'a Expr)> {
+        let Expr::Call { callee, args, .. } = original else {
+            return None;
+        };
+        // `vec.insert(x, i, v)` / `std.vec.insert(x, i, v)`.
+        if args.len() == 3 {
+            let receiver_is_var = match &args[0] {
+                Expr::Ident { name, .. } => name == var,
+                Expr::Path { parts, .. } => {
+                    parts.len() == 2
+                        && parts[1] == var
+                        && names.globals.contains_key(&parts.join("."))
+                }
+                _ => false,
+            };
+            if receiver_is_var {
+                return Some((&args[1], &args[2]));
+            }
+            return None;
+        }
+        // `x.insert(i, v)` (Path or Field receiver).
+        if args.len() == 2 {
+            let receiver_is_var = match callee.as_ref() {
+                Expr::Path { parts, .. } => {
+                    parts.len() == 2
+                        && parts[1] == "insert"
+                        && Self::is_var_head(&parts[0], var, names)
+                }
+                Expr::Field { obj, name, .. } => {
+                    name == "insert"
+                        && match obj.as_ref() {
+                            Expr::Ident { name: n, .. } => n == var,
+                            Expr::Path { parts, .. } => {
+                                parts.len() == 1 && Self::is_var_head(&parts[0], var, names)
+                            }
+                            _ => false,
+                        }
+                }
+                _ => false,
+            };
+            if receiver_is_var {
+                return Some((&args[0], &args[1]));
+            }
+        }
+        None
     }
 
     /// Resolve `var` to `(C id, C type)` when it currently names a flat
