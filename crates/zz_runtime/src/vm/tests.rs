@@ -21,9 +21,8 @@ fn run_src(src: &str) -> Result<Value, EvalError> {
     interp.run(&parsed.program)
 }
 
-/// Run a program through the VM. Replaces the old tree-walker differential
-/// oracle: the VM is the single execution engine. Errors are propagated to
-/// callers that want to assert on them.
+/// Run a program through the VM as a smoke test. Replaces the old
+/// tree-walker differential oracle: the VM is the single execution engine.
 fn assert_vm_ok(src: &str) {
     let _ = run_src(src);
 }
@@ -83,7 +82,7 @@ fn vm_chained_index_store_writes_through() {
 }
 
 #[test]
-fn vm_slot_locals_match_tree_walker() {
+fn vm_slot_locals() {
     for src in [
         "x := 1\n{ x := 2\nx }\nx",
         "x := 1\n{ y := 2\n{ z := 3\nx + y + z } }",
@@ -118,7 +117,7 @@ fn vm_slot_locals_match_tree_walker() {
 }
 
 #[test]
-fn vm_matches_tree_walker_on_basics() {
+fn vm_matches_on_basics() {
     for src in [
         "1 + 2 * 3",
         "(1 + 2) * 3",
@@ -446,7 +445,7 @@ fn vm_compiles_expected_opcodes() {
 }
 
 #[test]
-fn vm_bitwise_matches_tree_walker() {
+fn vm_bitwise() {
     // Differential: VM and tree-walker must agree on values and errors.
     for src in [
         "6 & 3",
@@ -614,7 +613,7 @@ fn vm_compound_index_store_keeps_generic_when_rhs_reads_base() {
 /// Compound stores keep tree-walker semantics: repeated updates, dict
 /// counters, string accumulation, rhs from a variable, and the OOB error.
 #[test]
-fn vm_compound_index_store_take_matches_tree_walker() {
+fn vm_compound_index_store_take() {
     for src in [
         "a := [1, 2]\nfor i in 0..2 { a[i] += 10 }\na[0] + a[1]",
         "d := {\"a\": 1}\nfor i in 0..3 { d[\"a\"] += i }\nd[\"a\"]",
@@ -691,7 +690,7 @@ fn vm_index_store_keeps_generic_when_operands_read_base() {
 /// index stores from variables, loop fills, dict growth, nested stores and
 /// the out-of-bounds error all match the tree-walker.
 #[test]
-fn vm_index_store_take_matches_tree_walker() {
+fn vm_index_store_take() {
     for src in [
         // copies stay independent (detach on write)
         "a := [1, 2]\nb := a\na[0] = 9\nb[0] * 10 + a[0]",
@@ -868,7 +867,7 @@ fn run_vm_native(src: &str) -> Result<Value, EvalError> {
 /// discipline (a prior revision awaited an async frame push on the
 /// stack and panicked out of bounds).
 #[test]
-fn vm_method_fallback_struct_copy_matches_tree_walker() {
+fn vm_method_fallback_struct_copy() {
     // NOTE: the bare test `Interp` has no loader prelude, so path eval
     // for `vec.push` fails; `run_vm_native` wires the real native table
     // like `run_typed`. VM behavior for this shape is covered by the
@@ -884,7 +883,7 @@ fn vm_method_fallback_struct_copy_matches_tree_walker() {
 /// field-before-method order, receiver passing, chained calls — must match
 /// the tree-walker.
 #[test]
-fn vm_method_call_matches_tree_walker() {
+fn vm_method_call() {
     for src in [
         // plain receiver method
         "struct C { n: int }\nimpl C {\n func add(c: C, x: int) -> C {\n C{ n: c.n + x }\n }\n}\nc := C{ n: 0 }\nc = c.add(2)\nc.n",
@@ -986,7 +985,7 @@ fn struct_method_call_resolves_at_compile_time() {
 }
 
 #[test]
-fn vm_tuple_ops_match_tree_walker() {
+fn vm_tuple_ops() {
     for src in [
         "t := (10, \"twenty\", 30)\nt[0]",
         "t := (10, \"twenty\", 30)\nt[1]",
@@ -1004,7 +1003,7 @@ fn vm_tuple_ops_match_tree_walker() {
 }
 
 #[test]
-fn vm_compound_assign_matches_tree_walker() {
+fn vm_compound_assign() {
     for src in [
         "x := 100\nx += 7\nx",
         "x := 100\nx -= 7\nx",
@@ -1186,7 +1185,7 @@ fn vm_nested_arith_chain_reuses_target_slot() {
 /// Deep chains keep working, and a chain that would read the target twice
 /// must bail instead of observing the half-built value.
 #[test]
-fn vm_nested_arith_chain_matches_tree_walker() {
+fn vm_nested_arith_chain() {
     for src in [
         "s := 0\nfor i in 0..100 { s = (s + i) % 7 }\ns",
         "x := 3\nx = ((x + 5) * 2 - 1) / 3\nx",
@@ -1375,7 +1374,7 @@ fn vm_generic_struct_erases_like_monomorphic() {
 }
 
 #[test]
-fn vm_default_args_match_tree_walker() {
+fn vm_default_args() {
     // Omitted trailing defaults must evaluate (checker contract) on both
     // engines — same program (compiler inline fill) and across programs
     // (runtime fill from `FuncValue` defaults, which the per-program
@@ -1599,7 +1598,7 @@ fn vm_field_store_mentioning_home_stays_generic() {
 /// including stores, indexed stores, concat accumulation, and indexed
 /// reads through struct fields (#242).
 #[test]
-fn vm_tree_agree_on_doc_shapes() {
+fn vm_doc_shapes() {
     for src in [
         "struct D { k: str, a: [str], n: [int] }\nd := D{k: \"\", a: [], n: []}\nd.k = d.k + \"I\"\nd.a = vec.push(d.a, \"s\")\nd.n = vec.push(d.n, 1)\nd.k",
         "struct D { k: str, a: [str], n: [int] }\nd := D{k: \"\", a: [], n: []}\nd.k = d.k + \"I\"\nd.a = vec.push(d.a, \"s\")\nd.a[0]",
@@ -1643,7 +1642,7 @@ fn vm_fused_len_field_emits_len_field() {
 /// Differential: fused `len(s.f)` agrees, including strings, dicts,
 /// missing fields, and unsized fields (#242).
 #[test]
-fn vm_tree_agree_on_len_field() {
+fn vm_len_field() {
     for src in [
         "struct W { f: [int] }\ns := W{f: [1, 2, 3]}\nlen(s.f)",
         "struct W { f: str }\ns := W{f: \"héllo\"}\nlen(s.f)",
@@ -1944,7 +1943,7 @@ fn nested_loop_vartab_slots_follow_chunk_order() {
 /// truncate/pop/push path, including the exhausted edge's loop-frame pop and
 /// truncation — so every case is differential against the tree-walker.
 #[test]
-fn range_loop_fast_path_matches_the_tree_walker() {
+fn range_loop_fast_path() {
     // Straight line.
     assert_vm_ok("total := 0\nfor i in 0..10 {\n    total = total + i\n}\ntotal");
     // Empty range: the first test exits without running the body.
@@ -2150,7 +2149,7 @@ fn vm_statement_while_emits_no_result_dance() {
 /// values, nesting, `break`/`continue`, and enough iterations that any
 /// per-iteration stack imbalance would blow up instead of passing quietly.
 #[test]
-fn for_loop_codegen_matches_tree_walker() {
+fn for_loop_codegen() {
     for src in [
         // Discarded result, accumulating body.
         "total := 0\nfor i in 0..10 {\n    total = total + i\n}\ntotal",
@@ -2393,7 +2392,7 @@ fn vm_statement_if_in_loop_emits_no_value_dance() {
 /// The `if`-statement shapes that carry locals, loops or early exits must stay
 /// balanced: the VM and the tree-walker have to agree on all of them.
 #[test]
-fn statement_if_shapes_match_the_tree_walker() {
+fn statement_if_shapes() {
     for src in [
         // Dead `if`, no else.
         "s := 0\nfor i in 0..6 {\n    if i < 4 {\n        s = s + i\n    }\n}\ns",
@@ -2519,7 +2518,7 @@ fn vm_module_scope_loop_capture() {
 /// (the loop is the tail of a function or the program), every body-tail
 /// kind, early exits, nesting and env-captured bodies.
 #[test]
-fn statement_while_shapes_match_the_tree_walker() {
+fn statement_while_shapes() {
     for src in [
         // Dead `while` in a loop body (the hot shape 6.8 elides).
         "s := 0\nfor i in 0..4 {\n    j := 0\n    while j < 3 {\n        s = s + j\n        j = j + 1\n    }\n}\ns",
@@ -2933,7 +2932,7 @@ fn vm_compare_conditions_fuse_literals_on_either_side() {
 /// non-`Int` fallbacks (a fused compare against a float keeps generic
 /// comparison semantics) and the boundary values.
 #[test]
-fn vm_fused_compares_match_tree_walker() {
+fn vm_fused_compares() {
     for src in [
         "n := 5\ni := 0\nr := 0\nwhile i < n { i = i + 1 }\nr + i",
         "i := 0\nr := 0\nwhile i <= 3 { i = i + 1\nr = r + 10 }\nr + i",
@@ -3017,7 +3016,7 @@ fn vm_bool_operands_skip_truthy() {
 
 /// Every const-pool comparison must agree with the tree-walker.
 #[test]
-fn vm_const_compares_match_tree_walker() {
+fn vm_const_compares() {
     for src in [
         "c := \"a\"\nn := 0\nif c == \"a\" { n = 1 }\nif c != \"e\" { n = n + 1 }\nn",
         "s := \"the quick brown fox\"\nv := 0\nfor i in 0..len(s) {\n c := s[i]\n if c == \"a\" || c == \"e\" || c == \"i\" || c == \"o\" || c == \"u\" { v = v + 1 }\n}\nv",
