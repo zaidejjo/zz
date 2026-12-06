@@ -803,6 +803,16 @@ impl Lowerer {
                         match ctype {
                             "int64_t" | "double" | "bool" => cid.to_string(),
                             _ if self.is_struct_type_str(ctype) => cid.to_string(),
+                            // Native callees borrow their arguments (never
+                            // retain/release them), so a module global —
+                            // always a `Path` after namespace rewriting —
+                            // must pass bare like the Ident arm does. A
+                            // `zz_clone` here leaks a share: the array's
+                            // refs stays above 1, `vec.push`/`vec.insert`
+                            // take paths miss their refs==1 fast path, and
+                            // every op copies the whole array (O(n²) time
+                            // and memory until the process dies).
+                            _ if self.native_call_args.get() => cid.to_string(),
                             _ => format!("zz_clone({cid})"),
                         }
                     } else {
@@ -4691,6 +4701,8 @@ impl Lowerer {
         // Natives borrow their arguments (they never retain or release
         // them), so pass Ident arguments bare instead of zz_clone — a clone
         // would bump the refcount with nothing to drop it, leaking the share.
+        // Module globals are Paths and take the same rule (see the Path arm
+        // of emit_expr_inner).
         let std_name = format!("std.{cname}");
         let is_native_call = self.reachable_natives.contains(&cname)
             || self.reachable_natives.contains(&std_name)
