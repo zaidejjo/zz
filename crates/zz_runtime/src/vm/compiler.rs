@@ -4,7 +4,7 @@ use std::sync::Arc;
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
     classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
-    has_early_exit, is_insert_method_on, unqualify_expr, MoveKind,
+    has_early_exit, is_insert_callee, is_insert_method_on, unqualify_expr, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -1505,6 +1505,13 @@ impl Compiler {
         };
         match classify_self_assign(&target, v2) {
             Some(MoveKind::ThreadCall(var)) if var == parts[1] => {
+                // `vec.insert(x, i, v)` has its own fusion path; don't
+                // classify it as a generic thread call.
+                if let Expr::Call { callee, .. } = value {
+                    if is_insert_callee(callee) {
+                        return None;
+                    }
+                }
                 // The single occurrence must spell the target exactly
                 // (bare or identically qualified): a differently-spelled
                 // occurrence names another variable.

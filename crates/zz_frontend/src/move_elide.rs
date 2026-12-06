@@ -82,7 +82,7 @@ fn is_push_callee(callee: &Expr) -> bool {
 }
 
 /// `vec.insert` / `std.vec.insert` callee spellings (3-arg form: arr, idx, elem).
-fn is_insert_callee(callee: &Expr) -> bool {
+pub fn is_insert_callee(callee: &Expr) -> bool {
     match callee {
         Expr::Ident { name, .. } => name == "vec.insert" || name == "std.vec.insert",
         Expr::Path { parts, .. } => {
@@ -1024,7 +1024,6 @@ pub fn classify_self_insert(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
                 && is_insert_callee(callee)
                 && args.len() == 3
                 && as_field_path(&args[0]) == Some((obj, field))
-                && count_field_refs(rhs, obj, field) == 1
             {
                 return Some(MoveKind::VecInsert(obj.to_string()));
             }
@@ -1050,10 +1049,12 @@ pub fn classify_self_insert(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
     if is_insert_method_on(callee, var) && args.len() == 2 {
         return Some(MoveKind::VecInsert(var.clone()));
     }
-    if !named.is_empty() || count_refs(rhs, var) != 1 {
+    if !named.is_empty() {
         return None;
     }
     // `x = vec.insert(x, i, v)`: x is args[0], index args[1], elem args[2].
+    // x may appear in index/elem args — they're evaluated pre-take, while
+    // the slot is still intact. x must appear exactly once as args[0].
     if is_insert_callee(callee) && args.len() == 3 {
         if matches!(&args[0], Expr::Ident { name: n, .. } if n == var) {
             return Some(MoveKind::VecInsert(var.clone()));
@@ -1148,6 +1149,12 @@ fn classify_with(target: &Expr, rhs: &Expr, is_push: &dyn Fn(&Expr) -> bool) -> 
         }
         _ => false,
     };
+    // `vec.insert(x, i, v)` has its own fusion path in [`classify_self_insert`];
+    // don't swallow it as a generic thread call here (that would skip the
+    // take fast path and fall back to full-array dup on every insert).
+    if is_insert_callee(callee) {
+        return None;
+    }
     // No early exits anywhere in the RHS: the take precedes user code, so
     // the store must be guaranteed to run.
     if callee_ok

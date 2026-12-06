@@ -388,8 +388,8 @@ void zz_array_push(zz_array *a, zz_value item) {
             a->items = new_items;
             // Preserve an accurate `refs == 1` (fresh heap array claiming
             // its first buffer): it proves single ownership, which the
-            // move-aware push relies on. Anything else becomes 0.
-            if (a->refs != 1) a->refs = 0;
+            // move-aware push relies on. Anything else becomes 1.
+            if (a->refs != 1) a->refs = 1;
         } else {
             a->items = (zz_value *)realloc(a->items, nc * sizeof(zz_value));
             if (!a->items) {
@@ -1506,7 +1506,7 @@ zz_value zz_vec_insert_take(zz_value taken, zz_value idx, zz_value item, int *er
         for (size_t j = a->len; j > (size_t)i; j--) {
             a->items[j] = a->items[j - 1];
         }
-        a->items[i] = item;
+        a->items[i] = zz_heal_for_move(item);
         a->len += 1;
         return taken;
     }
@@ -1632,7 +1632,7 @@ zz_value zz_vec_insert(zz_value arr, zz_value idx, zz_value item, int *err) {
             for (size_t j = 0; j < o->len; j++) new_items[j] = o->items[j];
             o->items = new_items;
             // Preserve `refs == 1` (see `zz_array_push`).
-            if (o->refs != 1) o->refs = 0;
+            if (o->refs != 1) o->refs = 1;
         } else {
             o->items = (zz_value *)realloc(o->items, new_cap * sizeof(zz_value));
             if (!o->items) { if (err) *err = 1; return zz_unit(); }
