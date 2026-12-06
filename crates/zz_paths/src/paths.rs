@@ -147,7 +147,7 @@ pub fn zz_temp_dir() -> PathBuf {
     // real filesystem with far more headroom. Every temp dir zz creates is
     // short-lived scratch, rebuildable on demand, so nothing precious lives
     // here.
-    zz_home().join(".zz").join("tmp")
+    zz_home().join("tmp")
 }
 
 /// `~/.zz/packages/` — CAS source storage.
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn zz_temp_dir_defaults_to_home_zz_tmp() {
         let _scope = env_scope(&[("ZZ_TEMP_DIR", None)]);
-        let expected = zz_home().join(".zz").join("tmp");
+        let expected = zz_home().join("tmp");
         assert_eq!(zz_temp_dir(), expected);
     }
 
