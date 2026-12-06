@@ -223,7 +223,9 @@ impl Lowerer {
         let mv = names.fresh("__mv");
         let err = names.fresh("_e");
         out.push_str(&format!("    zz_value {mv} = {cid};\n"));
-        out.push_str(&format!("    {cid} = zz_unit();\n"));
+        // NOTE: do NOT set cid = zz_unit() before the take — that would
+        // release the array and mv would dangle. The take function adopts
+        // mv's share and returns the same handle (or a new one on fallback).
         out.push_str(&format!(
             "    {{ int {err} = 0; {cid} = zz_vec_push_take({mv}, {elem_tmp}, &{err}); }}\n"
         ));
@@ -269,7 +271,9 @@ impl Lowerer {
         let mv = names.fresh("__mv");
         let err = names.fresh("_e");
         out.push_str(&format!("    zz_value {mv} = {cid};\n"));
-        out.push_str(&format!("    {cid} = zz_unit();\n"));
+        // NOTE: do NOT set cid = zz_unit() before the take — that would
+        // release the array and mv would dangle. The take function adopts
+        // mv's share and returns the same handle (or a new one on fallback).
         out.push_str(&format!(
             "    {{ int {err} = 0; {cid} = zz_vec_insert_take({mv}, {idx_tmp}, {elem_tmp}, &{err}); }}\n"
         ));
