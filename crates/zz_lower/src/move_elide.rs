@@ -208,20 +208,24 @@ impl Lowerer {
             None => return false,
         };
         // Element first, take second: the element observes the slot while
-        // intact, so even impure siblings (calls/closures) are sound here
-        // and the take→push→store window runs no user code at all.
+        // intact; the take→push→store window runs no user code at all.
+        // Compute the element into a temporary BEFORE the take, so expressions
+        // like `d[0]` or `len(d)` observe `d` while it still holds its array
+        // value — the raw inline would read a NULL arr if `d` were already unit.
         let elem_c = self.emit_expr(elem, names, out);
         let elem_boxed = box_scalar_operand(elem, names, &elem_c);
         // Unboxed struct elements (e.g. `arr.push(Pt { ... })`) lower to
         // raw C structs; push takes boxed `zz_value`. Same wrap the
         // binop/native-call paths apply (no-op for anything else).
         let elem_boxed = self.box_struct_operand(elem, elem_boxed, &elem_c, names, out);
+        let elem_tmp = names.fresh("__elem");
+        out.push_str(&format!("    zz_value {elem_tmp} = {elem_boxed};\n"));
         let mv = names.fresh("__mv");
         let err = names.fresh("_e");
         out.push_str(&format!("    zz_value {mv} = {cid};\n"));
         out.push_str(&format!("    {cid} = zz_unit();\n"));
         out.push_str(&format!(
-            "    {{ int {err} = 0; {cid} = zz_vec_push_take({mv}, {elem_boxed}, &{err}); }}\n"
+            "    {{ int {err} = 0; {cid} = zz_vec_push_take({mv}, {elem_tmp}, &{err}); }}\n"
         ));
         names.invalidate_array_len(var);
         names.invalidate_dict_len(var);
@@ -249,17 +253,25 @@ impl Lowerer {
         };
         // Index and element first, take second: both observe the slot while
         // intact; the take→insert→store window runs no user code.
+        // Compute idx/elem into temporaries BEFORE the take, so expressions
+        // like `len(d)` observe `d` while it still holds its array value —
+        // the raw `len` inline `d.arr->len` would read a NULL arr if `d`
+        // were already unit.
         let idx_c = self.emit_expr(idx, names, out);
         let elem_c = self.emit_expr(elem, names, out);
         let idx_boxed = box_scalar_operand(idx, names, &idx_c);
         let elem_boxed = box_scalar_operand(elem, names, &elem_c);
         let elem_boxed = self.box_struct_operand(elem, elem_boxed, &elem_c, names, out);
+        let idx_tmp = names.fresh("__idx");
+        let elem_tmp = names.fresh("__elem");
+        out.push_str(&format!("    zz_value {idx_tmp} = {idx_boxed};\n"));
+        out.push_str(&format!("    zz_value {elem_tmp} = {elem_boxed};\n"));
         let mv = names.fresh("__mv");
         let err = names.fresh("_e");
         out.push_str(&format!("    zz_value {mv} = {cid};\n"));
         out.push_str(&format!("    {cid} = zz_unit();\n"));
         out.push_str(&format!(
-            "    {{ int {err} = 0; {cid} = zz_vec_insert_take({mv}, {idx_boxed}, {elem_boxed}, &{err}); }}\n"
+            "    {{ int {err} = 0; {cid} = zz_vec_insert_take({mv}, {idx_tmp}, {elem_tmp}, &{err}); }}\n"
         ));
         names.invalidate_array_len(var);
         names.invalidate_dict_len(var);
