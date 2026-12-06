@@ -1,3 +1,3 @@
-// features: suggestion
+// features: error-case
 // E2E: far-away typo gets no suggestion (missing hint is better than wrong hint).
 println(zzzzzzzzzz)

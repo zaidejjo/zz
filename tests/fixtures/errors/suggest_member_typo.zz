@@ -1,4 +1,4 @@
-// features: suggestion, std-fs
+// features: error-case, std-fs
 // E2E: namespace member typo suggests closest member with description (unqualified spelling).
 import std.fs
 

@@ -1,4 +1,4 @@
-// features: suggestion
+// features: error-case
 // E2E: struct field typo suggests closest field.
 struct Point {
     x: int,

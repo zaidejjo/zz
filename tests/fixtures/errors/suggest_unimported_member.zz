@@ -1,4 +1,4 @@
-// features: suggestion, std-fs
+// features: error-case, std-fs
 // E2E: wrong member on NOT-imported module suggests import + closest member.
 // Module not imported at all.
 fs.remove("x")

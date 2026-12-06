@@ -1,3 +1,3 @@
-// features: suggestion
+// features: error-case
 // E2E: wrong type name suggests closest type.
 x:strng = "hello"
