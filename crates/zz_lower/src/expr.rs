@@ -502,21 +502,14 @@ impl Lowerer {
                 }
             }
             Expr::Ident { name, .. } => {
-                // State variable read: read under the state lock when
-                // concurrency is reachable, else plain access (D8
-                // lock elision). `zz_state_load_checked` still guards
-                // read-before-init (D1). When inside a batched read
-                // (state_read_batch_depth > 0), emit_state_read skips
-                // lock/unlock since the outermost caller already holds it,
-                // so multiple state reads in one expression (e.g. `a + b`)
-                // are atomic under a single lock acquisition.
-                if self.state_set.contains(name) {
-                    let cid = Lowerer::state_cid(name);
-                    let flag = format!("{}_init", cid);
-                    let tmp = names.fresh("_s");
-                    self.emit_state_read(&cid, &flag, name, &tmp, out);
-                    return tmp;
-                }
+                // A local binding (parameter, loop var, block local) shadows
+                // any module-level state binding of the same bare name.
+                // Resolve locals first so e.g. `path.join(a: str, b: str)`
+                // reads its parameters, not the program's state `a`/`b`.
+                // Only names that are not locally bound fall through to the
+                // state-read path below (which emits `zz_state_load_checked`
+                // against `zz_state_<name>` globals that program units
+                // declare `extern`; stdlib units must never reference them).
                 match names.lookup(name) {
                     Some(cid) => {
                         // Check if the variable is a scalar type that can be used directly
@@ -550,6 +543,21 @@ impl Lowerer {
                             // Fallback to safe behavior if type unknown
                             format!("zz_clone({cid})")
                         }
+                    }
+                    None if self.state_set.contains(name) => {
+                        // State variable read: read under the state lock when
+                        // concurrency is reachable, else plain access (D8
+                        // lock elision). `zz_state_load_checked` still guards
+                        // read-before-init (D1). When inside a batched read
+                        // (state_read_batch_depth > 0), emit_state_read skips
+                        // lock/unlock since the outermost caller already holds it,
+                        // so multiple state reads in one expression (e.g. `a + b`)
+                        // are atomic under a single lock acquisition.
+                        let cid = Lowerer::state_cid(name);
+                        let flag = format!("{}_init", cid);
+                        let tmp = names.fresh("_s");
+                        self.emit_state_read(&cid, &flag, name, &tmp, out);
+                        tmp
                     }
                     None => {
                         // Bare selective-import consts (`import std.math(PI)`
@@ -4531,8 +4539,14 @@ impl Lowerer {
             // so the atomic retain that Ident emission adds is pure
             // overhead in tight push loops. Pass plain Ident receivers
             // borrowed; complex receivers already come out uncloned.
+            // Resolve the native impl under both the bare spelling (`vec.push`)
+            // and the canonical `std.` spelling (`std.vec.push`); the runtime
+            // table only registers the qualified form, so a bare lookup misses
+            // and statement-position pushes fall through to the cloning path,
+            // silently dropping the mutation.
+            let std_cname = format!("std.{cname}");
             let borrow_recv = matches!(
-                native_impl(&cname),
+                native_impl(&cname).or_else(|| native_impl(&std_cname)),
                 Some("zz_vec_push") | Some("zz_vec_append")
             ) && matches!(recv, Expr::Ident { .. });
             // In expression context (result used), clone the receiver so
@@ -4564,7 +4578,12 @@ impl Lowerer {
             // `zz_vec_push` native (avoids zz_value boxing per element).
             // Handles both `arr.push(x)` (Ident receiver) and
             // `ns.arr.push(x)` (Path receiver for namespaced globals).
-            if borrow_recv {
+            // Flat-array push mutates the receiver in place, so it is only
+            // sound in void (statement) context. In expression context
+            // (`c := arr.push(x)`) the original must stay untouched and a
+            // copy-on-write array returned — that path goes through
+            // `zz_vec_push` below instead.
+            if borrow_recv && *self.void_context.borrow() {
                 let (recv_name, recv_type) = match recv {
                     Expr::Ident { name, .. } => {
                         let ctype = names.lookup_type(name.as_str()).unwrap_or("");
@@ -7314,6 +7333,18 @@ impl Lowerer {
                 _ => None,
             },
             Expr::Call { callee, .. } => {
+                // `x.expect(msg)`, `x.unwrap()`, `x.unwrap_or(def)`: resolve
+                // the method namespace from the receiver's Result/Option type
+                // (so `regexp.compile("...").expect(...)` picks `result.*`),
+                // not from the unwrapped return type.
+                if let Expr::Field {
+                    obj, name: method, ..
+                } = callee.as_ref()
+                {
+                    if matches!(method.as_str(), "expect" | "unwrap" | "unwrap_or") {
+                        return self.infer_expr_type(obj, names);
+                    }
+                }
                 // Call results take the callee's declared return type. The
                 // loader qualifies same-file calls with their module
                 // (`unwrap_test.maybe_ok`), so try the joined spelling, the
@@ -7324,7 +7355,15 @@ impl Lowerer {
                     _ => return None,
                 };
                 let leaf = name.rsplit('.').next().unwrap_or(&name);
-                let cands = [name.clone(), leaf.to_string(), format!("std.{leaf}")];
+                // Pure-ZZ stdlib functions are seeded under their fully
+                // qualified spelling (`std.regexp.compile`), so try that
+                // too (the bare `regexp.compile` spelling is not seeded).
+                let cands = [
+                    name.clone(),
+                    format!("std.{name}"),
+                    leaf.to_string(),
+                    format!("std.{leaf}"),
+                ];
                 cands
                     .iter()
                     .find_map(|c| self.tp.funcs.get(c).map(|sig| sig.ret.clone()))

@@ -9,6 +9,9 @@
 // The reference scan in the loader now records those namespaces, so all
 // engines agree. Bare *natives* (`str.length`) stay legal everywhere and
 // must not drag a module in.
+import std.math
+import std.str
+
 func main() {
     println(str.repeat("ab", 2))
     println(str.reverse("abc"))
