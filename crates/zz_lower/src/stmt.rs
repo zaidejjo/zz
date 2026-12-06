@@ -1405,37 +1405,59 @@ impl Lowerer {
                                     let func = names.current_scope.clone();
                                     // Fast path: direct entries[] write when there's room.
                                     // Fall back to zz_index_set when the dict is full.
-                                    out.push_str("    { int _e = 0; if (");
+                                    // Check for a duplicate key first: replace the
+                                    // existing value in place instead of appending a
+                                    // second entry (which would diverge from the VM,
+                                    // where d["a"]=1; d["a"]=2 yields len=1).
+                                    out.push_str("    { int _e = 0; int64_t _dup = -1; if (");
                                     out.push_str(&len_cid);
                                     out.push_str(" < ");
                                     out.push_str(&cap_cid);
-                                    out.push_str(") {\n      ");
+                                    out.push_str(") {\n      for (int64_t _i = 0; _i < ");
+                                    out.push_str(&len_cid);
+                                    out.push_str("; _i++) { if (zz_key_eq(");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->entries[_i].key, ");
+                                    out.push_str(&key);
+                                    out.push_str(")) { _dup = _i; break; } }\n      if (_dup >= 0) {\n        zz_assign(&");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->entries[_dup].val, ");
+                                    out.push_str(&boxed_val);
+                                    out.push_str(");\n      } else {\n        ");
                                     out.push_str(&cid);
                                     out.push_str(".dict->entries[");
                                     out.push_str(&len_cid);
                                     out.push_str("].key = zz_clone(");
                                     out.push_str(&key);
-                                    out.push_str(");\n      zz_assign(&");
+                                    out.push_str(");\n        zz_assign(&");
                                     out.push_str(&cid);
                                     out.push_str(".dict->entries[");
                                     out.push_str(&len_cid);
                                     out.push_str("].val, ");
                                     out.push_str(&boxed_val);
-                                    out.push_str(");\n      ");
+                                    out.push_str(");\n        ");
                                     out.push_str(&cid);
-                                    out.push_str(".dict->has_heap_keys = 1;\n      ");
+                                    out.push_str(".dict->has_heap_keys = 1;\n        ");
                                     out.push_str(&cid);
                                     out.push_str(
                                         ".dict->has_heap_values = 1;
-      ",
+        ",
                                     );
                                     out.push_str(&cid);
                                     out.push_str(
                                         ".dict->len++;
-      ",
+        ",
                                     );
+                                    // Sync the local len tracker so a subsequent
+                                    // insert on the same dict sees the updated
+                                    // length (and finds duplicate keys).
+                                    out.push_str("        ");
+                                    out.push_str(&len_cid);
+                                    out.push_str(" = ");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->len;\n");
                                     out.push_str(
-                                        "} else {
+                                        "      }\n    } else {
       zz_index_set(&",
                                     );
                                     out.push_str(&cid);

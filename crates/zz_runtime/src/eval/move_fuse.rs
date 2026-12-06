@@ -229,8 +229,16 @@ impl Interp {
         if self.env.owner_link(var).is_none() {
             return Ok(false);
         }
-        let idx = self.eval(&args[0])?.into_value()?;
-        let elem = self.eval(&args[1])?.into_value()?;
+        // `vec.insert(x, i, v)` — 3 args: args[0]=container, args[1]=index,
+        // args[2]=element. Method form `x.insert(i, v)` — 2 args:
+        // args[0]=index, args[1]=element.
+        let (idx_arg, elem_arg) = if args.len() == 3 {
+            (&args[1], &args[2])
+        } else {
+            (&args[0], &args[1])
+        };
+        let idx = self.eval(idx_arg)?.into_value()?;
+        let elem = self.eval(elem_arg)?.into_value()?;
         let taken = match self.env.take(var) {
             Some(v) => v,
             None => {

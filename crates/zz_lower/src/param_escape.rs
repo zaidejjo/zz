@@ -1287,15 +1287,29 @@ impl<'a> FreshDictUseScan<'a> {
                 }
                 self.expr(value);
             }
-            Stmt::For { body, .. } => self.block(body),
+            Stmt::For { iter, body, .. } => {
+                // Scan the iter expression too: a fresh-dict mention in the
+                // `for` iter (e.g. `for k in d`) is a read that disqualifies
+                // the fast-path layout.
+                self.expr(iter);
+                self.block(body);
+            }
             Stmt::Expr(Expr::Block(b)) => self.block(b),
-            Stmt::Expr(Expr::If { then, els, .. }) => {
+            Stmt::Expr(Expr::If {
+                cond, then, els, ..
+            }) => {
+                // Scan the condition too: `if d["k"] == …` reads the dict.
+                self.expr(cond);
                 self.block(then);
                 if let Some(Expr::Block(b)) = els.as_deref() {
                     self.block(b);
                 }
             }
-            Stmt::Expr(Expr::While { body, .. }) => self.block(body),
+            Stmt::Expr(Expr::While { cond, body, .. }) => {
+                // Scan the condition too: `while … < len(d)` reads the dict.
+                self.expr(cond);
+                self.block(body);
+            }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
                     self.poison_expr(v);
