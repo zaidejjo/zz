@@ -1,10 +1,9 @@
-# Runtime and codegen — tree-walker, VM, AOT
+# Runtime and codegen — VM, AOT
 
 ## Runtimes
 
 | Engine | Command | Notes |
 |---|---|---|
-| Tree-walker | `zz run` internals | `Env::get` deep-copies; mirrors take-restore behind `run_tree_walker` |
 | Bytecode VM | `zz run` | `LoadVar`/`LoadSlot` copy; `TakeVar`/`TakeSlot` move self-reassignments; loop safepoints folded into `ForNext`/`WhileCond` |
 | AOT | `zz build`, `zz run --native` | HIR→C (`lower/`) + chunk→C (`chunk.rs`), Clang driver, PGO, cross |
 
