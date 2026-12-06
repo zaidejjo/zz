@@ -1,0 +1,18 @@
+// features: arrays, assert, comparison, func-call, int-arith, locals, print, return, std-vec, vec-push
+// Regression: bare-statement `vec.push(v, x)` must mutate `v` in place on the
+// VM, matching AOT and the method form `v.push(x)`. Without this the push is a
+// silent no-op (`v` stays empty) on the VM only.
+import std.vec
+
+func main() -> int {
+    v := []
+    vec.push(v, 1)
+    vec.push(v, 2)
+    vec.push(v, 3)
+    assert(len(v) == 3)
+    assert(v[0] == 1)
+    assert(v[1] == 2)
+    assert(v[2] == 3)
+    println("vec_push_statement_mut_ok")
+    return 0
+}

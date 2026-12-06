@@ -580,6 +580,24 @@ fn vm_fused_free_push_emits_vec_push_not_method() {
     );
 }
 
+/// A bare-statement free-form push `vec.push(b, e)` (discarded result) must
+/// also fuse to [`Op::VecPush`] so it mutates `b` in place, matching AOT.
+/// The push is a non-final statement here so its result is discarded.
+#[test]
+fn vm_fused_free_push_statement_emits_vec_push() {
+    let chunk = compile_with_push_native("b := []\nvec.push(b, 1)\nb\n");
+    assert!(
+        has_op(&chunk, |op| matches!(op, Op::VecPush { .. })),
+        "expected fused VecPush for bare statement, got {:?}",
+        chunk.code
+    );
+    assert!(
+        !has_op(&chunk, |op| matches!(op, Op::VecPushMethod { .. })),
+        "bare free push must not take the method path: {:?}",
+        chunk.code
+    );
+}
+
 /// The method form `b = b.push(e)` (1 arg) fuses through the
 /// runtime-checked [`Op::VecPushMethod`].
 #[test]

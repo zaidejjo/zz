@@ -1228,6 +1228,13 @@ parity_strict!(
     "regression",
     "array_push_growth_test.zz"
 );
+// Bare-statement `vec.push(v, x)` must mutate `v` in place on the VM (match
+// AOT and the method form `v.push(x)`).
+parity_strict!(
+    parity_regression_vec_push_statement_mut,
+    "regression",
+    "vec_push_statement_mut.zz"
+);
 // M0 edge corpus: strict-parity probes (both engines agree).
 parity_strict!(
     parity_regression_edge_shift_mask,
