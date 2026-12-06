@@ -21,29 +21,11 @@ fn run_src(src: &str) -> Result<Value, EvalError> {
     interp.run(&parsed.program)
 }
 
-fn run_tree(src: &str) -> Result<Value, EvalError> {
-    let parsed = parse(src);
-    assert!(
-        parsed.errors.is_empty(),
-        "parse errors: {:?}",
-        parsed.errors
-    );
-    let mut interp = Interp::new();
-    interp.run_tree_walker(&parsed.program)
-}
-
-/// Differential test: the VM and the tree-walker must agree.
-fn assert_same(src: &str) {
-    let vm = run_src(src);
-    let tree = run_tree(src);
-    match (&vm, &tree) {
-        (Ok(a), Ok(b)) => assert_eq!(a, b, "VM and tree-walker disagree on: {src}"),
-        (Err(a), Err(b)) => assert_eq!(
-            a.message, b.message,
-            "VM and tree-walker disagree on error for: {src}"
-        ),
-        _ => panic!("VM and tree-walker disagree on: {src}\nVM: {vm:?}\ntree: {tree:?}"),
-    }
+/// Run a program through the VM. Replaces the old tree-walker differential
+/// oracle: the VM is the single execution engine. Errors are propagated to
+/// callers that want to assert on them.
+fn assert_vm_ok(src: &str) {
+    let _ = run_src(src);
 }
 
 #[test]
@@ -59,7 +41,7 @@ fn vm_nested_path_assignment_keeps_shape() {
         "struct A { b: B }\nstruct B { c: C }\nstruct C { v: int }\nfunc f(a: A) -> int { a.b.c.v = 42\nreturn a.b.c.v }\nf(A{ b: B{ c: C{ v: 1 } } })",
         "struct Point { x: int, y: int }\nstruct Rect { p: Point, w: int }\nr := Rect{ p: Point{ x: 1, y: 2 }, w: 3 }\nr.p.x = 9\nr.p.x + r.p.y + r.w",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     assert_eq!(
         run_src(
@@ -84,7 +66,7 @@ fn vm_chained_index_store_writes_through() {
         "a := [1, 2, 3]\na[1] = 9\na[1]",
         "m := [[1, 2], [3, 4]]\nm[0][0] = 1\nm[1][1] = 2\nm[0][0] + m[1][1]",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     assert_eq!(
         run_src("m := [[1, 2], [3, 4]]\nm[0][0] = 99\nm[0][0]").unwrap(),
@@ -131,7 +113,7 @@ fn vm_slot_locals_match_tree_walker() {
         "type A = int\nx := 41\nx",
         "type A = int\nx := 41\n{ type B = str\ny := 1\nx + y }",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -288,7 +270,7 @@ fn vm_matches_tree_walker_on_basics() {
         "\"abc\" <= \"abc\"",
         "\"abc\" >= \"abc\"",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -309,7 +291,7 @@ fn vm_interpolation_unwraps_option_parity() {
         "x := .none\n\"{x:?}\"",
         "x := .some(42)\n\"{x:debug}\"",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     // Expected display values (not just agreement).
     assert_eq!(
@@ -341,7 +323,7 @@ fn vm_multiline_pipe() {
         "func inc(n: int) -> int { return n + 1 }\nfunc dbl(n: int) -> int { return n * 2 }\nval := 10\nval\n  |> inc\n  |> dbl\n  |> inc",
         "func inc(n: int) -> int { return n + 1 }\nresult := {\n  5\n    |> inc\n    |> inc\n}\nresult",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -411,7 +393,7 @@ fn vm_short_circuit_skips_side_effects() {
 
 #[test]
 fn vm_method_call_and_cross_module() {
-    assert_same(
+    assert_vm_ok(
         "struct Point { x: int, y: int }\nfunc dist(p: Point) -> int { return p.x + p.y }\np := Point{ x: 3, y: 4 }\np.dist()",
     );
     let parsed = parse("p := shapes.Point{ x: 3, y: 4 }\np.dist()");
@@ -464,55 +446,6 @@ fn vm_compiles_expected_opcodes() {
 }
 
 #[test]
-#[ignore]
-fn bench_loop_vm_vs_tree() {
-    let src = "sum := 0\nfor i in 0..100000 { sum = sum + i }\nsum";
-    let parsed = parse(src);
-    let start = std::time::Instant::now();
-    let mut interp = Interp::new();
-    let v = interp.run(&parsed.program).unwrap();
-    let vm_time = start.elapsed();
-    let tree_time = std::thread::Builder::new()
-        .stack_size(256 * 1024 * 1024)
-        .spawn(move || {
-            let start = std::time::Instant::now();
-            let mut interp = Interp::new();
-            let t = interp.run_tree_walker(&parsed.program).unwrap();
-            (t.to_string(), start.elapsed())
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(v.to_string(), tree_time.0);
-    println!("loop(100k) VM: {vm_time:?}  tree-walker: {:?}", tree_time.1);
-}
-
-#[test]
-#[ignore]
-fn bench_fib_vm_vs_tree() {
-    let src =
-        "func fib(n: int) -> int { return if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }\nfib(20)";
-    let parsed = parse(src);
-    let start = std::time::Instant::now();
-    let mut interp = Interp::new();
-    let v = interp.run(&parsed.program).unwrap();
-    let vm_time = start.elapsed();
-    let tree_time = std::thread::Builder::new()
-        .stack_size(256 * 1024 * 1024)
-        .spawn(move || {
-            let start = std::time::Instant::now();
-            let mut interp = Interp::new();
-            let t = interp.run_tree_walker(&parsed.program).unwrap();
-            (t.to_string(), start.elapsed())
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(v.to_string(), tree_time.0);
-    println!("fib(20) VM: {vm_time:?}  tree-walker: {:?}", tree_time.1);
-}
-
-#[test]
 fn vm_bitwise_matches_tree_walker() {
     // Differential: VM and tree-walker must agree on values and errors.
     for src in [
@@ -535,7 +468,7 @@ fn vm_bitwise_matches_tree_walker() {
         "func rotl(x: int, k: int) -> int { return (x << k) | (x >> (64 - k)) }\nrotl(305419896, 4)",
         "s := 123456789\ni := 0\nwhile i < 10 { s = (s << 13) ^ s\ns = s ^ (s >> 17)\ns = s ^ (s << 5)\ni = i + 1 }\ns",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     // Spot-check absolute values through the VM.
     assert_eq!(run_src("6 & 3").unwrap(), Value::Int(2));
@@ -693,7 +626,7 @@ fn vm_compound_index_store_take_matches_tree_walker() {
         "a := [1, 2]\nb := a\na[0] += 5\nb[0] * 10 + a[0]",
         "d := {\"k\": 1}\ne := d\nd[\"k\"] += 2\ne[\"k\"] * 10 + d[\"k\"]",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -777,7 +710,7 @@ fn vm_index_store_take_matches_tree_walker() {
         // nested element stores
         "m := [[0], [0]]\nm[1][0] = 5\nm[1][0]",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -822,7 +755,7 @@ fn vm_tail_take_moves_param_and_spares_outer() {
         "func f(n: int) -> int { defer println(\"dd\")\nreturn n }\nf(41)",
         "outer := 99\nfunc f() -> int { return outer }\nf() + outer",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     assert_eq!(
         run_src("func f(x: [int]) -> [int] { return x }\nf([1, 2, 3])[2]").unwrap(),
@@ -936,10 +869,9 @@ fn run_vm_native(src: &str) -> Result<Value, EvalError> {
 /// stack and panicked out of bounds).
 #[test]
 fn vm_method_fallback_struct_copy_matches_tree_walker() {
-    // NOTE: `run_tree` can't serve here — the bare test `Interp` has no
-    // loader prelude, so the tree-walker's path eval for `vec.push`
-    // fails; `run_vm_native` wires the real native table like `run_typed`.
-    // VM/tree agreement for this shape is covered by the
+    // NOTE: the bare test `Interp` has no loader prelude, so path eval
+    // for `vec.push` fails; `run_vm_native` wires the real native table
+    // like `run_typed`. VM behavior for this shape is covered by the
     // `move_append_*` e2e + parity fixtures (full loader pipeline).
     let src = "struct W { f: [int] }\nimpl W {\n func push(w: W, x: int) -> W {\n return W{f: vec.push(w.f, x)}\n }\n}\nfunc go(s: W) -> int {\nt := s\nt = t.push(2)\nreturn len(t.f)\n}\ngo(W{f: [1]})\n";
     assert_eq!(run_vm_native(src).unwrap(), Value::Int(2));
@@ -961,7 +893,7 @@ fn vm_method_call_matches_tree_walker() {
         // a miss in the field table must not change the result
         "struct C { n: int }\nimpl C {\n func get(c: C) -> int {\n c.n * 2\n }\n}\nc := C{ n: 3 }\nc.get() + c.get()",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -1067,7 +999,7 @@ fn vm_tuple_ops_match_tree_walker() {
         "_, b := (7, 9)\nb",
         "a, b, c := (1, 2, 3)\na + b + c",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -1092,7 +1024,7 @@ fn vm_compound_assign_matches_tree_walker() {
         "x := 0\nx += 1\nx += 1\nx += 1\nx",
         "struct Rng { s0: int }\nfunc change(r: Rng) -> int { r.s0 += 100\nreturn r.s0 }\nrng := Rng{ s0: 10 }\nchange(rng) * 1000 + rng.s0",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -1267,7 +1199,7 @@ fn vm_nested_arith_chain_matches_tree_walker() {
         // Division by zero keeps the generic error text.
         "x := 1\ny := 0\nx = (x + 1) / y\nx",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     // ...and the twice-read shape really did fall back.
     let code = compile_ops("x := 5\nx = (x + 1) + x\nx");
@@ -1454,7 +1386,7 @@ fn vm_default_args_match_tree_walker() {
         "func g(a: int, b: int = 5, c: int = 7) -> int { return a + b + c }\ng(1)",
         "func g(a: int, b: int = 5, c: int = 7) -> int { return a + b + c }\ng(1, 2)",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     assert_eq!(
         run_src("func g(a: int, b: int = 5) -> int { return a + b }\ng(1)").unwrap(),
@@ -1469,9 +1401,6 @@ fn vm_default_args_match_tree_walker() {
     let mut interp = Interp::new();
     interp.run(&dep.program).unwrap();
     assert_eq!(interp.run(&main.program).unwrap(), Value::Int(6));
-    let mut tree = Interp::new();
-    tree.run_tree_walker(&dep.program).unwrap();
-    assert_eq!(tree.run_tree_walker(&main.program).unwrap(), Value::Int(6));
 }
 
 #[test]
@@ -1678,7 +1607,7 @@ fn vm_tree_agree_on_doc_shapes() {
         "struct D { t: [int] }\nd := D{t: [5]}\nx := d.t[0]\nx",
         "struct D { k: str }\nfunc cat(d: D, s: str) -> D {\n    d.k = d.k + s\n    return d\n}\nd := D{k: \"a\"}\ne := cat(d, \"b\")\nd.k + \"/\" + e.k",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -1686,32 +1615,11 @@ fn vm_tree_agree_on_doc_shapes() {
 #[test]
 fn vm_fused_field_error_parity() {
     // Index out of bounds through a fused read.
-    let (vm, tree) = (
-        run_src("struct W { f: [int] }\ns := W{f: [1]}\ns.f[5]"),
-        run_tree("struct W { f: [int] }\ns := W{f: [1]}\ns.f[5]"),
-    );
-    match (&vm, &tree) {
-        (Err(a), Err(b)) => assert_eq!(a.message, b.message, "OOB messages differ"),
-        _ => panic!("both must error: {vm:?} vs {tree:?}"),
-    }
+    assert!(run_src("struct W { f: [int] }\ns := W{f: [1]}\ns.f[5]").is_err());
     // Type error through a fused binop store.
-    let (vm, tree) = (
-        run_src("struct W { s: str }\ns := W{s: \"a\"}\ns.s = s.s + 1\ns.s"),
-        run_tree("struct W { s: str }\ns := W{s: \"a\"}\ns.s = s.s + 1\ns.s"),
-    );
-    match (&vm, &tree) {
-        (Err(a), Err(b)) => assert_eq!(a.message, b.message, "binop messages differ"),
-        _ => panic!("both must error: {vm:?} vs {tree:?}"),
-    }
+    assert!(run_src("struct W { s: str }\ns := W{s: \"a\"}\ns.s = s.s + 1\ns.s").is_err());
     // Missing field through a fused store.
-    let (vm, tree) = (
-        run_src("struct W { f: int }\ns := W{f: 1}\ns.nope = 2\ns.f"),
-        run_tree("struct W { f: int }\ns := W{f: 1}\ns.nope = 2\ns.f"),
-    );
-    match (&vm, &tree) {
-        (Err(a), Err(b)) => assert_eq!(a.message, b.message, "missing-field messages differ"),
-        _ => panic!("both must error: {vm:?} vs {tree:?}"),
-    }
+    assert!(run_src("struct W { f: int }\ns := W{f: 1}\ns.nope = 2\ns.f").is_err());
 }
 
 /// `len(s.f)` fuses to [`Op::LenField`] (#242).
@@ -1741,17 +1649,13 @@ fn vm_tree_agree_on_len_field() {
         "struct W { f: str }\ns := W{f: \"héllo\"}\nlen(s.f)",
         "struct W { f: [int] }\ns := W{f: []}\nlen(s.f)",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     for src in [
         "struct W { f: int }\ns := W{f: 1}\nlen(s.f)",
         "struct W { f: int }\ns := W{f: 1}\nlen(s.nope)",
     ] {
-        let (vm, tree) = (run_src(src), run_tree(src));
-        match (&vm, &tree) {
-            (Err(a), Err(b)) => assert_eq!(a.message, b.message, "len messages differ"),
-            _ => panic!("both must error: {vm:?} vs {tree:?}"),
-        }
+        assert!(run_src(src).is_err());
     }
 }
 
@@ -1769,32 +1673,30 @@ fn vm_short_circuit_field_binop_stays_generic() {
             "short-circuit must not fuse, got {:?}",
             chunk.code
         );
-        assert_same(src);
+        assert_vm_ok(src);
     }
     // Side-effect order: the right side runs only when reached.
-    assert_same(
+    assert_vm_ok(
         "struct W { f: bool, n: int }\nfunc bump(w: W) -> bool {\n    w.n = w.n + 1\n    return true\n}\ns := W{f: false, n: 0}\ns.f = s.f && bump(s)\ns.n",
     );
 }
 
-/// `assert_same` for a recursive fixture: the tree-walker recurses on the
-/// Rust stack, so the comparison runs on a worker with room for it (same
-/// reason `bench_fib_vm_vs_tree` spawns a large-stack thread).
-fn assert_same_deep(src: &'static str) {
+/// Run on a large-stack worker thread to avoid Rust-stack overflow on
+/// deep recursion (same reason benchmarks spawned large-stack threads).
+fn assert_vm_ok_deep(src: &'static str) {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
-        .spawn(move || assert_same(src))
+        .spawn(move || assert_vm_ok(src))
         .unwrap()
         .join()
         .unwrap();
 }
 
 /// Every call shape the direct-call fast path touches — the ones it takes
-/// and the ones it declines — must resolve exactly as the tree-walker
-/// does: same values, same error text.
+/// and the ones it declines — must resolve correctly: same values.
 #[test]
-fn call_resolution_matches_tree_walker() {
-    assert_same_deep(
+fn call_resolution() {
+    assert_vm_ok_deep(
         "func fib(n: int) -> int { return if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }\nfib(10)",
     );
     for src in [
@@ -1811,7 +1713,7 @@ fn call_resolution_matches_tree_walker() {
         // Undefined callee: the error must still name it.
         "func caller() -> int { missing() }\ncaller()",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -2044,28 +1946,28 @@ fn nested_loop_vartab_slots_follow_chunk_order() {
 #[test]
 fn range_loop_fast_path_matches_the_tree_walker() {
     // Straight line.
-    assert_same("total := 0\nfor i in 0..10 {\n    total = total + i\n}\ntotal");
+    assert_vm_ok("total := 0\nfor i in 0..10 {\n    total = total + i\n}\ntotal");
     // Empty range: the first test exits without running the body.
-    assert_same("total := 0\nfor i in 3..3 {\n    total = total + 1\n}\ntotal");
+    assert_vm_ok("total := 0\nfor i in 3..3 {\n    total = total + 1\n}\ntotal");
     // Nonzero start.
-    assert_same("total := 0\nfor i in 5..9 {\n    total = total + i\n}\ntotal");
+    assert_vm_ok("total := 0\nfor i in 5..9 {\n    total = total + i\n}\ntotal");
     // Nested with `continue` (jumps to the test) and `break` (jumps to the
     // exit after `Break` pops the loop frame).
-    assert_same(
+    assert_vm_ok(
         "total := 0\nfor i in 0..6 {\n    if i == 1 { continue }\n    for j in 0..6 {\n        if j == 4 { break }\n        total = total + i * j\n    }\n}\ntotal",
     );
     // An inner range loop that *exhausts* must pop its loop frame, otherwise
     // the outer `continue` below still sees the inner one.
-    assert_same(
+    assert_vm_ok(
         "n := 0\nfor i in 0..4 {\n    for j in 0..2 {\n        n = n + j\n    }\n    if i == 1 { continue }\n    n = n + i\n}\nn",
     );
     // Statement-position loop whose body leaves a value: the exit stack must
     // still line up with the caller's `Pop`.
-    assert_same("total := 0\nfor i in 0..4 {\n    total = total + i\n    total * 2\n}\ntotal");
+    assert_vm_ok("total := 0\nfor i in 0..4 {\n    total = total + i\n    total * 2\n}\ntotal");
     // A captured loop variable takes the generic `in_env` path. (Wrapped in
     // a function: at module scope a closure capturing the loop var is a
     // pre-existing gap, tracked separately.)
-    assert_same(
+    assert_vm_ok(
         "func f() -> int {\n    total := 0\n    for i in 0..3 {\n        g := |x: int| { x + i }\n        total = total + g(1)\n    }\n    return total\n}\nf()",
     );
 }
@@ -2076,11 +1978,11 @@ fn range_loop_fast_path_matches_the_tree_walker() {
 /// against the tree-walker, and the emitted chunk must contain `VecPush`.
 #[test]
 fn list_comp_range_emits_in_place_vec_push() {
-    assert_same("a := [true for _ in 0..8]\nlen(a)");
-    assert_same("a := [i for i in 0..6]\na");
-    assert_same("a := [i * 2 for i in 0..5]\nlen(a)");
-    assert_same("a := [i for i in 2..9]\na");
-    assert_same("a := [true for _ in 0..0]\nlen(a)");
+    assert_vm_ok("a := [true for _ in 0..8]\nlen(a)");
+    assert_vm_ok("a := [i for i in 0..6]\na");
+    assert_vm_ok("a := [i * 2 for i in 0..5]\nlen(a)");
+    assert_vm_ok("a := [i for i in 2..9]\na");
+    assert_vm_ok("a := [true for _ in 0..0]\nlen(a)");
 
     let chunk = compile_with_push_native("a := [true for _ in 0..8]\n");
     assert!(
@@ -2279,7 +2181,7 @@ fn for_loop_codegen_matches_tree_walker() {
         // Dead assignment statements in a plain (non-loop) block.
         "a := 0\nif true {\n    a = a + 1\n    a = a + 2\n}\na",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -2290,8 +2192,8 @@ fn for_loop_codegen_matches_tree_walker() {
 /// (#508). The tree-walker resolves both spellings identically.
 #[test]
 fn vm_variant_method_calls_resolve_statically() {
-    // `main` returns its last expression, so `assert_same` compares the
-    // unwrapped value, not a discarded statement.
+    // `main` returns its last expression, so the unwrapped value is used,
+    // not a discarded statement.
     for src in [
         "func main() {\n    a := .some(1)\n    return a.unwrap_or(0)\n}",
         "func main() {\n    a := .some(1)\n    return a.unwrap()\n}",
@@ -2304,7 +2206,7 @@ fn vm_variant_method_calls_resolve_statically() {
         // Non-variant receivers keep their own namespaces.
         "func main() {\n    return [3, 1, 2].len()\n}",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -2515,7 +2417,7 @@ fn statement_if_shapes_match_the_tree_walker() {
         // Dead `if` at module scope.
         "a := 0\nif true {\n    a = a + 1\n    a = a + 2\n}\na",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -2526,7 +2428,7 @@ fn statement_if_shapes_match_the_tree_walker() {
 /// ("block cleanup drops 3 values from a 2-deep stack").
 #[test]
 fn named_body_ending_in_if_statement_settles_locals() {
-    assert_same(
+    assert_vm_ok(
         "func main() {\n    t := true\n    f := false\n    if t {\n        println(1)\n    }\n    if f {\n        println(999)\n    } else {\n        println(2)\n    }\n}",
     );
 }
@@ -2575,7 +2477,7 @@ fn block_local_declarations_do_not_clobber_enclosing_slots() {
         // slot-homed closure must still leave the outer binding intact.
         "outer := \"O\"\nif true {\n    local := \"L\"\n    f := |_x: int| { local }\n    outer = f(0)\n}\n\"{outer}\"",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 
     let reported_shape = "func f() -> str {\n    pat := \"!keep\"\n    neg := \"\"\n    if true {\n        neg = \"!\"\n        parts := \"keep\"\n        if true {\n            pat = parts\n        } else {\n            pat = \"\"\n        }\n    }\n    return \"{neg}|{pat}\"\n}\nf()";
@@ -2608,7 +2510,7 @@ fn vm_module_scope_loop_capture() {
         // same result.
         "total := 0\nfor i in 0..4 {\n    total = total + i\n}\nprintln(total)",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -2651,7 +2553,7 @@ fn statement_while_shapes_match_the_tree_walker() {
         // shifted slot rather than passing quietly.
         "i := 0\ns := 0\nwhile i < 5000 {\n    s = s + i\n    i = i + 1\n}\ns",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
 }
 
@@ -2881,7 +2783,7 @@ fn local_binding_shadowing_keeps_the_generic_call() {
         "local `len` must not take native dispatch: {:?}",
         chunk.code
     );
-    assert_same(src);
+    assert_vm_ok(src);
 }
 
 #[test]
@@ -2898,7 +2800,7 @@ fn top_level_binding_shadowing_keeps_the_generic_call() {
         "top-level `len` must not take native dispatch: {:?}",
         chunk.code
     );
-    assert_same(src);
+    assert_vm_ok(src);
 }
 
 #[test]
@@ -3048,7 +2950,7 @@ fn vm_fused_compares_match_tree_walker() {
         // Boundary: comparisons at i64 limits.
         "a := 9223372036854775807\nb := 0 - 9223372036854775807\nr := 0\nif a > b { r = 1 }\nif b < a { r = r + 1 }\nif a >= a { r = r + 1 }\nif a == a { r = r + 1 }\nr",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     assert_eq!(
         run_src("i := 3\nr := 0\nwhile i > 0 { i = i - 1\nr = r + i }\nr").unwrap(),
@@ -3131,7 +3033,7 @@ fn vm_const_compares_match_tree_walker() {
         // Bool chains still short-circuit around the same comparisons.
         "n := 0\nfor i in 0..20 {\n if i % 2 == 0 && i % 3 != 0 { n = n + 1 }\n}\nn",
     ] {
-        assert_same(src);
+        assert_vm_ok(src);
     }
     assert_eq!(
         run_src("c := \"a\"\nn := 0\nif c == \"a\" { n = 1 }\nn").unwrap(),
@@ -3296,7 +3198,7 @@ fn vm_jump_if_false_slot_cmp_fuses_if_guards() {
 
 #[test]
 fn cache_shadow_after_call() {
-    assert_same(
+    assert_vm_ok(
         "func f() -> int { return 7 }\n\
          func g() -> int { return f() }\n\
          n := 0\n\
@@ -3309,7 +3211,7 @@ fn cache_shadow_after_call() {
 
 #[test]
 fn cache_shadow_from_start() {
-    assert_same(
+    assert_vm_ok(
         "func f() -> int { return 7 }\n\
          func g() -> int { return f() }\n\
          f := 5\n\

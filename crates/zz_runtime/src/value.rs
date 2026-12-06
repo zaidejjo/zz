@@ -1,4 +1,4 @@
-//! Runtime values for the Phase 1 tree-walker.
+//! Runtime values for the ZZ runtime.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

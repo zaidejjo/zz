@@ -145,7 +145,7 @@ fn math_clamp(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result
 pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
     // Only canonical `std.math.*` names: bare `math.*` spellings resolve
     // through the VM's canonical-std-alias lookup (`lookup_callable` in
-    // tree_walker.rs) which rewrites bare names to their `std.*`
+    // eval/tree_walker.rs) which rewrites bare names to their `std.*`
     // equivalent when a `std.*` native/signature exists.
     (
         "std.math.sin",

@@ -339,12 +339,4 @@ impl Interp {
             )),
         }
     }
-
-    pub fn run_tree_walker(&mut self, program: &Program) -> Result<Value, EvalError> {
-        let mut result = Value::Unit;
-        for stmt in &program.stmts {
-            result = self.run_stmt(stmt)?.into_value()?;
-        }
-        Ok(result)
-    }
 }
