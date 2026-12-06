@@ -769,7 +769,12 @@ impl Lowerer {
         // Splice in cached stdlib units for namespaces we skipped lowering.
         // Rebuild the header fresh (it depends on the current program's
         // reachable set) but reuse the cached code (function bodies).
-        for ns in &skipped_stdlib_ns {
+        // Iterate in sorted order so unit emission order is deterministic
+        // (HashSet order varies per process, which would make build output
+        // and object-cache slugs nondeterministic run to run).
+        let mut skipped: Vec<&String> = skipped_stdlib_ns.iter().collect();
+        skipped.sort();
+        for ns in skipped {
             if let Some(cached) = cached_stdlib.get(ns) {
                 units.push(CodeUnit {
                     ns: ns.clone(),
