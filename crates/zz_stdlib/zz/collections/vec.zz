@@ -6,6 +6,9 @@
 // Everything below uses accumulator patterns or delegates to native
 // vec builtins and can run in both the bytecode VM and AOT codegen.
 // 
+
+import std.vec
+
 // Design notes:
 //   - min/max are generic <T> — only need comparison operators.
 //   - Array aggregation returns Option<T> to handle empty inputs safely.

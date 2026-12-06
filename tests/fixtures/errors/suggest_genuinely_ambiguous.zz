@@ -1,0 +1,5 @@
+// features: error-case
+// E2E: genuinely ambiguous typo (two equal-distance matches).
+// `prnt` is 1 edit from both `print` and `print` variants... using a case with 2 close matches.
+// `len` is distance 1 from `len`, but let's try `pont` which is close to `point` and `pent`.
+println(pont)

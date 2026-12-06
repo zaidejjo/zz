@@ -1,0 +1,3 @@
+// features: error-case, std-str
+// E2E: multiple close matches produce an ambiguous suggestion list.
+println(prnt)

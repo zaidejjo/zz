@@ -1,0 +1,8 @@
+// features: error-case, std-fs
+// E2E: wrong member of an imported std module suggests the closest member
+// with a description (`fs.remve` -> `fs.remove`). `fs.exists(".")` keeps the
+// import marked as used.
+import std.fs
+
+fs.exists(".")
+fs.remve("x")

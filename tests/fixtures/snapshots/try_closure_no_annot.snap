@@ -12,12 +12,4 @@ error: Z0002: type mismatch: expected `int`, found `Result<int, str>`
 |
 7 | f := |x| try fetch()
 | ^^^^^^^^^^^
-error: Z0028: cannot infer type of `try_closure_no_annot.f`
-
---> <path>
-|
-7 | f := |x| try fetch()
-| ^ help: replace with `try_closure_no_annot.f: func(...) -> ... = func() { ... }`
-
-= write `try_closure_no_annot.f := func(...) -> ...` or add a type annotation
 zz: 1 file(s) failed type-check

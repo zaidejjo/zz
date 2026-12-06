@@ -286,11 +286,12 @@ fn generic_call_site_bound_violation() {
 }
 
 #[test]
-fn generic_mixed_int_float_still_rejects() {
-    errors_contain(
-        "func add<T: Num>(x: T, y: T) -> T { return x + y }\nadd(2.1, 3)",
-        "type mismatch",
-    );
+fn generic_mixed_int_float_coerces() {
+    // Int→Float coercion is allowed: an Int argument coerces to a Float
+    // parameter (codegen inserts a `(double)` cast at monomorphized call
+    // sites), so mixed int/float generic arguments type-check.
+    let r = check_src("func add<T: Num>(x: T, y: T) -> T { return x + y }\nadd(2.1, 3)");
+    assert!(!has_errors(&r), "errors: {:?}", r.errors);
 }
 
 #[test]
@@ -2359,6 +2360,278 @@ fn typo_suggestion_dotted_path() {
             .iter()
             .any(|n| n.contains("did you mean `env.temp_dir`")),
         "expected dotted suggestion, got: {notes:?}"
+    );
+}
+
+#[test]
+fn import_suggestion_includes_description() {
+    // Bare `sin` is not in scope; `std.math.sin` is seeded, so the checker
+    // should suggest adding `import std.math` and describe what it does.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.math.sin".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![],
+            has_default: vec![],
+            ret: Type::Float,
+        },
+    );
+    let parsed = zz_frontend::parse("x = sin");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("import std.math")),
+        "expected import hint, got: {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("sine of an angle")),
+        "expected function description, got: {notes:?}"
+    );
+}
+
+#[test]
+fn typo_suggestion_ambiguous_alternatives() {
+    // `printn` is one edit from both `print` and `println`: an ambiguous
+    // fixit with both alternatives (no wrong hint).
+    let mut funcs = HashMap::new();
+    for name in ["print", "println"] {
+        funcs.insert(
+            name.to_string(),
+            FuncSig {
+                is_extern: false,
+                readonly: false,
+                extern_c_symbol: None,
+                generics: vec![],
+                bounds: Vec::new(),
+                params: vec![("msg".to_string(), Type::Str)],
+                has_default: vec![false],
+                ret: Type::Unit,
+            },
+        );
+    }
+    let parsed = zz_frontend::parse("printn");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
+    assert!(
+        fixits.iter().any(|f| {
+            matches!(f.safety, zz_diag_core::FixSafety::Ambiguous)
+                && f.alternatives.contains(&"print".to_string())
+                && f.alternatives.contains(&"println".to_string())
+        }),
+        "expected ambiguous fixit with `print` and `println`, got: {fixits:?}"
+    );
+}
+
+#[test]
+fn typo_suggestion_signature_fit_breaks_spelling_tie() {
+    // `std.add(int, int)` and `std.adde(str, str)` are both edit distance 1
+    // from `std.addd` and share the same prefix. Calling with str args:
+    // `adde` (types match) ranks higher than `add` (types mismatch).
+    let mut funcs = HashMap::new();
+    for (name, params, ret) in [
+        (
+            "std.add",
+            vec![("a", Type::Int), ("b", Type::Int)],
+            Type::Int,
+        ),
+        (
+            "std.adde",
+            vec![("a", Type::Str), ("b", Type::Str)],
+            Type::Str,
+        ),
+    ] {
+        let param_pairs: Vec<(String, Type)> = params
+            .into_iter()
+            .map(|(n, t)| (n.to_string(), t))
+            .collect();
+        funcs.insert(
+            name.to_string(),
+            FuncSig {
+                is_extern: false,
+                readonly: false,
+                extern_c_symbol: None,
+                generics: vec![],
+                bounds: Vec::new(),
+                params: param_pairs.clone(),
+                has_default: vec![false; param_pairs.len()],
+                ret,
+            },
+        );
+    }
+    let parsed = zz_frontend::parse("std.addd(\"hello\", \"world\")");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("adde")),
+        "expected `adde` suggestion (str args match spelling tie), got: {notes:?}"
+    );
+}
+
+#[test]
+fn std_math_pow_is_not_deprecated() {
+    // `math.pow` is a real pure-ZZ stdlib function (`zz/math/mod.zz`).
+    // It is not deprecated and has no successor.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.math.pow".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![
+                ("x".to_string(), Type::Float),
+                ("y".to_string(), Type::Float),
+            ],
+            has_default: vec![false, false],
+            ret: Type::Float,
+        },
+    );
+    let parsed = zz_frontend::parse("import std.math\nprintln(std.math.pow)");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
+    assert!(
+        !messages.iter().any(|m| m.contains("is deprecated")),
+        "`math.pow` is a real function and must not be deprecated, got: {messages:?}"
+    );
+    let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
+    assert!(
+        !fixits.iter().any(|f| f.replacement == "std.math.root"),
+        "no successor fixit should be offered for `math.pow`, got: {fixits:?}"
+    );
+}
+
+#[test]
+fn std_math_pow_call_is_not_deprecated() {
+    // Calling `math.pow` must not emit a deprecation warning either.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.math.pow".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![
+                ("x".to_string(), Type::Float),
+                ("y".to_string(), Type::Float),
+            ],
+            has_default: vec![false, false],
+            ret: Type::Float,
+        },
+    );
+    let parsed = zz_frontend::parse("import std.math\nprintln(std.math.pow(2.0, 3.0))");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
+    assert!(
+        !messages.iter().any(|m| m.contains("is deprecated")),
+        "calling `math.pow` must not warn, got: {messages:?}"
+    );
+}
+
+#[test]
+fn typo_suggestion_user_defined_function() {
+    // User-defined function `calculate_total` should be suggested when
+    // calling `calc_total()` with matching arg types.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "calculate_total".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![("items".to_string(), Type::Int)],
+            has_default: vec![false],
+            ret: Type::Int,
+        },
+    );
+    let parsed = zz_frontend::parse("calcuate_total(5)");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("calculate_total")),
+        "expected `calculate_total` suggestion for `calcuate_total`, got: {notes:?}"
     );
 }
 

@@ -23,7 +23,7 @@ func negate(n: int) -> int {
 // basic pipeline
 r1 := 5 |> double |> add_one
 println(r1)
-greeting := "hello world" |> str.to_upper
+greeting := "hello world" |> std.str.to_upper
 println(greeting)
 
 // pipeline across lines

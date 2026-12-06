@@ -701,6 +701,14 @@ impl Lowerer {
             if !seen.insert(fname.clone()) {
                 continue;
             }
+            // Only emit forward declarations for reachable functions (plus
+            // impl methods on builtins, which may be invoked via method-call
+            // syntax even when the callgraph doesn't edge to them from TOP).
+            // Unreachable plain functions (e.g. an unused helper) must not
+            // get a `zz_fn_*` declaration.
+            if !self.reachable_funcs.contains(fname) && !self.is_impl_method(fname) {
+                continue;
+            }
             // Plugin `extern "C"` functions have no ZZ body: they are
             // declared (with real C types) in the extern prelude below
             // and called directly, never wrapped as `zz_fn_*`.

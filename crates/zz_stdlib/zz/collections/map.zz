@@ -6,6 +6,10 @@
 // keys/values projections, merge, filtering, mapping.
 //
 // Performance note: `Dict` is insertion-ordered. All ops below are
+
+import std.map
+import std.vec
+
 // O(n) scans. API is stable so a future hashed native can drop in
 // without breaking callers. For compiler symbol tables prefer
 // small scopes; split large tables per module.
@@ -42,7 +46,7 @@ func map.get_str(d: {str: str}, key: str, default: str) -> str {
 // ── Projections ──────────────────────────────────────────────────────────
 
 func map.keys(d: {str: int}) -> [str] {
-    out: [str] = []
+    out:[str] = []
     for k, v in d {
         out = vec.push(out, k)
     }
@@ -50,7 +54,7 @@ func map.keys(d: {str: int}) -> [str] {
 }
 
 func map.keys_str(d: {str: str}) -> [str] {
-    out: [str] = []
+    out:[str] = []
     for k, v in d {
         out = vec.push(out, k)
     }
@@ -58,7 +62,7 @@ func map.keys_str(d: {str: str}) -> [str] {
 }
 
 func map.values(d: {str: int}) -> [int] {
-    out: [int] = []
+    out:[int] = []
     for k, v in d {
         out = vec.push(out, v)
     }
@@ -66,7 +70,7 @@ func map.values(d: {str: int}) -> [int] {
 }
 
 func map.values_str(d: {str: str}) -> [str] {
-    out: [str] = []
+    out:[str] = []
     for k, v in d {
         out = vec.push(out, v)
     }
@@ -100,7 +104,7 @@ func map.merge_str(a: {str: str}, b: {str: str}) -> {str: str} {
 }
 
 func map.remove(d: {str: int}, key: str) -> {str: int} {
-    out: {str: int} = {}
+    out:{str: int} = {}
     for k, v in d {
         if k != key {
             out[k] = v

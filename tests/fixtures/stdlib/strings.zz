@@ -18,8 +18,8 @@ println(str.contains("hello", "xyz"))
 println(str.trim("  hi  "))
 
 // case conversion
-println(str.to_upper("hello"))
-println(str.to_lower("HELLO"))
+println(std.str.to_upper("hello"))
+println(std.str.to_lower("HELLO"))
 
 // replace
 println(str.replace("foo bar baz", "bar", "qux"))

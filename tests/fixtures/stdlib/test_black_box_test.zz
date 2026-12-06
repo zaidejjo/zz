@@ -1,6 +1,7 @@
 // features: assert, func-call, imports, locals, print, string-literal, arrays, comparison
 // E2E: test.black_box identity across types (bare + test.* spellings).
 import std.test
+import std.test(black_box)
 
 func main() {
     assert_eq(black_box(41), 41)

@@ -1,6 +1,7 @@
 // features: comparison, elvis, imports, locals, match, option-result, print, std-json, string-literal
 // tests/fixtures/stdlib/json_extended_test.zz — extended JSON E2E test
 import std.json
+import std.str
 
 // ── parse and build test data ──
 j := json.parse("{\"name\": \"test\", \"count\": 42, \"tags\": [\"a\", \"b\"], \"nested\": {\"x\": 1}}") ?? json.null()

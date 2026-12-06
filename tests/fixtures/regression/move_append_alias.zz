@@ -3,6 +3,8 @@
 // NOTE: values print as `name=value` (not bare numbers) so the
 // dual-engine parity harness — which strips purely-numeric lines —
 // actually compares them.
+import std.vec
+
 a := [1, 2, 3]
 b := a
 a = vec.push(a, 9)

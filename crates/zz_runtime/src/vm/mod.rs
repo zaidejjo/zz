@@ -11,9 +11,6 @@
 //! write-back), `return`, functions, structs, `for`/`while` loops with
 //! `break`/`continue`, arrays, dicts, indexing, slicing, ranges, closures,
 //! variants, `match`, `if let`, and `?`.
-//!
-//! The Phase 1 tree-walker survives only behind `Interp::run_tree_walker`,
-//! used by differential tests to cross-check the VM.
 
 pub mod capture;
 pub mod chunk;

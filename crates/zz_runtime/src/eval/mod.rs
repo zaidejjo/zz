@@ -1,5 +1,5 @@
+mod interp_helpers;
 mod move_fuse;
-mod tree_walker;
 
 #[cfg(test)]
 mod tests;
@@ -338,13 +338,5 @@ impl Interp {
                 Span::new(0, 0),
             )),
         }
-    }
-
-    pub fn run_tree_walker(&mut self, program: &Program) -> Result<Value, EvalError> {
-        let mut result = Value::Unit;
-        for stmt in &program.stmts {
-            result = self.run_stmt(stmt)?.into_value()?;
-        }
-        Ok(result)
     }
 }

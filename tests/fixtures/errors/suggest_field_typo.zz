@@ -1,0 +1,8 @@
+// features: error-case
+// E2E: struct field typo suggests closest field.
+struct Point {
+    x: int,
+    y: int,
+}
+p := Point{x: 1, y: 2}
+println(p.z)

@@ -126,6 +126,8 @@ func main() {
 "#;
 
 const ARRAY_IO: &str = r#"
+import std.vec
+
 func main() {
     a := []
     for i in 0..2000 {
@@ -357,6 +359,8 @@ func main() {
 // B6 regression: arena arrays migrated to heap (refs reset to 0) must be
 // freed with free(), not free()d as arena memory. Array migrate + drop churn.
 const B6_ARRAY_ARENA_MIGRATE: &str = r#"
+import std.vec
+
 func main() {
     i := 0
     s := 0
@@ -399,6 +403,8 @@ func main() {
 "#;
 
 const LOOP_MUTATE: &str = r#"
+import std.vec
+
 func main() {
     a := [10, 20, 30]
     n := 0

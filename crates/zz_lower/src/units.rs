@@ -257,7 +257,8 @@ impl Lowerer {
                     is_state,
                     ..
                 } => {
-                    let ns = current_ns.clone();
+                    let ns = ns_of(&name.name).to_string();
+                    current_ns = ns.clone();
                     if !is_pkg_ns(&ns) {
                         program_ns.insert(ns.clone());
                     }
@@ -1200,7 +1201,9 @@ mod tests {
     #[test]
     fn untyped_inferred_flat_bool_array_lowers_inline() {
         let units = lower_merged(
-            "func main() {
+            "import std.vec
+
+            func main() {
                 n := 100
                 flags := []
                 for i in 0..n {
@@ -1250,7 +1253,9 @@ mod tests {
     #[test]
     fn untyped_inferred_flat_struct_array_lowers_inline() {
         let units = lower_merged(
-            "struct Pt { x: int, y: int }
+            "import std.vec
+
+            struct Pt { x: int, y: int }
              func main() {
                  n := 100
                  pts := []
@@ -1290,7 +1295,9 @@ mod tests {
     #[test]
     fn untyped_inferred_array_with_string_element_stays_boxed() {
         let units = lower_merged(
-            "func main() {
+            "import std.vec
+
+            func main() {
                 n := 100
                 arr := []
                 for i in 0..n {
@@ -1316,7 +1323,9 @@ mod tests {
     #[test]
     fn untyped_inferred_array_with_loop_element_is_flat() {
         let units = lower_merged(
-            "func main() {
+            "import std.vec
+
+            func main() {
                 n := 100
                 arr := []
                 for i in 0..n {
@@ -1396,7 +1405,9 @@ mod tests {
     #[test]
     fn untyped_inferred_flat_row_matrix_lowers_inline() {
         let units = lower_merged(
-            "func main() {
+            "import std.vec
+
+            func main() {
                 n := 8
                 a := []
                 for i in 0..n {
@@ -1447,7 +1458,9 @@ mod tests {
     #[test]
     fn flat_index_fast_path_survives_shadowing() {
         let units = lower_merged(
-            "func main() {
+            "import std.vec
+
+            func main() {
                 arr := []
                 for i in 0..3 { arr = vec.push(arr, i) }
                 j := -1
@@ -1475,7 +1488,9 @@ mod tests {
     #[test]
     fn flat_constant_fill_uses_memset_only_for_byte_values() {
         let units = lower_merged(
-            "func main() {
+            "import std.vec
+
+            func main() {
                 zeros := []
                 for i in 0..100 { zeros = vec.push(zeros, 0) }
                 fives := []
@@ -1502,7 +1517,9 @@ mod tests {
     #[test]
     fn flat_index_fast_path_tracks_sign() {
         let units = lower_merged(
-            "func main() {
+            "import std.vec
+
+            func main() {
                 arr := []
                 for i in 0..4 { arr = vec.push(arr, i) }
                 j := -1
@@ -1588,7 +1605,9 @@ mod tests {
     #[test]
     fn flat_global_array_counter_uses_single_underscore() {
         let units = lower_merged(
-            "arr: [int] = []
+            "import std.vec
+
+            arr: [int] = []
              func main() {
                  arr.push(1)
                  println(len(arr))

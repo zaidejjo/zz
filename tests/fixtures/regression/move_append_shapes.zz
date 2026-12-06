@@ -1,6 +1,8 @@
 // features: arrays, assert, comparison, for-loop, indexing, int-arith, locals, print, ranges, string-literal, vec-push
 // Move-append elision: self-reassignment takes must preserve value
 // semantics, including the no-fuse aliasing case (`b` read twice).
+import std.vec
+
 b := [10, 20]
 // Two reads of `b`: no take allowed, generic clone path.
 b = vec.push(b, b[0])

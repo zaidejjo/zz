@@ -47,14 +47,23 @@ Signatures source of truth: `crates/zz_stdlib/src/funcs.rs`.
 
 ## Namespace rule
 
-Globals are convenience aliases. Canonical homes:
+Canonical homes are `std.*` spellings. After `import std.<module>` you can use
+the short `<module>.*` form:
 
-- `std.vec.*` for array pipelines (`vec.*` short form works after `import std.vec`).
-- `str.*` for `ord`/`chr`. Bare `ord`/`chr` are aliases.
-- `int`/`float` return `Option` — reason discarded, fall back at the call site: `int(s) ?? 0`.
-- `typeof` returns a name string (`"int"`, `"bytes"`) — compare with string equality only.
+```zz
+import std.vec
+import std.fs
+import std.math
 
-Prefer canonical homes in new code.
+println(vec.len([1, 2, 3]))       // short form after import
+println(std.fs.read("data.txt"))  // canonical spelling, needs import std.fs
+println(math.abs(-5))             // short form after import std.math
+```
+
+Builtins are always available without import: `print`, `println`, `input`,
+`assert`, `len`, `typeof`.
+
+Prefer canonical `std.*` homes in new code.
 
 ## Error handling pattern
 

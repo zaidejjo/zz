@@ -2,6 +2,7 @@
 // E2E: inferred nested arrays (`a := []` of inferred rows) lower to flat row
 // buffers; a row push snapshots the row, so mutating the row afterwards must
 // stay invisible through the outer array. Both engines must agree.
+import std.vec
 
 func build(n: int) -> int {
     a := []

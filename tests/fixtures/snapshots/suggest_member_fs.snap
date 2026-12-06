@@ -1,0 +1,11 @@
+first module that broke: <path> <path>
+
+error: Z0030: no such member `remve` on namespace `std.fs`
+
+--> <path>
+|
+8 | fs.remve("x")
+| ^^^^^^^^
+= no such member `remve` on namespace `std.fs`
+= did you mean `fs.remove`? — removes a file or empty directory
+zz: 1 file(s) failed type-check

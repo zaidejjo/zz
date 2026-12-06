@@ -28,8 +28,8 @@ import std.str
 
 s := "  Hello World  "
 str.trim(s)                  // "Hello World"
-str.to_upper(s)              // "  HELLO WORLD  "
-str.to_lower(s)              // "  hello world  "
+std.str.to_upper(s)          // "  HELLO WORLD  "
+std.str.to_lower(s)          // "  hello world  "
 str.contains(s, "World")     // true
 str.split("a,b,c", ",")      // ["a", "b", "c"]
 str.replace("foo bar", "bar", "baz")  // "foo baz"
@@ -38,8 +38,8 @@ str.ends_with("hello", "lo")    // true
 str.find("hello world", "o", 0)   // 4
 str.rfind("hello world", "o", 10) // 7
 str.bytes("AB")              // [65, 66]
-ord("A")                     // 65
-chr(233)                     // "é"
+std.str.ord("A")             // 65
+std.str.chr(233)             // "é"
 ```
 
 ## Method syntax
@@ -51,8 +51,7 @@ import std.str
 
 "  hello  ".trim()                    // "hello"
 "hello".to_upper()                    // "HELLO"
-"hello world".to_lower()              // "hello world"
-"hello world".contains("world")       // true
+"hello world".to_lower()              // "hello world""hello world".contains("world")       // true
 "hello world".split(" ")              // ["hello", "world"]
 "hello world".replace("world", "zz")  // "hello zz"
 "hello".starts_with("he")             // true
@@ -60,7 +59,7 @@ import std.str
 "abc123".find("123", 0)                 // 3
 ```
 
-Method calls resolve through `canonical_std_name` fallback — `s.trim()` is sugar for `std.str.trim(s)`.
+Method calls resolve through the import-bound namespace — `s.trim()` is sugar for `std.str.trim(s)` after `import std.str`.
 
 ## Error model
 

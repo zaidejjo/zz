@@ -1,7 +1,7 @@
-//! ZZ runtime: tree-walker interpreter (Phase 0).
+//! ZZ runtime: bytecode VM, interpreter helpers, and shared runtime state.
 //!
-//! Powers the REPL and `zz run` until the bytecode VM lands in a later
-//! phase. The frontend stays shared between all execution modes.
+//! Powers the REPL and `zz run` via the bytecode VM. The frontend stays
+//! shared between all execution modes.
 
 pub mod c_abi;
 pub mod coverage;

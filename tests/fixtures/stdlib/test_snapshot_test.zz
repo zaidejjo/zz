@@ -3,10 +3,11 @@
 import std.env
 import std.fs
 import std.test
+import std.test(assert_snapshot)
 
 func main() {
     d := ""
-    match test.temp_dir("zz-snapfix") {
+    match test.tmp_dir("zz-snapfix") {
         .ok(v) => d = v
         .err(_) => fail("temp setup failed")
     }

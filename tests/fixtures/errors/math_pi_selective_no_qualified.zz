@@ -1,0 +1,5 @@
+// features: error-case, std-math
+// E2E: import std.math(PI) binds PI bare but not math; math.PI without full import is a hard error.
+import std.math(PI)
+
+println(math.PI)

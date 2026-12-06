@@ -21,15 +21,14 @@ mod funcs_tests;
 pub use funcs::{stdlib_funcs, stdlib_funcs_cached};
 pub use natives::{stdlib_natives, stdlib_natives_cached};
 pub use zz_std::{
-    define_canonical_purezz_aliases, stdlib_program_closure, zz_stdlib_program_at,
-    zz_stdlib_program_count, zz_stdlib_programs,
+    stdlib_program_closure, zz_stdlib_program_at, zz_stdlib_program_count, zz_stdlib_programs,
 };
 
 /// Math constants registered as static float values (not zero-arg functions).
 /// Keys are fully-qualified names like `"std.math.PI"`.
 ///
-/// Cached process-wide; [`stdlib_consts`] clones, hot paths borrow
-/// [`stdlib_consts_cached`] directly.
+/// Sourced from [`zz_checker_core::stdlib_meta`] entries that carry a
+/// `const_value` — the single source of truth for stdlib const data.
 pub fn stdlib_consts() -> std::collections::HashMap<String, f64> {
     stdlib_consts_cached().clone()
 }
@@ -38,26 +37,21 @@ pub fn stdlib_consts() -> std::collections::HashMap<String, f64> {
 pub fn stdlib_consts_cached() -> &'static std::collections::HashMap<String, f64> {
     static CACHED: std::sync::OnceLock<std::collections::HashMap<String, f64>> =
         std::sync::OnceLock::new();
-    CACHED.get_or_init(build_stdlib_consts)
+    CACHED.get_or_init(|| {
+        let mut m = std::collections::HashMap::new();
+        for (name, meta) in zz_checker::stdlib_meta().iter() {
+            if let Some(value) = meta.const_value {
+                m.insert(name.clone(), value);
+            }
+        }
+        m
+    })
 }
 
-/// Uncached constructor (runs once via [`stdlib_consts_cached`]).
-fn build_stdlib_consts() -> std::collections::HashMap<String, f64> {
-    let mut m = std::collections::HashMap::new();
-    // std.math constants
-    m.insert("std.math.PI".into(), std::f64::consts::PI);
-    m.insert("std.math.E".into(), std::f64::consts::E);
-    m.insert("std.math.TAU".into(), std::f64::consts::TAU);
-    m.insert("std.math.SQRT_2".into(), std::f64::consts::SQRT_2);
-    m.insert("std.math.SQRT_1_2".into(), std::f64::consts::FRAC_1_SQRT_2);
-    m.insert("std.math.LN_2".into(), std::f64::consts::LN_2);
-    m.insert("std.math.LN_10".into(), std::f64::consts::LN_10);
-    m.insert("std.math.LOG10_E".into(), std::f64::consts::LOG10_E);
-    m.insert("std.math.LOG2_E".into(), std::f64::consts::LOG2_E);
-    m.insert("std.math.INF".into(), f64::INFINITY);
-    m.insert("std.math.NAN".into(), f64::NAN);
-    m
-}
+/// Metadata (description, module, deprecation successor, const value) for
+/// every stdlib entry. Re-exported from [`zz_checker_core`] so there is one
+/// place to add/edit/remove stdlib functions, constants, and modules.
+pub use zz_checker::{meta_for, stdlib_meta, StdMeta};
 
 /// The set of known `std.*` module names (second path component).
 /// Single-sourced from `zz_checker::STD_MODULES` — see there for the

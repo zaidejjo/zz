@@ -4,8 +4,8 @@
 use crate::check_stmt::find_union_violation;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
-use zz_checker_core::Checker;
-use zz_diag_core::{error_at, ErrorCode, FixIt};
+use zz_checker_core::{is_std_module_head, Checker};
+use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
 use zz_lints::http_lint::HttpLintOps;
@@ -13,7 +13,9 @@ use zz_sigs::enums::EnumOps;
 use zz_span_ast::ast::{Expr, Ident};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
-use zz_suggest::suggest_top3;
+use zz_suggest::{
+    common_prefix_len_ci, signature_fit_for, suggest_ranked, suggest_top3, RankSignals,
+};
 use zz_types::Type;
 use zz_unify::{Unifier, UnifyError};
 
@@ -330,6 +332,17 @@ pub(crate) fn check_call_field_callee(
     named: &[(Ident, Expr)],
     span: Span,
 ) -> Option<Type> {
+    // Namespace-qualified field call like `f.write()` where `f` is an
+    // import alias head (`import std.fs as f`): don't resolve `f` as a
+    // value — it's a module alias. Return None so direct_name resolution
+    // can rewrite `f.write` → `std.fs.write` via alias resolution.
+    if let Expr::Ident { name: obj_name, .. } = obj {
+        if checker.module_aliases.contains_key(obj_name)
+            || checker.import_aliases.contains_key(obj_name)
+        {
+            return None;
+        }
+    }
     let recv_t = checker.check_expr(obj);
     let recv_t = checker.unifier.resolve(&recv_t);
     // Two trait bounds that both declare `method` make the call ambiguous:
@@ -536,36 +549,100 @@ pub(crate) fn check_call_input_range(
 /// Smart suggestion for unknown qualified function calls with a one-edit
 /// fixit when unambiguous. Returns `Some(Type::Unit)` when a suggestion was
 /// reported, `None` otherwise.
+/// A candidate function for suggestion scoring, cloned from `checker.funcs`
+/// so we can borrow `checker` mutably for type-checking call arguments.
+#[derive(Clone)]
+struct SuggestionCandidate {
+    name: String,
+    params: Vec<(String, Type)>,
+}
+
 pub(crate) fn check_call_unknown_suggestion(
     checker: &mut Checker,
     name: &str,
     callee: &Expr,
+    args: &[Expr],
     span: Span,
 ) -> Option<Type> {
     let head = name.split('.').next().unwrap_or(name);
     let head_is_local = checker.env.iter().rev().any(|s| s.contains_key(head));
+    // Function-name typo suggestions apply to unqualified user functions and
+    // fully-qualified `std.*` names. Other dotted paths (`math.sin`,
+    // `fs.remve`, `Enum.Variant`, `value.method`) belong to the scope's
+    // import/namespace logic or the type-directed call paths, which have
+    // their own diagnostics.
+    let is_other_qualified = name.contains('.') && !name.starts_with("std.");
     if checker.funcs.contains_key(name)
         || !matches!(callee, Expr::Path { .. })
-        || !name.starts_with("std.")
         || head_is_local
+        || is_other_qualified
     {
         return None;
     }
-    let candidates: Vec<String> = checker
+    // Phase 1: Collect candidate names and their signatures (cloned so we
+    // can borrow checker mutably for type-checking args below).
+    let candidates: Vec<SuggestionCandidate> = checker
         .funcs
-        .keys()
-        .flat_map(|k| {
-            let mut v = vec![k.clone()];
+        .iter()
+        .flat_map(|(k, sig)| {
+            let mut v = vec![SuggestionCandidate {
+                name: k.clone(),
+                params: sig.params.clone(),
+            }];
             if let Some(bare) = k.rsplit('.').next() {
                 if bare != k {
-                    v.push(bare.to_string());
+                    v.push(SuggestionCandidate {
+                        name: bare.to_string(),
+                        params: sig.params.clone(),
+                    });
                 }
             }
             v
         })
         .collect();
-    let refs: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
-    let top = suggest_top3(name, &refs);
+    // A bare name that is itself a std alias (e.g. `sin` from
+    // `std.math.sin`) is an unimported std function: let the scope suggest
+    // the import instead of renaming the call to itself.
+    if candidates.iter().any(|c| c.name == name) {
+        return None;
+    }
+    // Phase 2: Type-check arguments (borrows checker mutably). Since no
+    // function was found, this is the first/only time the args are checked.
+    let arg_types: Vec<Type> = args.iter().map(|arg| checker.check_expr(arg)).collect();
+    // Phase 3: Resolve arg types and compute signature-fit scores.
+    let resolved_arg_types: Vec<Type> = arg_types
+        .iter()
+        .map(|t| checker.unifier.resolve(t).clone())
+        .collect();
+    let candidate_names: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
+    let mut fit_scores: Vec<u32> = Vec::with_capacity(candidates.len());
+    for candidate in &candidates {
+        let n_params = candidate.params.len();
+        let n_args = resolved_arg_types.len();
+        let type_matches: Vec<bool> = candidate
+            .params
+            .iter()
+            .zip(resolved_arg_types.iter())
+            .map(|((_, param_ty), arg_ty)| param_ty == arg_ty)
+            .collect();
+        // Return-type context is unknown at this point; assume it fits
+        // (cost 0). A future enhancement could check the expected return type.
+        let score = signature_fit_for(n_params, n_args, &type_matches, true);
+        fit_scores.push(score);
+    }
+    let signals = RankSignals {
+        signature_fit: Some(&fit_scores),
+        imported_modules: &[],
+    };
+    let ranked = suggest_ranked(name, &candidate_names, Some(&signals));
+    // Confident matches share a leading character and are within the max
+    // edit distance; cap at three for display.
+    let top: Vec<&str> = ranked
+        .iter()
+        .filter(|s| common_prefix_len_ci(name, s.candidate) >= 1)
+        .take(3)
+        .map(|s| s.candidate)
+        .collect();
     if top.is_empty() {
         return None;
     }
@@ -573,24 +650,52 @@ pub(crate) fn check_call_unknown_suggestion(
         Expr::Path { span, .. } => *span,
         _ => span,
     };
-    if top.len() == 1 {
-        checker.errors.push(
-            error_at(format!("unknown function `{name}`"), callee_span)
-                .with_code(ErrorCode(20))
-                .with_note(format!("did you mean `{}`?", top[0]))
-                .with_fixit(FixIt::safe(
-                    callee_span,
-                    top[0].to_string(),
-                    "replace with suggested function",
-                )),
-        );
-    } else {
-        let names: Vec<String> = top.iter().map(|s| s.to_string()).collect();
-        checker.errors.push(
-            error_at(format!("unknown function `{name}`"), callee_span)
-                .with_code(ErrorCode(20))
-                .with_note(format!("did you mean `{}`?", names.join("`, `"))),
-        );
+    let desc = |cand: &str| -> String {
+        zz_checker_core::meta_for(cand)
+            .and_then(|m| m.description)
+            .unwrap_or("")
+            .to_string()
+    };
+    match top.len() {
+        1 => {
+            let desc = desc(top[0]);
+            let note = if desc.is_empty() {
+                format!("did you mean `{}`?", top[0])
+            } else {
+                format!("did you mean `{}`? — {desc}", top[0])
+            };
+            checker.errors.push(
+                error_at(format!("unknown function `{name}`"), callee_span)
+                    .with_code(ErrorCode(20))
+                    .with_note(note)
+                    .with_fixit(FixIt::safe(
+                        callee_span,
+                        top[0].to_string(),
+                        "replace with suggested function",
+                    )),
+            );
+        }
+        _ => {
+            let alternatives: Vec<String> = top.iter().map(|s| s.to_string()).collect();
+            let desc = desc(top[0]);
+            let note = if desc.is_empty() {
+                format!("did you mean `{}`?", top[0])
+            } else {
+                format!("did you mean `{}`? — {desc}", top[0])
+            };
+            let alt_list = alternatives.join("`, `");
+            checker.errors.push(
+                error_at(format!("unknown function `{name}`"), callee_span)
+                    .with_code(ErrorCode(20))
+                    .with_note(format!("{note} (`{alt_list}`)"))
+                    .with_fixit(FixIt::ambiguous(
+                        callee_span,
+                        top[0].to_string(),
+                        "replace with suggested function",
+                        alternatives,
+                    )),
+            );
+        }
     }
     Some(Type::Unit)
 }
@@ -606,6 +711,15 @@ pub(crate) fn check_call_path_method(
         return None;
     };
     if parts.len() < 2 {
+        return None;
+    }
+    // If the path head is a module alias (e.g. `f` in `import std.fs as f`),
+    // don't resolve it as a value — alias-qualified calls like `f.write()`
+    // are handled by check_call_direct_name or check_call_callee_type via
+    // alias resolution.
+    if checker.module_aliases.contains_key(&parts[0])
+        || checker.import_aliases.contains_key(&parts[0])
+    {
         return None;
     }
     let joined = parts.join(".");
@@ -1121,6 +1235,75 @@ pub(crate) fn check_call_callee_type(
     named: &[(Ident, Expr)],
     span: Span,
 ) -> Type {
+    // Handle alias-qualified field calls like `f.write()` where `f` is a
+    // module alias (`import std.fs as f`). The callee can't be evaluated
+    // as an expression because `f` is not a value — resolve through the
+    // canonical name directly in funcs/natives.
+    if let Expr::Field { obj, name, .. } = callee {
+        if let Expr::Ident { name: obj_name, .. } = &**obj {
+            if let Some(canon) = checker
+                .module_aliases
+                .get(obj_name)
+                .or_else(|| checker.import_aliases.get(obj_name))
+            {
+                let canonical = format!("{canon}.{name}");
+                // Try funcs first (pure-ZZ functions have full signatures)
+                if let Some(sig) = checker.funcs.get(&canonical).cloned() {
+                    let (ps, ret, subs) = checker.instantiate(&sig);
+                    let param_names: Vec<String> =
+                        sig.params.iter().map(|(n, _)| n.clone()).collect();
+                    checker.check_args_against(
+                        Some(&canonical),
+                        &param_names,
+                        &ps,
+                        &sig.has_default,
+                        args,
+                        named,
+                        span,
+                    );
+                    checker.validate_bounds(&sig, &subs, span);
+                    return ret.clone();
+                }
+                // Fall back to natives: accept any arity, return Unit
+                return Type::Unit;
+            }
+        }
+    }
+    // Handle alias-qualified path calls like `f.write()` where `f` is a
+    // module alias. The callee is `Expr::Path { parts: ["f", "write"] }`
+    // and can't be evaluated as an expression because `f` is a namespace.
+    if let Expr::Path { parts, .. } = callee {
+        if parts.len() >= 2 {
+            if let Some(canon) = checker
+                .module_aliases
+                .get(&parts[0])
+                .or_else(|| checker.import_aliases.get(&parts[0]))
+            {
+                let canonical = format!("{canon}.{}", parts[1..].join("."));
+                // Pure-ZZ functions have full signatures
+                if let Some(sig) = checker.funcs.get(&canonical).cloned() {
+                    let (ps, ret, subs) = checker.instantiate(&sig);
+                    let param_names: Vec<String> =
+                        sig.params.iter().map(|(n, _)| n.clone()).collect();
+                    checker.check_args_against(
+                        Some(&canonical),
+                        &param_names,
+                        &ps,
+                        &sig.has_default,
+                        args,
+                        named,
+                        span,
+                    );
+                    checker.validate_bounds(&sig, &subs, span);
+                    checker.used_names.insert(canonical.clone());
+                    return ret.clone();
+                }
+                // Canonical name not found in funcs: fall through to normal
+                // error reporting (e.g. undefined variable `fs.delete`).
+                // reporting (e.g. undefined variable `fs.delete`).
+            }
+        }
+    }
     let callee_t = checker.check_expr(callee);
     let callee_t = checker.unifier.resolve(&callee_t);
     match callee_t {
@@ -1237,10 +1420,39 @@ pub(crate) fn check_call_direct_name(
     let Some(name) = direct_name else {
         return None;
     };
-    // Mark the callee as used so the unused-private-function warning
-    // doesn't fire on legitimately-called functions.
-    if checker.funcs.contains_key(name) {
-        checker.used_names.insert(name.clone());
+    // Resolve import-alias heads for dotted names (`tkeys.up` → `tui.keys.up`)
+    // and bare names imported selectively (`up` → `tui.keys.up`) so calls
+    // resolve under the canonical namespace the function was registered under.
+    // Local definitions take precedence: try `name` as-is first, then the
+    // alias-resolved canonical path.
+    // Both import_aliases (selective/wildcard imports) and module_aliases
+    // (full `import X as Y` imports) are checked for alias resolution.
+    let resolved = if name.contains('.') {
+        if let Some((head, rest)) = name.split_once('.') {
+            let canon = checker
+                .import_aliases
+                .get(head)
+                .or_else(|| checker.module_aliases.get(head))
+                .cloned();
+            canon
+                .map(|c| format!("{c}.{rest}"))
+                .unwrap_or_else(|| name.clone())
+        } else {
+            name.clone()
+        }
+    } else {
+        checker
+            .import_aliases
+            .get(name)
+            .or_else(|| checker.module_aliases.get(name))
+            .cloned()
+            .unwrap_or_else(|| name.clone())
+    };
+    // Mark the callee as used under whichever spelling is registered.
+    for candidate in [name.clone(), resolved.clone()] {
+        if checker.funcs.contains_key(&candidate) {
+            checker.used_names.insert(candidate);
+        }
     }
     if let Some(ret) = check_call_removed_api(checker, name, args, named, span) {
         return Some(ret);
@@ -1258,27 +1470,104 @@ pub(crate) fn check_call_direct_name(
         return Some(t);
     }
     if !checker.method_shadow_call(callee, args, named) {
-        if let Some(sig) = zz_checker_core::lookup_std(&checker.funcs, name).cloned() {
-            checker.used_names.insert(name.clone());
-            let (ps, ret, subs) = checker.instantiate(&sig);
-            if let Some(t) =
-                check_call_input_range(checker, name, args, named, &sig, ret.clone(), &subs, span)
-            {
-                return Some(t);
+        // Gate the std.* canonical fallback on import: `math.sin` without
+        // `import std.math` must not resolve via canonical_std_name.
+        // Alias-resolved names (e.g. `tkeys.up` → `tui.keys.up`) are already
+        // gated because the alias implies the module is imported.
+        let name_for_std = if resolved != *name { &resolved } else { name };
+        let std_gated = if name_for_std.contains('.') {
+            // The module head is the first component, or the second for
+            // `std.*` names (`std.math.sin` → head = "math").
+            let head = if name_for_std.starts_with("std.") {
+                name_for_std.split('.').nth(1).unwrap_or(name_for_std)
+            } else {
+                name_for_std.split('.').next().unwrap_or(name_for_std)
+            };
+            if is_std_module_head(head) {
+                let module_key = format!("std.{head}");
+                // 1. Full import: `import std.math` → imports has ("math", _).
+                // 2. Module alias: `import std.math as m` → module_aliases has m → "std.math".
+                // 3. Aliased full import: `import std.math as m` → imports has ("m", _), module_aliases has m → "std.math".
+                // 4. Selective/wildcard import: `import std.math(sin)` → import_aliases has sin → "std.math.sin".
+                checker.imports.iter().any(|(alias, _)| alias == head)
+                    || checker.module_aliases.values().any(|v| v == &module_key)
+                    || checker.imports.iter().any(|(alias, _)| {
+                        checker
+                            .module_aliases
+                            .get(alias)
+                            .is_some_and(|v| v == &module_key)
+                    })
+                    || checker
+                        .import_aliases
+                        .values()
+                        .any(|v| v == &module_key || v.starts_with(&format!("{module_key}.")))
+            } else {
+                true // Non-std dotted names (e.g. app.foo) are not gated
             }
-            let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
-            checker.check_args_against(
-                Some(short_name(name)),
-                &pnames,
-                &ps,
-                &sig.has_default,
-                args,
-                named,
-                span,
-            );
-            checker.validate_bounds(&sig, &subs, span);
-            return Some(ret);
+        } else {
+            true // Bare names are builtins, always available
+        };
+
+        if std_gated {
+            // Try the name as-is first (local module definitions), then the
+            // alias-resolved canonical path (cross-module imports).
+            let sig = zz_checker_core::lookup_std(&checker.funcs, name)
+                .cloned()
+                .or_else(|| zz_checker_core::lookup_std(&checker.funcs, &resolved).cloned());
+            if let Some(sig) = sig {
+                let used = if checker.funcs.contains_key(name) {
+                    name.clone()
+                } else {
+                    resolved.clone()
+                };
+                checker.used_names.insert(used.clone());
+                // Phase 2: Emit deprecation warning if the resolved function
+                // has a successor API.
+                if let Some(meta) = zz_checker_core::meta_for(&used) {
+                    if let Some(replaced_by) = meta.replaced_by {
+                        let display = zz_checker_core::canonical_std_name(&used)
+                            .unwrap_or_else(|| used.clone());
+                        checker.errors.push(
+                            warning_at(format!("`{display}` is deprecated"), span)
+                                .with_code(ErrorCode(31))
+                                .with_note(format!(
+                                    "`{display}` is deprecated; use `{replaced_by}` instead"
+                                ))
+                                .with_fixit(FixIt::safe(
+                                    span,
+                                    replaced_by.to_string(),
+                                    "replace with successor",
+                                )),
+                        );
+                    }
+                }
+                let (ps, ret, subs) = checker.instantiate(&sig);
+                if let Some(t) = check_call_input_range(
+                    checker,
+                    name,
+                    args,
+                    named,
+                    &sig,
+                    ret.clone(),
+                    &subs,
+                    span,
+                ) {
+                    return Some(t);
+                }
+                let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
+                checker.check_args_against(
+                    Some(short_name(name)),
+                    &pnames,
+                    &ps,
+                    &sig.has_default,
+                    args,
+                    named,
+                    span,
+                );
+                checker.validate_bounds(&sig, &subs, span);
+                return Some(ret);
+            }
         }
     }
-    check_call_unknown_suggestion(checker, name, callee, span)
+    check_call_unknown_suggestion(checker, name, callee, args, span)
 }

@@ -1,0 +1,20 @@
+first module that broke: <path> <path>
+
+error: Z0010: struct `suggest_field_typo.Point` has no field `z`
+
+--> <path>
+|
+8 | println(p.z)
+| ^^^ help: replace field
+
+= did you mean field `x`?
+warning: unused struct field `suggest_field_typo.Point.x`, consider prefixing with `_x` or removing it
+
+= field is never read
+warning: unused struct field `suggest_field_typo.Point.y`, consider prefixing with `_y` or removing it
+
+= field is never read
+warning: unused struct `suggest_field_typo.Point`, consider prefixing with `_suggest_field_typo.Point` or removing it
+
+= struct is never used
+zz: 1 file(s) failed type-check

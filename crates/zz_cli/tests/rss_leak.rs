@@ -50,6 +50,8 @@ fn require_native() -> bool {
 // `--dynamic` ASan build), and dev builds take seconds where `-p`
 // ThinLTO builds took minutes on a cold cache.
 const CHURN: &str = r#"
+import std.vec
+
 func main() {
     s := 0
     for r in 0..2000 {

@@ -1070,10 +1070,15 @@ impl TypeCheckOps for Checker {
                                 return ret;
                             }
                         }
-                        self.errors.push(error_at(
-                            format!("cannot access field `{name}` on a value of type `{other}`"),
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at(
+                                format!(
+                                    "cannot access field `{name}` on a value of type `{other}`"
+                                ),
+                                *span,
+                            )
+                            .with_code(ErrorCode(32)),
+                        );
                         Type::Unit
                     }
                 }
@@ -1201,20 +1206,23 @@ impl TypeCheckOps for Checker {
                                     outer.last().unwrap_or(&String::new()),
                                 ),
                                 *span,
-                            ));
+                            ).with_code(ErrorCode(27)));
                         }
                     }
                 }
                 // Verify all required fields are provided (flattened leaves
                 // count toward their embedded subtree).
                 if let Some(leaf) = self.first_uncovered_leaf(&cname, &[], &given_paths, 0) {
-                    self.errors.push(error_at(
-                        format!(
-                            "missing field `{}` in struct literal `{name}`",
-                            leaf.join("."),
-                        ),
-                        *span,
-                    ));
+                    self.errors.push(
+                        error_at(
+                            format!(
+                                "missing field `{}` in struct literal `{name}`",
+                                leaf.join("."),
+                            ),
+                            *span,
+                        )
+                        .with_code(ErrorCode(27)),
+                    );
                 }
                 Type::Struct(
                     cname,
@@ -1252,18 +1260,21 @@ impl TypeCheckOps for Checker {
                     }
                     Type::Tuple(elems) => self.check_tuple_index(&elems, index),
                     Type::Var(_) => {
-                        self.errors.push(error_at(
-                            "cannot index a value whose type could not be inferred",
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at(
+                                "cannot index a value whose type could not be inferred",
+                                *span,
+                            )
+                            .with_code(ErrorCode(28)),
+                        );
                         Type::Unit
                     }
                     Type::Error => Type::Unit,
                     other => {
-                        self.errors.push(error_at(
-                            format!("cannot index a value of type `{other}`"),
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at(format!("cannot index a value of type `{other}`"), *span)
+                                .with_code(ErrorCode(11)),
+                        );
                         Type::Unit
                     }
                 }
@@ -1285,18 +1296,21 @@ impl TypeCheckOps for Checker {
                     Type::Bytes => Type::Bytes,
                     Type::Str => Type::Str,
                     Type::Var(_) => {
-                        self.errors.push(error_at(
-                            "cannot slice a value whose type could not be inferred",
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at(
+                                "cannot slice a value whose type could not be inferred",
+                                *span,
+                            )
+                            .with_code(ErrorCode(28)),
+                        );
                         Type::Unit
                     }
                     Type::Error => Type::Unit,
                     other => {
-                        self.errors.push(error_at(
-                            format!("cannot slice a value of type `{other}`"),
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at(format!("cannot slice a value of type `{other}`"), *span)
+                                .with_code(ErrorCode(33)),
+                        );
                         Type::Unit
                     }
                 }
@@ -1574,17 +1588,20 @@ impl TypeCheckOps for Checker {
                     Type::Array(elem) => *elem,
                     Type::Range(elem) => *elem,
                     Type::Var(_) => {
-                        self.errors.push(error_at(
-                            "cannot iterate a value whose type could not be inferred",
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at(
+                                "cannot iterate a value whose type could not be inferred",
+                                *span,
+                            )
+                            .with_code(ErrorCode(28)),
+                        );
                         Type::Unit
                     }
                     other => {
-                        self.errors.push(error_at(
-                            format!("cannot iterate a value of type `{other}`"),
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at(format!("cannot iterate a value of type `{other}`"), *span)
+                                .with_code(ErrorCode(34)),
+                        );
                         Type::Unit
                     }
                 };
@@ -1745,10 +1762,10 @@ impl TypeCheckOps for Checker {
                     Type::Int
                 }
                 other => {
-                    self.errors.push(error_at(
-                        format!("cannot negate a value of type `{other}`"),
-                        span,
-                    ));
+                    self.errors.push(
+                        error_at(format!("cannot negate a value of type `{other}`"), span)
+                            .with_code(ErrorCode(36)),
+                    );
                     Type::Int
                 }
             },
@@ -1823,7 +1840,8 @@ impl TypeCheckOps for Checker {
                                 lt, rt
                             ),
                             span,
-                        );
+                        )
+                        .with_code(ErrorCode(35));
                         // Suggest casting the left operand; the fixit points at the left
                         // expression span via `left.span` which is available as `lt`'s origin.
                         // We point at the comparison span; the note tells which side to cast.
@@ -2387,7 +2405,14 @@ impl TypeCheckOps for Checker {
                     span,
                 ) {
                     Some(t) => return t,
-                    None => None,
+                    None => {
+                        // Try alias-qualified direct name: `f.write` → `std.fs.write`
+                        if let Expr::Ident { name: obj_name, .. } = &**obj {
+                            Some(format!("{obj_name}.{name}"))
+                        } else {
+                            None
+                        }
+                    }
                 }
             }
             _ => None,

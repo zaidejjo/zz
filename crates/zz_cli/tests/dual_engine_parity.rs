@@ -146,6 +146,12 @@ fn run_zz_with_input_env(
     // Disable it so native and VM always run the same frontend check pass.
     if args.contains(&"--native") {
         cmd.env("ZZ_BUILD_CACHE", "0");
+        // Default native legs to `-O0 -g` clang (~4x faster, same generated C)
+        // unless the caller explicitly set ZZ_NATIVE_DEV themselves (e.g. to
+        // force the real `-O3` release path for a pre-release check).
+        if std::env::var("ZZ_NATIVE_DEV").is_err() {
+            cmd.env("ZZ_NATIVE_DEV", "1");
+        }
     }
     cmd.args(args)
         .arg(file)
@@ -1237,6 +1243,13 @@ parity_strict!(
     parity_regression_array_push_growth,
     "regression",
     "array_push_growth_test.zz"
+);
+// Bare-statement `vec.push(v, x)` must mutate `v` in place on the VM (match
+// AOT and the method form `v.push(x)`).
+parity_strict!(
+    parity_regression_vec_push_statement_mut,
+    "regression",
+    "vec_push_statement_mut.zz"
 );
 // M0 edge corpus: strict-parity probes (both engines agree).
 parity_strict!(

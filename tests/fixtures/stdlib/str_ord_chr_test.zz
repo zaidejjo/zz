@@ -1,6 +1,7 @@
 // features: imports, locals, print, std-str, string-literal
 // E2E: ord/chr roundtrips + boundary values on both engines.
 import std.str
+import std.str(ord, chr)
 
 func main() {
     a := ord("A")

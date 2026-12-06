@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: cannot compare `int` with `float`. Use `float(x)` to cast
+error: Z0035: cannot compare `int` with `float`. Use `float(x)` to cast
 
 --> <path>
 |

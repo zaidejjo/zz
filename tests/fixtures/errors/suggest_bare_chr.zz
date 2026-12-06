@@ -1,0 +1,3 @@
+// features: error-case, std-str
+// E2E: bare name matching exactly one std export suggests selective import.
+println(chr(65))

@@ -23,7 +23,7 @@ warning: unused variable `b` is never read, consider prefixing with `_b`
 --> <path>
 |
 4 | b: Box = Box{ v: 1 }
-| ^ help: replace with `_b`
+| ^ help: rename to
 
 warning: unused struct field `generic_struct_arity.Box.v`, consider prefixing with `_v` or removing it
 

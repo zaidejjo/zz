@@ -4,12 +4,15 @@
 // entry buffer; writes through other bindings detach (COW) and MUST
 // NOT affect the elements visited or the trip count; rebinding the
 // iterated variable MUST NOT affect iteration either.
+import std.vec
+
 //
 // Spec: §1.1 (value language) + §1.2 (sharing allowed iff
 // unobservable — COW detach makes the snapshot observable); §7.1
 // (proposed) states the iteration rule explicitly. VM is ground
 // truth; HIR AOT, chunk AOT, and ASan builds must print byte-identical
 // output (see chunk_aot_diff LOOP_MUTATE + sanitizer_aot LOOP_MUTATE).
+
 func main() {
     // Push inside the loop: trip count stays at entry length (3), the
     // push lands in `a` (visible after, via detach).

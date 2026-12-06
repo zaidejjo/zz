@@ -17,6 +17,10 @@ use zz_span_ast::span::Span;
 use zz_types::Type;
 use zz_unify::{Unifier, UnifyError};
 
+pub mod meta;
+
+pub use meta::{meta_for, stdlib_meta, StdMeta};
+
 /// Usage context for type inference hints: tracks how unbound variables
 /// are used (arithmetic, comparison, index, etc.) to suggest type names
 /// when inference fails.
@@ -502,6 +506,11 @@ pub struct Checker {
     pub direct_discard: bool,
     /// Imported namespaces: (alias, span). Used to detect unused imports.
     pub imports: Vec<(String, zz_span_ast::span::Span)>,
+    /// Module heads for which we already emitted a member-suggestion
+    /// diagnostic (e.g. `fs.delate` → `did you mean `fs.delete`?`). The
+    /// unused-import pass skips these, since the import *is* being used —
+    /// just with a typo'd member — and warning on it first buries the hint.
+    pub import_suggestion_hits: std::collections::HashSet<String>,
     /// Selective-import aliases: bare name → qualified `ns.sym`, from
     /// `import m(x)` / `import m(x as y)` statements (kept intact by the
     /// loader). Used ONLY on total miss: locals, seed entries and value
@@ -669,6 +678,7 @@ impl Checker {
             last_block_tail: None,
             direct_discard: false,
             imports: Vec::new(),
+            import_suggestion_hits: std::collections::HashSet::new(),
             import_aliases: HashMap::new(),
             module_aliases: HashMap::new(),
             span_types: std::collections::HashMap::new(),
@@ -1145,12 +1155,25 @@ pub fn is_std_module_head(head: &str) -> bool {
 /// keys, which have no canonical form), then the canonical `std.*`
 /// spelling. Single choke point for the canonical-seeds-only tables —
 /// callers must use this instead of raw `HashMap::get` for stdlib names.
+///
+/// ## Import gating
+///
+/// `lookup_std` itself is **ungated**: it will resolve `math.sin` →
+/// `std.math.sin` regardless of whether `import std.math` was written.
+/// Callers that enforce strict import gating (the checker's `lookup()` in
+/// `zz_scope`) must check that the module head is imported before calling
+/// this for dotted names. Bare builtins (no `.`) are always available and
+/// need no gating.
 pub fn lookup_std<'a, V>(
     map: &'a std::collections::HashMap<String, V>,
     name: &str,
 ) -> Option<&'a V> {
     map.get(name)
         .or_else(|| canonical_std_name(name).and_then(|c| map.get(&c)))
+        // The VM stores pure-ZZ functions under their short dotted spelling
+        // (`path.join`), while the checker canonicalizes to `std.*` (`std.path.join`).
+        // Strip the `std.` prefix so both spellings resolve.
+        .or_else(|| name.strip_prefix("std.").and_then(|s| map.get(s)))
 }
 
 /// Membership twin of [`lookup_std`] for precomputed name sets

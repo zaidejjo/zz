@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: missing field `y` in struct literal `missing_field.Point`
+error: Z0027: missing field `y` in struct literal `missing_field.Point`
 
 --> <path>
 |
@@ -11,7 +11,7 @@ warning: unused variable `p` is never read, consider prefixing with `_p`
 --> <path>
 |
 5 | p := Point{x: 1}
-| ^ help: replace with `_p`
+| ^ help: rename to
 
 warning: unused struct field `missing_field.Point.x`, consider prefixing with `_x` or removing it
 

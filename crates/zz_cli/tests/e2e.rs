@@ -865,6 +865,13 @@ e2e_success_test!(
     "regression",
     "array_push_growth_test.zz"
 );
+// Bare-statement `vec.push(v, x)` must mutate `v` in place on the VM (match
+// AOT and the method form `v.push(x)`).
+e2e_success_test!(
+    e2e_regression_vec_push_statement_mut,
+    "regression",
+    "vec_push_statement_mut.zz"
+);
 e2e_success_test!(
     e2e_syntax_method_shadow_free,
     "syntax",
@@ -936,6 +943,16 @@ e2e_success_test!(
 e2e_success_test!(e2e_stdlib_math_ops, "stdlib", "math_ops.zz");
 e2e_success_test!(e2e_stdlib_math_gaps, "stdlib", "math_gaps_test.zz");
 e2e_success_test!(e2e_stdlib_math_scalar_loop, "stdlib", "math_scalar_loop.zz");
+e2e_success_test!(
+    e2e_stdlib_math_sin_import,
+    "stdlib",
+    "math_sin_with_import.zz"
+);
+e2e_success_test!(
+    e2e_stdlib_math_pi_selective,
+    "stdlib",
+    "math_pi_selective_import.zz"
+);
 e2e_success_test!(e2e_stdlib_str_gaps, "stdlib", "str_gaps_test.zz");
 e2e_success_test!(e2e_stdlib_vec_gaps, "stdlib", "vec_gaps_test.zz");
 e2e_success_test!(e2e_stdlib_json_gaps, "stdlib", "json_gaps_test.zz");
@@ -1594,6 +1611,33 @@ e2e_error_test!(e2e_err_bitwise_float, "bitwise_float.zz");
 e2e_error_test!(e2e_err_bitwise_neg_shift, "bitwise_neg_shift.zz");
 e2e_error_test!(e2e_err_str_ord_multi_char, "str_ord_err.zz");
 e2e_error_test!(e2e_err_str_chr_surrogate, "str_chr_err.zz");
+e2e_error_test!(e2e_err_math_sin_no_import, "math_sin_no_import.zz");
+e2e_error_test!(e2e_err_std_math_sin_no_import, "std_math_sin_no_import.zz");
+e2e_error_test!(
+    e2e_err_suggest_import_std_math,
+    "suggest_import_std_math.zz"
+);
+e2e_error_test!(e2e_err_suggest_member_fs, "suggest_member_fs.zz");
+e2e_error_test!(e2e_err_suggest_bare_name_typo, "suggest_bare_name_typo.zz");
+e2e_error_test!(e2e_err_suggest_member_typo, "suggest_member_typo.zz");
+e2e_error_test!(e2e_err_suggest_ambiguous, "suggest_ambiguous.zz");
+e2e_error_test!(e2e_err_suggest_far_away, "suggest_far_away.zz");
+e2e_error_test!(e2e_err_suggest_dotted_module, "suggest_dotted_module.zz");
+e2e_error_test!(e2e_err_suggest_bare_chr, "suggest_bare_chr.zz");
+e2e_error_test!(e2e_err_suggest_field_typo, "suggest_field_typo.zz");
+e2e_error_test!(
+    e2e_err_suggest_genuinely_ambiguous,
+    "suggest_genuinely_ambiguous.zz"
+);
+e2e_error_test!(
+    e2e_err_suggest_unimported_member,
+    "suggest_unimported_member.zz"
+);
+e2e_error_test!(e2e_err_suggest_type_typo, "suggest_type_typo.zz");
+e2e_error_test!(
+    e2e_err_math_pi_selective_no_qualified,
+    "math_pi_selective_no_qualified.zz"
+);
 e2e_error_test!(e2e_err_tuple_index_oob, "tuple_index_oob.zz");
 e2e_error_test!(e2e_err_tuple_index_dynamic, "tuple_index_dynamic.zz");
 e2e_error_test!(e2e_err_compound_type_mismatch, "compound_type_mismatch.zz");
@@ -1738,8 +1782,9 @@ fn e2e_eval_string_interpolation() {
 
 #[test]
 fn e2e_eval_closure() {
-    let (exit, stdout, _) =
-        run_zz_eval("double := |x: int| x * 2; nums := [1, 2, 3]; map(nums, double)");
+    let (exit, stdout, _) = run_zz_eval(
+        "import std.vec\ndouble := |x: int| x * 2; nums := [1, 2, 3]; vec.map(nums, double)",
+    );
     assert_eq!(exit, 0);
     assert_eq!(stdout.trim(), "[2, 4, 6]");
 }
@@ -3082,6 +3127,44 @@ fn error_codes_have_explanations() {
             code,
             entry.title
         );
+    }
+}
+
+/// `zz explain <code>` must render the catalog's before/after example pair.
+#[test]
+fn explain_renders_before_and_after_examples() {
+    for code in ["Z0030", "Z0032", "Z0034"] {
+        let entry = ALL_ERROR_CODES
+            .iter()
+            .find(|e| e.code.to_string() == code)
+            .unwrap_or_else(|| panic!("catalog missing {code}"));
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_zz"))
+            .arg("explain")
+            .arg(code)
+            .output()
+            .expect("failed to run `zz explain`");
+        assert!(output.status.success(), "`zz explain {code}` failed");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("Bad:"),
+            "`zz explain {code}` missing `Bad:` section:\n{stdout}"
+        );
+        for line in entry.bad_example.lines() {
+            assert!(
+                stdout.contains(line),
+                "`zz explain {code}` missing bad example line `{line}`:\n{stdout}"
+            );
+        }
+        assert!(
+            stdout.contains("Fixed:"),
+            "`zz explain {code}` missing `Fixed:` section:\n{stdout}"
+        );
+        for line in entry.fixed_example.lines() {
+            assert!(
+                stdout.contains(line),
+                "`zz explain {code}` missing fixed example line `{line}`:\n{stdout}"
+            );
+        }
     }
 }
 

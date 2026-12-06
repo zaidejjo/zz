@@ -209,6 +209,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("regression", "edge_float_nan_display.zz", false),
     ("regression", "str_concat_overflow_test.zz", true),
     ("regression", "array_push_growth_test.zz", true),
+    ("regression", "vec_push_statement_mut.zz", true),
     ("stdlib", "interp_expr_test.zz", false),
     ("stdlib", "nested_assign_test.zz", false),
     ("stdlib", "nested_struct_field_test.zz", false),

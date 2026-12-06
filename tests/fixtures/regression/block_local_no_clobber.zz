@@ -3,6 +3,9 @@
 // slot above its enclosing scope. The VM's dead-block cleanup used to
 // `PopN` one value too deep, keeping the inner local and dropping the
 // outer binding that lived below it.
+
+import std.str
+
 func match_one(raw: str) -> str {
     pat := raw
     neg := ""

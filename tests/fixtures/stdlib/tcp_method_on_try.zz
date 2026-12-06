@@ -5,6 +5,7 @@
 // the AOT backend dropped the receiver and emitted a bodyless
 // `zz_fn_net__*` wrapper (link failure on some shapes, silent
 // miscompile on others) while the VM dispatched on the value.
+import std.bytes
 import std.env
 import std.net
 import std.process(pid)

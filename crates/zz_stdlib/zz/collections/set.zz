@@ -4,6 +4,9 @@
 // Sets are `[T]` arrays with uniqueness enforced by helpers.
 // O(n) membership; API stable for a future hashed native.
 
+import std.set
+import std.vec
+
 func set.has(s: [str], x: str) -> bool {
     for v in s {
         if v == x {
@@ -37,7 +40,7 @@ func set.insert_int(s: [int], x: int) -> [int] {
 }
 
 func set.remove(s: [str], x: str) -> [str] {
-    out: [str] = []
+    out:[str] = []
     for v in s {
         if v != x {
             out = vec.push(out, v)
@@ -47,7 +50,7 @@ func set.remove(s: [str], x: str) -> [str] {
 }
 
 func set.remove_int(s: [int], x: int) -> [int] {
-    out: [int] = []
+    out:[int] = []
     for v in s {
         if v != x {
             out = vec.push(out, v)
@@ -73,7 +76,7 @@ func set.union_int(a: [int], b: [int]) -> [int] {
 }
 
 func set.intersect(a: [str], b: [str]) -> [str] {
-    out: [str] = []
+    out:[str] = []
     for v in a {
         if set.has(b, v) {
             out = vec.push(out, v)
@@ -83,7 +86,7 @@ func set.intersect(a: [str], b: [str]) -> [str] {
 }
 
 func set.intersect_int(a: [int], b: [int]) -> [int] {
-    out: [int] = []
+    out:[int] = []
     for v in a {
         if set.has_int(b, v) {
             out = vec.push(out, v)
@@ -93,7 +96,7 @@ func set.intersect_int(a: [int], b: [int]) -> [int] {
 }
 
 func set.diff(a: [str], b: [str]) -> [str] {
-    out: [str] = []
+    out:[str] = []
     for v in a {
         if set.has(b, v) == false {
             out = vec.push(out, v)

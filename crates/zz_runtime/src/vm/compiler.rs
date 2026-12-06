@@ -3837,6 +3837,80 @@ impl Compiler {
                 if self.try_emit_move_push_stmt(e) {
                     return StmtValue::None;
                 }
+                // Bare-statement free-form push: `vec.push(v, x)` /
+                // `std.vec.push(v, x)` as a discarded statement mutates `v`
+                // in place, matching the method form `v.push(x)` and AOT's
+                // void-context `zz_vec_push_take` path. Only when the result
+                // is discarded and `v` resolves to a direct local/global
+                // home; expression context (`c = vec.push(v, x)`) keeps the
+                // generic immutable native call (returns a new array, leaves
+                // `v` untouched).
+                if value_discarded {
+                    if let Expr::Call {
+                        callee,
+                        args,
+                        named,
+                        ..
+                    } = e
+                    {
+                        if named.is_empty() && args.len() == 2 {
+                            let callee = callee.as_ref();
+                            // Only the canonical `vec.push` / `std.vec.push`
+                            // spellings qualify: any other std-native Ident
+                            // callee (e.g. `assert_eq(x, 42)`) must stay a
+                            // generic call, otherwise a 2-arg native whose
+                            // first arg is a variable would be misfused into
+                            // an in-place push of that variable.
+                            let spelling: Option<String> = match callee {
+                                Expr::Ident { name, .. } => {
+                                    if matches!(name.as_str(), "vec.push" | "std.vec.push") {
+                                        Some(name.clone())
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Expr::Path { parts, .. } => {
+                                    let joined = parts.join(".");
+                                    if joined == "vec.push" || joined == "std.vec.push" {
+                                        Some(joined)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let Some(spelling) = spelling {
+                                // Only the real stdlib native — never a user
+                                // shadow or local.
+                                let is_std_push = !self.func_info.contains_key(&spelling)
+                                    && self
+                                        .native_names
+                                        .as_ref()
+                                        .is_some_and(|n| zz_checker::contains_std(n, &spelling));
+                                if is_std_push {
+                                    let home = match &args[0] {
+                                        Expr::Ident { name, .. } => match self.resolve(name) {
+                                            Resolved::Slot(slot) => {
+                                                Some(TakeHome::Slot(slot as u16))
+                                            }
+                                            Resolved::Env => Some(TakeHome::Env(name.clone())),
+                                            Resolved::State => None,
+                                        },
+                                        _ => None,
+                                    };
+                                    if let Some(home) = home {
+                                        self.compile_expr(&args[1]);
+                                        self.emit(Op::VecPush {
+                                            home,
+                                            span: e.span(),
+                                        });
+                                        return StmtValue::None;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // Method call write-back: if `obj.method(args)` is called as a
                 // statement, the return value (e.g. the new array from push/pop)
                 // must be written back to `obj` so the mutation is visible.

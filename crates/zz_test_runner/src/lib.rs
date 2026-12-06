@@ -2248,9 +2248,6 @@ fn setup_test_interp(test: &TestInfo, cover: bool) -> Result<(Interp, Value, Vec
             return Err(format!("stdlib init error: {e:?}"));
         }
     }
-    // Canonical `std.*` aliases for pure-ZZ helpers.
-    zz_stdlib::define_canonical_purezz_aliases(&mut interp.env, &mut interp.funcs);
-
     {
         let snap = interp.env.flatten();
         for (module, ns) in &loaded.stdlib_aliases {

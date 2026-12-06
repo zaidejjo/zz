@@ -2,6 +2,8 @@
 // E2E: compound index store evaluates each side exactly once.
 // Regression: the AOT compound path briefly emitted the index expression
 // twice (get + set), firing side effects twice. Both engines log [1, 2].
+import std.vec
+
 log := []
 func rec(n: int) -> int {
     log = vec.push(log, n)

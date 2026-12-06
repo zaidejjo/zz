@@ -349,8 +349,8 @@ semantic promise):
   `len(s.f)` (zero clones) take the home, operate owned, and restore —
   including on error paths. Gated on window purity (no
   closures/spawns/early-exits, no home references; calls evaluate
-  pre-take). Tree-walker mirrors sit behind `run_tree_walker` with a
-  callee-visibility guard.
+  pre-take). Take-home semantics are enforced by the bytecode VM and AOT
+  lowering; there is no separate tree-walker interpreter.
 - AOT readonly-parameter borrows (#383): `crates/zz_lower/`
   `param_escape.rs` proves per-parameter read-only (no stores,
   returns, forwards to unknown code, captures, or slot rebinds, to
