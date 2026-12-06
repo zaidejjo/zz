@@ -146,6 +146,12 @@ fn run_zz_with_input_env(
     // Disable it so native and VM always run the same frontend check pass.
     if args.contains(&"--native") {
         cmd.env("ZZ_BUILD_CACHE", "0");
+        // Default native legs to `-O0 -g` clang (~4x faster, same generated C)
+        // unless the caller explicitly set ZZ_NATIVE_DEV themselves (e.g. to
+        // force the real `-O3` release path for a pre-release check).
+        if std::env::var("ZZ_NATIVE_DEV").is_err() {
+            cmd.env("ZZ_NATIVE_DEV", "1");
+        }
     }
     cmd.args(args)
         .arg(file)
