@@ -6290,22 +6290,36 @@ impl Lowerer {
     /// `(enum_name, variant)` when `e` is an enum construction expression
     /// whose type is a variable-mode enum, else `None`. Used to box a flat
     /// enum operand back into a `zz_value` at call/return/local boundaries.
+    /// Like [`Self::resolve_enum_key`]: find the canonical enum table key by
+    /// last-segment match on `head` (e.g. `"Shape"` matches `"vm_test.Shape"`).
+    fn enum_key_by_last_segment(&self, head: &str) -> Option<String> {
+        self.tp
+            .enums
+            .keys()
+            .find(|k| k.split('.').next_back() == Some(head))
+            .cloned()
+    }
+
     pub(crate) fn enum_box_name(&self, e: &Expr, _names: &NameCtx) -> Option<(String, String)> {
         if let Expr::Call { callee, .. } = e {
             if let Expr::Path { parts, .. } = callee.as_ref() {
                 if parts.len() >= 2 {
                     let head = parts[..parts.len() - 1].join(".");
                     let variant = parts.last().cloned().unwrap_or_default();
-                    if self
-                        .resolve_enum(&head)
-                        .map(|s| s.variable)
-                        .unwrap_or(false)
-                        && self
-                            .resolve_enum(&head)
-                            .map(|s| s.variants.iter().any(|(v, _)| *v == variant))
+                    // Resolve by last-segment match so bare heads (`"Shape"`)
+                    // match qualified table keys (`"vm_test.Shape"`).
+                    if let Some(ename) = self.enum_key_by_last_segment(&head) {
+                        if self
+                            .resolve_enum(&ename)
+                            .map(|s| s.variable)
                             .unwrap_or(false)
-                    {
-                        return Some((head, variant));
+                            && self
+                                .resolve_enum(&ename)
+                                .map(|s| s.variants.iter().any(|(v, _)| *v == variant))
+                                .unwrap_or(false)
+                        {
+                            return Some((ename, variant));
+                        }
                     }
                 }
             }
@@ -6390,9 +6404,15 @@ impl Lowerer {
             .resolve_enum(enum_name)
             .expect("variable enum registered");
         let val_tmp = names.fresh("_ebox_val");
+        // Resolve to the canonical (possibly qualified) enum key so the
+        // mangled type name matches the typedef emitted in
+        // `lower_variable_enums_preamble`.
+        let enum_key = self
+            .resolve_enum_key(enum_name)
+            .unwrap_or_else(|| enum_name.to_string());
         out.push_str(&format!(
             "    zz_enum_{} {val_tmp} = ({raw});\n",
-            mangle(enum_name)
+            mangle(&enum_key)
         ));
         let obj_tmp = names.fresh("__enumboxval");
         out.push_str(&format!("    zz_value {obj_tmp} = zz_unit();\n"));
