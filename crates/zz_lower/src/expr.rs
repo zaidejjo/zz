@@ -1296,10 +1296,28 @@ impl Lowerer {
                                     return raw;
                                 }
                             }
-                            let boxed_l = box_scalar_operand(left, names, &l);
-                            let boxed_l = self.box_struct_operand(left, boxed_l, &l, names, out);
-                            let boxed_r = box_scalar_operand(right, names, &r);
-                            let boxed_r = self.box_struct_operand(right, boxed_r, &r, names, out);
+                            // Box flat variable-mode enum operands for zz_binop,
+                            // which expects zz_value arguments. Flat enums are
+                            // zz_enum_X structs, not zz_value, so they must be
+                            // boxed before comparison.
+                            let boxed_l =
+                                if let Some((ename, evariant)) = self.enum_box_name(left, names) {
+                                    self.box_enum_operand(&ename, &evariant, &l, names, out)
+                                } else if let Some(ename) = self.enum_arg_type(left, names) {
+                                    self.box_enum_value(&l, &ename, names, out)
+                                } else {
+                                    let b = box_scalar_operand(left, names, &l);
+                                    self.box_struct_operand(left, b, &l, names, out)
+                                };
+                            let boxed_r =
+                                if let Some((ename, evariant)) = self.enum_box_name(right, names) {
+                                    self.box_enum_operand(&ename, &evariant, &r, names, out)
+                                } else if let Some(ename) = self.enum_arg_type(right, names) {
+                                    self.box_enum_value(&r, &ename, names, out)
+                                } else {
+                                    let b = box_scalar_operand(right, names, &r);
+                                    self.box_struct_operand(right, b, &r, names, out)
+                                };
                             format!("zz_binop({cop}, {boxed_l}, {boxed_r})")
                         }
                     }
@@ -4635,6 +4653,10 @@ impl Lowerer {
                 // where `zz_value *args` expects an object (wrong output,
                 // silently). Resolve the receiver's C type so `auto_box`
                 // wraps it; composite receivers are already `zz_value`.
+                //
+                // Flat variable-mode enum receivers (`zz_enum_X` structs)
+                // also need boxing via a runtime tag switch before being
+                // passed as `self` to boxed methods.
                 let recv_ctype: Option<String> = match recv {
                     Expr::Ident { name, .. } => names.lookup_type(name).map(str::to_string),
                     Expr::Path { parts, .. } if parts.len() == 1 => {
@@ -4642,8 +4664,32 @@ impl Lowerer {
                     }
                     _ => None,
                 };
-                let boxed = auto_box(&recv_val, recv_ctype.as_deref());
-                arg_items.push(boxed);
+                if let Some(ctype) = &recv_ctype {
+                    if ctype.starts_with("zz_enum_") {
+                        // Flat variable-mode enum: find the canonical enum key
+                        // by matching the mangled C type name, then box via
+                        // a runtime tag switch.
+                        if let Some(ename) = self
+                            .tp
+                            .enums
+                            .keys()
+                            .find(|k| format!("zz_enum_{}", mangle(k)) == *ctype)
+                        {
+                            arg_items.push(self.box_enum_value(&recv_val, ename, names, out));
+                        } else {
+                            // Should not happen: ctype came from lookup_type
+                            // which only returns known types.
+                            let boxed = auto_box(&recv_val, recv_ctype.as_deref());
+                            arg_items.push(boxed);
+                        }
+                    } else {
+                        let boxed = auto_box(&recv_val, recv_ctype.as_deref());
+                        arg_items.push(boxed);
+                    }
+                } else {
+                    let boxed = auto_box(&recv_val, recv_ctype.as_deref());
+                    arg_items.push(boxed);
+                }
             }
         }
         // Save and clear void_context while emitting arguments — argument
