@@ -526,6 +526,7 @@ impl Lowerer {
                                 // through; cloning would also be a type error
                                 // (zz_clone takes zz_value).
                                 t if t.starts_with("zz_struct_") => cid.to_string(),
+                                t if t.starts_with("zz_enum_") => cid.to_string(),
                                 _ => {
                                     // Native callees borrow their arguments
                                     // (they never retain/release them), so pass
@@ -621,42 +622,51 @@ impl Lowerer {
                 // typeless top-level scripts working). Both yield to
                 // shadowing values, mirroring the checker.
                 if parts.len() >= 2 {
-                    // The head must BE the enum: namespaced globals
-                    // (`ns.x` of enum type) share the type but are
-                    // variable references, not construction.
+                    // `ty_at` gives the canonical (possibly qualified) enum
+                    // name, which matches the tp.enums key. `head` may be
+                    // short (`Shape`) while `enum_name` is qualified
+                    // (`vm_test.Shape`), so don't compare them.
                     if let Some(zz_checker::Type::Enum(enum_name, _)) =
                         self.ty_at(names, *span).cloned()
                     {
-                        let head = parts[..parts.len() - 1].join(".");
-                        if head == enum_name {
-                            let variant = parts.last().cloned().unwrap_or_default();
-                            return format!("zz_object_new(\"{enum_name}.{variant}\", NULL, 0)");
+                        let variant = parts.last().cloned().unwrap_or_default();
+                        if self.is_variable_enum(enum_name.as_str()) {
+                            // Variable mode: flat tagged-union `{ tag, {} }`.
+                            let tag = self.enum_tag_const(enum_name.as_str(), variant.as_str());
+                            let ctype = self.enum_c_type(enum_name.as_str());
+                            return format!("({ctype}) {{ .tag = {tag}, .payload = {{}} }}");
                         }
+                        return format!("zz_object_new(\"{enum_name}.{variant}\", NULL, 0)");
                     }
+                    // Name-table fallback for typeless positions. Search enum
+                    // keys for a last-segment match on `head`.
                     let head = parts[..parts.len() - 1].join(".");
                     let variant = parts.last().cloned().unwrap_or_default();
-                    let resolved_head: &str = if let Some(q) = self.import_fn_aliases.get(&head) {
-                        if self.tp.enums.contains_key(q) {
-                            q
-                        } else {
-                            &head
-                        }
-                    } else {
-                        &head
-                    };
-                    if names.lookup(&head).is_none() {
-                        if let Some(sig) = self.tp.enums.get(resolved_head) {
-                            // Unit variants only here: payload variants
-                            // must use call form (checker-enforced).
+                    let head_is_value = names.lookup(&head).is_some();
+                    if !head_is_value {
+                        if let Some(ename) = self
+                            .tp
+                            .enums
+                            .keys()
+                            .find(|k| k.split('.').next_back() == Some(head.as_str()))
+                        {
+                            let sig = self.tp.enums.get(ename).unwrap();
+                            // Unit variants only here: payload variants must
+                            // use call form (checker-enforced).
                             let is_unit = sig
                                 .variants
                                 .iter()
                                 .find(|(v, _)| v == &variant)
                                 .is_some_and(|(_, p)| p.is_none());
                             if is_unit {
-                                return format!(
-                                    "zz_object_new(\"{resolved_head}.{variant}\", NULL, 0)"
-                                );
+                                if sig.variable {
+                                    let tag = self.enum_tag_const(ename.as_str(), variant.as_str());
+                                    let ctype = self.enum_c_type(ename.as_str());
+                                    return format!(
+                                        "({ctype}) {{ .tag = {tag}, .payload = {{}} }}"
+                                    );
+                                }
+                                return format!("zz_object_new(\"{ename}.{variant}\", NULL, 0)");
                             }
                         }
                     }
@@ -1311,40 +1321,31 @@ impl Lowerer {
                     if parts.len() >= 2 {
                         let head = parts[..parts.len() - 1].join(".");
                         let variant = parts.last().cloned().unwrap_or_default();
-                        // Precise path first (head must be the enum itself;
-                        // namespaced globals share the type but are not
-                        // construction — see the Path arm).
+                        // Precise path: ty_at gives the canonical (possibly
+                        // qualified) enum name, which matches the tp.enums key.
+                        // `head` may be short (`Shape`) while `enum_name` is
+                        // qualified (`vm_test.Shape`), so don't compare them.
                         if let Some(zz_checker::Type::Enum(enum_name, _)) =
                             self.ty_at(names, *span).cloned()
                         {
-                            if head == enum_name {
-                                return self.emit_enum_construction(
-                                    &enum_name, variant, args, named, names, out,
-                                );
-                            }
+                            return self.emit_enum_construction(
+                                &enum_name, variant, args, named, names, out,
+                            );
                         }
-                        // Name-table fallback for typeless positions.
-                        let resolved_head: &str = if let Some(q) = self.import_fn_aliases.get(&head)
-                        {
-                            if self.tp.enums.contains_key(q) {
-                                q
-                            } else {
-                                &head
-                            }
-                        } else {
-                            &head
-                        };
+                        // Name-table fallback for typeless positions. Search
+                        // enum keys for a last-segment match on `head`.
                         let head_is_value = names.lookup(&head).is_some();
                         if !head_is_value {
-                            if let Some(sig) = self.tp.enums.get(resolved_head) {
+                            if let Some(ename) = self
+                                .tp
+                                .enums
+                                .keys()
+                                .find(|k| k.split('.').next_back() == Some(head.as_str()))
+                            {
+                                let sig = self.tp.enums.get(ename).unwrap();
                                 if sig.variants.iter().any(|(v, _)| v == &variant) {
                                     return self.emit_enum_construction(
-                                        resolved_head,
-                                        variant,
-                                        args,
-                                        named,
-                                        names,
-                                        out,
+                                        ename, variant, args, named, names, out,
                                     );
                                 }
                             }
@@ -6296,15 +6297,11 @@ impl Lowerer {
                     let head = parts[..parts.len() - 1].join(".");
                     let variant = parts.last().cloned().unwrap_or_default();
                     if self
-                        .tp
-                        .enums
-                        .get(&head)
+                        .resolve_enum(&head)
                         .map(|s| s.variable)
                         .unwrap_or(false)
                         && self
-                            .tp
-                            .enums
-                            .get(&head)
+                            .resolve_enum(&head)
                             .map(|s| s.variants.iter().any(|(v, _)| *v == variant))
                             .unwrap_or(false)
                     {
@@ -6342,33 +6339,35 @@ impl Lowerer {
     ) -> String {
         let qualified = format!("{enum_name}.{variant}");
         let sig = self
-            .tp
-            .enums
-            .get(enum_name)
+            .resolve_enum(enum_name)
             .expect("variable enum registered");
-        let has_payload = sig
+        let payload_ty = sig
             .variants
             .iter()
-            .find(|(v, _)| v == variant)
-            .map(|(_, p)| p.is_some())
-            .unwrap_or(false);
-        let n = if has_payload { 1 } else { 0 };
+            .find(|(v, _)| *v == variant)
+            .and_then(|(_, p)| p.as_ref());
+        // Field expressions are built from the flat operand's payload member:
+        // `({raw}).payload.<member_v>` (single) or `.f{i}` (tuple element).
+        let member = format!("{}_v", variant);
+        let field_expr = format!("({raw}).payload.{member}");
+        let payload_fields = payload_ty
+            .map(|ty| self.box_payload_fields(ty, &field_expr, names, out))
+            .unwrap_or_default();
+        let n = payload_fields.len();
         let obj_tmp = names.fresh("__enumbox");
         let names_arr_tmp = names.fresh("__enumbox_fields");
         out.push_str(&format!("    zz_value {names_arr_tmp}[{n}];\n"));
-        for (i, _arg) in (0..n).enumerate() {
+        for (i, (fname, _)) in payload_fields.iter().enumerate() {
             out.push_str(&format!(
-                "    {names_arr_tmp}[{i}] = zz_str_static(\"value\");\n",
+                "    {names_arr_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
             ));
         }
         out.push_str(&format!(
             "    zz_value {obj_tmp} = zz_object_new(\"{qualified}\", {names_arr_tmp}, {n});\n",
         ));
-        if has_payload {
-            // Extract the payload from the flat operand: `({raw}).payload.<member_v>`.
-            let member = format!("{}_v", variant);
+        for (fname, ctor) in &payload_fields {
             out.push_str(&format!(
-                "    zz_object_set_field(&{obj_tmp}, \"value\", ({raw}).payload.{member});\n",
+                "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {ctor});\n",
             ));
         }
         obj_tmp
@@ -6388,9 +6387,7 @@ impl Lowerer {
         out: &mut String,
     ) -> String {
         let sig = self
-            .tp
-            .enums
-            .get(enum_name)
+            .resolve_enum(enum_name)
             .expect("variable enum registered");
         let val_tmp = names.fresh("_ebox_val");
         out.push_str(&format!(
@@ -6400,7 +6397,7 @@ impl Lowerer {
         let obj_tmp = names.fresh("__enumboxval");
         out.push_str(&format!("    zz_value {obj_tmp} = zz_unit();\n"));
         out.push_str(&format!("    switch ({val_tmp}.tag) {{\n"));
-        for (_i, (vname, payload)) in sig.variants.iter().enumerate() {
+        for (vname, payload) in sig.variants.iter() {
             let tag_const = self.enum_tag_const(enum_name, vname.as_str());
             let has_payload = payload.is_some();
             out.push_str(&format!("        case {}: {{\n", tag_const));
@@ -6420,19 +6417,34 @@ impl Lowerer {
             if has_payload {
                 let member = format!("{}_v", vname.as_str());
                 let raw_payload = format!("({val_tmp}).payload.{member}");
-                // The payload union member holds the raw C scalar; box it into
-                // a `zz_value` for `zz_object_set_field`.
-                let payload_ctor = match payload {
-                    None => unreachable!(),
-                    Some(ty) => match ty {
-                        zz_checker::Type::Int => format!("zz_int({raw_payload})"),
-                        zz_checker::Type::Float => format!("zz_float({raw_payload})"),
-                        zz_checker::Type::Bool => format!("zz_bool({raw_payload})"),
-                        _ => raw_payload,
-                    },
-                };
+                let payload_fields =
+                    self.box_payload_fields(payload.as_ref().unwrap(), &raw_payload, names, out);
+                let n = payload_fields.len();
+                let fields_tmp = names.fresh("_ebox_fields");
+                out.push_str(&format!("            zz_value {fields_tmp}[{n}];\n"));
+                for (i, (fname, _)) in payload_fields.iter().enumerate() {
+                    out.push_str(&format!(
+                        "            {fields_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
+                    ));
+                }
                 out.push_str(&format!(
-                    "            zz_object_set_field(&{obj_tmp}, \"value\", {payload_ctor});\n",
+                    "            {obj_tmp} = zz_object_new(\"{enum_name}.{vname}\", {fields_tmp}, {n});\n",
+                    enum_name = enum_name,
+                    vname = vname.as_str(),
+                ));
+                for (fname, ctor) in &payload_fields {
+                    out.push_str(&format!(
+                        "            zz_object_set_field(&{obj_tmp}, \"{fname}\", {ctor});\n",
+                    ));
+                }
+            } else {
+                let n = 0;
+                let fields_tmp = names.fresh("_ebox_fields");
+                out.push_str(&format!("            zz_value {fields_tmp}[{n}];\n"));
+                out.push_str(&format!(
+                    "            {obj_tmp} = zz_object_new(\"{enum_name}.{vname}\", {fields_tmp}, {n});\n",
+                    enum_name = enum_name,
+                    vname = vname.as_str(),
                 ));
             }
             out.push_str("            break;\n");
@@ -6440,6 +6452,133 @@ impl Lowerer {
         }
         out.push_str("    }\n");
         obj_tmp
+    }
+
+    /// Given a raw flat-payload field expression (e.g. `({scrut}).payload.Circle_v`)
+    /// of checker type `ty`, emit any code needed to box it into a `zz_value` and
+    /// return that `zz_value` expression. Scalar payloads are boxed with
+    /// zz_int/zz_float/zz_bool; struct/enum payloads are boxed at runtime; anything
+    /// else passes through (already a `zz_value`).
+    fn box_flat_payload(
+        &self,
+        ty: &zz_checker::Type,
+        field_expr: &str,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        match ty {
+            zz_checker::Type::Int => format!("zz_int({field_expr})"),
+            zz_checker::Type::Float => format!("zz_float({field_expr})"),
+            zz_checker::Type::Bool => format!("zz_bool({field_expr})"),
+            zz_checker::Type::Struct(inner, _) => {
+                if self.is_unboxed_struct(inner) {
+                    self.box_raw_struct(inner, field_expr, names, out)
+                } else {
+                    field_expr.to_string()
+                }
+            }
+            zz_checker::Type::Enum(name, _) => {
+                if self.is_variable_enum(name) {
+                    self.box_enum_value(field_expr, name, names, out)
+                } else {
+                    field_expr.to_string()
+                }
+            }
+            _ => field_expr.to_string(),
+        }
+    }
+
+    /// Box the payload of a variable-mode enum variant into one or more
+    /// `zz_value` fields, mirroring fixed-mode construction (`value` for a
+    /// single payload, `value0`/`value1`/… for tuple payloads). Returns
+    /// `(field_name, boxed_expr)` pairs ready for `zz_object_set_field`.
+    fn box_payload_fields(
+        &self,
+        ty: &zz_checker::Type,
+        field_expr: &str,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> Vec<(String, String)> {
+        match ty {
+            zz_checker::Type::Int => {
+                vec![("value".to_string(), format!("zz_int({field_expr})"))]
+            }
+            zz_checker::Type::Float => {
+                vec![("value".to_string(), format!("zz_float({field_expr})"))]
+            }
+            zz_checker::Type::Bool => {
+                vec![("value".to_string(), format!("zz_bool({field_expr})"))]
+            }
+            zz_checker::Type::Tuple(ts) => ts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let fe = format!("({field_expr}).f{i}");
+                    let ctor = match t {
+                        zz_checker::Type::Int => format!("zz_int({fe})"),
+                        zz_checker::Type::Float => format!("zz_float({fe})"),
+                        zz_checker::Type::Bool => format!("zz_bool({fe})"),
+                        zz_checker::Type::Struct(inner, _) => {
+                            if self.is_unboxed_struct(inner) {
+                                self.box_raw_struct(inner, &fe, names, out)
+                            } else {
+                                fe
+                            }
+                        }
+                        zz_checker::Type::Enum(name, _) => {
+                            if self.is_variable_enum(name) {
+                                self.box_enum_value(&fe, name, names, out)
+                            } else {
+                                fe
+                            }
+                        }
+                        _ => fe,
+                    };
+                    (format!("value{i}"), ctor)
+                })
+                .collect(),
+            zz_checker::Type::Struct(inner, _) => {
+                if self.is_unboxed_struct(inner) {
+                    vec![(
+                        "value".to_string(),
+                        self.box_raw_struct(inner, field_expr, names, out),
+                    )]
+                } else {
+                    vec![("value".to_string(), field_expr.to_string())]
+                }
+            }
+            zz_checker::Type::Enum(name, _) => {
+                if self.is_variable_enum(name) {
+                    vec![(
+                        "value".to_string(),
+                        self.box_enum_value(field_expr, name, names, out),
+                    )]
+                } else {
+                    vec![("value".to_string(), field_expr.to_string())]
+                }
+            }
+            _ => vec![("value".to_string(), field_expr.to_string())],
+        }
+    }
+
+    /// Look up the registered signature for enum `ename`. `ename` may be
+    /// module-qualified (`vm_test.Shape`) while the table keys it either
+    /// way; `resolve_enum` handles both.
+    fn enum_sig(&self, ename: &str) -> Option<&zz_checker::EnumSig> {
+        self.resolve_enum(ename)
+    }
+
+    /// Payload type of variant `variant` in enum `ename` (`None` for unit
+    /// variants; `Some(Tuple(...))` for multi-field payloads).
+    fn variant_payload_type(&self, ename: &str, variant: &str) -> Option<zz_checker::Type> {
+        self.enum_sig(ename)
+            .and_then(|s| {
+                s.variants
+                    .iter()
+                    .find(|(v, _)| *v == variant)
+                    .map(|(_, p)| p.clone())
+            })
+            .flatten()
     }
 
     /// Lower a struct literal, distributing flattened (promoted) fields
@@ -8398,6 +8537,7 @@ impl Lowerer {
     /// when the pattern can never match (unknown variant) — the caller
     /// skips the arm. Tuple patterns keep their current shape (outer
     /// tag only); or-patterns are pre-expanded and unreachable here.
+    #[allow(clippy::too_many_arguments)]
     fn flatten_match_pat(
         &self,
         pat: &Pattern,
@@ -8406,10 +8546,21 @@ impl Lowerer {
         out: &mut String,
         conds: &mut Vec<String>,
         binds: &mut Vec<(String, String)>,
+        // If the scrutinee is a variable-mode enum, its name. Flat enums
+        // use `scrut.tag == ZZ_ENUM_...` tag tests and read payloads from
+        // `scrut.payload.<member_v>` instead of `zz_enum_is`/`zz_object_get_field`.
+        flat_enum: Option<&str>,
     ) -> bool {
         match pat {
             Pattern::Binding { name } => {
-                binds.push((name.name.clone(), scrut.to_string()));
+                // Binding to the whole scrutinee. For a flat enum the
+                // scrutinee is a C struct, so box it into a zz_value first.
+                let expr = if let Some(ename) = flat_enum {
+                    self.box_enum_value(scrut, ename, names, out)
+                } else {
+                    scrut.to_string()
+                };
+                binds.push((name.name.clone(), expr));
                 true
             }
             Pattern::Wildcard { .. } => true,
@@ -8439,7 +8590,8 @@ impl Lowerer {
                                 Some("_green_arena"),
                             );
                             out.push_str(&format!("        {deref} = {extractor}({scrut});\n"));
-                            return self.flatten_match_pat(inner, &deref, names, out, conds, binds);
+                            return self
+                                .flatten_match_pat(inner, &deref, names, out, conds, binds, None);
                         }
                         let payload_tmp = names.fresh("_payload");
                         out.push_str(&format!(
@@ -8452,33 +8604,159 @@ impl Lowerer {
                             out,
                             conds,
                             binds,
+                            None,
                         );
                     }
                     return true;
                 }
                 // User-enum tag test (possibly multi-candidate).
-                let cands = self.enum_candidates(vname);
-                if cands.is_empty() {
-                    return false;
-                }
-                let or = cands
-                    .iter()
-                    .map(|q| format!("zz_enum_is(&{scrut}, \"{q}\")"))
-                    .collect::<Vec<_>>()
-                    .join(" || ");
-                conds.push(format!("({or})"));
-                if let Some(inner) = arg {
-                    match inner.as_ref() {
-                        Pattern::Tuple { pats, .. } => {
-                            // Multi-field pattern .Op(k, p): extract
-                            // value0, value1, ... and bind each element.
-                            for (i, p) in pats.iter().enumerate() {
-                                let field_name = if pats.len() == 1 {
-                                    "value".to_string()
+                if let Some(ename) = flat_enum {
+                    // Flat variable-mode enum: tag is a direct struct field,
+                    // payload is `scrut.payload.<member_v>`, boxed to zz_value.
+                    let tag_const = self.enum_tag_const(ename, vname);
+                    conds.push(format!("{scrut}.tag == {tag_const}"));
+                    if let Some(inner) = arg {
+                        let member = format!("{}_v", vname);
+                        let field_expr = format!("({scrut}).payload.{member}");
+                        // Payload element types (tuple payloads) or the single
+                        // payload type, used to box each field to `zz_value`.
+                        let payload_types: Option<Vec<zz_checker::Type>> = self
+                            .variant_payload_type(ename, vname)
+                            .and_then(|t| match t {
+                                zz_checker::Type::Tuple(ts) => Some(ts.clone()),
+                                _ => None,
+                            });
+                        let single_payload_type: Option<zz_checker::Type> = self
+                            .variant_payload_type(ename, vname)
+                            .and_then(|t| match t {
+                                zz_checker::Type::Tuple(_) => None,
+                                other => Some(other.clone()),
+                            });
+                        match inner.as_ref() {
+                            Pattern::Tuple { pats, .. } => {
+                                // Multi-field pattern .Op(k, p): extract
+                                // value0, value1, ... from the anonymous
+                                // struct payload `{ .f0 = ..., .f1 = ... }`.
+                                for (i, p) in pats.iter().enumerate() {
+                                    let elem_expr = format!("({field_expr}).f{i}");
+                                    let pty = payload_types
+                                        .as_ref()
+                                        .and_then(|ts| ts.get(i).cloned())
+                                        .unwrap_or(zz_checker::Type::Int);
+                                    let boxed = self.box_flat_payload(&pty, &elem_expr, names, out);
+                                    let field_tmp = if self.green_active() {
+                                        let (_, deref, _) = self.green_cell(
+                                            names,
+                                            "zz_value",
+                                            false,
+                                            out,
+                                            Some("_green_arena"),
+                                        );
+                                        out.push_str(&format!("        {deref} = {boxed};\n"));
+                                        deref
+                                    } else {
+                                        let field_tmp = names.fresh("_field");
+                                        out.push_str(&format!(
+                                            "        zz_value {field_tmp} = {boxed};\n"
+                                        ));
+                                        field_tmp
+                                    };
+                                    if !self.flatten_match_pat(
+                                        p, &field_tmp, names, out, conds, binds, None,
+                                    ) {
+                                        return false;
+                                    }
+                                }
+                                true
+                            }
+                            _ => {
+                                // Single-field pattern: box the payload to zz_value.
+                                let pty = single_payload_type.unwrap_or(zz_checker::Type::Int);
+                                let boxed = self.box_flat_payload(&pty, &field_expr, names, out);
+                                let payload_tmp = if self.green_active() {
+                                    let (_, deref, _) = self.green_cell(
+                                        names,
+                                        "zz_value",
+                                        false,
+                                        out,
+                                        Some("_green_arena"),
+                                    );
+                                    out.push_str(&format!("        {deref} = {boxed};\n"));
+                                    deref
                                 } else {
-                                    format!("value{i}")
+                                    let payload_tmp = names.fresh("_payload");
+                                    out.push_str(&format!(
+                                        "        zz_value {payload_tmp} = {boxed};\n"
+                                    ));
+                                    payload_tmp
                                 };
-                                let field_tmp = if self.green_active() {
+                                self.flatten_match_pat(
+                                    inner,
+                                    &payload_tmp,
+                                    names,
+                                    out,
+                                    conds,
+                                    binds,
+                                    None,
+                                )
+                            }
+                        }
+                    } else {
+                        true
+                    }
+                } else {
+                    let cands = self.enum_candidates(vname);
+                    if cands.is_empty() {
+                        return false;
+                    }
+                    let or = cands
+                        .iter()
+                        .map(|q| format!("zz_enum_is(&{scrut}, \"{q}\")"))
+                        .collect::<Vec<_>>()
+                        .join(" || ");
+                    conds.push(format!("({or})"));
+                    if let Some(inner) = arg {
+                        match inner.as_ref() {
+                            Pattern::Tuple { pats, .. } => {
+                                // Multi-field pattern .Op(k, p): extract
+                                // value0, value1, ... and bind each element.
+                                for (i, p) in pats.iter().enumerate() {
+                                    let field_name = if pats.len() == 1 {
+                                        "value".to_string()
+                                    } else {
+                                        format!("value{i}")
+                                    };
+                                    let field_tmp = if self.green_active() {
+                                        let (_, deref, _) = self.green_cell(
+                                            names,
+                                            "zz_value",
+                                            false,
+                                            out,
+                                            Some("_green_arena"),
+                                        );
+                                        out.push_str(&format!(
+                                            "        {deref} = zz_object_get_field(&{scrut}, \"{field_name}\");\n"
+                                        ));
+                                        deref
+                                    } else {
+                                        let field_tmp = names.fresh("_field");
+                                        out.push_str(&format!(
+                                            "        zz_value {field_tmp} = zz_object_get_field(&{scrut}, \"{field_name}\");\n"
+                                        ));
+                                        field_tmp
+                                    };
+                                    if !self.flatten_match_pat(
+                                        p, &field_tmp, names, out, conds, binds, None,
+                                    ) {
+                                        return false;
+                                    }
+                                }
+                                true
+                            }
+                            _ => {
+                                // Single-field pattern: extract "value" field
+                                // (backward compatible with single-payload variants).
+                                if self.green_active() {
                                     let (_, deref, _) = self.green_cell(
                                         names,
                                         "zz_value",
@@ -8487,49 +8765,30 @@ impl Lowerer {
                                         Some("_green_arena"),
                                     );
                                     out.push_str(&format!(
-                                        "        {deref} = zz_object_get_field(&{scrut}, \"{field_name}\");\n"
+                                        "        {deref} = zz_object_get_field(&{scrut}, \"value\");\n"
                                     ));
-                                    deref
-                                } else {
-                                    let field_tmp = names.fresh("_field");
-                                    out.push_str(&format!(
-                                        "        zz_value {field_tmp} = zz_object_get_field(&{scrut}, \"{field_name}\");\n"
-                                    ));
-                                    field_tmp
-                                };
-                                if !self.flatten_match_pat(p, &field_tmp, names, out, conds, binds)
-                                {
-                                    return false;
+                                    return self.flatten_match_pat(
+                                        inner, &deref, names, out, conds, binds, None,
+                                    );
                                 }
-                            }
-                            true
-                        }
-                        _ => {
-                            // Single-field pattern: extract "value" field
-                            // (backward compatible with single-payload variants).
-                            if self.green_active() {
-                                let (_, deref, _) = self.green_cell(
-                                    names,
-                                    "zz_value",
-                                    false,
-                                    out,
-                                    Some("_green_arena"),
-                                );
+                                let payload_tmp = names.fresh("_payload");
                                 out.push_str(&format!(
-                                    "        {deref} = zz_object_get_field(&{scrut}, \"value\");\n"
+                                    "        zz_value {payload_tmp} = zz_object_get_field(&{scrut}, \"value\");\n"
                                 ));
-                                return self
-                                    .flatten_match_pat(inner, &deref, names, out, conds, binds);
+                                self.flatten_match_pat(
+                                    inner,
+                                    &payload_tmp,
+                                    names,
+                                    out,
+                                    conds,
+                                    binds,
+                                    None,
+                                )
                             }
-                            let payload_tmp = names.fresh("_payload");
-                            out.push_str(&format!(
-                                "        zz_value {payload_tmp} = zz_object_get_field(&{scrut}, \"value\");\n"
-                            ));
-                            self.flatten_match_pat(inner, &payload_tmp, names, out, conds, binds)
                         }
+                    } else {
+                        true
                     }
-                } else {
-                    true
                 }
             }
             Pattern::Literal { value, .. } => {
@@ -8589,7 +8848,7 @@ impl Lowerer {
                         ));
                         elem_tmp
                     };
-                    if !self.flatten_match_pat(p, &elem_tmp, names, out, conds, binds) {
+                    if !self.flatten_match_pat(p, &elem_tmp, names, out, conds, binds, flat_enum) {
                         return false;
                     }
                 }
@@ -8611,29 +8870,86 @@ impl Lowerer {
         // Green: scrutinee/result cross arm yields (resume may land
         // inside an arm); plain path keeps stack temps.
         let green_match = self.green_active();
+        // Variable-mode enum scrutinees lower to flat tagged-union C structs
+        // (`zz_enum_<mangled>`), not `zz_value`. Only treat as flat when the
+        // value is flat at runtime: a flat local (`lookup_type` is `zz_enum_*`)
+        // or a direct construction expression. Parameters and call results of
+        // variable-enum type are boxed `zz_value` at the boundary.
+        let flat_enum = self.ty_at(names, scrutinee.span()).and_then(|t| match t {
+            zz_checker::Type::Enum(ename, _) if self.is_variable_enum(ename) => match scrutinee {
+                Expr::Ident {
+                    name: ident_name, ..
+                } => names
+                    .lookup_type(ident_name)
+                    .map(|c| c.starts_with("zz_enum_"))
+                    .unwrap_or(false)
+                    .then_some(ename.clone()),
+                Expr::Call { callee, .. } => {
+                    if let Expr::Path { parts, .. } = callee.as_ref() {
+                        if parts.len() >= 2 {
+                            let head = parts[..parts.len() - 1].join(".");
+                            let variant = parts.last().cloned().unwrap_or_default();
+                            // Find enum by last-segment match (handles namespacing).
+                            let ename_key = self
+                                .tp
+                                .enums
+                                .keys()
+                                .find(|k| k.split('.').next_back() == Some(head.as_str()));
+                            if let Some(ename_key) = ename_key {
+                                let sig = self.tp.enums.get(ename_key).unwrap();
+                                if sig.variable && sig.variants.iter().any(|(v, _)| *v == variant) {
+                                    return Some(ename_key.clone());
+                                }
+                            }
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            },
+            _ => None,
+        });
         let scrut_tmp: String = if green_match {
-            let (_, deref, _) =
-                self.green_cell(names, "zz_value", false, out, Some("_green_arena"));
+            let ctype = flat_enum
+                .as_ref()
+                .map(|e| self.enum_c_type(e))
+                .unwrap_or_else(|| "zz_value".to_string());
+            let (_, deref, _) = self.green_cell(names, &ctype, false, out, Some("_green_arena"));
             deref
         } else {
-            // The scrutinee wrapper is owned by this match for its whole
-            // extent. Attach a cleanup attribute so the `Result`/`Option`
-            // box (and any payload it still references) is released on
-            // every exit path — fall-through, arm `break`/`continue`, and
-            // early `return`/`?` alike. Arms extract their own cloned
-            // payloads (`zz_match_ok`/`zz_match_err` bump the inner ref),
-            // so releasing the wrapper here cannot double-free them.
             let scrut_tmp = names.fresh("_match");
-            out.push_str(&format!(
-                "    zz_value {scrut_tmp} __attribute__((cleanup(zz_release))) = zz_unit();\n"
-            ));
-            scrut_tmp
+            match &flat_enum {
+                Some(ename) => {
+                    // Flat variable-mode enum: declare as the tagged-union
+                    // struct type, zero-initialized (no heap to release, so
+                    // no cleanup attribute).
+                    let ctype = self.enum_c_type(ename);
+                    out.push_str(&format!("    {ctype} {scrut_tmp} = {{0}};\n"));
+                    scrut_tmp
+                }
+                None => {
+                    // Boxed scrutinee: zz_value, released on every exit path.
+                    out.push_str(&format!(
+                        "    zz_value {scrut_tmp} __attribute__((cleanup(zz_release))) = zz_unit();\n"
+                    ));
+                    scrut_tmp
+                }
+            }
         };
-        let boxed = box_scalar_operand(scrutinee, names, &scrut_val);
+        // Flat enums are already their final C value — do not box into zz_value.
+        let boxed = flat_enum
+            .as_ref()
+            .map(|_| scrut_val.clone())
+            .unwrap_or_else(|| box_scalar_operand(scrutinee, names, &scrut_val));
         out.push_str(&format!("    {scrut_tmp} = {boxed};\n"));
 
         let scrut_type = scalar_operand_type(scrutinee, names);
-        let scrut_raw = scalar_operand_c(scrutinee, names).unwrap_or_else(|| scrut_val.clone());
+        let scrut_raw = flat_enum
+            .as_ref()
+            .map(|_| scrut_tmp.clone())
+            .unwrap_or_else(|| {
+                scalar_operand_c(scrutinee, names).unwrap_or_else(|| scrut_val.clone())
+            });
 
         let result_tmp: String = if green_match {
             let (_, deref, _) =
@@ -8751,7 +9067,13 @@ impl Lowerer {
                     let mut conds = Vec::new();
                     let mut binds = Vec::new();
                     let ok = self.flatten_match_pat(
-                        &arm.pat, &scrut_tmp, names, out, &mut conds, &mut binds,
+                        &arm.pat,
+                        &scrut_tmp,
+                        names,
+                        out,
+                        &mut conds,
+                        &mut binds,
+                        flat_enum.as_deref(),
                     );
                     flat_pats.push(FlatPat {
                         conds,
@@ -8912,16 +9234,23 @@ impl Lowerer {
                     // Lexical scope for the arm binding (same
                     // push/pop_scope discipline as value blocks).
                     names.push_scope();
+                    // Binding the whole scrutinee. For a flat enum the
+                    // scrutinee is a C struct, so box it into a zz_value first.
+                    let scrut_expr = if let Some(ename) = &flat_enum {
+                        self.box_enum_value(&scrut_tmp, ename, names, out)
+                    } else {
+                        scrut_tmp.clone()
+                    };
                     // Green: the binding outlives a suspend in the arm body
                     // (resume jumps over this declaration) — frame cell,
                     // mirroring `emit_pattern_bind`.
                     if self.green_active() {
                         let (ptr, deref, n) = self.green_cell(names, "zz_value", true, out, None);
-                        out.push_str(&format!("        {deref} = {scrut_tmp};\n"));
+                        out.push_str(&format!("        {deref} = {scrut_expr};\n"));
                         names.enter_cell(&name.name, &ptr, &deref, "zz_value", n);
                     } else {
                         let cid = names.enter(&name.name);
-                        out.push_str(&format!("        zz_value {cid} = {scrut_tmp};\n"));
+                        out.push_str(&format!("        zz_value {cid} = {scrut_expr};\n"));
                     }
 
                     if let Some(guard_expr) = &arm.guard {

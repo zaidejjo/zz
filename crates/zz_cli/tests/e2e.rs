@@ -901,6 +901,11 @@ e2e_success_test!(e2e_types_alias_import, "types", "alias_import.zz");
 e2e_success_test!(e2e_types_enums, "types", "enums.zz");
 e2e_success_test!(e2e_types_enum_import, "types", "enum_import.zz");
 e2e_success_test!(e2e_types_enum_generics, "types", "enum_generics.zz");
+e2e_success_test!(
+    e2e_types_enums_variable_mode,
+    "types",
+    "enums_variable_mode.zz"
+);
 e2e_success_test!(e2e_types_struct_embedding, "types", "struct_embedding.zz");
 e2e_success_test!(e2e_types_generics, "types", "generics.zz");
 e2e_success_test!(e2e_types_generic_bounds, "types", "generic_bounds.zz");

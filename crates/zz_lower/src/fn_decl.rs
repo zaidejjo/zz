@@ -493,7 +493,7 @@ impl Lowerer {
             }
             out.push_str("    };\n\n");
             // Tagged-union struct: tag + payload union sized to the variants.
-            out.push_str(&format!("    typedef struct {{\n"));
+            out.push_str("    typedef struct {\n");
             out.push_str("        int64_t tag;\n");
             out.push_str("        union {\n");
             for (vname, payload) in &sig.variants {
@@ -546,7 +546,7 @@ impl Lowerer {
                         format!("{} f{}", c, i)
                     })
                     .collect();
-                format!("struct {{ {} }}", fields.join(", "))
+                format!("struct {{ {} }}", fields.join("; "))
             }
             _ => "zz_value".to_string(),
         }

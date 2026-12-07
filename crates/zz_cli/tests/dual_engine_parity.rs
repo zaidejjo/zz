@@ -1851,6 +1851,11 @@ parity_strict!(parity_types_alias_import, "types", "alias_import.zz");
 parity_strict!(parity_types_enums, "types", "enums.zz");
 parity_strict!(parity_types_enum_import, "types", "enum_import.zz");
 parity_strict!(parity_types_enum_generics, "types", "enum_generics.zz");
+parity_strict!(
+    parity_types_enums_variable_mode,
+    "types",
+    "enums_variable_mode.zz"
+);
 // --- Fixed: nested variant patterns + if-let desugaring ---
 parity_strict!(parity_types_variants, "types", "variants.zz");
 
