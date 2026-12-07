@@ -8426,12 +8426,26 @@ impl Lowerer {
         let Pattern::Binding { name } = pat else {
             return None;
         };
-        let ctype = scalar_ctype.unwrap_or("zz_value");
+        // The binding is always declared as `zz_value {cid}`, regardless of
+        // the payload's scalar C type. Register the logical ZZ type in
+        // checker_types so emit_guard_expr can unbox it (e.g. `({cid}).i`)
+        // when the guard compares the payload against a scalar.
+        let logical_ty = match scalar_ctype {
+            Some("int64_t") => Some(zz_checker::Type::Int),
+            Some("double") => Some(zz_checker::Type::Float),
+            Some("bool") => Some(zz_checker::Type::Bool),
+            _ => None,
+        };
+        if let Some(lt) = logical_ty {
+            names.checker_types.insert(name.name.clone(), lt);
+        }
         let payload_tmp = names.fresh("_payload");
         out.push_str(&format!("        zz_value {payload_tmp} = {extractor};\n"));
         let cid = names.fresh("v");
         out.push_str(&format!("        zz_value {cid} = {payload_tmp};\n"));
-        Some((name.name.clone(), cid, ctype.to_string()))
+        // Storage is always zz_value, even for scalar payloads; the logical
+        // type above tells emit_guard_expr how to unbox.
+        Some((name.name.clone(), cid, "zz_value".to_string()))
     }
 
     /// Per-arm guard-hoist planning (see [`Self::emit_guard_hoist_decl`]):
@@ -8462,6 +8476,48 @@ impl Lowerer {
             if self.enum_candidates(name).is_empty() {
                 return None;
             }
+            // Detect flat variable-mode enum scrutinee so we read the
+            // payload from the struct field instead of zz_object_get_field.
+            // Only treat as flat when the value is flat at runtime: a flat
+            // local (`lookup_type` is `zz_enum_*`) or a direct construction
+            // expression. Parameters and call results of variable-enum type
+            // are boxed `zz_value` at the boundary.
+            let flat_enum = self.ty_at(names, scrutinee.span()).and_then(|t| match t {
+                zz_checker::Type::Enum(ename, _) if self.is_variable_enum(ename) => {
+                    match scrutinee {
+                        Expr::Ident {
+                            name: ident_name, ..
+                        } => names
+                            .lookup_type(ident_name)
+                            .map(|c| c.starts_with("zz_enum_"))
+                            .unwrap_or(false)
+                            .then_some(ename.clone()),
+                        Expr::Call { callee, .. } => {
+                            if let Expr::Path { parts, .. } = callee.as_ref() {
+                                if parts.len() >= 2 {
+                                    let head = parts[..parts.len() - 1].join(".");
+                                    let variant = parts.last().cloned().unwrap_or_default();
+                                    let ename_key =
+                                        self.tp.enums.keys().find(|k| {
+                                            k.split('.').next_back() == Some(head.as_str())
+                                        });
+                                    if let Some(ename_key) = ename_key {
+                                        let sig = self.tp.enums.get(ename_key).unwrap();
+                                        if sig.variable
+                                            && sig.variants.iter().any(|(v, _)| *v == variant)
+                                        {
+                                            return Some(ename_key.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            });
             let scalar = self.ty_at(names, scrutinee.span()).and_then(|t| match t {
                 zz_checker::Type::Enum(ename, eargs) => self
                     .tp
@@ -8494,13 +8550,66 @@ impl Lowerer {
                     }),
                 _ => None,
             });
-            return self.emit_guard_hoist_decl(
-                &format!("zz_object_get_field(&{scrut_tmp}, \"value\")"),
-                arg_pat,
-                scalar,
-                names,
-                out,
-            );
+            // Tuple-pattern guards for flat enums (e.g. .Square(w, h) if ...).
+            // `emit_guard_hoist_decl` only handles single Binding patterns;
+            // tuple payloads need per-element hoisting from the struct field.
+            if flat_enum.is_some() && matches!(arg_pat, Pattern::Tuple { .. }) {
+                let ename = flat_enum.clone().unwrap();
+                let member = format!("{}_v", name.as_str());
+                let payload_types = self.variant_payload_type(&ename, name.as_str());
+                if let Some(zz_checker::Type::Tuple(ts)) = payload_types {
+                    if let Pattern::Tuple { pats, .. } = arg_pat {
+                        for (i, pat) in pats.iter().enumerate() {
+                            if let Pattern::Binding { name: elem_name } = pat {
+                                let field_expr = format!("({scrut_tmp}).payload.{member}.f{i}");
+                                let pty = ts.get(i).cloned().unwrap_or(zz_checker::Type::Int);
+                                let boxed = match pty {
+                                    zz_checker::Type::Int => format!("zz_int({field_expr})"),
+                                    zz_checker::Type::Float => {
+                                        format!("zz_float({field_expr})")
+                                    }
+                                    zz_checker::Type::Bool => {
+                                        format!("zz_bool({field_expr})")
+                                    }
+                                    _ => field_expr,
+                                };
+                                let cid = names.fresh("v");
+                                out.push_str(&format!("        zz_value {cid} = {boxed};\n"));
+                                names.bind_existing(&elem_name.name, cid, "zz_value");
+                                // Register the logical ZZ type so emit_guard_expr can
+                                // unbox `zz_value` storage (e.g. `({cid}).i`) when
+                                // the guard compares the payload against a scalar.
+                                let logical_ty = match pty {
+                                    zz_checker::Type::Int => Some(zz_checker::Type::Int),
+                                    zz_checker::Type::Float => Some(zz_checker::Type::Float),
+                                    zz_checker::Type::Bool => Some(zz_checker::Type::Bool),
+                                    _ => None,
+                                };
+                                if let Some(lt) = logical_ty {
+                                    names.checker_types.insert(elem_name.name.clone(), lt);
+                                }
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+            let extractor = if flat_enum.is_some() {
+                // Flat variable-mode enum: extract payload from struct field.
+                let member = format!("{}_v", name.as_str());
+                let field_expr = format!("({scrut_tmp}).payload.{member}");
+                match scalar {
+                    Some("int64_t") => format!("zz_int({field_expr})"),
+                    Some("double") => format!("zz_float({field_expr})"),
+                    Some("bool") => format!("zz_bool({field_expr})"),
+                    // Struct/enum payloads are already `zz_value` (or a raw
+                    // struct), usable directly as the extractor.
+                    _ => field_expr,
+                }
+            } else {
+                format!("zz_object_get_field(&{scrut_tmp}, \"value\")")
+            };
+            return self.emit_guard_hoist_decl(&extractor, arg_pat, scalar, names, out);
         }
         // Builtin variant: payload type from the scrutinee's Option/Result.
         let (variant, extractor) = match name.as_str() {
