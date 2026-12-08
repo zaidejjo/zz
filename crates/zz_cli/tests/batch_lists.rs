@@ -23,6 +23,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("syntax", "nested_store.zz", true),
     ("syntax", "str_concat_loop.zz", true),
     ("syntax", "field_store.zz", true),
+    ("syntax", "path_store.zz", true),
     ("syntax", "struct_debug_fwd.zz", false),
     ("syntax", "string_blocks.zz", false),
     ("syntax", "pipe_elvis.zz", false),

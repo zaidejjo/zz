@@ -3960,25 +3960,17 @@ pub(crate) fn raw_scalar_text(
     if let (Some(raw), Some(t)) = (scalar_operand_c(e, names), scalar_operand_type(e, names)) {
         return Some((raw, t));
     }
-    // Handle `Expr::Field` reads on unboxed struct locals (`p.field` where
-    // `p` is a raw C struct, type starts with "zz_struct_"). The emitted
-    // text is already `(cid).field` (raw C), but scalar_operand_c/type
-    // lack a Field arm, so classify it here. field_read_scalar (called in
-    // the Binary handler override) refines the exact type; we default to
-    // int64_t which covers the common arithmetic case.
-    if let Expr::Field { obj, name, .. } = e {
-        if let Expr::Ident { name: obj_name, .. } = obj.as_ref() {
-            // SROA: if `p` is a flat struct loop var, rewrite `p.x` to
-            // `({arr})[_idx].x` directly.
-            if let Some((arr_cid, idx_var, _elem_ctype)) = names.flat_struct_loop_vars.get(obj_name)
-            {
-                let idx_text = names.lookup(idx_var).unwrap_or(idx_var).to_string();
-                return Some((format!("({arr_cid})[{idx_text}].{name}"), "int64_t"));
-            }
-            let ctype = names.lookup_type(obj_name).unwrap_or("");
+    // Handle `Expr::Field` reads on unboxed struct locals — both direct
+    // (`p.field`) and chained (`a.b.c.field`) where the chain root is a
+    // raw C struct (type starts with "zz_struct_"). The emitted text is
+    // already raw C, but scalar_operand_c/type lack a Field arm, so
+    // classify it here by walking the chain to the root Ident.
+    if let Expr::Field { obj, .. } = e {
+        let root_name = field_chain_root(obj);
+        if let Some(root_name) = root_name {
+            let ctype = names.lookup_type(root_name).unwrap_or("");
             if ctype.starts_with("zz_struct_") {
-                let cid = names.lookup(obj_name).unwrap_or(obj_name);
-                return Some((format!("({cid}).{name}"), "int64_t"));
+                return Some((emitted.to_string(), "int64_t"));
             }
         }
     }
@@ -4085,6 +4077,18 @@ pub(crate) fn raw_scalar_text(
         return Some((raw.to_string(), t));
     }
     None
+}
+
+/// Walk a field/paren chain down to its root `Ident`, returning the root's
+/// name. Used by `raw_scalar_text` to classify chained field reads
+/// (`a.b.c.field`) on unboxed struct locals as raw scalars.
+fn field_chain_root(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Ident { name, .. } => Some(name),
+        Expr::Field { obj, .. } => field_chain_root(obj),
+        Expr::Paren { expr, .. } => field_chain_root(expr),
+        _ => None,
+    }
 }
 
 /// Return the unboxed C scalar expression for a binary operand. Used
