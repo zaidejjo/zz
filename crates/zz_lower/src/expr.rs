@@ -7910,6 +7910,17 @@ impl Lowerer {
             }
             return;
         }
+        // Flat variable-mode enum elements need boxing to zz_value before
+        // append, since `zz_vec_append` expects zz_value arguments.
+        if let Some(ename) = self.enum_arg_type(item, names) {
+            let item_emit = self.emit_expr(item, names, out);
+            let item_val = self.box_enum_value(&item_emit, &ename, names, out);
+            out.push_str(&format!(
+                "    {{ int _e = 0; zz_vec_append({arr_var}, {item_val}, &_e); }}\n"
+            ));
+            out.push_str(&format!("    zz_release(&{item_val});\n"));
+            return;
+        }
         // `zz_vec_append` retains the element, so an f-string builder stays
         // bare (its own cleanup releases the builder share).
         self.fmt_borrow.set(true);
