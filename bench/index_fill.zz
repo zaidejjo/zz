@@ -148,4 +148,26 @@ func main() {
         t1 := time.now_ms()
         println("field_store_chained n={n} {t1 - t0}ms result={o.b.f}")
     }
+    // Path store: `a.b.c.d = i`. The take window takes root `a` once,
+    // navigates fields by reference, sets the deepest field, restores —
+    // zero intermediate clones regardless of path depth. Must stay linear
+    // in n and in path depth.
+    struct Leaf {
+        v: int,
+    }
+    struct Mid {
+        leaf: Leaf,
+    }
+    struct Top {
+        mid: Mid,
+    }
+    for n in [10000, 20000] {
+        t:Top = Top{mid: Mid{leaf: Leaf{v: 0}}}
+        t0 := time.now_ms()
+        for i in 0..n {
+            t.mid.leaf.v = i
+        }
+        t1 := time.now_ms()
+        println("path_store n={n} {t1 - t0}ms result={t.mid.leaf.v}")
+    }
 }

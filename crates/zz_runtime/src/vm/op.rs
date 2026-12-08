@@ -43,6 +43,17 @@ pub enum Op {
     /// Pop a value and assign it to a dotted path (direct binding or
     /// struct-field walk with write-back).
     StorePath(Vec<String>, Span),
+    /// Pop a value and assign it to a dotted path with take/restore:
+    /// takes the root from its home (slot/env), navigates the field chain
+    /// by reference (no intermediate clones), sets the deepest field, and
+    /// restores the root. Fused `a.b.c.d = v`: O(1) clones instead of
+    /// O(depth). The root must be a direct home; non-direct shapes fall
+    /// back to `StorePath`.
+    StorePathTake {
+        home: TakeHome,
+        parts: Vec<String>,
+        span: Span,
+    },
     /// Push the value of a compile-time-resolved local slot.
     LoadSlot(u16),
     /// Pop a value and write it to a compile-time-resolved local slot.
@@ -745,6 +756,7 @@ impl Op {
             Op::DefineVar(..) => "DefineVar",
             Op::StoreVar(..) => "StoreVar",
             Op::StorePath(..) => "StorePath",
+            Op::StorePathTake { .. } => "StorePathTake",
             Op::LoadSlot(..) => "LoadSlot",
             Op::StoreSlot(..) => "StoreSlot",
             Op::TakeSlot(..) => "TakeSlot",
@@ -868,6 +880,7 @@ impl Op {
             | Op::SetFieldIndexTake { .. }
             | Op::StoreIndexTake { .. }
             | Op::StrConcatTake { .. }
+            | Op::StorePathTake { .. }
             | Op::CompoundIndexTake { .. }
             | Op::FieldBinopTake { .. }
             | Op::GetFieldIndex { .. }

@@ -1,0 +1,44 @@
+// features: assert, indexing, int-arith, locals, print, structs
+// Path store take/restore: `a.b.c.d = v` must take root `a` once, navigate
+// fields by reference (no intermediate clones), set the deepest field, and
+// restore root. Zero intermediate clones regardless of path depth. Both VM
+// and AOT must agree.
+
+struct Leaf {
+    v: int,
+}
+
+struct Mid {
+    leaf: Leaf,
+}
+
+struct Top {
+    mid: Mid,
+}
+
+func main() {
+    // Deep path store: 4 levels.
+    t:Top = Top{mid: Mid{leaf: Leaf{v: 1}}}
+    t.mid.leaf.v = 42
+    assert(t.mid.leaf.v == 42)
+    assert(t.mid.leaf.v == 42)
+    // Path store in a loop: no intermediate clones per iteration.
+    t2:Top = Top{mid: Mid{leaf: Leaf{v: 0}}}
+    for i in 0..100 {
+        t2.mid.leaf.v = i
+    }
+    assert(t2.mid.leaf.v == 99)
+    // Shallower path: `a.b = v` (2 levels).
+    m:Mid = Mid{leaf: Leaf{v: 5}}
+    m.leaf.v = 99
+    assert(m.leaf.v == 99)
+    // Path store via alias: `u := t` then `u.mid.leaf.v = 7` must not
+    // affect `t` (structs are values).
+    u := t
+    u.mid.leaf.v = 7
+    assert(t.mid.leaf.v == 42)
+    // t unchanged
+    assert(u.mid.leaf.v == 7)
+    // u updated
+    println("path_store_ok")
+}

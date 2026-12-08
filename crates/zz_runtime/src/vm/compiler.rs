@@ -794,7 +794,9 @@ impl Compiler {
             Op::LoadVar(..) | Op::LoadPath(..) | Op::LoadSlot(_) => 1,
             Op::TakeSlot(_) | Op::TakeVar(..) => 1,
             Op::DefineVar(_) => 0,
-            Op::StoreVar(..) | Op::StorePath(..) | Op::StoreSlot(_) => -1,
+            Op::StoreVar(..) | Op::StorePath(..) | Op::StorePathTake { .. } | Op::StoreSlot(_) => {
+                -1
+            }
             Op::VecPush { .. }
             | Op::VecInsert { .. }
             | Op::VecPushField { .. }
@@ -2858,6 +2860,9 @@ impl Compiler {
         // (deepest first) before the root goes back to the registry. Without
         // the loop below, `cfg.inner.v = ...` stored the *inner* struct into
         // the `cfg` slot, so later `cfg.x` read an `Inner` and failed.
+        //
+        // State bindings are not in `TakeHome` (they live in the registry),
+        // so this path keeps the clone-based walk-back-up.
         if parts.len() > 1 && self.state_names.contains(&parts[0]) {
             self.emit(Op::LoadState(parts[0].clone(), span));
             for part in &parts[1..parts.len() - 1] {
@@ -2874,28 +2879,40 @@ impl Compiler {
             self.emit(Op::StoreState(parts[0].clone(), span));
             return;
         }
+        // Root is a direct home (slot or env): take the root once, navigate
+        // the field chain by reference (no intermediate clones), set the
+        // deepest field, and restore the root. Replaces the O(depth)
+        // clone-based LoadSlot + GetField + SetField + walk-back-up with a
+        // single StorePathTake.
+        if parts.len() > 1 {
+            if let Resolved::Slot(slot) = self.resolve(&parts[0]) {
+                self.emit(Op::StorePathTake {
+                    home: TakeHome::Slot(slot as u16),
+                    parts: parts.to_vec(),
+                    span,
+                });
+                return;
+            }
+            if let Resolved::Env = self.resolve(&parts[0]) {
+                self.emit(Op::StorePathTake {
+                    home: TakeHome::Env(parts[0].clone()),
+                    parts: parts.to_vec(),
+                    span,
+                });
+                return;
+            }
+        }
         // Top-level slot promoted under the full dotted name -> direct store.
+        // Covers single-part names (`a = v`) and promoted dotted names
+        // (`a.b.c` as a slot).
         if let Resolved::Slot(slot) = self.resolve(&full) {
             self.emit(Op::StoreSlot(slot as u16));
             return;
         }
-        if let Resolved::Slot(slot) = self.resolve(&parts[0]) {
-            self.emit(Op::LoadSlot(slot as u16));
-            for part in &parts[1..parts.len() - 1] {
-                self.emit(Op::GetField(part.clone(), span));
-            }
-            self.emit(Op::SetField(parts.last().unwrap().clone(), span));
-            for i in (1..parts.len() - 1).rev() {
-                self.emit(Op::LoadSlot(slot as u16));
-                for part in &parts[1..i] {
-                    self.emit(Op::GetField(part.clone(), span));
-                }
-                self.emit(Op::SetField(parts[i].clone(), span));
-            }
-            self.emit(Op::StoreSlot(slot as u16));
-        } else {
-            self.emit(Op::StorePath(parts.to_vec(), span));
-        }
+        // Fallback: `StorePath` walks the path via `assign_path`, which
+        // clones intermediate levels. Used for roots that are not direct
+        // homes (e.g. field-rooted paths like `s.f.g = v`).
+        self.emit(Op::StorePath(parts.to_vec(), span));
     }
 
     fn scope_declares_captured(&self, block: &Block) -> bool {
