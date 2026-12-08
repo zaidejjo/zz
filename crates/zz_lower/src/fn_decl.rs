@@ -442,6 +442,116 @@ impl Lowerer {
         preamble
     }
 
+    /// Generate C typedefs for every variable-mode enum (`enum Name.. {..}`).
+    ///
+    /// Each becomes a flat tagged-union struct:
+    ///
+    /// ```c
+    /// enum { ZZ_ENUM_Shape_Circle = 0, ZZ_ENUM_Shape_Square = 1, ... };
+    /// typedef struct {
+    ///     int64_t tag;
+    ///     union {
+    ///         int64_t circle_v;           // Circle(int)
+    ///         struct { int64_t w; int64_t h; } square_v;  // Square(int, int)
+    ///         int64_t nil_v;              // Nil (no payload)
+    ///     } payload;
+    /// } zz_enum_mod__Shape;
+    /// ```
+    ///
+    /// Fixed-mode enums stay boxed (`ObjectValue`) and are not emitted here.
+    /// Emitted once per reachable variable enum, in sorted order for stable
+    /// output across runs.
+    pub(crate) fn lower_variable_enums_preamble(&self) -> String {
+        let mut names: Vec<String> = self
+            .tp
+            .enums
+            .keys()
+            .filter(|n| self.is_variable_enum(n))
+            .cloned()
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return String::new();
+        }
+        let mut out = String::new();
+        out.push_str("// ---- variable-mode enum typedefs (tag + active payload only) ----\n");
+        for name in &names {
+            let Some(sig) = self.tp.enums.get(name) else {
+                continue;
+            };
+            let c_type = self.enum_c_type(name);
+            // Tag constants, one per variant in declaration order.
+            out.push_str("    enum {\n");
+            for (i, (vname, _)) in sig.variants.iter().enumerate() {
+                let comma = if i + 1 < sig.variants.len() { "," } else { "" };
+                out.push_str(&format!(
+                    "        {} = {}{}\n",
+                    self.enum_tag_const(name, vname),
+                    i,
+                    comma
+                ));
+            }
+            out.push_str("    };\n\n");
+            // Tagged-union struct: tag + payload union sized to the variants.
+            out.push_str("    typedef struct {\n");
+            out.push_str("        int64_t tag;\n");
+            out.push_str("        union {\n");
+            for (vname, payload) in &sig.variants {
+                let member = format!("{}_v", vname);
+                let c_type = match payload {
+                    None => "int64_t".to_string(),
+                    Some(ty) => self.variant_payload_ctype(ty),
+                };
+                out.push_str(&format!("            {} {};\n", c_type, member));
+            }
+            out.push_str("        } payload;\n");
+            out.push_str(&format!("    }} {};\n\n", c_type));
+        }
+        out
+    }
+
+    /// C type for a single variant payload, used inside a variable enum's
+    /// payload union. Scalar/enum/struct payloads stay inline where
+    /// possible; anything else is a boxed `zz_value`.
+    fn variant_payload_ctype(&self, ty: &zz_checker::Type) -> String {
+        match ty {
+            zz_checker::Type::Int => "int64_t".to_string(),
+            zz_checker::Type::Float => "double".to_string(),
+            zz_checker::Type::Bool => "bool".to_string(),
+            zz_checker::Type::Struct(n, _) if self.is_unboxed_struct(n) => {
+                format!("zz_struct_{}", mangle(n))
+            }
+            zz_checker::Type::Struct(..) => "zz_value".to_string(),
+            zz_checker::Type::Enum(n, _) if self.is_variable_enum(n) => self.enum_c_type(n),
+            zz_checker::Type::Enum(..) => "zz_value".to_string(),
+            zz_checker::Type::Tuple(ts) => {
+                // Anonymous struct for multi-field payloads.
+                let fields: Vec<String> = ts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let c = match t {
+                            zz_checker::Type::Int => "int64_t".to_string(),
+                            zz_checker::Type::Float => "double".to_string(),
+                            zz_checker::Type::Bool => "bool".to_string(),
+                            zz_checker::Type::Struct(n, _) if self.is_unboxed_struct(n) => {
+                                format!("zz_struct_{}", mangle(n))
+                            }
+                            zz_checker::Type::Struct(..) => "zz_value".to_string(),
+                            zz_checker::Type::Enum(n, _) if self.is_variable_enum(n) => {
+                                self.enum_c_type(n)
+                            }
+                            _ => "zz_value".to_string(),
+                        };
+                        format!("{} f{}", c, i)
+                    })
+                    .collect();
+                format!("struct {{ {} }}", fields.join("; "))
+            }
+            _ => "zz_value".to_string(),
+        }
+    }
+
     /// Generate auto `debug_string` functions for every reachable struct:
     /// `zz_struct_debug_<mangled>(const zz_struct_<mangled> *self)` renders
     /// the VM-identical `Type{field: value, ...}` form (embedded fields

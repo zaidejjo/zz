@@ -217,10 +217,15 @@ pub struct AliasSig {
 /// `generics: ["T"]`, `variants: [("V", Some(Named("T"))),
 /// ("E", None)]`). Construction (`Box.V(1)`) and patterns (`.V(v)`)
 /// resolve against this table; values erase to `Object`s at runtime.
+/// `variable` is true for the opt-in variable-mode form
+/// `enum Name.. { ... }`: values lay out as tag + the active variant's
+/// payload only (no heap object, no padding to the largest variant).
+/// Fixed mode (`variable == false`, `enum Name { ... }`) is the default.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EnumSig {
     pub generics: Vec<String>,
     pub variants: Vec<(String, Option<Type>)>,
+    pub variable: bool,
 }
 /// Minimal error-conversion registration (V1, error-only — not a general trait system).
 /// Declared via `impl From { func convert_to_To(self) -> To { ... } }`.

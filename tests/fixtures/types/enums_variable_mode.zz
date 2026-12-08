@@ -1,0 +1,31 @@
+// features: enums, func-call, int-arith, locals, match, print
+// E2E: variable-mode enums (`enum Name.. {..}`) — flat tag+payload layout,
+// construction, matching, field access, and function args/returns.
+// The fixed-mode form (`enum Name {..}`) is unchanged by this feature.
+enum Shape.. { Circle(int), Square(int, int), Nil }
+
+func area(s: Shape) -> int {
+    return match s {
+        .Circle(r) => r * r
+        .Square(w, h) => w * h
+        .Nil => 0
+    }
+}
+
+func main() {
+    c := Shape.Circle(5)
+    sq := Shape.Square(3, 4)
+    n := Shape.Nil
+    a := area(c)
+    b := area(sq)
+    d := area(n)
+    println("area c={} sq={} n={}", a, b, d)
+    // Binding the whole scrutinee (boxes the flat enum at the boundary).
+    m := match c {
+        .Circle(r) => r
+        _ => 0
+    }
+    println("m={}", m)
+    println("enums_variable_mode_ok")
+    return
+}

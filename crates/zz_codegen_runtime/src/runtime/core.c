@@ -436,6 +436,16 @@ zz_value zz_binop(int op, zz_value a, zz_value b) {
         int eq = zz_values_equal(a, b);
         return zz_bool(op == ZZOP_EQ ? eq : !eq);
     }
+    // Arithmetic/ordering operations on object-tagged values (boxed enums,
+    // structs) are not supported in ZZ. The VM rejects them; native must match.
+    if ((op == ZZOP_ADD || op == ZZOP_SUB || op == ZZOP_MUL || op == ZZOP_DIV ||
+         op == ZZOP_REM || op == ZZOP_LT || op == ZZOP_GT || op == ZZOP_LE ||
+         op == ZZOP_GE || op == ZZOP_AND || op == ZZOP_OR ||
+         op == ZZOP_XOR || op == ZZOP_SHL || op == ZZOP_SHR)
+        && (a.tag == ZZ_OBJECT || b.tag == ZZ_OBJECT)) {
+        fprintf(stderr, "zz error: operator is not supported for object types\n");
+        exit(1);
+    }
     return zz_unit();
 }
 

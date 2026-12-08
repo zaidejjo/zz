@@ -1954,6 +1954,13 @@ impl Lowerer {
                     "zz_value".to_string()
                 }
             }
+            zz_checker::Type::Enum(name, _) => {
+                if self.is_variable_enum(name) {
+                    self.enum_c_type(name)
+                } else {
+                    "zz_value".to_string()
+                }
+            }
             _ => "zz_value".to_string(),
         }
     }
@@ -2495,6 +2502,66 @@ impl Lowerer {
     /// `zz_struct_mod.Rectangle`.
     pub(crate) fn struct_c_type(&self, name: &str) -> String {
         format!("zz_struct_{}", mangle(name))
+    }
+
+    /// Resolve a possibly-qualified enum name to its registered `EnumSig`.
+    /// `ty_at` may return a module-qualified name (`vm_test.Shape`) while the
+    /// enum table keys it either qualified or unqualified (`Shape`); match
+    /// either direction so lookups always succeed.
+    pub(crate) fn resolve_enum(&self, name: &str) -> Option<&zz_checker::EnumSig> {
+        self.tp.enums.get(name).or_else(|| {
+            self.tp
+                .enums
+                .iter()
+                .find(|(k, _)| *k == name || name.ends_with(&format!(".{k}")))
+                .map(|(_, v)| v)
+        })
+    }
+
+    /// Canonical (possibly qualified) enum key for `name`. `name` may be a
+    /// bare variant owner (`Shape`) or qualified (`vm_test.Shape`); returns
+    /// the key as stored in `tp.enums` so that `mangle`/`enum_c_type`/
+    /// `enum_tag_const` stay consistent.
+    pub(crate) fn resolve_enum_key(&self, name: &str) -> Option<String> {
+        self.tp
+            .enums
+            .keys()
+            .find(|k| *k == name || name.ends_with(&format!(".{k}")))
+            .cloned()
+    }
+
+    /// Is `name` a variable-mode enum (`enum Name.. { ... }`)? Variable
+    /// mode lays values out as tag + the active variant's payload only
+    /// (flat C struct, no heap object, no padding to the largest variant).
+    /// Fixed mode (`enum Name { ... }`) keeps the boxed `ObjectValue`
+    /// representation and is the default.
+    pub(crate) fn is_variable_enum(&self, name: &str) -> bool {
+        self.resolve_enum(name).map(|e| e.variable).unwrap_or(false)
+    }
+
+    /// C typedef name for a variable-mode enum: `zz_enum_<mangled>`.
+    /// Resolves `name` to the canonical enum key so callers may pass either
+    /// the bare or qualified spelling.
+    pub(crate) fn enum_c_type(&self, name: &str) -> String {
+        let key = self
+            .resolve_enum_key(name)
+            .unwrap_or_else(|| name.to_string());
+        format!("zz_enum_{}", mangle(&key))
+    }
+
+    /// Tag constant name for a variant of a variable-mode enum, derived
+    /// from the variant's declaration index: `ZZ_ENUM_<ENUM>_<VARIANT>`.
+    /// Resolves `enum_name` to the canonical enum key so callers may pass
+    /// either the bare or qualified spelling.
+    pub(crate) fn enum_tag_const(&self, enum_name: &str, variant: &str) -> String {
+        let key = self
+            .resolve_enum_key(enum_name)
+            .unwrap_or_else(|| enum_name.to_string());
+        format!(
+            "ZZ_ENUM_{}_{}",
+            mangle(&key).to_ascii_uppercase(),
+            variant.to_ascii_uppercase()
+        )
     }
 
     /// If `ctype` is a flat array pointer (`zz_struct_X *`) produced by the

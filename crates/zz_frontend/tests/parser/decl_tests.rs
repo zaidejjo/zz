@@ -498,6 +498,29 @@ fn parses_generic_enum() {
 }
 
 #[test]
+fn parses_variable_mode_enum() {
+    let p = parse_ok("enum Shape.. { Circle(int), Square(int, int), Nil }");
+    match &p.stmts[0] {
+        zz_frontend::ast::Stmt::Enum {
+            variable, variants, ..
+        } => {
+            assert!(*variable, "expected variable mode to be recorded");
+            assert_eq!(variants.len(), 3);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    // Fixed mode remains the default (`variable == false`).
+    let p = parse_ok("enum Shape { Circle(int), Nil }");
+    match &p.stmts[0] {
+        zz_frontend::ast::Stmt::Enum { variable, .. } => {
+            assert!(!variable, "expected fixed mode by default");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
 fn enum_stays_identifier_elsewhere() {
     // `enum` is contextual: plain variables named `enum` keep working.
     let p = parse_ok("enum := 1\nprintln(enum)");

@@ -270,16 +270,15 @@ impl Lowerer {
                 // `zz_value`, enabling the redeclaration-as-assignment
                 // fast path below.
                 let checker_ty = self.ty_at(names, value.span());
-                let ctype: String =
-                    checker_ty
-                        .as_ref()
-                        .map(|t| ty_to_ctype(t))
-                        .unwrap_or_else(|| {
-                            names
-                                .lookup_type(&name.name)
-                                .unwrap_or("zz_value")
-                                .to_string()
-                        });
+                let ctype: String = checker_ty
+                    .as_ref()
+                    .map(|t| self.type_to_c(t))
+                    .unwrap_or_else(|| {
+                        names
+                            .lookup_type(&name.name)
+                            .unwrap_or("zz_value")
+                            .to_string()
+                    });
                 let db_local = matches!(&checker_ty, Some(zz_checker::Type::Db));
                 // Store the checker type for method dispatch (e.g., to distinguish
                 // str.contains from vec.contains when the receiver is a local).

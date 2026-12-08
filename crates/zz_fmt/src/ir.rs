@@ -1177,6 +1177,7 @@ impl<'src, 'a> Ctx<'src, 'a> {
                 name,
                 generics,
                 variants,
+                variable,
                 ..
             } => {
                 if stmt_is_pub(stmt) {
@@ -1200,6 +1201,9 @@ impl<'src, 'a> Ctx<'src, 'a> {
                         self.text(g.name.clone());
                     }
                     self.text(">");
+                }
+                if *variable {
+                    self.text("..");
                 }
                 self.space();
                 self.text("{");

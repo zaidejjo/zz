@@ -71,6 +71,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("types", "aliases.zz", true),
     ("types", "enums.zz", true),
     ("types", "enum_generics.zz", true),
+    ("types", "enums_variable_mode.zz", true),
     ("types", "variants.zz", false),
     ("syntax", "empty_infer.zz", true),
     ("syntax", "functions.zz", false),
