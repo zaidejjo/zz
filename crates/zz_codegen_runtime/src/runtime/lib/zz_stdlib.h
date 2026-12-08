@@ -21,6 +21,7 @@
 // std:math.int.zz
 // std:math.linalg.zz
 // std:math.log.zz
+// std:math.mod.zz
 // std:math.rounding.zz
 // std:math.scalar.zz
 // std:math.stats.zz
@@ -177,6 +178,7 @@ zz_value zz_fn_math_count(zz_value *args, size_t argc);
 zz_value zz_fn_math_dot__product(zz_value *args, size_t argc);
 zz_value zz_fn_math_exp(zz_value *args, size_t argc);
 zz_value zz_fn_math_factorial(zz_value *args, size_t argc);
+zz_value zz_fn_math_factorial__f(zz_value *args, size_t argc);
 zz_value zz_fn_math_floor(zz_value *args, size_t argc);
 zz_value zz_fn_math_gcd(zz_value *args, size_t argc);
 zz_value zz_fn_math_hypot(zz_value *args, size_t argc);

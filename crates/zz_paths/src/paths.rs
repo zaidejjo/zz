@@ -142,7 +142,12 @@ pub fn zz_temp_dir() -> PathBuf {
     if let Some(dir) = env_var_os("ZZ_TEMP_DIR") {
         return PathBuf::from(dir);
     }
-    std::env::temp_dir()
+    // Default to `$HOME/.zz/tmp` rather than `/tmp`: `/tmp` is often a small
+    // tmpfs with a per-user quota (EDQUOT on publish), while `$HOME` is a
+    // real filesystem with far more headroom. Every temp dir zz creates is
+    // short-lived scratch, rebuildable on demand, so nothing precious lives
+    // here.
+    zz_home().join("tmp")
 }
 
 /// `~/.zz/packages/` — CAS source storage.
@@ -248,6 +253,56 @@ pub fn dir_usage(dir: &std::path::Path) -> (usize, u64) {
     (entries, bytes)
 }
 
+/// If the build cache exceeds `max_bytes`, remove the oldest entries first
+/// until under the limit. Every entry under `~/.zz/cache` is rebuildable on
+/// demand (`zz cache clean` does exactly this), so this is always safe.
+/// Returns bytes freed.
+///
+/// Called automatically by `zz build` before publishing so the cache can
+/// never grow unbounded and push a quota-limited host over the edge.
+/// Unlike a wholesale `remove_dir_all`, this preserves as much of the warm
+/// cache as possible while still reaping when needed.
+pub fn reap_cache_if_large(max_bytes: u64) -> u64 {
+    let cache = build_cache_dir();
+    if !cache.exists() {
+        return 0;
+    }
+    let (_entries, mut bytes) = dir_usage(&cache);
+    if bytes <= max_bytes {
+        return 0;
+    }
+    // Collect entries with modification times, oldest first.
+    let mut entries: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(&cache) {
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(mtime) = meta.modified() {
+                    entries.push((path, mtime));
+                }
+            }
+        }
+    }
+    entries.sort_by_key(|(_, mtime)| *mtime);
+    let mut freed: u64 = 0;
+    for (path, _) in entries {
+        if bytes <= max_bytes {
+            break;
+        }
+        let entry_bytes = dir_usage(&path).1;
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path).is_ok()
+        } else {
+            std::fs::remove_file(&path).is_ok()
+        };
+        if removed {
+            freed += entry_bytes;
+            bytes = bytes.saturating_sub(entry_bytes);
+        }
+    }
+    freed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,9 +329,10 @@ mod tests {
     }
 
     #[test]
-    fn zz_temp_dir_defaults_to_std_temp_dir() {
+    fn zz_temp_dir_defaults_to_home_zz_tmp() {
         let _scope = env_scope(&[("ZZ_TEMP_DIR", None)]);
-        assert_eq!(zz_temp_dir(), std::env::temp_dir());
+        let expected = zz_home().join("tmp");
+        assert_eq!(zz_temp_dir(), expected);
     }
 
     #[test]

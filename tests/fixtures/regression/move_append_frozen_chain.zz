@@ -1,0 +1,22 @@
+// features: closures, imports, locals, print, std-task, string-literal
+// Frozen-chain assign: `task.spawn` snapshots the env into a frozen
+// ancestor. Assigning to a captured variable inside the worker walks the
+// frozen chain; the fix in `EnvLink::assign_rec`/`take_rec`/
+// `try_assign_rec` (crates/zz_runtime/src/env.rs) preserves intermediate
+// frozen vars instead of dropping them.
+import std.task
+
+a := 1
+b := 2
+
+h := task.spawn(|_| {
+    a = 99
+    println("spawn_a={a}")
+    println("spawn_b={b}")
+})
+
+task.join(h)
+println("main_a={a}")
+println("main_b={b}")
+
+println("move_append_frozen_chain_ok")

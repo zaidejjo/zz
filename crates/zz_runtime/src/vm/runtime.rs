@@ -1335,6 +1335,69 @@ impl Vm {
                     vs.push(elem);
                     Self::restore_home(self, interp, home, Value::Array(std::sync::Arc::new(vs)));
                 }
+                Op::VecInsert { home, span } => {
+                    let elem = self.stack.pop().unwrap();
+                    let idx = self.stack.pop().unwrap();
+                    let Some(taken) = Self::take_home(self, interp, home) else {
+                        self.stack.push(idx);
+                        self.stack.push(elem);
+                        return Err(self.error(
+                            format!(
+                                "undefined variable `{}`",
+                                match home {
+                                    TakeHome::Slot(_) => String::from("<slot>"),
+                                    TakeHome::Env(n) => n.clone(),
+                                }
+                            ),
+                            *span,
+                        ));
+                    };
+                    let mut vs = match taken {
+                        Value::Array(b) => {
+                            std::sync::Arc::try_unwrap(b).unwrap_or_else(|a| (*a).clone())
+                        }
+                        other => {
+                            let msg = format!("`vec.insert` expects an array, found `{other}`");
+                            Self::restore_home(self, interp, home, other);
+                            self.stack.push(idx);
+                            self.stack.push(elem);
+                            return Err(self.error(msg, *span));
+                        }
+                    };
+                    let len = vs.len() as i64;
+                    let mut i = match idx {
+                        Value::Int(n) => n,
+                        _ => {
+                            let msg = "`vec.insert` expects an int index".to_string();
+                            Self::restore_home(
+                                self,
+                                interp,
+                                home,
+                                Value::Array(std::sync::Arc::new(vs)),
+                            );
+                            self.stack.push(idx);
+                            self.stack.push(elem);
+                            return Err(self.error(msg, *span));
+                        }
+                    };
+                    if i < 0 {
+                        i += len;
+                    }
+                    if i < 0 || i > len {
+                        let msg = format!("`vec.insert`: index {i} out of bounds for length {len}");
+                        Self::restore_home(
+                            self,
+                            interp,
+                            home,
+                            Value::Array(std::sync::Arc::new(vs)),
+                        );
+                        self.stack.push(idx);
+                        self.stack.push(elem);
+                        return Err(self.error(msg, *span));
+                    }
+                    vs.insert(i as usize, elem);
+                    Self::restore_home(self, interp, home, Value::Array(std::sync::Arc::new(vs)));
+                }
                 Op::VecPushField { home, field, span } => {
                     let elem = self.stack.pop().unwrap();
                     let Some(mut taken) = Self::take_home(self, interp, home) else {

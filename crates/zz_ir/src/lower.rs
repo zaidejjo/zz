@@ -529,6 +529,16 @@ impl<'a> Lowerer<'a> {
                 }
                 Ok(seq)
             }
+            VmOp::VecInsert { home: _, span: _ } => {
+                // `VecInsert` is a VM-level fused take→insert→store op that
+                // executes directly in the chunk VM. It has no IR twin
+                // (insert-at-index cannot be represented as `ArrayPush`), so
+                // it cannot be lowered to `.zzc` IR. Returning an error here
+                // means programs using `vec.insert` take fusion are not stored
+                // in the run cache (they recompile on each run) but remain
+                // correct — the chunk VM executes `VmOp::VecInsert` directly.
+                Err(IrError::new("VecInsert cannot be lowered to IR"))
+            }
             VmOp::VecPushField { home, field, .. } => {
                 let (home_slot, home_var) = self.lower_home(home);
                 Ok(vec![Op::VecPushField {

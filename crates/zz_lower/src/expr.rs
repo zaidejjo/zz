@@ -53,6 +53,46 @@ fn is_floatish_param(param_ty: Option<&zz_checker::Type>, ret_ty: &zz_checker::T
     }
 }
 
+/// True when `cname` names a stdlib function whose scalar variants (`_u` /
+/// `_T_`) are not emitted in user programs and would be undefined symbols at
+/// link time (they resolve from `libzz_stdlib.a` instead). Used to skip
+/// specialized lowering of stdlib calls in user code.
+fn is_stdlib_cname(cname: &str) -> bool {
+    matches!(
+        cname.split('.').next(),
+        Some(
+            "math"
+                | "str"
+                | "path"
+                | "vec"
+                | "json"
+                | "regexp"
+                | "time"
+                | "args"
+                | "colors"
+                | "http"
+                | "map"
+                | "set"
+                | "dec"
+                | "bytes"
+                | "csv"
+                | "property"
+                | "cell"
+                | "env"
+                | "fs"
+                | "encoding"
+                | "net"
+                | "sqlz"
+                | "chan"
+                | "task"
+                | "option"
+                | "result"
+                | "dict"
+                | "test"
+        )
+    )
+}
+
 pub(crate) fn mentions_ident(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Int { .. }
@@ -781,6 +821,16 @@ impl Lowerer {
                         match ctype {
                             "int64_t" | "double" | "bool" => cid.to_string(),
                             _ if self.is_struct_type_str(ctype) => cid.to_string(),
+                            // Native callees borrow their arguments (never
+                            // retain/release them), so a module global —
+                            // always a `Path` after namespace rewriting —
+                            // must pass bare like the Ident arm does. A
+                            // `zz_clone` here leaks a share: the array's
+                            // refs stays above 1, `vec.push`/`vec.insert`
+                            // take paths miss their refs==1 fast path, and
+                            // every op copies the whole array (O(n²) time
+                            // and memory until the process dies).
+                            _ if self.native_call_args.get() => cid.to_string(),
                             _ => format!("zz_clone({cid})"),
                         }
                     } else {
@@ -2618,7 +2668,7 @@ impl Lowerer {
             }
             Expr::Closure { params, body, .. } => {
                 let (fname, cap_arr, kind_arr, size_arr, n, green) =
-                    self.emit_closure_parts(params, body, names, out);
+                    self.emit_closure_parts(params, body, names, out, false);
                 if n == 0 {
                     if green {
                         format!("zz_closure_make_green({fname})")
@@ -2642,12 +2692,20 @@ impl Lowerer {
     /// Array exprs are `"NULL"` when the closure captures nothing (no arrays
     /// emitted). Shared by the general `make` path and the `task.spawn`
     /// fast path (`zz_spawn_ex`, which skips the intermediate rep).
+    /// `spawn_snapshot` is true only for the `task.spawn` closure-literal
+    /// fast path: globals referenced in the body are snapshotted into the
+    /// worker environment by value at spawn time (heap cells initialized
+    /// from `zz_clone`/`zz_int`/... of the global), matching the VM's
+    /// freeze semantics. General closure literals pass `false` and keep
+    /// today's by-reference capture semantics for locals (and direct
+    /// global access).
     pub(crate) fn emit_closure_parts(
         &self,
         params: &[Param],
         body: &Expr,
         names: &mut NameCtx,
         out: &mut String,
+        spawn_snapshot: bool,
     ) -> (String, String, String, String, usize, bool) {
         // Allocate the id up front (not from `closure_defs.len()`):
         // lowering the body re-enters closure lowering for nested literals
@@ -2701,6 +2759,43 @@ impl Lowerer {
             let ctype = names.lookup_type(&fv).unwrap_or("zz_value").to_string();
             let checker = names.checker_types.get(&fv).cloned();
             caps.push((fv, ptr, ctype, checker));
+        }
+        // `task.spawn` snapshot: module-level globals referenced in the
+        // worker body are copied by value into per-spawn heap cells at
+        // spawn time, matching the VM's freeze semantics. The cell is
+        // registered as a capture so the closure body reads/writes it via
+        // `env[i]`; the outer `names` is NOT polluted, so references to
+        // the same global after the spawn (in the enclosing function)
+        // still resolve to the live global.
+        if spawn_snapshot {
+            for g in zz_hir::globals_used_in_expr(&param_names, body, &self.global_set) {
+                let (cid, ctype) = self
+                    .global_list
+                    .iter()
+                    .find(|(n, _, _, _)| n == &g)
+                    .map(|(_, cid, ctype, _)| (cid.clone(), ctype.clone()))
+                    .unwrap_or_else(|| (g.clone(), "zz_value".to_string()));
+                let ptr = names.fresh("_capcell");
+                // Box the global into a `zz_value` snapshot cell. The
+                // worker gets its own refcounted share, so mutating it
+                // never disturbs the spawner's global.
+                let init = match ctype.as_str() {
+                    "zz_value" => format!("zz_clone({cid})"),
+                    "int64_t" => format!("zz_int({cid})"),
+                    "double" => format!("zz_double({cid})"),
+                    "bool" => format!("zz_bool({cid})"),
+                    _ => format!("zz_clone({cid})"),
+                };
+                out.push_str(&format!(
+                    "    zz_value *{ptr} = (zz_value*)malloc(sizeof(zz_value));\n    *{ptr} = {init};\n"
+                ));
+                caps.push((g.clone(), ptr.clone(), "zz_value".to_string(), None));
+                // NOTE: deliberately NOT `insert_capture`d into the outer
+                // `names`, so references to the same global after the spawn
+                // (in the enclosing function) still resolve to the live
+                // global. The closure body re-registers it as `env[i]` in
+                // its own names via `emit_closure_inner`.
+            }
         }
         let body_c = self.emit_closure(params, body, cid, &caps, names, out);
         self.closure_defs.borrow_mut().push(body_c);
@@ -4516,7 +4611,7 @@ impl Lowerer {
         {
             if let Some(Expr::Closure { params, body, .. }) = args.last() {
                 let (fname, cap_arr, kind_arr, size_arr, n, green) =
-                    self.emit_closure_parts(params, body, names, out);
+                    self.emit_closure_parts(params, body, names, out, true);
                 let g = if green { "1" } else { "0" };
                 return format!(
                     "zz_call_native_spawn({fname}, {cap_arr}, {kind_arr}, {size_arr}, {n}, {g})"
@@ -4725,6 +4820,8 @@ impl Lowerer {
         // Natives borrow their arguments (they never retain or release
         // them), so pass Ident arguments bare instead of zz_clone — a clone
         // would bump the refcount with nothing to drop it, leaking the share.
+        // Module globals are Paths and take the same rule (see the Path arm
+        // of emit_expr_inner).
         let std_name = format!("std.{cname}");
         let is_native_call = self.reachable_natives.contains(&cname)
             || self.reachable_natives.contains(&std_name)
@@ -5052,6 +5149,34 @@ impl Lowerer {
             } else {
                 impl_name
             };
+            // ── Flat-array push for function-form `vec.push(arr, x)` ─────────
+            // Bypass zz_call_native2(zz_vec_push/append, ...) box/unbox
+            // round-trip when the receiver is a contiguous flat buffer.
+            // Emits an inline grow + store instead, avoiding zz_value boxing
+            // of both the array and the element on every push. Only fires in
+            // void context; expression-context calls fall through to the
+            // boxed native call (which correctly returns the array).
+            if *self.void_context.borrow()
+                && matches!(effective_name, "zz_vec_push" | "zz_vec_append")
+                && ordered_args.len() == 2
+            {
+                if let Some(Expr::Ident { name: arr_name, .. }) = ordered_args.first() {
+                    let ctype_opt = names.lookup_type(arr_name).map(str::to_string);
+                    if let Some(ctype) = ctype_opt {
+                        if Self::is_flat_array_ctype(&ctype) {
+                            if let Some(arg) = ordered_args.get(1) {
+                                let cid = names
+                                    .lookup(arr_name)
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| arr_name.clone());
+                                if self.emit_flat_push(&cid, arr_name, &ctype, arg, names, out) {
+                                    return "zz_unit()".to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Route-handler fast path: a 1-param closure literal that
             // never references its parameter registers under the `_fast`
             // twin, letting the socket server skip request-dict
@@ -5226,7 +5351,13 @@ impl Lowerer {
             // compilation unit (stdlib generics keep the boxed path).
             if method_receiver.is_none() && named.is_empty() && !self.green_active() {
                 if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
-                    if !sig.generics.is_empty()
+                    // Skip stdlib functions — their scalar variants (_u / _T_)
+                    // are not available in user programs and would be
+                    // undefined symbols. Fall through to the boxed native-call
+                    // path which resolves from libzz_stdlib.a.
+                    let is_stdlib = is_stdlib_cname(&cname_for_native);
+                    if !is_stdlib
+                        && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()
                         && self.find_body(&cname_for_native).is_some()
                     {
@@ -5648,7 +5779,10 @@ impl Lowerer {
             // cast marker so downstream classifiers (binary folds, return
             // unboxing, tail temps) treat the result as a raw scalar.
             // Anything else keeps the boxed convention below.
-            if method_receiver.is_none() && named.is_empty() {
+            // Skip stdlib functions — their scalar variants (_u) are not
+            // available in user programs and would be undefined symbols.
+            let is_stdlib = is_stdlib_cname(&cname_for_native);
+            if !is_stdlib && method_receiver.is_none() && named.is_empty() {
                 if let Some(ret_c) = self.specialized_ret(&cname_for_native) {
                     let arity = self
                         .tp
@@ -5702,7 +5836,13 @@ impl Lowerer {
             // functions in lower().
             if method_receiver.is_none() && named.is_empty() && !self.green_active() {
                 if let Some(sig) = self.tp.funcs.get(&cname_for_native) {
-                    if !sig.generics.is_empty()
+                    // Skip stdlib functions — their scalar variants (_u / _T_)
+                    // are not available in user programs and would be
+                    // undefined symbols. Fall through to the boxed native-call
+                    // path which resolves from libzz_stdlib.a.
+                    let is_stdlib = is_stdlib_cname(&cname_for_native);
+                    if !is_stdlib
+                        && !sig.generics.is_empty()
                         && ordered_args.len() == sig.params.len()
                         && self.find_body(&cname_for_native).is_some()
                     {
@@ -8519,10 +8659,26 @@ impl Lowerer {
         let payload_tmp = names.fresh("_payload");
         out.push_str(&format!("        zz_value {payload_tmp} = {extractor};\n"));
         let cid = names.fresh("v");
-        out.push_str(&format!("        zz_value {cid} = {payload_tmp};\n"));
-        // Storage is always zz_value, even for scalar payloads; the logical
-        // type above tells emit_guard_expr how to unbox.
-        Some((name.name.clone(), cid, "zz_value".to_string()))
+        // Declare `cid` with the registered ctype so `emit_guard_expr` /
+        // `scalar_operand_c` can emit it as a raw C scalar when the ctype is
+        // int64_t/double/bool. Always declaring `zz_value` here while
+        // registering a scalar ctype made later guard-emission emit the
+        // bare `zz_value` identifier (e.g. `v4 > 10`), which fails to
+        // compile (struct vs int).
+        let decl = match scalar_ctype {
+            Some("int64_t") => format!("int64_t {cid} = {payload_tmp}.i;\n"),
+            Some("double") => format!("double {cid} = {payload_tmp}.f;\n"),
+            Some("bool") => format!("bool {cid} = {payload_tmp}.b;\n"),
+            _ => format!("zz_value {cid} = {payload_tmp};\n"),
+        };
+        out.push_str(&decl);
+        Some((
+            name.name.clone(),
+            cid,
+            scalar_ctype
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "zz_value".to_string()),
+        ))
     }
 
     /// Per-arm guard-hoist planning (see [`Self::emit_guard_hoist_decl`]):

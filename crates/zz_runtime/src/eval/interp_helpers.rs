@@ -468,6 +468,35 @@ impl Interp {
                                 return Ok(Flow::Value(Value::Unit));
                             }
                         }
+                        // Handle `vec.push(arr, x)` / `std.vec.push(arr, x)`
+                        // as a bare statement: the result (new array) must be
+                        // written back to `arr` so the mutation is visible.
+                        // Mirrors the AOT void-context flat-push fast path.
+                        // `vec.push`/`std.vec.push` are stdlib natives, so the
+                        // existing method-write-back guard above skips them.
+                        if ((parts.len() == 2 && parts[0] == "vec" && parts[1] == "push")
+                            || (parts.len() == 3
+                                && parts[0] == "std"
+                                && parts[1] == "vec"
+                                && parts[2] == "push"))
+                            && args.len() == 2
+                            && named.is_empty()
+                        {
+                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                let recv = self.eval(&args[0])?.into_value()?;
+                                let elem = self.eval(&args[1])?.into_value()?;
+                                let f = self.resolve_path_value(parts, *pspan)?;
+                                let arg_vals = vec![recv, elem];
+                                let result = self.call(f, arg_vals, *pspan)?;
+                                if !self.env.assign(arr_name, result) {
+                                    return Err(EvalError::new(
+                                        format!("undefined variable `{arr_name}`"),
+                                        *pspan,
+                                    ));
+                                }
+                                return Ok(Flow::Value(Value::Unit));
+                            }
+                        }
                     }
                     // Handle `obj.method(x)` — parsed as Field { obj, name }
                     if let Expr::Field {

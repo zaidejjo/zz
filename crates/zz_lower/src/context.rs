@@ -195,6 +195,14 @@ pub struct NameCtx {
     /// element ctype). Set by ListComp lowering, consumed by Decl handler to
     /// declare the target variable as a flat local instead of zz_value.
     pub(crate) last_flat_comp: Option<(String, String)>,
+    /// Fresh dict locals: `d := {}` declarations whose only uses are
+    /// `d[k] = v` inserts and `len(d)` reads in the current scope.
+    /// Computed once per function/closure body by
+    /// [`crate::param_escape::fresh_dict_locals`]. These lower to a
+    /// pre-sized arena dict with direct `entries[]` writes instead of
+    /// `zz_index_set`. Populated in `emit_func_block`; cleared by
+    /// `push_scope`/`pop_scope` like other per-body state.
+    pub(crate) fresh_dict_locals: HashSet<String>,
     /// True while lowering inside a monomorphized `_u` function body. Args
     /// are already raw C scalars there — box_scalar_operand must not re-box
     /// them (would produce `zz_int(1)` where `int64_t` is expected).
@@ -230,6 +238,7 @@ impl NameCtx {
             flat_struct_loop_vars: HashMap::new(),
             flat_backing: HashMap::new(),
             last_flat_comp: None,
+            fresh_dict_locals: HashSet::new(),
             in_monomorphized_body: false,
         }
     }
@@ -822,6 +831,10 @@ pub struct Lowerer {
     /// per-module translation units link together. Off = single-TU
     /// `static` (byte-identical legacy output).
     pub(crate) unit_mode: std::cell::Cell<bool>,
+    /// Skip entry glue (`zz_main`/`zz_call_main`) when true. Used by
+    /// `zz_stdlib_native` so stdlib modules don't define entry points
+    /// that conflict with user programs.
+    pub(crate) skip_entry_glue: std::cell::Cell<bool>,
     /// Reachable stdlib natives that lack a C runtime implementation and
     /// were lowered to the `zz_unimplemented_native("name")` shim during
     /// this lowering pass. Collected so the build can fail before clang
@@ -876,6 +889,7 @@ impl Lowerer {
             readonly_params,
             trait_impl_types,
             unit_mode: std::cell::Cell::new(false),
+            skip_entry_glue: std::cell::Cell::new(false),
             impl_self_lvalue: std::cell::RefCell::new(None),
             impl_self_writeback: std::cell::RefCell::new(None),
             unimplemented_natives: std::cell::RefCell::new(Vec::new()),
@@ -1080,6 +1094,13 @@ impl Lowerer {
     /// units. Used by `zz_stdlib_native` to build `libzz_stdlib.a`.
     pub fn set_unit_mode(&mut self, v: bool) {
         self.unit_mode.set(v);
+    }
+
+    /// Set skip-entry-glue mode: when true, the generated C omits `zz_main`
+    /// and `zz_call_main`. Used by `zz_stdlib_native` so stdlib modules
+    /// don't define entry points that conflict with user programs.
+    pub fn set_skip_entry_glue(&mut self, v: bool) {
+        self.skip_entry_glue.set(v);
     }
 
     /// True when the program may run task threads: loop-top

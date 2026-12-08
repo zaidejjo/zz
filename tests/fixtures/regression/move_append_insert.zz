@@ -1,0 +1,16 @@
+// features: arrays, assert, comparison, for-loop, indexing, locals, print, ranges, string-literal, vec-insert
+// `vec.insert` take fusion: `x = vec.insert(x, i, v)` takes the array out of
+// its slot, inserts in place when uniquely owned, stores back — zero clones
+// on the steady path. VM and native must agree.
+d := []
+for i in 0..5 {
+    d = vec.insert(d, len(d), i)
+}
+assert(len(d) == 5)
+assert(d[4] == 4)
+// Method spelling agrees.
+e := [10]
+e = vec.insert(e, 0, 99)
+assert(len(e) == 2)
+assert(e[0] == 99)
+println("move_append_insert_ok")

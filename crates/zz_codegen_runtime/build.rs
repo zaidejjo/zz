@@ -24,6 +24,7 @@ fn main() {
         "src/runtime/runtime.h",
         "src/runtime/platform.h",
         "src/runtime/socket.h",
+        "src/runtime/lib/zz_stdlib.h",
     ];
     for f in files {
         println!("cargo:rerun-if-changed={f}");

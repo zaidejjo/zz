@@ -62,6 +62,26 @@ fn link_staticlib_from_c() {
     let mut cmd = Command::new(&cc.path);
     if cc.zig {
         cmd.arg("cc");
+        // zig cc does not implicitly link libunwind/libgcc_s like system
+        // clang on GNU targets; the Rust staticlib references `_Unwind_*`.
+        // Darwin and Windows take their unwinder from libSystem / SEH.
+        if matches!(
+            zz_codegen_ffi::target_os(None),
+            zz_codegen_ffi::TargetOs::Linux | zz_codegen_ffi::TargetOs::Other
+        ) {
+            cmd.arg("-lunwind");
+        }
+    }
+    // Always link libunwind when the target Rust staticlib may reference
+    // _Unwind_* symbols. System clang on GNU/Linux links libgcc_s
+    // implicitly, but zig cc does not, so the AOT link needs -lunwind
+    // explicitly regardless of which clang driver is used.
+    if matches!(
+        zz_codegen_ffi::target_os(None),
+        zz_codegen_ffi::TargetOs::Linux | zz_codegen_ffi::TargetOs::Other
+    ) && !cc.zig
+    {
+        cmd.arg("-lunwind");
     }
     cmd.arg("-O1")
         .arg("-DZZ_HAS_CURL=0")
