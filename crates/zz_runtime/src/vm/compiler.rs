@@ -3075,6 +3075,20 @@ impl Compiler {
             },
             Expr::Path { parts, span } => self.compile_path_store(parts, *span),
             Expr::Field { obj, name, span } => {
+                // Take path: when `obj` is a direct home (Ident resolving to
+                // a slot/env), the new value is already on the stack (obj
+                // with the field set by the caller). Store it directly to
+                // obj's home via `compile_write_back(obj)` — no `compile_expr`
+                // clone of the container, no re-setting the field. Avoids the
+                // O(n) deep copy of the container on every field write in
+                // chained stores like `a.b.f = v`.
+                if let Expr::Ident { name: obj_name, .. } = obj.as_ref() {
+                    if self.move_home_of(obj_name).is_some() {
+                        self.compile_write_back(obj);
+                        return;
+                    }
+                }
+                // Fallback: clone-based path (existing behavior).
                 self.compile_expr(obj);
                 // Type-driven fast path for set.
                 if let Some(zz_checker::Type::Struct(struct_name, _)) = self.type_of(obj.span()) {

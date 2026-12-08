@@ -1,5 +1,18 @@
 import std.time
 
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Inner {
+    f: int,
+}
+
+struct Outer {
+    b: Inner,
+}
+
 // Index-write scaling probe. `arr[i] = v`, `arr[i] += v` and `d[k] = v`
 // must stay linear in `n`: each store used to share the container with its
 // slot, so `set_index`'s copy-on-write deep-copied the whole array/dict per
@@ -108,5 +121,31 @@ func main() {
         }
         t1 := time.now_ms()
         println("str_self_concat n={n} {t1 - t0}ms len={s.len()}")
+    }
+    // Field write: `s.f = i` in a loop. The struct `s` must NOT be
+    // deep-copied on every field write — the take window keeps it uniquely
+    // owned so each field write mutates in place. Must stay linear in n.
+    // Covers both a direct local (`s.f = i`) and a chained field (`a.b.f = i`)
+    // where `b` is the direct home being written back.
+    for n in [50000, 100000] {
+        p:Point = Point{x: 0, y: 0}
+        t0 := time.now_ms()
+        for i in 0..n {
+            p.x = i
+            p.y = i
+        }
+        t1 := time.now_ms()
+        println("field_store n={n} {t1 - t0}ms result={p.x},{p.y}")
+    }
+    // Chained field write: `a.b.f = i`. The take window must write `b` back
+    // to `a` without cloning `a`. Must stay linear in n.
+    for n in [25000, 50000] {
+        o:Outer = Outer{b: Inner{f: 0}}
+        t0 := time.now_ms()
+        for i in 0..n {
+            o.b.f = i
+        }
+        t1 := time.now_ms()
+        println("field_store_chained n={n} {t1 - t0}ms result={o.b.f}")
     }
 }

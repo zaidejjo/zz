@@ -1,0 +1,55 @@
+// features: assert, indexing, int-arith, locals, print, structs
+// Field write take/restore: `s.f = v` must mutate the struct in place when
+// `s` is uniquely owned, without deep-copying the container. Chained field
+// writes (`a.b.f = v`) must write `b` back to `a` without cloning `a`.
+// Both VM and AOT must agree.
+
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Inner {
+    f: int,
+}
+
+struct Outer {
+    b: Inner,
+}
+
+func main() {
+    // Direct field write.
+    p:Point = Point{x: 1, y: 2}
+    p.x = 10
+    p.y = 20
+    assert(p.x == 10)
+    assert(p.y == 20)
+    // Field write in a loop: struct must not be deep-copied per iteration.
+    p2:Point = Point{x: 0, y: 0}
+    for i in 0..100 {
+        p2.x = i
+        p2.y = i * 2
+    }
+    assert(p2.x == 99)
+    assert(p2.y == 198)
+    // Chained field write: `o.b.f = v` must write `b` back to `o` without
+    // cloning `o`.
+    o:Outer = Outer{b: Inner{f: 0}}
+    o.b.f = 42
+    assert(o.b.f == 42)
+    // Chained field write in a loop.
+    o2:Outer = Outer{b: Inner{f: 0}}
+    for i in 0..50 {
+        o2.b.f = i
+    }
+    assert(o2.b.f == 49)
+    // Field write via alias: `q := p` then `q.x = 99` must not affect `p`
+    // (structs are values, so `q` is a copy).
+    q := p
+    q.x = 99
+    assert(p.x == 10)
+    // p unchanged
+    assert(q.x == 99)
+    // q updated
+    println("field_store_ok")
+}

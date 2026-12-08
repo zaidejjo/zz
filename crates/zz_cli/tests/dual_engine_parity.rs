@@ -1083,6 +1083,7 @@ parity_strict!(
     "syntax",
     "str_concat_loop.zz"
 );
+parity_strict!(parity_syntax_field_store, "syntax", "field_store.zz");
 parity_strict!(
     parity_syntax_destructure_method_test,
     "syntax",
