@@ -1,0 +1,33 @@
+// features: assert, indexing, int-arith, locals, print, string-literal
+// String self-concat: `s = s + rhs` must append in place when `s` is
+// uniquely owned, preserving value semantics (a shared alias is unaffected).
+// Both VM and AOT must agree.
+
+func main() {
+    // Basic self-concat build.
+    s:str = ""
+    for i in 0..1000 {
+        s = s + "x"
+    }
+    assert(s.len() == 1000)
+    check:str = ""
+    for i in 0..1000 {
+        check = check + "x"
+    }
+    assert(s == check)
+    // Aliasing: `t := s` then `s = s + "y"` must leave `t` unchanged.
+    s:str = "abc"
+    t := s
+    s = s + "def"
+    assert(s == "abcdef")
+    assert(t == "abc")
+    // Self-concat with a non-literal rhs.
+    s:str = "hello"
+    s = s + " " + "world"
+    assert(s == "hello world")
+    // Empty rhs is a no-op.
+    s:str = "abc"
+    s = s + ""
+    assert(s == "abc")
+    println("str_concat_loop_ok")
+}

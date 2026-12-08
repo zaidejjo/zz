@@ -43,7 +43,7 @@
 //! - `ThreadCall(x)`: `x = f(x, ...)` — the argument in `x`'s position is
 //!   moved into the call. Per-engine guards apply on top (see clause 3).
 
-use crate::ast::{Block, Expr, Ident, Stmt};
+use crate::ast::{BinOp, Block, Expr, Ident, Stmt};
 
 /// Classified self-reassignment shape (see module docs).
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +56,10 @@ pub enum MoveKind {
     VecInsert(String),
     /// `x = f(x, ...)`.
     ThreadCall(String),
+    /// `s = s + rhs` where `rhs` does not reference `s`: take `s` out of its
+    /// home, append `rhs` in place via `Arc::get_mut`, restore. `s = s + s`
+    /// is rejected (rhs references `s`).
+    StrConcat(String),
 }
 
 impl MoveKind {
@@ -64,6 +68,7 @@ impl MoveKind {
         match self {
             MoveKind::VecPush(v) | MoveKind::ThreadCall(v) | MoveKind::VecInsert(v) => v,
             MoveKind::FieldPush { obj, .. } => obj,
+            MoveKind::StrConcat(v) => v,
         }
     }
 }
@@ -1146,6 +1151,42 @@ pub fn classify_self_insert(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
         return None;
     }
     None
+}
+
+/// Classify `target = rhs` for string self-concat take: `s = s + rhs` where
+/// `rhs` does not reference `s` and is pure (no assignments to `s`, no
+/// closures/spawns, no early exits). Returns `MoveKind::StrConcat(var)` when
+/// eligible. `s = s + s` is rejected because `rhs` references `s`.
+pub fn classify_self_concat(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
+    let var: &String = match target {
+        Expr::Ident { name, .. } => name,
+        _ => return None,
+    };
+    // Must be `var = var + rhs` (var is the left operand of Add).
+    let Expr::Binary {
+        op: BinOp::Add,
+        left,
+        right,
+        ..
+    } = rhs
+    else {
+        return None;
+    };
+    if !matches!(left.as_ref(), Expr::Ident { name: n, .. } if n == var) {
+        return None;
+    }
+    // rhs must not reference var at all (rejects `s = s + s`, `s = s + f(s)`).
+    if count_refs(right, var) != 0 {
+        return None;
+    }
+    // rhs must be pure: no assignments to var, no closures/spawns, no
+    // early exits — the take precedes rhs evaluation, so the store must
+    // be guaranteed to run.
+    if !has_assignment_to(right, var) && !has_closure_or_spawn(right) && !has_early_exit(right) {
+        Some(MoveKind::StrConcat(var.clone()))
+    } else {
+        None
+    }
 }
 
 /// `vec.insert` / `std.vec.insert` method-call spelling: `x.insert(i, v)`.

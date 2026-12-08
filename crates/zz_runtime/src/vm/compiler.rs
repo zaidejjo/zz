@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_insert, count_refs, has_assignment_to, has_call,
-    has_closure_or_spawn, has_early_exit, is_insert_callee, is_insert_method_on, unqualify_expr,
-    MoveKind,
+    classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
+    has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_callee,
+    is_insert_method_on, unqualify_expr, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -802,6 +802,7 @@ impl Compiler {
             Op::SetFieldTake { .. } | Op::FieldBinopTake { .. } => -1,
             Op::SetFieldIndexTake { .. } => -2,
             Op::StoreIndexTake { .. } => -2,
+            Op::StrConcatTake { .. } => -1,
             Op::CompoundIndexTake { .. } => -2,
             Op::GetFieldIndex { .. } => 0,
             Op::GetFieldSlotIdx { .. } => 0,
@@ -1869,6 +1870,36 @@ impl Compiler {
         self.emit(Op::LoadVar(Self::WRITEBACK_TMP.to_string(), span));
         self.emit(Op::StoreIndexTake { home, span });
         self.emit(Op::ExitScope);
+    }
+
+    /// `s = s + rhs` take: compile `rhs`, then `StrConcatTake` takes `s`
+    /// from its home, appends `rhs` in place (clones if shared), restores.
+    /// Stack on entry: []. Stack on exit: [].
+    fn try_emit_str_concat_take(&mut self, name: &str, value: &Expr, span: Span) -> bool {
+        let Some(MoveKind::StrConcat(var)) = classify_self_concat(
+            &Expr::Ident {
+                name: name.to_string(),
+                span: Span::default(),
+            },
+            value,
+        ) else {
+            return false;
+        };
+        assert_eq!(name, var);
+        let Expr::Binary { right: rhs, .. } = value else {
+            return false;
+        };
+        let home = match self.move_home_of(name) {
+            Some(h) => h,
+            None => return false,
+        };
+        // Env homes reject calls in rhs (mirrors try_emit_set_index_take).
+        if !matches!(home, TakeHome::Slot(_)) && has_call(rhs) {
+            return false;
+        }
+        self.compile_expr(rhs);
+        self.emit(Op::StrConcatTake { home, span });
+        true
     }
 
     /// Canonical `len` callee spelling resolving to the real native
@@ -3530,6 +3561,7 @@ impl Compiler {
                         self.stmt_unit(value_discarded)
                     } else if self.try_emit_move_push_ident(name, *span, value)
                         || self.try_emit_move_insert(name, name, *span, value)
+                        || self.try_emit_str_concat_take(name, value, *span)
                     {
                         self.stmt_unit(value_discarded)
                     } else if let Resolved::Slot(dst_slot) = self.resolve(name) {
@@ -3570,21 +3602,29 @@ impl Compiler {
                         self.emit(Op::StoreSlot(dst_slot as u16));
                         self.stmt_unit(value_discarded)
                     } else {
-                        // Move-take for `x = f(x, ...)`: the flag makes the
-                        // single `x` load take; cleared after the RHS either
-                        // way (unfired means some exotic path skipped the
-                        // load — the generic clone stands in).
-                        if let Some(home) = self.thread_take_home(name, value) {
-                            self.move_take = Some((name.clone(), home));
+                        // `s = s + rhs` take: take `s` from its home, append
+                        // `rhs` in place, restore. Works for both Slot and
+                        // Env homes (Slot case handled above; this is the
+                        // Env/State fallback).
+                        if self.try_emit_str_concat_take(name, value, *span) {
+                            self.stmt_unit(value_discarded)
+                        } else {
+                            // Move-take for `x = f(x, ...)`: the flag makes the
+                            // single `x` load take; cleared after the RHS either
+                            // way (unfired means some exotic path skipped the
+                            // load — the generic clone stands in).
+                            if let Some(home) = self.thread_take_home(name, value) {
+                                self.move_take = Some((name.clone(), home));
+                            }
+                            self.compile_expr(value);
+                            self.move_take = None;
+                            match self.resolve(name) {
+                                Resolved::Slot(slot) => self.emit(Op::StoreSlot(slot as u16)),
+                                Resolved::Env => self.emit(Op::StoreVar(name.clone(), *span)),
+                                Resolved::State => self.emit(Op::StoreState(name.clone(), *span)),
+                            }
+                            self.stmt_unit(value_discarded)
                         }
-                        self.compile_expr(value);
-                        self.move_take = None;
-                        match self.resolve(name) {
-                            Resolved::Slot(slot) => self.emit(Op::StoreSlot(slot as u16)),
-                            Resolved::Env => self.emit(Op::StoreVar(name.clone(), *span)),
-                            Resolved::State => self.emit(Op::StoreState(name.clone(), *span)),
-                        }
-                        self.stmt_unit(value_discarded)
                     }
                 }
                 Expr::Path { parts, span } => {

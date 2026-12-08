@@ -21,6 +21,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("syntax", "dicts.zz", false),
     ("syntax", "dict_eq_order.zz", false),
     ("syntax", "nested_store.zz", true),
+    ("syntax", "str_concat_loop.zz", true),
     ("syntax", "struct_debug_fwd.zz", false),
     ("syntax", "string_blocks.zz", false),
     ("syntax", "pipe_elvis.zz", false),

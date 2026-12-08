@@ -123,6 +123,12 @@ fn op_text(module: &Module, op: &Op) -> String {
         } => {
             format!("storeindextake {}", home_text(home_slot, home_var, module))
         }
+        Op::StrConcatTake {
+            home_slot,
+            home_var,
+        } => {
+            format!("strconctake {}", home_text(home_slot, home_var, module))
+        }
         Op::CompoundIndexTake {
             home_slot,
             home_var,

@@ -97,4 +97,16 @@ func main() {
         t1 := time.now_ms()
         println("nested_store10 n={n} {t1 - t0}ms result={m[n - 1][9]}")
     }
+    // String self-concat: `s = s + "x"` builds a string one char at a time.
+    // Without the take window, every iteration clones the whole prefix
+    // (O(n^2)); with it, `Arc::get_mut` appends in place (O(n)).
+    for n in [25000, 50000, 100000] {
+        s:str = ""
+        t0 := time.now_ms()
+        for i in 0..n {
+            s = s + "x"
+        }
+        t1 := time.now_ms()
+        println("str_self_concat n={n} {t1 - t0}ms len={s.len()}")
+    }
 }

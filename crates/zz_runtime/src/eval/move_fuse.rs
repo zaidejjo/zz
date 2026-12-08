@@ -35,8 +35,9 @@
 
 use zz_frontend::ast::Expr;
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_insert, count_refs, has_assignment_to, has_call,
-    has_closure_or_spawn, has_early_exit, is_insert_method_on, MoveKind,
+    classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
+    has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_method_on,
+    MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -139,11 +140,15 @@ impl Interp {
         target: &Expr,
         value: &Expr,
     ) -> Result<bool, EvalError> {
-        match classify_self_assign(target, value).or_else(|| classify_self_insert(target, value)) {
+        match classify_self_assign(target, value)
+            .or_else(|| classify_self_insert(target, value))
+            .or_else(|| classify_self_concat(target, value))
+        {
             Some(MoveKind::VecPush(var)) => self.fuse_vec_push(&var, value),
             Some(MoveKind::VecInsert(var)) => self.fuse_vec_insert(&var, value),
             Some(MoveKind::FieldPush { obj, field }) => self.fuse_field_push(&obj, &field, value),
             Some(MoveKind::ThreadCall(var)) => self.fuse_thread_call(&var, value),
+            Some(MoveKind::StrConcat(var)) => self.fuse_str_concat(&var, value),
             None => self.try_pure_store(target, value),
         }
     }
@@ -275,6 +280,67 @@ impl Interp {
         }
         vs.insert(i as usize, elem);
         restore(self, var, Value::Array(std::sync::Arc::new(vs)))?;
+        Ok(true)
+    }
+
+    /// `s = s + rhs` take: take `s` from env, append `rhs` in place via
+    /// `Arc::get_mut` when uniquely owned (clone otherwise), restore.
+    /// `rhs` is evaluated *before* the take (source order), so `rhs` reads
+    /// of `s` still observe the live binding. `s = s + s` is rejected at
+    /// classification time, so aliasing is impossible.
+    fn fuse_str_concat(&mut self, var: &str, value: &Expr) -> Result<bool, EvalError> {
+        let Expr::Binary { right: rhs, .. } = value else {
+            return Ok(false);
+        };
+        if self.env.owner_link(var).is_none() {
+            return Ok(false);
+        }
+        let rhs_val = self.eval(rhs)?.into_value()?;
+        let Value::Str(rhs_str) = &rhs_val else {
+            restore(self, var, rhs_val)?;
+            return Err(EvalError::new(
+                "cannot concatenate non-string to string".to_string(),
+                Span::new(0, 0),
+            ));
+        };
+        let mut taken = match self.env.take(var) {
+            Some(v) => v,
+            None => {
+                return Err(EvalError::new(
+                    format!("undefined variable `{var}`"),
+                    Span::new(0, 0),
+                ));
+            }
+        };
+        let res = match &mut taken {
+            Value::Str(a) => {
+                if let Some(s) = std::sync::Arc::get_mut(a) {
+                    s.push_str(rhs_str.as_str());
+                    Ok(())
+                } else {
+                    let mut out = (**a).clone();
+                    out.push_str(rhs_str.as_str());
+                    *a = std::sync::Arc::new(out);
+                    Ok(())
+                }
+            }
+            other => {
+                restore(self, var, other.clone())?;
+                return Err(EvalError::new(
+                    format!("cannot concatenate to `{}`", other.type_name()),
+                    Span::new(0, 0),
+                ));
+            }
+        };
+        match self.env.try_assign(var, taken) {
+            Ok(()) => res?,
+            Err(_) => {
+                return Err(EvalError::new(
+                    "internal error: fused str concat restore missed its binding".to_string(),
+                    Span::new(0, 0),
+                ));
+            }
+        }
         Ok(true)
     }
 
