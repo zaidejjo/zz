@@ -951,18 +951,22 @@ fn push_link_inputs(
             }
         }
     }
+    // System libraries the C runtime archive may need (pthread, dl, ...).
+    // Independent of the Rust native staticlib: link them on every AOT
+    // build so int-only programs that skip `libzz_native_rt.a` still
+    // resolve the C runtime's symbols. Duplicates with the flags returned
+    // by `link_args_for_target` (below) are harmless.
+    let os = zz_codegen_ffi::target_os(target);
+    for lib in zz_codegen_ffi::sys_link_libs(os) {
+        cmd.arg(*lib);
+    }
     // Unified Rust native runtime: link the static library providing FFI
-    // natives. libstd links statically (rlib, #303), so fully-static
-    // binaries work wherever the static system libs exist — no RUNPATH,
-    // no sidecar, no Rust toolchain on the target.
-    //
-    // The native runtime is linked for every AOT build (not only when the
-    // float formatter gate fires): `zz_float_format_raw` is needed by any
-    // program that prints a float, and `needs_float_fmt` can miss floats
-    // used only as local variables. Linking the staticlib here is harmless
-    // for int-only programs — nothing pulls `zz_float_format_raw` unless it
-    // is referenced.
-    if true {
+    // natives and the Rust-core float formatter. Only linked when the
+    // program actually needs Rust-staticlib symbols (a reachable native
+    // like regex/crypto/http/process, or float Display/JSON stringify).
+    // Int-only programs skip the `libzz_native_rt.a` link entirely, which
+    // avoids a multi-minute `cargo build` on a cold cache.
+    if opts.native_rt || opts.float_link {
         let (extra, rt_lib) = zz_codegen_ffi::link_args_for_target(opts.optimize, target)
             .map_err(|e| BuildError::NativeRt { reason: e.0 })?;
         // Pre-#303 fallback (shared libstd): sidecar the shipped shared
@@ -1581,6 +1585,14 @@ pub fn emit_c_plus_script(
         zz_codegen_ffi::TargetOs::Linux | zz_codegen_ffi::TargetOs::Other
     );
     let mut syslibs = String::new();
+    // System libraries the C runtime archive may need (pthread, dl, ...).
+    // Independent of the Rust native staticlib: link them on every AOT
+    // build so int-only programs that skip `libzz_native_rt.a` still
+    // resolve the C runtime's symbols.
+    for lib in zz_codegen_ffi::sys_link_libs(os) {
+        syslibs.push(' ');
+        syslibs.push_str(lib);
+    }
     if opts.curl_link || opts.sqlite_link {
         if elf_linker {
             syslibs.push_str(" -Wl,--as-needed");

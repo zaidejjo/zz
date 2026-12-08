@@ -1038,7 +1038,12 @@ pub fn lib_file_name_for(os: TargetOs) -> &'static str {
 /// costs nothing). The rlib name (`std-*.rlib` / `libstd-*.rlib`) and the
 /// shared-object suffix are resolved by the target platform, never the
 /// host.
-fn sys_link_libs(os: TargetOs) -> &'static [&'static str] {
+/// System libraries the precompiled C runtime archive (`libzz_rt.a`) may
+/// need at link time, independent of whether the Rust native staticlib is
+/// linked. Added unconditionally on every AOT link so pthread/dl
+/// resolution is available even for int-only programs that skip
+/// `libzz_native_rt.a`.
+pub fn sys_link_libs(os: TargetOs) -> &'static [&'static str] {
     match os {
         TargetOs::Linux => &["-lpthread", "-ldl", "-lm"],
         TargetOs::Macos => &[
@@ -1054,8 +1059,10 @@ fn sys_link_libs(os: TargetOs) -> &'static [&'static str] {
         ],
         // FreeBSD / OpenBSD / NetBSD / DragonFly: no libdl.
         TargetOs::Other => &["-lpthread", "-lm"],
-        // Windows never reaches here (MSVC-style branch above); kept
-        // total so the match is exhaustive.
+        // Windows never reaches here (MSVC-style branch above); the
+        // Windows import libs come from `sys_link_libs_windows` inside the
+        // native-runtime gate. Winsock (`-lws2_32`) is added unconditionally
+        // by `push_link_inputs`.
         TargetOs::Windows => &[],
     }
 }

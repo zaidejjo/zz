@@ -130,37 +130,58 @@ pub(crate) fn needs_float_fmt(
     tp: &zz_hir::TypedProgram,
     reachable_funcs: &std::collections::HashSet<String>,
 ) -> bool {
-    let scope_reached = |_scope: Symbol| true; // symbol_map not available here; check all types
-    tp.types
+    // Reverse: interned symbol id -> func name, built from `symbol_map`.
+    // `<top>` is deliberately absent (merged programs drop `<top>` span
+    // types, see `merge_typed_programs`), so every type still present in
+    // `tp.types` resolves to a named scope here.
+    let scope_name: std::collections::HashMap<u32, &str> = tp
+        .symbol_map
         .iter()
-        .any(|(key, ty)| scope_reached(key.func) && type_has_float(ty))
-        || tp.bindings.values().any(type_has_float)
-        || tp.funcs.iter().any(|(name, sig)| {
-            reachable_funcs.contains(name)
-                && (sig.params.iter().any(|(_, ty)| type_has_float(ty)) || type_has_float(&sig.ret))
-        })
+        .map(|(name, id)| (*id, name.as_str()))
+        .collect();
+    let scope_reached = |scope: Symbol| {
+        scope_name
+            .get(&scope.id())
+            .is_some_and(|name| reachable_funcs.contains(*name))
+    };
+    let types_hit = tp
+        .types
+        .iter()
+        .any(|(key, ty)| scope_reached(key.func) && zz_hir::type_has_float(ty));
+    let bindings_hit = tp.bindings.values().any(zz_hir::type_has_float);
+    // Function signatures: only a genuine Float (or compound thereof)
+    // forces the formatter. A Json parameter/return does not by itself mean
+    // a float is formatted (e.g. `json.parse` returns `Json`), so Json is
+    // deliberately excluded here to avoid flagging every JSON program.
+    let funcs_hit = tp.funcs.iter().any(|(name, sig)| {
+        reachable_funcs.contains(name)
+            && (sig.params.iter().any(|(_, ty)| type_has_float_in_sig(ty))
+                || type_has_float_in_sig(&sig.ret))
+    });
+    types_hit || bindings_hit || funcs_hit
 }
 
-/// True when a resolved type can carry an `f64` to a Display site.
-/// Recursive over every compound shape (no `Any` exists, so a whole-
-/// program scan of `TypedProgram` types is a sound float-format gate).
-pub(crate) fn type_has_float(t: &zz_checker::Type) -> bool {
+/// Like [`type_has_float`] but `Json => false`: used only for function
+/// signature scanning, where a `Json` parameter/return does not imply a
+/// float is formatted.
+fn type_has_float_in_sig(t: &zz_hir::Type) -> bool {
     match t {
-        zz_checker::Type::Float => true,
-        zz_checker::Type::Tuple(ts) | zz_checker::Type::Union(ts) => ts.iter().any(type_has_float),
-        zz_checker::Type::Option(b) | zz_checker::Type::Array(b) | zz_checker::Type::Range(b) => {
-            type_has_float(b)
+        zz_hir::Type::Float => true,
+        zz_hir::Type::Tuple(ts) | zz_hir::Type::Union(ts) => ts.iter().any(type_has_float_in_sig),
+        zz_hir::Type::Option(b) | zz_hir::Type::Array(b) | zz_hir::Type::Range(b) => {
+            type_has_float_in_sig(b)
         }
-        zz_checker::Type::Result(a, b) | zz_checker::Type::Dict(a, b) => {
-            type_has_float(a) || type_has_float(b)
+        zz_hir::Type::Result(a, b) | zz_hir::Type::Dict(a, b) => {
+            type_has_float_in_sig(a) || type_has_float_in_sig(b)
         }
-        zz_checker::Type::Func(params, ret) => {
-            params.iter().any(type_has_float) || type_has_float(ret)
+        zz_hir::Type::Func(params, ret) => {
+            params.iter().any(type_has_float_in_sig) || type_has_float_in_sig(ret)
         }
-        zz_checker::Type::Struct(_, args) | zz_checker::Type::Enum(_, args) => {
-            args.iter().any(type_has_float)
+        zz_hir::Type::Struct(_, args) | zz_hir::Type::Enum(_, args) => {
+            args.iter().any(type_has_float_in_sig)
         }
-        zz_checker::Type::Ptr { inner, .. } => type_has_float(inner),
+        zz_hir::Type::Ptr { inner, .. } => type_has_float_in_sig(inner),
+        zz_hir::Type::Json => false,
         _ => false,
     }
 }
@@ -1217,6 +1238,8 @@ where
 #[cfg(test)]
 mod link_need_tests {
     use super::*;
+    use zz_frontend::ast::Program;
+    use zz_frontend::span::Span;
 
     fn lowered(needs: [bool; 5]) -> LoweredC {
         LoweredC {
@@ -1289,5 +1312,136 @@ mod link_need_tests {
                 single.sqlite_link
             ),
         );
+    }
+
+    /// Build a minimal [`TypedProgram`] for `needs_float_fmt` tests.
+    fn test_tp(
+        types: Vec<(&'static str, u32, zz_checker::Type)>,
+        bindings: Vec<(&'static str, zz_checker::Type)>,
+        funcs: Vec<(&'static str, zz_checker::Type)>,
+    ) -> (zz_hir::TypedProgram, std::collections::HashSet<String>) {
+        let mut symbol_map = std::collections::HashMap::new();
+        let mut types_map = std::collections::HashMap::new();
+        let mut next_id: u32 = 0;
+        for (name, _, _) in &types {
+            symbol_map.insert(name.to_string(), next_id);
+            next_id += 1;
+        }
+        for (name, _) in &funcs {
+            symbol_map.insert(name.to_string(), next_id);
+            next_id += 1;
+        }
+        for (name, span, ty) in types {
+            let id = *symbol_map.get(name).unwrap();
+            types_map.insert(
+                zz_hir::SpanKey::new(zz_arena::Symbol(id), Span::new(span, span)),
+                ty,
+            );
+        }
+        let bindings_map: std::collections::HashMap<String, zz_checker::Type> = bindings
+            .into_iter()
+            .map(|(n, t)| (n.to_string(), t))
+            .collect();
+        let funcs_map: std::collections::HashMap<String, zz_checker::FuncSig> = funcs
+            .into_iter()
+            .map(|(n, ret)| {
+                (
+                    n.to_string(),
+                    zz_checker::FuncSig {
+                        generics: Vec::new(),
+                        bounds: Vec::new(),
+                        params: Vec::new(),
+                        has_default: Vec::new(),
+                        ret,
+                        is_extern: false,
+                        readonly: false,
+                        extern_c_symbol: None,
+                    },
+                )
+            })
+            .collect();
+        let reachable: std::collections::HashSet<String> = symbol_map.keys().cloned().collect();
+        let tp = zz_hir::TypedProgram {
+            program: Program {
+                stmts: Vec::new(),
+                span: Span::new(0, 0),
+            },
+            types: types_map,
+            bindings: bindings_map,
+            funcs: funcs_map,
+            structs: Default::default(),
+            enums: Default::default(),
+            traits: Default::default(),
+            trait_impls: Default::default(),
+            try_converts: Default::default(),
+            module_origins: Default::default(),
+            symbol_map,
+        };
+        (tp, reachable)
+    }
+
+    #[test]
+    fn needs_float_fmt_int_only_is_false() {
+        let (tp, reach) = test_tp(
+            vec![("main", 0, zz_checker::Type::Int)],
+            vec![],
+            vec![("main", zz_checker::Type::Int)],
+        );
+        assert!(!super::needs_float_fmt(&tp, &reach));
+    }
+
+    #[test]
+    fn needs_float_fmt_float_local_is_true() {
+        let (tp, reach) = test_tp(
+            vec![("main", 0, zz_checker::Type::Float)],
+            vec![],
+            vec![("main", zz_checker::Type::Unit)],
+        );
+        assert!(super::needs_float_fmt(&tp, &reach));
+    }
+
+    #[test]
+    fn needs_float_fmt_reachable_float_return_is_true() {
+        let (tp, reach) = test_tp(vec![], vec![], vec![("math.pow", zz_checker::Type::Float)]);
+        assert!(super::needs_float_fmt(&tp, &reach));
+    }
+
+    #[test]
+    fn needs_float_fmt_unreachable_float_return_is_false() {
+        let (tp, _reach) = test_tp(vec![], vec![], vec![("unused", zz_checker::Type::Float)]);
+        let reach: std::collections::HashSet<String> = std::collections::HashSet::new();
+        assert!(!super::needs_float_fmt(&tp, &reach));
+    }
+
+    #[test]
+    fn needs_float_fmt_json_binding_is_true() {
+        let (tp, reach) = test_tp(
+            vec![],
+            vec![("j", zz_checker::Type::Json)],
+            vec![("main", zz_checker::Type::Unit)],
+        );
+        assert!(super::needs_float_fmt(&tp, &reach));
+    }
+
+    #[test]
+    fn needs_float_fmt_json_signature_alone_is_false() {
+        // `json.parse`-like: returns Json but no float is formatted unless
+        // a Json-typed value is actually bound/printed.
+        let (tp, reach) = test_tp(vec![], vec![], vec![("json.parse", zz_checker::Type::Json)]);
+        assert!(!super::needs_float_fmt(&tp, &reach));
+    }
+
+    #[test]
+    fn needs_float_fmt_float_array_is_true() {
+        let (tp, reach) = test_tp(
+            vec![(
+                "main",
+                0,
+                zz_checker::Type::Array(Box::new(zz_checker::Type::Float)),
+            )],
+            vec![],
+            vec![("main", zz_checker::Type::Unit)],
+        );
+        assert!(super::needs_float_fmt(&tp, &reach));
     }
 }
