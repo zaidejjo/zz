@@ -251,6 +251,90 @@ fn count_stmt_refs(s: &Stmt, name: &str) -> usize {
     }
 }
 
+/// True when `name` is *assigned* (decl/assign/compound-assign/for-bound)
+/// anywhere inside expression `e`, not merely read.
+///
+/// Used by `move_window_clean` to decide whether a take-restore store can
+/// safely read `home` in its index/value before the take happens. Reads of
+/// `home` are fine (they execute while the slot still holds the dict);
+/// writes are not (they'd observe the transient `Unit` or clobber the
+/// binding before the store).
+///
+/// Expressions in ZZ cannot assign directly — assignments live in
+/// statements — so this only recurses into block-containing expression
+/// forms (`Block`, `If`, `While`, `Match`, `IfLet`, `Try`, `Paren`,
+/// `Closure`) where nested statements may assign.
+pub fn has_assignment_to(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Block(b) => block_assigns_to(b, name),
+        Expr::If {
+            cond, then, els, ..
+        } => {
+            has_assignment_to(cond, name)
+                || block_assigns_to(then, name)
+                || els.as_ref().is_some_and(|x| has_assignment_to(x, name))
+        }
+        Expr::While { cond, body, .. } => {
+            has_assignment_to(cond, name) || block_assigns_to(body, name)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            has_assignment_to(scrutinee, name)
+                || arms.iter().any(|a| {
+                    has_assignment_to(&a.body, name)
+                        || a.guard.as_ref().is_some_and(|g| has_assignment_to(g, name))
+                })
+        }
+        Expr::IfLet {
+            value, then, els, ..
+        } => {
+            has_assignment_to(value, name)
+                || block_assigns_to(then, name)
+                || els.as_ref().is_some_and(|x| has_assignment_to(x, name))
+        }
+        Expr::Try { expr, .. } => has_assignment_to(expr, name),
+        Expr::Paren { expr, .. } => has_assignment_to(expr, name),
+        Expr::Closure { body, .. } => has_assignment_to(body, name),
+        // All other expression forms cannot contain assignments.
+        _ => false,
+    }
+}
+
+/// True when any statement in block `b` assigns to `name`.
+fn block_assigns_to(b: &Block, name: &str) -> bool {
+    b.stmts.iter().any(|s| stmt_assigns_to(s, name))
+}
+
+/// True when statement `s` assigns to `name` (as a decl name, assign
+/// target, compound-assign target, or for-bound variable).
+fn stmt_assigns_to(s: &Stmt, name: &str) -> bool {
+    match s {
+        Stmt::Decl { name: ident, .. } => ident.name == name,
+        Stmt::Assign { target, .. } => target_is(target, name),
+        Stmt::CompoundAssign { target, .. } => target_is(target, name),
+        Stmt::For { vars, body, .. } => {
+            vars.iter().any(|v| v.name == name) || block_assigns_to(body, name)
+        }
+        Stmt::Expr(e) => has_assignment_to(e, name),
+        Stmt::Atomic { body, .. } => block_assigns_to(body, name),
+        // Destructure binds via a pattern; be conservative and assume it
+        // may bind `name`.
+        Stmt::Destructure { .. } => true,
+        _ => false,
+    }
+}
+
+/// True when expression target `t` is a direct write to variable `name`
+/// (as `name` or `name.path`). Field/index targets don't rebind `name`.
+fn target_is(t: &Expr, name: &str) -> bool {
+    match t {
+        Expr::Ident { name: n, .. } => n == name,
+        Expr::Path { parts, .. } => parts.first().is_some_and(|p| p == name),
+        _ => false,
+    }
+}
+
 /// True when `e` contains any closure literal or `spawn` call.
 pub fn has_closure_or_spawn(e: &Expr) -> bool {
     match e {
@@ -1289,5 +1373,28 @@ mod tests {
         assert_eq!(kind("x = 1\n"), None);
         assert_eq!(kind("x = y\n"), None);
         assert_eq!(kind("d[0] = vec.push(d[0], 1)\n"), None);
+    }
+
+    #[test]
+    fn assignment_scan_ignores_reads() {
+        // The `d[i] = d[i - 1] + 1` shape only *reads* `d`: the take window
+        // stays eligible (denying it deep-copied the dict per insert).
+        let (target, value) = assign_of("d[i] = d[i - 1] + 1\n");
+        assert!(!has_assignment_to(&value, "d"));
+        let Expr::Index { index, .. } = target else {
+            panic!("expected index target");
+        };
+        assert!(!has_assignment_to(&index, "d"));
+        // Self-reference through a field/index read is still just a read.
+        let (_, v) = assign_of("d[i] = d[0].x\n");
+        assert!(!has_assignment_to(&v, "d"));
+    }
+
+    #[test]
+    fn assignment_scan_finds_writes() {
+        let (_, v) = assign_of("d[i] = if c { d = 1\n 2 } else { 2 }\n");
+        assert!(has_assignment_to(&v, "d"));
+        let (_, v) = assign_of("d[i] = if c { d[i] = 1\n 2 } else { 2 }\n");
+        assert!(!has_assignment_to(&v, "d"), "element writes do not rebind");
     }
 }

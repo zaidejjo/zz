@@ -739,19 +739,20 @@ fn vm_compound_index_store_emits_take() {
     );
 }
 
-/// A compound store whose rhs reads the base keeps the generic path (the
-/// take would apply the update to the aliased container).
+/// A compound store whose rhs only *reads* the base still takes the home:
+/// the rhs is evaluated before the take, so the read sees the live value
+/// (denying it deep-copied the container per iteration).
 #[test]
-fn vm_compound_index_store_keeps_generic_when_rhs_reads_base() {
+fn vm_compound_index_store_takes_home_when_rhs_reads_base() {
     let chunk = compile_with_push_native("a := [1, 2]\na[0] += a[1]\na[0]\n");
     assert!(
-        has_op(&chunk, |op| matches!(op, Op::CompoundIndexOp { .. })),
-        "self-reading compound store must stay generic, got {:?}",
+        has_op(&chunk, |op| matches!(op, Op::CompoundIndexTake { .. })),
+        "self-reading compound store must take the home, got {:?}",
         chunk.code
     );
     assert!(
-        !has_op(&chunk, |op| matches!(op, Op::CompoundIndexTake { .. })),
-        "self-reading compound store must not take the home, got {:?}",
+        !has_op(&chunk, |op| matches!(op, Op::CompoundIndexOp { .. })),
+        "self-reading compound store must not keep the generic copy path, got {:?}",
         chunk.code
     );
 }
@@ -851,20 +852,41 @@ fn vm_index_store_in_loop_emits_take() {
     );
 }
 
-/// Stores whose index/value read the base keep the generic copy path: the
-/// take would hand the write the aliased container, and a self-store
-/// (`a[0] = a`) must store a copy, exactly like the tree-walker.
+/// Stores whose index/value only *read* the base take the home: both are
+/// evaluated before the take, so they observe the live container. A
+/// self-store (`a[0] = a`) still stores a copy (the value was cloned
+/// before the take, making the container shared at store time), exactly
+/// like the tree-walker — see `vm_index_store_take`.
 #[test]
-fn vm_index_store_keeps_generic_when_operands_read_base() {
+fn vm_index_store_takes_home_when_operands_read_base() {
     let chunk = compile_with_push_native("a := [1, 2]\na[0] = a[1] + 1\na[0]\n");
     assert!(
-        has_op(&chunk, |op| matches!(op, Op::StoreIndexOp(_))),
-        "self-reading store must stay generic, got {:?}",
+        has_op(&chunk, |op| matches!(op, Op::StoreIndexTake { .. })),
+        "self-reading store must take the home, got {:?}",
         chunk.code
     );
     assert!(
+        !has_op(&chunk, |op| matches!(op, Op::StoreIndexOp(_))),
+        "self-reading store must not keep the generic copy path, got {:?}",
+        chunk.code
+    );
+}
+
+/// Rebinding the base inside the window still forbids the take: the write
+/// would land while the home is taken (or be clobbered by the restore).
+#[test]
+fn vm_index_store_keeps_generic_when_operand_rebinds_base() {
+    let chunk = compile_with_push_native(
+        "a := [1, 2]\na[0] = if a[1] > 0 { a = [9]\n 1 } else { 2 }\na[0]\n",
+    );
+    assert!(
         !has_op(&chunk, |op| matches!(op, Op::StoreIndexTake { .. })),
-        "self-reading store must not take the home, got {:?}",
+        "rebinding store must not take the home, got {:?}",
+        chunk.code
+    );
+    assert!(
+        has_op(&chunk, |op| matches!(op, Op::StoreIndexOp(_))),
+        "rebinding store must stay generic, got {:?}",
         chunk.code
     );
 }
@@ -1833,17 +1855,18 @@ fn vm_fused_field_index_read_emits_get_field_index() {
     );
 }
 
-/// Stores mentioning the home fall back (no fusion, generic path).
+/// Reading the home in the value still fuses; only rebinding it blocks the
+/// take.
 #[test]
-fn vm_field_store_mentioning_home_stays_generic() {
+fn vm_field_store_takes_home_when_rhs_reads_home() {
     let chunk =
         compile_with_push_native("struct W { f: [int], g: int }\ns := W{f: [], g: 0}\ns.f = s.g\n");
     assert!(
-        !has_op(&chunk, |op| matches!(
+        has_op(&chunk, |op| matches!(
             op,
             Op::SetFieldTake { .. } | Op::FieldBinopTake { .. } | Op::SetFieldIndexTake { .. }
         )),
-        "mentioning store must not fuse, got {:?}",
+        "self-reading field store must fuse, got {:?}",
         chunk.code
     );
 }

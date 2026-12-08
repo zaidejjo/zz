@@ -35,8 +35,8 @@
 
 use zz_frontend::ast::Expr;
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
-    has_early_exit, is_insert_method_on, MoveKind,
+    classify_self_assign, classify_self_insert, count_refs, has_assignment_to, has_call,
+    has_closure_or_spawn, has_early_exit, is_insert_method_on, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -523,38 +523,28 @@ impl Interp {
             } => (*obj, Some(*field), Some(*index), *span),
             StoreTarget::Index { obj, index, span } => (*obj, None, Some(*index), *span),
         };
-        if !is_pure(value) || count_refs(value, obj) != 0 {
+        if !is_pure(value) || has_assignment_to(value, obj) {
             return Ok(false);
         }
         if let Some(ix) = index {
-            if !is_pure(ix) || count_refs(ix, obj) != 0 {
+            if !is_pure(ix) || has_assignment_to(ix, obj) {
                 return Ok(false);
             }
         }
         if self.env.owner_link(obj).is_none() {
             return Ok(false);
         }
+        // Eval index, then value (generic order) *before* taking, so pure
+        // reads of `obj` still observe the live binding. Value/index may
+        // not assign to `obj` (guarded above), hence this is unobservable.
+        let idx_val = match index {
+            Some(ix) => Some(self.eval(ix)?.into_value()?),
+            None => None,
+        };
+        let val = self.eval(value)?.into_value()?;
         let mut taken = match self.env.take(obj) {
             Some(v) => v,
             None => return Ok(false),
-        };
-        // Eval index, then value (generic order), completing on owned.
-        let idx_val = match index {
-            Some(ix) => match self.eval(ix) {
-                Ok(f) => Some(f.into_value()?),
-                Err(e) => {
-                    restore(self, obj, taken)?;
-                    return Err(e);
-                }
-            },
-            None => None,
-        };
-        let val = match self.eval(value) {
-            Ok(f) => f.into_value()?,
-            Err(e) => {
-                restore(self, obj, taken)?;
-                return Err(e);
-            }
         };
         let done = match (field, idx_val) {
             (Some(f), None) => set_object_field(&mut taken, f, val, span).map(|_| ()),

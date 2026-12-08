@@ -12,6 +12,18 @@ println(len(d))
 // overwrite
 d["a"] = 100
 println(d["a"])
+println(len(d))
+
+// Repeated keys replace in place (no duplicate entries) and the dict stays
+// consistent once it outgrows the small-dict linear lane — the AOT
+// fresh-dict fast path indexes those appends.
+g:{int: int} = {}
+for i in 0..12 {
+    g[i] = i
+    g[i] = i * 2
+}
+println(len(g))
+println(g[11])
 
 // empty dict with type annotation
 empty:{str: int} = {}

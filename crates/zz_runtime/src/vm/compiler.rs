@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
-    has_early_exit, is_insert_callee, is_insert_method_on, unqualify_expr, MoveKind,
+    classify_self_assign, classify_self_insert, count_refs, has_assignment_to, has_call,
+    has_closure_or_spawn, has_early_exit, is_insert_callee, is_insert_method_on, unqualify_expr,
+    MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -1684,7 +1685,7 @@ impl Compiler {
     /// with the home taken). Calls are allowed: siblings evaluate
     /// pre-take with the home intact, matching `VecPushField` order.
     fn move_window_clean(&self, e: &Expr, home: &str) -> bool {
-        !has_closure_or_spawn(e) && !has_early_exit(e) && count_refs(e, home) == 0
+        !has_closure_or_spawn(e) && !has_early_exit(e) && !has_assignment_to(e, home)
     }
 
     /// True when `e` is exactly the field path `(obj, field)` (either

@@ -69,6 +69,21 @@ impl Lowerer {
         }
     }
 
+    /// Direct home that can be *taken* for the duration of a nested element
+    /// store: [`Self::index_store_home`], minus `state` bindings (their
+    /// reads/writes take a lock this window does not hold).
+    fn take_store_home(&self, obj: &Expr, names: &NameCtx) -> Option<String> {
+        let src = match obj {
+            Expr::Ident { name, .. } => name.clone(),
+            Expr::Path { parts, .. } => parts.join("."),
+            _ => return None,
+        };
+        if self.state_set.contains(&src) {
+            return None;
+        }
+        self.index_store_home(obj, names)
+    }
+
     /// Write an owned container temp back into an assign-target home.
     /// Consumes `tmp` on every path. Homes: direct bindings assign;
     /// Index/Field homes recurse (necessarily cloning the base — the
@@ -142,6 +157,32 @@ impl Lowerer {
             Expr::Index {
                 obj, index, span, ..
             } => {
+                // Direct home: take the container out of its slot so
+                // `zz_index_set` sees `refs == 1` and mutates in place.
+                // The clone-and-write-back triple used to leave refs >= 2,
+                // so every element write deep-copied the whole container —
+                // filling an array/dict of containers (`a[i].f = v`,
+                // `m[i][j] = v`) was O(n^2).
+                if let Some(cid) = self.take_store_home(obj, names) {
+                    let idx_raw = self.emit_expr(index, names, out);
+                    let idx_boxed = self.box_index_arg(index, idx_raw, names);
+                    let base_tmp = names.fresh("_wbb");
+                    let e = names.fresh("_wbe");
+                    let itrap = names.fresh("_wbi");
+                    let func = names.current_scope.clone();
+                    out.push_str(&format!("    zz_value {base_tmp} = {cid};\n"));
+                    out.push_str(&format!("    {cid} = zz_unit();\n"));
+                    out.push_str(&format!("    zz_value {itrap} = {idx_boxed};\n"));
+                    out.push_str(&format!("    int {e} = 0;\n"));
+                    out.push_str(&format!(
+                        "    zz_index_set(&{base_tmp}, {itrap}, {tmp}, &{e});\n"
+                    ));
+                    out.push_str(&format!(
+                        "    if ({e}) {{ zz_index_trap({base_tmp}, {itrap}, \"{func}\"); }}\n"
+                    ));
+                    out.push_str(&format!("    {cid} = {base_tmp};\n"));
+                    return;
+                }
                 // Nested index home: clone `obj` (e.g. `m[0]` → `[1,2]`),
                 // set `clone[index] = tmp` (the fully-modified inner value,
                 // e.g. `99`), then write the base back through `obj`. Recursion
@@ -1405,23 +1446,20 @@ impl Lowerer {
                                     let func = names.current_scope.clone();
                                     // Fast path: direct entries[] write when there's room.
                                     // Fall back to zz_index_set when the dict is full.
-                                    // Check for a duplicate key first: replace the
-                                    // existing value in place instead of appending a
-                                    // second entry (which would diverge from the VM,
-                                    // where d["a"]=1; d["a"]=2 yields len=1).
-                                    out.push_str("    { int _e = 0; int64_t _dup = -1; if (");
+                                    // Duplicate check goes through zz_dict_find so a
+                                    // grown dict uses its hash index instead of a linear
+                                    // scan (which made a fill loop O(n^2)).
+                                    out.push_str("    { int _e = 0; size_t _dpos = 0; if (");
                                     out.push_str(&len_cid);
                                     out.push_str(" < ");
                                     out.push_str(&cap_cid);
-                                    out.push_str(") {\n      for (int64_t _i = 0; _i < ");
-                                    out.push_str(&len_cid);
-                                    out.push_str("; _i++) { if (zz_key_eq(");
+                                    out.push_str(") {\n      if (zz_dict_find(");
                                     out.push_str(&cid);
-                                    out.push_str(".dict->entries[_i].key, ");
+                                    out.push_str(".dict, ");
                                     out.push_str(&key);
-                                    out.push_str(")) { _dup = _i; break; } }\n      if (_dup >= 0) {\n        zz_assign(&");
+                                    out.push_str(", &_dpos)) {\n        zz_assign(&");
                                     out.push_str(&cid);
-                                    out.push_str(".dict->entries[_dup].val, ");
+                                    out.push_str(".dict->entries[_dpos].val, ");
                                     out.push_str(&boxed_val);
                                     out.push_str(");\n      } else {\n        ");
                                     out.push_str(&cid);
@@ -1448,6 +1486,16 @@ impl Lowerer {
                                         ".dict->len++;
         ",
                                     );
+                                    // Keep the runtime-owned hash index in sync;
+                                    // zz_dict_idx_insert builds it lazily once the
+                                    // dict outgrows the linear lane. Without this,
+                                    // zz_dict_find would miss every appended key
+                                    // as soon as an index exists (duplicate append).
+                                    out.push_str("        zz_dict_idx_insert(");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict, ");
+                                    out.push_str(&cid);
+                                    out.push_str(".dict->len - 1);\n");
                                     // Sync the local len tracker so a subsequent
                                     // insert on the same dict sees the updated
                                     // length (and finds duplicate keys).

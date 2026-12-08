@@ -43,4 +43,17 @@ func main() {
         t1 := time.now_ms()
         println("dict_store n={n} {t1 - t0}ms result={d[n - 1]}")
     }
+    // RHS reads the same dict: this used to skip the take window (any
+    // mention of `d` disqualified it), so every store deep-copied the whole
+    // dict -> O(n^2). Must now scale like the plain store above.
+    for n in [5000, 10000, 20000] {
+        d:{int: int} = {}
+        d[0] = 0
+        t0 := time.now_ms()
+        for i in 1..n {
+            d[i] = d[i - 1] + 1
+        }
+        t1 := time.now_ms()
+        println("dict_store_read_prev n={n} {t1 - t0}ms result={d[n - 1]}")
+    }
 }
