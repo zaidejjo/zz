@@ -1143,6 +1143,40 @@ impl Interp {
                 // root binding. Re-evaluates index/obj, mirroring the
                 // bytecode compiler's write-back (receivers with side
                 // effects evaluate twice on both engines).
+                //
+                // Take path: when `obj` is a direct home (Ident), take it
+                // from env, mutate in place (no container clone), and
+                // restore — avoiding the O(n) deep copy of the outer
+                // container on every inner write. Index is evaluated before
+                // the take (source order), so a receiver with side effects
+                // still observes the live binding.
+                if let Expr::Ident { name, .. } = obj.as_ref() {
+                    if self.env.owner_link(name).is_some() {
+                        let iv = self.eval(index)?.into_value()?;
+                        let mut taken = match self.env.take(name) {
+                            Some(v) => v,
+                            None => {
+                                return Err(EvalError::new(
+                                    format!("undefined variable `{name}`"),
+                                    *span,
+                                ));
+                            }
+                        };
+                        let res = set_index(&mut taken, &iv, new_value, *span);
+                        match self.env.try_assign(name, taken) {
+                            Ok(()) => res?,
+                            Err(_) => {
+                                return Err(EvalError::new(
+                                    "internal error: fused index write-back missed its binding"
+                                        .to_string(),
+                                    *span,
+                                ));
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+                // Generic clone-based path (fallback).
                 let iv = self.eval(index)?.into_value()?;
                 let mut objv = self.eval(obj)?.into_value()?;
                 set_index(&mut objv, &iv, new_value, *span)?;

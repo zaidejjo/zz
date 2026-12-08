@@ -1853,6 +1853,24 @@ impl Compiler {
         true
     }
 
+    /// Emit a take-restore index store for a chained-index writeback
+    /// (`m[i] = row` where `m` is a direct home).
+    ///
+    /// Stack on entry: `[row]` — the modified inner value already computed.
+    /// Stashes `row`, compiles `index`, then `StoreIndexTake` takes `home`
+    /// from its binding, sets `home[index] = row` in place (no clone), and
+    /// restores the home. Stack on exit: `[]`. The caller must not recurse
+    /// into `compile_write_back(obj)` — the home is already restored.
+    fn emit_take_index_writeback(&mut self, home: TakeHome, index: &Expr, span: Span) {
+        self.emit(Op::EnterScope);
+        self.emit(Op::DefineVar(Self::WRITEBACK_TMP.to_string()));
+        self.emit(Op::Pop);
+        self.compile_expr(index);
+        self.emit(Op::LoadVar(Self::WRITEBACK_TMP.to_string(), span));
+        self.emit(Op::StoreIndexTake { home, span });
+        self.emit(Op::ExitScope);
+    }
+
     /// Canonical `len` callee spelling resolving to the real native
     /// (not shadowed by a user func or local): mirrors
     /// `move_push_native` discipline.
@@ -3046,8 +3064,53 @@ impl Compiler {
                 // base/index evaluate BEFORE the value (spec §7
                 // left-to-right), then store it back into its own home
                 // and recurse so the write reaches the root binding.
-                // Re-evaluates index/obj (same double-evaluation contract
-                // as before — receivers with side effects evaluate twice).
+                //
+                // Take path: when the outer `obj` is a direct home (Ident
+                // resolving to a slot/env) and the index is clean (no
+                // assignment to `obj` inside it), take the home, store into
+                // it in place (no clone), and restore — avoiding the O(n)
+                // deep copy of the outer container on every inner write.
+                // The take/restore window holds no user code (index is
+                // compiled before the take), so it is sound for both slot
+                // and env homes; env homes additionally reject calls in the
+                // index, mirroring `try_emit_set_index_take`.
+                let take_path = if let Expr::Ident { name, .. } = obj.as_ref() {
+                    match self.move_home_of(name) {
+                        Some(home) => {
+                            let ok = self.move_window_clean(index, name)
+                                && (matches!(home, TakeHome::Slot(_)) || !has_call(index));
+                            if ok {
+                                self.emit_take_index_writeback(home, index, *span);
+                            }
+                            ok
+                        }
+                        None => false,
+                    }
+                } else if let Expr::Path { parts, .. } = obj.as_ref() {
+                    if parts.len() == 2 {
+                        let key = format!("{}.{}", parts[0], parts[1]);
+                        match self.move_home_of(&key) {
+                            Some(home) => {
+                                let ok = self.move_window_clean(index, &key)
+                                    && (matches!(home, TakeHome::Slot(_)) || !has_call(index));
+                                if ok {
+                                    self.emit_take_index_writeback(home, index, *span);
+                                }
+                                ok
+                            }
+                            None => false,
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if take_path {
+                    return;
+                }
+                // Clone-based fallback: re-evaluate obj (may clone), store
+                // into the clone, then write the clone back to the home.
                 self.emit(Op::EnterScope);
                 self.emit(Op::DefineVar(Self::WRITEBACK_TMP.to_string()));
                 self.emit(Op::Pop);

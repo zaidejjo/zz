@@ -56,4 +56,45 @@ func main() {
         t1 := time.now_ms()
         println("dict_store_read_prev n={n} {t1 - t0}ms result={d[n - 1]}")
     }
+    // Nested index store: `m[i][j] = i`. The outer array `m` must NOT be
+    // deep-copied on every inner write — the take window keeps it uniquely
+    // owned so each row write mutates in place. Must stay linear in rows.
+    for n in [10000, 20000] {
+        m:[[int]] = []
+        for _i in 0..n {
+            row:[int] = []
+            for _j in 0..3 {
+                row.push(0)
+            }
+            m.push(row)
+        }
+        t0 := time.now_ms()
+        for i in 0..n {
+            for j in 0..3 {
+                m[i][j] = i
+            }
+        }
+        t1 := time.now_ms()
+        println("nested_store n={n} {t1 - t0}ms result={m[n - 1][2]}")
+    }
+    // Same with wider rows (10 cells): the cost must be attributable to the
+    // outer container take, not the row width.
+    for n in [5000, 10000] {
+        m:[[int]] = []
+        for _i in 0..n {
+            row:[int] = []
+            for _j in 0..10 {
+                row.push(0)
+            }
+            m.push(row)
+        }
+        t0 := time.now_ms()
+        for i in 0..n {
+            for j in 0..10 {
+                m[i][j] = i
+            }
+        }
+        t1 := time.now_ms()
+        println("nested_store10 n={n} {t1 - t0}ms result={m[n - 1][9]}")
+    }
 }

@@ -1,0 +1,40 @@
+// features: arrays, assert, indexing, int-arith, locals, print
+// Nested index store: `m[i][j] = v` must not deep-copy the outer array
+// on every inner write. The take window keeps it uniquely owned so each
+// row write mutates in place. Both VM and AOT must agree.
+
+func main() {
+    // Jagged matrix: rows of different lengths.
+    m:[[int]] = [[1, 2, 3], [4, 5], [6, 7, 8, 9]]
+    m[0][1] = 10
+    m[1][0] = 11
+    m[2][3] = 12
+    assert(m[0][1] == 10)
+    assert(m[1][0] == 11)
+    assert(m[2][3] == 12)
+    assert(m[0][0] == 1)
+    assert(m[0][2] == 3)
+    assert(m[1][1] == 5)
+    assert(m[2][0] == 6)
+    assert(m[2][2] == 8)
+    // A row cloned into a local must be unaffected by later writes to m.
+    row := m[0]
+    m[0][0] = 99
+    assert(row[0] == 1)
+    // row is a copy, unchanged by m[0][0] = 99
+    assert(m[0][0] == 99)
+    // m itself was updated
+    // Compound assign on nested index.
+    m[0][1] += 5
+    assert(m[0][1] == 15)
+    // Nested store via a local alias: `x := m` then `x[i][j] = v` must
+    // update `m` (arrays are values, so `x` is a copy — `x[i][j] = v`
+    // updates `x`, not `m`; `m` stays unchanged).
+    x := m
+    x[0][0] = 77
+    assert(m[0][0] == 99)
+    // m unchanged
+    assert(x[0][0] == 77)
+    // x updated
+    println("nested_store_ok")
+}
