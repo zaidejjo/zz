@@ -17,12 +17,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use zz_checker::Type;
 use zz_codegen_cc::{clang_flags, detect_clang, BuildOptions};
 use zz_codegen_ffi::ffi_impl;
 use zz_frontend::parse;
 use zz_hir::build_program;
 use zz_lower::Lowerer;
-use zz_stdlib::funcs::stdlib_funcs_cached;
+use zz_stdlib::{funcs::stdlib_funcs_cached, stdlib_consts_cached};
 
 fn std_lib_dir() -> PathBuf {
     Path::new(option_env!("CARGO_MANIFEST_DIR").unwrap_or("crates/zz_stdlib_native"))
@@ -128,6 +129,16 @@ fn build_archive(out_path: &Path, release: bool) -> Result<(), String> {
     // 2. Build the signature table for type-checking
     let sigs = stdlib_funcs_cached().clone();
 
+    // Register Const-tier names (math.PI, math.E, …) as bindings so the
+    // per-module type-check can resolve `math.PI` etc. inside stdlib bodies.
+    // `stdlib_consts_cached()` keys are `std.math.PI`; ZZ sources spell them
+    // `math.PI`, so strip the `std.` prefix.
+    let mut initial_bindings: HashMap<String, Type> = HashMap::new();
+    for name in stdlib_consts_cached().keys() {
+        let short = name.strip_prefix("std.").unwrap_or(name).to_string();
+        initial_bindings.insert(short, Type::Float);
+    }
+
     // 3. Parse + type-check + lower each module to C
     let mut modules = Vec::new();
     let tmpdir = std::env::temp_dir().join(format!("zz-stdlib-native-{}", std::process::id()));
@@ -140,7 +151,7 @@ fn build_archive(out_path: &Path, release: bool) -> Result<(), String> {
         }
         let tp = build_program(
             &parsed.program,
-            HashMap::new(),
+            initial_bindings.clone(),
             sigs.clone(),
             HashMap::new(),
             HashMap::new(),
@@ -194,7 +205,7 @@ fn build_archive(out_path: &Path, release: bool) -> Result<(), String> {
         lowerer.set_skip_entry_glue(true);
         let lowered = lowerer.lower();
 
-        let c_path = tmpdir.join(format!("{name}.c"));
+        let c_path = tmpdir.join(format!("{}.c", artifact_id(name)));
         std::fs::write(&c_path, &lowered.source)
             .map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
 
@@ -228,6 +239,13 @@ fn build_archive(out_path: &Path, release: bool) -> Result<(), String> {
             cmd.arg("cc");
         }
         for flag in &clang_flags(&opts, None) {
+            // zig cc drives its own linker and rejects -fuse-ld=lld;
+            // with -c (compile only) no linker selection is needed anyway.
+            // Drop all -Wl, linker flags: zig cc mis-handles them during
+            // compilation (e.g. -Wl,--gc-sections produces empty objects).
+            if clang.zig && (flag == "-fuse-ld=lld" || flag.starts_with("-Wl,")) {
+                continue;
+            }
             cmd.arg(flag);
         }
         cmd.arg("-c").arg(&module.c_path).arg("-o").arg(&o_path);

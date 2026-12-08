@@ -21,6 +21,7 @@ const MATH_LINALG_ZZ: &str = include_str!("../zz/math/linalg.zz");
 const MATH_ROUNDING_ZZ: &str = include_str!("../zz/math/rounding.zz");
 const MATH_LOG_ZZ: &str = include_str!("../zz/math/log.zz");
 const MATH_TRIG_ZZ: &str = include_str!("../zz/math/trig.zz");
+const MATH_MOD_ZZ: &str = include_str!("../zz/math/mod.zz");
 const VEC_ZZ: &str = include_str!("../zz/collections/vec.zz");
 const JSON_MOD_ZZ: &str = include_str!("../zz/json/mod.zz");
 const REGEXP_MOD_ZZ: &str = include_str!("../zz/regexp/mod.zz");
@@ -51,6 +52,7 @@ pub const ZZ_SOURCES: &[(&str, &str)] = &[
     ("std:math.rounding.zz", MATH_ROUNDING_ZZ),
     ("std:math.log.zz", MATH_LOG_ZZ),
     ("std:math.trig.zz", MATH_TRIG_ZZ),
+    ("std:math.mod.zz", MATH_MOD_ZZ),
     ("std:collections.vec.zz", VEC_ZZ),
     ("std:json.mod.zz", JSON_MOD_ZZ),
     ("std:regexp.mod.zz", REGEXP_MOD_ZZ),
@@ -198,28 +200,29 @@ pub fn zz_stdlib_program_count() -> usize {
 /// extracts every dotted call from each source and fails on any edge this
 /// table misses (over-inclusion is safe, under-inclusion breaks scoped runs).
 const PROGRAM_DEPS: &[&[usize]] = &[
-    &[],  // 0 str/mod.zz
-    &[],  // 1 math/scalar.zz
-    &[],  // 2 math/int.zz
-    &[2], // 3 math/stats.zz (mean_f calls math.sum in int.zz)
-    &[6], // 4 math/linalg.zz (magnitude calls math.sqrt in log.zz)
-    &[],  // 5 math/rounding.zz
-    &[],  // 6 math/log.zz
-    &[6], // 7 math/trig.zz (asin calls math.sqrt in log.zz)
-    &[],  // 8 collections/vec.zz
-    &[],  // 9 json/mod.zz
-    &[],  // 10 regexp/mod.zz
-    &[],  // 11 time/mod.zz
-    &[],  // 12 args/mod.zz
-    &[],  // 13 colors/mod.zz
-    &[],  // 14 path/mod.zz
-    &[],  // 15 http/mod.zz
-    &[],  // 16 collections/map.zz
-    &[],  // 17 collections/set.zz
-    &[],  // 18 dec/mod.zz
-    &[],  // 19 bytes/mod.zz
-    &[9], // 20 csv/mod.zz (csv.to_json via json.parse_or_null)
-    &[],  // 21 property/mod.zz (natives + builtins only)
+    &[],   // 0 str/mod.zz
+    &[],   // 1 math/scalar.zz
+    &[],   // 2 math/int.zz
+    &[2],  // 3 math/stats.zz (mean_f calls math.sum in int.zz)
+    &[6],  // 4 math/linalg.zz (magnitude calls math.sqrt in log.zz)
+    &[],   // 5 math/rounding.zz
+    &[],   // 6 math/log.zz
+    &[6],  // 7 math/trig.zz (asin calls math.sqrt in log.zz)
+    &[],   // 8 math/mod.zz (intentionally empty; all functions in split files)
+    &[],   // 9 collections/vec.zz
+    &[],   // 10 json/mod.zz
+    &[],   // 11 regexp/mod.zz
+    &[],   // 12 time/mod.zz
+    &[],   // 13 args/mod.zz
+    &[],   // 14 colors/mod.zz
+    &[],   // 15 path/mod.zz
+    &[],   // 16 http/mod.zz
+    &[],   // 17 collections/map.zz
+    &[],   // 18 collections/set.zz
+    &[],   // 19 dec/mod.zz
+    &[],   // 20 bytes/mod.zz
+    &[10], // 21 csv/mod.zz (csv.to_json via json.parse_or_null)
+    &[],   // 22 property/mod.zz (natives + builtins only)
 ];
 
 /// Loader modules each program serves, by `ZZ_SOURCES` index. Used by
@@ -238,20 +241,21 @@ const PROGRAM_MODULES: &[&[&str]] = &[
     &["math"],         // 5 math/rounding.zz
     &["math"],         // 6 math/log.zz
     &["math"],         // 7 math/trig.zz
-    &["vec"],          // 8 collections/vec.zz
-    &["json"],         // 9 json/mod.zz
-    &["regexp"],       // 10 regexp/mod.zz
-    &["time"],         // 11 time/mod.zz
-    &["args"],         // 12 args/mod.zz
-    &["colors"],       // 13 colors/mod.zz
-    &["path"],         // 14 path/mod.zz
-    &["http"],         // 15 http/mod.zz
-    &["map"],          // 16 collections/map.zz
-    &["set"],          // 17 collections/set.zz
-    &["dec"],          // 18 dec/mod.zz
-    &["bytes", "str"], // 19 bytes/mod.zz (also defines str builders)
-    &["csv"],          // 20 csv/mod.zz
-    &["property"],     // 21 property/mod.zz
+    &[],               // 8 math/mod.zz (intentionally empty; split files serve "math")
+    &["vec"],          // 9 collections/vec.zz
+    &["json"],         // 10 json/mod.zz
+    &["regexp"],       // 11 regexp/mod.zz
+    &["time"],         // 12 time/mod.zz
+    &["args"],         // 13 args/mod.zz
+    &["colors"],       // 14 colors/mod.zz
+    &["path"],         // 15 path/mod.zz
+    &["http"],         // 16 http/mod.zz
+    &["map"],          // 17 collections/map.zz
+    &["set"],          // 18 collections/set.zz
+    &["dec"],          // 19 dec/mod.zz
+    &["bytes", "str"], // 20 bytes/mod.zz (also defines str builders)
+    &["csv"],          // 21 csv/mod.zz
+    &["property"],     // 22 property/mod.zz
 ];
 
 /// Dotted short names one program declares (`ns.name`), test oracle for
@@ -323,11 +327,23 @@ mod tests {
             "expected {} pure-ZZ stdlib modules",
             ZZ_SOURCES.len()
         );
-        // Each module should compile and have a non-empty types map.
+        // Each module should compile. Empty modules (e.g. math/mod.zz, which
+        // is a namespace entry with all functions in split files) have no
+        // types — skip those; every other module must have resolved types.
         for (i, tp) in programs.iter().enumerate() {
             let tp = tp.as_ref().unwrap_or_else(|e| {
                 panic!("stdlib module {i} failed to compile: {e}");
             });
+            // Skip intentionally-empty modules (math/mod.zz: all functions
+            // live in split files).
+            let has_funcs = tp
+                .program
+                .stmts
+                .iter()
+                .any(|s| matches!(s, zz_frontend::ast::Stmt::Func { .. }));
+            if !has_funcs {
+                continue;
+            }
             assert!(
                 !tp.types.is_empty(),
                 "module {i} should have resolved types"
@@ -501,7 +517,7 @@ mod tests {
     #[test]
     fn pure_zz_vec_has_expected_functions() {
         let programs = zz_stdlib_programs();
-        let vec_prog = programs[8]
+        let vec_prog = programs[9]
             .as_ref()
             .expect("collections/vec module should compile"); // collections/vec.zz
         assert!(
@@ -558,7 +574,7 @@ mod tests {
     #[test]
     fn pure_zz_regexp_has_expected_functions() {
         let programs = zz_stdlib_programs();
-        let regexp_prog = programs[10]
+        let regexp_prog = programs[11]
             .as_ref()
             .unwrap_or_else(|e| panic!("regexp module failed to compile: {e}")); // regexp/mod.zz
         assert!(
@@ -574,7 +590,7 @@ mod tests {
     #[test]
     fn pure_zz_time_has_duration() {
         let programs = zz_stdlib_programs();
-        let time_prog = programs[11]
+        let time_prog = programs[12]
             .as_ref()
             .unwrap_or_else(|e| panic!("time module failed to compile: {e}")); // time/mod.zz
         for name in [
@@ -597,7 +613,7 @@ mod tests {
     #[test]
     fn pure_zz_path_has_helpers() {
         let programs = zz_stdlib_programs();
-        let path_prog = programs[14]
+        let path_prog = programs[15]
             .as_ref()
             .unwrap_or_else(|e| panic!("path module failed to compile: {e}")); // path/mod.zz
         for name in [
@@ -619,7 +635,7 @@ mod tests {
     #[test]
     fn pure_zz_http_has_helpers() {
         let programs = zz_stdlib_programs();
-        let http_prog = programs[15]
+        let http_prog = programs[16]
             .as_ref()
             .unwrap_or_else(|e| panic!("http module failed to compile: {e}")); // http/mod.zz
         for name in [
@@ -645,7 +661,7 @@ mod tests {
     #[test]
     fn pure_zz_args_has_parser() {
         let programs = zz_stdlib_programs();
-        let args_prog = programs[12]
+        let args_prog = programs[13]
             .as_ref()
             .unwrap_or_else(|e| panic!("args module failed to compile: {e}")); // args/mod.zz
         assert!(
@@ -657,8 +673,8 @@ mod tests {
     #[test]
     fn pure_zz_new_modules_have_expected_functions() {
         let programs = zz_stdlib_programs();
-        // map (collections/map.zz, index 10)
-        let map_prog = programs[16]
+        // map (collections/map.zz, index 17)
+        let map_prog = programs[17]
             .as_ref()
             .expect("collections/map module should compile");
         for name in [
@@ -674,8 +690,8 @@ mod tests {
                 "{name} should be defined"
             );
         }
-        // set (collections/set.zz, index 11)
-        let set_prog = programs[17]
+        // set (collections/set.zz, index 18)
+        let set_prog = programs[18]
             .as_ref()
             .expect("collections/set module should compile");
         for name in [
@@ -690,8 +706,8 @@ mod tests {
                 "{name} should be defined"
             );
         }
-        // dec (dec/mod.zz, index 12)
-        let dec_prog = programs[18]
+        // dec (dec/mod.zz, index 19)
+        let dec_prog = programs[19]
             .as_ref()
             .unwrap_or_else(|e| panic!("dec module failed to compile: {e}"));
         for name in ["dec.add", "dec.cmp", "dec.format", "dec.is_valid"] {
@@ -700,8 +716,8 @@ mod tests {
                 "{name} should be defined"
             );
         }
-        // bytes builders (bytes/mod.zz, index 13)
-        let bytes_prog = programs[19]
+        // bytes builders (bytes/mod.zz, index 20)
+        let bytes_prog = programs[20]
             .as_ref()
             .unwrap_or_else(|e| panic!("bytes module failed to compile: {e}"));
         for name in [
@@ -715,8 +731,8 @@ mod tests {
                 "{name} should be defined"
             );
         }
-        // csv (csv/mod.zz, index 14)
-        let csv_prog = programs[20]
+        // csv (csv/mod.zz, index 21)
+        let csv_prog = programs[21]
             .as_ref()
             .unwrap_or_else(|e| panic!("csv module failed to compile: {e}"));
         for name in ["csv.parse", "csv.stringify", "csv.to_json", "csv.header"] {
@@ -725,8 +741,8 @@ mod tests {
                 "{name} should be defined"
             );
         }
-        // property (property/mod.zz, index 15)
-        let prop_prog = programs[21]
+        // property (property/mod.zz, index 22)
+        let prop_prog = programs[22]
             .as_ref()
             .expect("property module should compile");
         for name in [
@@ -749,7 +765,7 @@ mod tests {
     #[test]
     fn pure_zz_colors_has_palette() {
         let programs = zz_stdlib_programs();
-        let colors_prog = programs[13]
+        let colors_prog = programs[14]
             .as_ref()
             .unwrap_or_else(|e| panic!("colors module failed to compile: {e}")); // colors/mod.zz
         for name in [
@@ -894,8 +910,8 @@ mod tests {
     #[test]
     fn stdlib_program_closure_shape() {
         let only_str = super::stdlib_program_closure(&["str".to_string()]);
-        // str helpers live in str/mod.zz (0) and bytes/mod.zz (13).
-        assert_eq!(only_str, vec![0, 19], "str closure, got {only_str:?}");
+        // str helpers live in str/mod.zz (0) and bytes/mod.zz (20).
+        assert_eq!(only_str, vec![0, 20], "str closure, got {only_str:?}");
         let none = super::stdlib_program_closure(&["sqlz".to_string()]);
         assert!(none.is_empty(), "native-only modules need no programs");
         let empty = super::stdlib_program_closure(&[]);
