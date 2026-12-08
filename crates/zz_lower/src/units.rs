@@ -560,7 +560,11 @@ impl Lowerer {
                     } else {
                         params.join(", ")
                     };
-                    decls.push_str(&format!("{ret} zz_fn_{}_u({psig});\n", mangle(fname)));
+                    decls.push_str(&format!(
+                        "{} {ret} zz_fn_{}_u({psig});\n",
+                        self.link_kw(),
+                        mangle(fname)
+                    ));
                 }
             }
         }

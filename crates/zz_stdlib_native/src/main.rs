@@ -195,6 +195,12 @@ fn build_archive(out_path: &Path, release: bool) -> Result<(), String> {
         // programs and other stdlib modules (cross-module calls resolve
         // at link time from the archive).
         lowerer.set_unit_mode(true);
+        // Weak linkage: a user program that imports the same stdlib module
+        // lowers those bodies into its own unit, so the program's strong
+        // definition and the archive's weak one would otherwise collide —
+        // a fatal duplicate symbol on zig cc, which rejects
+        // `--allow-multiple-definition` (the flag GNU ld/lld accept).
+        lowerer.set_weak_linkage(true);
         // Precompiled runtime mode: stdlib modules must NOT embed RUNTIME_C
         // (the C runtime implementations like zz_array_new, zz_str_alloc,
         // etc.) because those are provided by libzz_rt.a at link time.

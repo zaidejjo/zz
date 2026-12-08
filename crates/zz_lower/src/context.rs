@@ -831,6 +831,12 @@ pub struct Lowerer {
     /// per-module translation units link together. Off = single-TU
     /// `static` (byte-identical legacy output).
     pub(crate) unit_mode: std::cell::Cell<bool>,
+    /// Weak-emission mode: definitions/prototypes carry
+    /// `__attribute__((weak))` instead of plain external linkage. Used by
+    /// `zz_stdlib_native` so a program that also lowers the same stdlib
+    /// module as its own unit links cleanly: the program's strong
+    /// definition wins and weak duplicates never collide.
+    pub(crate) weak_linkage: std::cell::Cell<bool>,
     /// Skip entry glue (`zz_main`/`zz_call_main`) when true. Used by
     /// `zz_stdlib_native` so stdlib modules don't define entry points
     /// that conflict with user programs.
@@ -889,6 +895,7 @@ impl Lowerer {
             readonly_params,
             trait_impl_types,
             unit_mode: std::cell::Cell::new(false),
+            weak_linkage: std::cell::Cell::new(false),
             skip_entry_glue: std::cell::Cell::new(false),
             impl_self_lvalue: std::cell::RefCell::new(None),
             impl_self_writeback: std::cell::RefCell::new(None),
@@ -1073,9 +1080,14 @@ impl Lowerer {
     }
 
     /// Linkage keyword for emitted definitions/prototypes: `static` for
-    /// the single-TU path, empty (external linkage) for per-module units.
+    /// the single-TU path, empty (external linkage) for per-module units,
+    /// `__attribute__((weak))` for the precompiled stdlib archive (weak so
+    /// a program's own strong definition of the same module wins without a
+    /// linker `--allow-multiple-definition` flag, which zig cc rejects).
     pub(crate) fn link_kw(&self) -> &'static str {
-        if self.unit_mode.get() {
+        if self.weak_linkage.get() {
+            "__attribute__((weak))"
+        } else if self.unit_mode.get() {
             ""
         } else {
             "static"
@@ -1094,6 +1106,13 @@ impl Lowerer {
     /// units. Used by `zz_stdlib_native` to build `libzz_stdlib.a`.
     pub fn set_unit_mode(&mut self, v: bool) {
         self.unit_mode.set(v);
+    }
+
+    /// Set weak-emission mode: definitions/prototypes use
+    /// `__attribute__((weak))`. Implies external linkage, so it is set
+    /// together with [`Self::set_unit_mode`] by `zz_stdlib_native`.
+    pub fn set_weak_linkage(&mut self, v: bool) {
+        self.weak_linkage.set(v);
     }
 
     /// Set skip-entry-glue mode: when true, the generated C omits `zz_main`

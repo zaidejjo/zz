@@ -758,7 +758,8 @@ impl Lowerer {
                         params.join(", ")
                     };
                     forward_decls.push_str(&format!(
-                        "static {ret} zz_fn_{}_u({psig});\n",
+                        "{} {ret} zz_fn_{}_u({psig});\n",
+                        self.link_kw(),
                         mangle(fname)
                     ));
                 }
