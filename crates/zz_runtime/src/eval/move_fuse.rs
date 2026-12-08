@@ -35,9 +35,8 @@
 
 use zz_frontend::ast::Expr;
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
-    has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_method_on,
-    MoveKind,
+    classify_self_assign, classify_self_concat, classify_self_insert, has_assignment_to, has_call,
+    has_closure_or_spawn, has_early_exit, is_insert_method_on, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -660,7 +659,7 @@ impl Interp {
             Expr::Path { parts, .. } if parts.len() == 2 => (parts[0].as_str(), parts[1].as_str()),
             _ => return Ok(None),
         };
-        if !is_pure(index) || count_refs(index, container) != 0 {
+        if !is_pure(index) || has_assignment_to(index, container) {
             return Ok(None);
         }
         if self.env.owner_link(container).is_none() {
