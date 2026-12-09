@@ -2602,16 +2602,33 @@ impl Lowerer {
                         ));
                     }
                 } else {
+                    let arena = self.arena_for(*span).is_some();
                     for (k, v) in entries {
                         let raw_key = self.emit_expr(k, names, out);
                         let raw_val = self.emit_expr(v, names, out);
                         // Box raw-scalar keys/values (loop vars, arithmetic)
-                        // so every `zz_index_set` argument is a real zz_value.
+                        // so every insert argument is a real zz_value.
                         let key = box_scalar_operand(k, names, &raw_key);
                         let val = box_scalar_operand(v, names, &raw_val);
-                        out.push_str(&format!(
-                            "    {{ int _de = 0; zz_index_set(&{dv}, {key}, {val}, &_de); }}\n"
-                        ));
+                        if arena {
+                            // Fresh arena literal: pre-sized (cap == n) and
+                            // uniquely owned, so skip zz_index_set's `refs !=
+                            // 1` heap-dup — which would copy an arena dict to
+                            // heap on every literal evaluation inside a loop
+                            // (the B4 target). Insert directly with zz_dict_set,
+                            // then release the caller's share of the value
+                            // (mirrors zz_index_set's dict arm, which releases
+                            // its local `item` copy). Keys are cloned by
+                            // zz_dict_set, so the caller keeps its key share.
+                            let val_tmp = names.fresh("_dv");
+                            out.push_str(&format!(
+                                "    zz_value {val_tmp} = {val};\n    zz_dict_set({dv}.dict, {key}, {val_tmp});\n    zz_release(&{val_tmp});\n"
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "    {{ int _de = 0; zz_index_set(&{dv}, {key}, {val}, &_de); }}\n"
+                            ));
+                        }
                     }
                 }
                 dv
