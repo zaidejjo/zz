@@ -1184,6 +1184,13 @@ impl ScopeOps for Checker {
                                 format!("did you mean `{module}.{suggestion}`? — {desc}")
                             };
                             diag = diag.with_note(note);
+                            // One confident suggestion → a safe fixit that
+                            // replaces the misspelled member with the best match.
+                            diag = diag.with_fixit(FixIt::safe(
+                                span,
+                                suggestion.to_string(),
+                                "replace member name",
+                            ));
                             // Record the hit so the unused-import pass skips
                             // this module — the import *is* being used.
                             self.import_suggestion_hits.insert(module.to_string());

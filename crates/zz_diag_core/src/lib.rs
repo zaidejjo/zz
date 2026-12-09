@@ -479,6 +479,83 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         bad_example: "state a := 0\nstate b := 0\nx := pick(a, f(), b)",
         fixed_example: "atomic { x := pick(a, f(), b) }",
     },
+    ErrorCatalogEntry {
+        code: ErrorCode(59),
+        title: "shadow declaration",
+        description: "A declaration shadows an outer binding of the same name; the outer binding keeps its value.",
+        bad_example: "x := 1\nif c { x := 2 }\nprintln(x)",
+        fixed_example: "x := 1\nif c { x = 2 }\nprintln(x)",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(60),
+        title: "cannot call a non-callable value",
+        description: "A value that is not a function is used in a call position.",
+        bad_example: "x: int = 5\nx()",
+        fixed_example: "func f() {}\nf()",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(61),
+        title: "discarded non-unit value",
+        description: "An expression statement yields a non-`unit` value that is silently discarded.",
+        bad_example: "func f() -> int { 1 }\nf()",
+        fixed_example: "func f() -> int { 1 }\n_ := f()",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(62),
+        title: "match guard not native-evaluable",
+        description: "A `match` guard uses an expression native (AOT) builds cannot evaluate.",
+        bad_example: "match x { _ if foo() => 1 }",
+        fixed_example: "match x { _ => { let v = foo(); if v { 1 } else { 0 } } }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(63),
+        title: "pattern does not match scrutinee type",
+        description: "A match arm's pattern is incompatible with the type being matched.",
+        bad_example: "match x { .ok(v) => v }  // x is an Option, not a Result",
+        fixed_example: "match x { .some(v) => v, .none => 0 }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(64),
+        title: "cannot print a function value",
+        description: "A bare function value is passed to `print`/`println` instead of calling it.",
+        bad_example: "println(fn)",
+        fixed_example: "println(fn())",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(65),
+        title: "cannot use `?` / `try` here",
+        description: "The `?` operator is used outside a function returning `Result`/`Option`, or on a non-`Result`/`Option` value.",
+        bad_example: "func f() { let x = Ok(1)? }",
+        fixed_example: "func f() -> Result<int, str> { let x = Ok(1)?; x }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(66),
+        title: "method takes no arguments",
+        description: "A method is called but its signature takes no arguments.",
+        bad_example: "x.method()",
+        fixed_example: "x.method",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(67),
+        title: "enum variant holds a value",
+        description: "A payload-carrying enum variant is used as a bare value instead of being constructed with its argument.",
+        bad_example: "Token.IntLit",
+        fixed_example: "Token.IntLit(42)",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(68),
+        title: "enum variant argument count",
+        description: "An enum variant is constructed with the wrong number of arguments.",
+        bad_example: "Point { x: 1, y: 2, z: 3 }",
+        fixed_example: "Point { x: 1, y: 2 }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(69),
+        title: "nested function not supported",
+        description: "A function is declared inside another function; use a closure instead.",
+        bad_example: "func outer() { func inner() {} }",
+        fixed_example: "func outer() { let inner = |x| x; }",
+    },
 ];
 
 /// Look up a catalog entry by code. Returns `None` for unknown codes.
@@ -574,8 +651,11 @@ impl RawDiag {
         self.severity = severity;
         self
     }
-
     pub fn with_code(mut self, code: ErrorCode) -> Self {
+        debug_assert!(
+            error_code_lookup(code).is_some(),
+            "error code {code} is not in ALL_ERROR_CODES"
+        );
         self.code = Some(code);
         self
     }

@@ -1094,10 +1094,10 @@ impl TypeCheckOps for Checker {
                         }
                         Type::Error => {}
                         other => {
-                            self.errors.push(error_at(
-                                format!("range bounds must be `int`, found `{other}`"),
-                                s,
-                            ));
+                            self.errors.push(
+                                error_at(format!("range bounds must be `int`, found `{other}`"), s)
+                                    .with_code(ErrorCode(2)),
+                            );
                         }
                     }
                 }
@@ -1428,6 +1428,7 @@ impl TypeCheckOps for Checker {
                                             ),
                                             tail,
                                         )
+                                        .with_code(ErrorCode(2))
                                         .with_note(
                                             "assign the value or end the branch with a statement of type `unit`",
                                         ),
@@ -1538,6 +1539,7 @@ impl TypeCheckOps for Checker {
                                         ),
                                         tail,
                                     )
+                                    .with_code(ErrorCode(2))
                                     .with_note(
                                         "assign the value or end the branch with a statement of type `unit`",
                                     ),
@@ -1718,8 +1720,10 @@ impl TypeCheckOps for Checker {
                     Type::Bool
                 }
                 other => {
-                    self.errors
-                        .push(error_at(format!("expected `bool`, found `{other}`"), span));
+                    self.errors.push(
+                        error_at(format!("expected `bool`, found `{other}`"), span)
+                            .with_code(ErrorCode(15)),
+                    );
                     Type::Bool
                 }
             },
@@ -1730,13 +1734,16 @@ impl TypeCheckOps for Checker {
                     Type::Int
                 }
                 other => {
-                    self.errors.push(error_at(
-                        format!(
-                            "bitwise `~` requires an `int` operand, found `{other}`\n\
+                    self.errors.push(
+                        error_at(
+                            format!(
+                                "bitwise `~` requires an `int` operand, found `{other}`\n\
                              hint: use `!` for boolean negation"
-                        ),
-                        span,
-                    ));
+                            ),
+                            span,
+                        )
+                        .with_code(ErrorCode(36)),
+                    );
                     Type::Error
                 }
             },
@@ -1753,7 +1760,8 @@ impl TypeCheckOps for Checker {
                                 op.symbol()
                             ),
                             span,
-                        ));
+                        )
+                        .with_code(ErrorCode(3)));
                         Type::Int
                     }
                 }
@@ -1841,10 +1849,15 @@ impl TypeCheckOps for Checker {
                             ),
                             span,
                         )
-                        .with_code(ErrorCode(35));
-                        // Suggest casting the left operand; the fixit points at the left
-                        // expression span via `left.span` which is available as `lt`'s origin.
-                        // We point at the comparison span; the note tells which side to cast.
+                        .with_code(ErrorCode(35))
+                        .with_secondary(zz_diag_core::SecondaryLabel {
+                            span: left.span(),
+                            message: "left operand: `{from}` here".to_string(),
+                        })
+                        .with_secondary(zz_diag_core::SecondaryLabel {
+                            span: right.span(),
+                            message: "right operand: `{to}` here".to_string(),
+                        });
                         diag = diag.with_note(format!(
                             "cast `{from}` to `{to}` with `{cast_fn}(...)` on the mismatched side"
                         ));
@@ -1860,13 +1873,14 @@ impl TypeCheckOps for Checker {
                         } else {
                             self.errors.push(error_at(
                                 format!(
-                                    "generic parameter `{a}` needs a `{}` bound for `{}`; write `func ...<{a}: {}>`",
+                                    "generic parameter `{a}` needs a `{}` bound for `{}`; write `func ...<{a}: {}`",
                                     needed.name(),
                                     op.symbol(),
                                     needed.name()
                                 ),
                                 span,
-                            ));
+                            )
+                            .with_code(ErrorCode(3)));
                             Type::Bool
                         }
                     }
@@ -1876,13 +1890,14 @@ impl TypeCheckOps for Checker {
                         } else {
                             self.errors.push(error_at(
                                 format!(
-                                    "generic parameter `{n}` needs a `{}` bound for `{}`; write `func ...<{n}: {}>`",
+                                    "generic parameter `{n}` needs a `{}` bound for `{}`; write `func ...<{n}: {}`",
                                     needed.name(),
                                     op.symbol(),
                                     needed.name()
                                 ),
                                 span,
-                            ));
+                            )
+                            .with_code(ErrorCode(3)));
                             Type::Bool
                         }
                     }
@@ -1951,7 +1966,8 @@ impl TypeCheckOps for Checker {
                             op.symbol()
                         ),
                         span,
-                    );
+                    )
+                    .with_code(ErrorCode(36));
                     let left_not_int = !matches!(&lt, Type::Int | Type::Var(_));
                     let right_not_int = !matches!(&rt, Type::Int | Type::Var(_));
                     if left_not_int && right_not_int {
@@ -2122,7 +2138,8 @@ impl TypeCheckOps for Checker {
                          hint: cast one side so both arrays share an element type",
                     ),
                     span,
-                );
+                )
+                .with_code(ErrorCode(2));
                 diag = diag.with_note(format!(
                     "cast `[{a2}]` to `[{b2}]` or `[{b2}]` to `[{a2}]` with `{b2}(...)` / `{a2}(...)`"
                 ));
@@ -2578,7 +2595,8 @@ impl TypeCheckOps for Checker {
                                 "format spec `:{s}` not allowed in SQL interpolation; use plain `{{...}}` so the value is bound as a parameter"
                             ),
                             e.span(),
-                        ));
+                        )
+                        .with_code(ErrorCode(19)));
                     }
                     let bt = self.check_expr(e);
                     let rt = self.unifier.resolve(&bt);
@@ -3831,13 +3849,16 @@ impl TypeCheckOps for Checker {
         let sig = self.enums.get(enum_name).cloned()?;
         let Some((_, payload)) = sig.variants.iter().find(|(v, _)| v == variant) else {
             let known: Vec<&str> = sig.variants.iter().map(|(v, _)| v.as_str()).collect();
-            self.errors.push(error_at(
-                format!(
-                    "unknown variant `{variant}` for enum `{enum_name}` (expected one of: {})",
-                    known.join(", "),
-                ),
-                span,
-            ));
+            self.errors.push(
+                error_at(
+                    format!(
+                        "unknown variant `{variant}` for enum `{enum_name}` (expected one of: {})",
+                        known.join(", "),
+                    ),
+                    span,
+                )
+                .with_code(ErrorCode(13)),
+            );
             return Some(Type::Enum(
                 enum_name.to_string(),
                 sig.generics
@@ -3857,20 +3878,25 @@ impl TypeCheckOps for Checker {
                             "variant `{enum_name}.{variant}` takes positional arguments, not named arguments"
                         ),
                         span,
-                    ));
+                    )
+                    .with_code(ErrorCode(27)));
                 }
                 // Tuple payloads `(T1, T2, ...)` accept one argument per
+
                 // tuple element; single payloads accept exactly one.
                 if let Type::Tuple(elem_types) = &pty {
                     if args.len() != elem_types.len() {
-                        self.errors.push(error_at(
-                            format!(
+                        self.errors.push(
+                            error_at(
+                                format!(
                                 "variant `{enum_name}.{variant}` takes {} arguments but {} given",
                                 elem_types.len(),
                                 args.len(),
                             ),
-                            span,
-                        ));
+                                span,
+                            )
+                            .with_code(ErrorCode(68)),
+                        );
                         for arg in args {
                             self.check_expr(arg);
                         }
@@ -3884,14 +3910,16 @@ impl TypeCheckOps for Checker {
                         }
                     }
                 } else if args.len() != 1 {
-                    self.errors.push(error_at(
-                        format!(
-                            "variant `{enum_name}.{variant}` takes 1 argument but {} given",
-                            args.len(),
-                        ),
-                        span,
-                    ));
-                    // Still check the args so nested errors surface.
+                    self.errors.push(
+                        error_at(
+                            format!(
+                                "variant `{enum_name}.{variant}` takes 1 argument but {} given",
+                                args.len(),
+                            ),
+                            span,
+                        )
+                        .with_code(ErrorCode(68)),
+                    );
                     for arg in args {
                         self.check_expr(arg);
                     }
@@ -3905,13 +3933,16 @@ impl TypeCheckOps for Checker {
             }
             None => {
                 if !args.is_empty() || !named.is_empty() {
-                    self.errors.push(error_at(
-                        format!(
-                            "variant `{enum_name}.{variant}` takes no arguments but {} given",
-                            args.len() + named.len(),
-                        ),
-                        span,
-                    ));
+                    self.errors.push(
+                        error_at(
+                            format!(
+                                "variant `{enum_name}.{variant}` takes no arguments but {} given",
+                                args.len() + named.len(),
+                            ),
+                            span,
+                        )
+                        .with_code(ErrorCode(68)),
+                    );
                 }
             }
         }
@@ -3944,10 +3975,13 @@ impl TypeCheckOps for Checker {
                 name, params, body, ..
             } => (name, params, body),
             _ => {
-                self.errors.push(error_at(
-                    "internal: check_func_body called with a non-Func statement",
-                    stmt.span(),
-                ));
+                self.errors.push(
+                    error_at(
+                        "internal: check_func_body called with a non-Func statement",
+                        stmt.span(),
+                    )
+                    .with_code(ErrorCode(69)),
+                );
                 return;
             }
         };

@@ -236,13 +236,9 @@ pub(crate) fn check_call_print_builtin(
         let mut diag = error_at(
             format!("cannot print function `{fname}`: call it with arguments"),
             arg_expr.span(),
-        );
+        )
+        .with_code(ErrorCode(64));
         diag = diag.with_note(format!("did you mean `{fname}()`?"));
-        diag = diag.with_fixit(FixIt::safe(
-            Span::new(arg_expr.span().end, arg_expr.span().end),
-            "()".to_string(),
-            "call function",
-        ));
         checker.errors.push(diag);
     }
     // #713: print/println does not take named arguments. ZZ interpolates with
@@ -501,13 +497,16 @@ pub(crate) fn check_call_input_range(
     checker.used_names.insert(name.to_string());
     if name == "input" {
         if args.len() + named.len() > 1 {
-            checker.errors.push(error_at(
-                format!(
-                    "expected 0 or 1 arguments, found {}",
-                    args.len() + named.len()
-                ),
-                span,
-            ));
+            checker.errors.push(
+                error_at(
+                    format!(
+                        "expected 0 or 1 arguments, found {}",
+                        args.len() + named.len()
+                    ),
+                    span,
+                )
+                .with_code(ErrorCode(21)),
+            );
         } else if args.len() + named.len() == 1 {
             let arg_expr = if !args.is_empty() {
                 &args[0]
@@ -523,10 +522,13 @@ pub(crate) fn check_call_input_range(
     if name == "range" {
         let total = args.len() + named.len();
         if total == 0 || total > 3 {
-            checker.errors.push(error_at(
-                format!("range expects 1, 2, or 3 arguments, found {total}"),
-                span,
-            ));
+            checker.errors.push(
+                error_at(
+                    format!("range expects 1, 2, or 3 arguments, found {total}"),
+                    span,
+                )
+                .with_code(ErrorCode(21)),
+            );
         } else {
             for arg in args {
                 let at = checker.check_expr(arg);
@@ -836,7 +838,8 @@ fn check_call_path_variant_payload(
                 "variant `{canonical_head}.{variant}` holds a value: pass it before the method arguments (e.g. `{canonical_head}.{variant}(v).{method}(...)`)"
             ),
             span,
-        ));
+        )
+        .with_code(ErrorCode(67)));
         let (gen_vars, _) = checker.fresh_enum_vars(canonical_head);
         return Some(Type::Enum(canonical_head.to_string(), gen_vars));
     }
@@ -1006,11 +1009,10 @@ fn check_call_path_type_dispatch(
     // Generic method dispatch.
     let (ps, ret, subs) = checker.instantiate(&sig);
     if ps.is_empty() {
-        checker.errors.push(error_at(
-            format!("method `{method}` takes no arguments"),
-            span,
-        ));
-        return Some(Type::Unit);
+        checker.errors.push(
+            error_at(format!("method `{method}` takes no arguments"), span)
+                .with_code(ErrorCode(66)),
+        );
     }
     if let Some(promoted) = promoted_recv {
         if let Err(e) = checker.unifier.unify(&promoted, &ps[0]) {
@@ -1136,10 +1138,13 @@ fn check_call_path_sqlz_method(
     let expected = ps.len().saturating_sub(1);
     let actual = args.len() + named.len();
     if actual != expected {
-        checker.errors.push(error_at(
-            format!("expected {expected} argument(s), found {actual}"),
-            span,
-        ));
+        checker.errors.push(
+            error_at(
+                format!("expected {expected} argument(s), found {actual}"),
+                span,
+            )
+            .with_code(ErrorCode(21)),
+        );
     } else if expected >= 1 {
         for (i, arg) in args.iter().enumerate() {
             if ps.len() >= 2 + i {

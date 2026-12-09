@@ -1,0 +1,6 @@
+// Z0006: missing return → add-return fixit
+func f() -> int {
+    if true {
+        1
+    }
+}

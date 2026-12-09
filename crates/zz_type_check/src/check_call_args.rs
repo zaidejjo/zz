@@ -53,19 +53,15 @@ pub(crate) fn check_arg_count(
         };
         let mut diag = error_at(format!("{head} ({sig}), found {total_provided}"), span)
             .with_code(ErrorCode(21));
-        if total_provided < allowed_min {
-            let missing: Vec<String> = param_names
-                .iter()
-                .zip(ps.iter())
-                .enumerate()
-                .filter(|(i, (n, _))| {
-                    *i >= args.len() && !named.iter().any(|(an, _)| an.name == **n)
-                })
-                .map(|(_, (n, t))| format!("{n}: {t}"))
-                .collect();
-            if let Some(first) = missing.first() {
-                diag = diag.with_note(format!("missing argument for `{first}`"));
-            }
+        let missing: Vec<String> = param_names
+            .iter()
+            .zip(ps.iter())
+            .enumerate()
+            .filter(|(i, (n, _))| *i >= args.len() && !named.iter().any(|(an, _)| an.name == **n))
+            .map(|(_, (n, t))| format!("{n}: {t}"))
+            .collect();
+        if let Some(first) = missing.first() {
+            diag = diag.with_note(format!("missing argument for `{first}`"));
         }
         checker.errors.push(diag);
         return true;
