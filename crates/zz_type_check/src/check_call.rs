@@ -1013,6 +1013,7 @@ fn check_call_path_type_dispatch(
             error_at(format!("method `{method}` takes no arguments"), span)
                 .with_code(ErrorCode(66)),
         );
+        return Some(Type::Unit);
     }
     if let Some(promoted) = promoted_recv {
         if let Err(e) = checker.unifier.unify(&promoted, &ps[0]) {
