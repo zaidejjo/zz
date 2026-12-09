@@ -116,7 +116,8 @@ fn check_expr_path(checker: &mut Checker, parts: &[String], span: Span) -> Type 
                         "variant `{canonical_head}.{variant}` holds a value: construct it as `{canonical_head}.{variant}(...)`"
                     ),
                     span,
-                ));
+                )
+                .with_code(ErrorCode(67)));
             }
             if canonical_head.contains('.') {
                 checker.used_names.insert(canonical_head.clone());
@@ -307,16 +308,26 @@ fn check_expr_index(checker: &mut Checker, obj: &Expr, index: &Expr, span: Span)
             *v
         }
         Type::Str => {
-            checker
-                .errors
-                .push(error_at("cannot index into a string", span).with_code(ErrorCode(11)));
+            checker.errors.push(
+                error_at("cannot index into a string", span)
+                    .with_code(ErrorCode(11))
+                    .with_secondary(zz_diag_core::SecondaryLabel {
+                        span: obj.span(),
+                        message: "this `str` value is not indexable".to_string(),
+                    }),
+            );
             Type::Unit
         }
         Type::Tuple(elems) => checker.check_tuple_index(&elems, index),
         Type::Bytes => {
-            checker
-                .errors
-                .push(error_at("cannot index into bytes", span).with_code(ErrorCode(11)));
+            checker.errors.push(
+                error_at("cannot index into bytes", span)
+                    .with_code(ErrorCode(11))
+                    .with_secondary(zz_diag_core::SecondaryLabel {
+                        span: obj.span(),
+                        message: "this `bytes` value is not indexable".to_string(),
+                    }),
+            );
             Type::Unit
         }
         Type::Var(_) => {
@@ -325,18 +336,25 @@ fn check_expr_index(checker: &mut Checker, obj: &Expr, index: &Expr, span: Span)
                     "cannot index into a value whose type could not be inferred",
                     span,
                 )
-                .with_code(ErrorCode(11)),
+                .with_code(ErrorCode(11))
+                .with_secondary(zz_diag_core::SecondaryLabel {
+                    span: obj.span(),
+                    message: "indexed value's type could not be inferred here".to_string(),
+                }),
             );
             Type::Unit
         }
         other => {
             checker.errors.push(
                 error_at(format!("cannot index into a value of type `{other}`"), span)
-                    .with_code(ErrorCode(11)),
+                    .with_code(ErrorCode(11))
+                    .with_secondary(zz_diag_core::SecondaryLabel {
+                        span: obj.span(),
+                        message: format!("indexed value of type `{other}` here"),
+                    }),
             );
             Type::Unit
         }
-    }
 }
 
 fn check_expr_fmt(checker: &mut Checker, parts: &[FmtPart]) -> Type {
@@ -401,14 +419,22 @@ fn check_expr_list_comp(
                     "cannot iterate a value whose type could not be inferred",
                     span,
                 )
-                .with_code(ErrorCode(28)),
+                .with_code(ErrorCode(28))
+                .with_secondary(zz_diag_core::SecondaryLabel {
+                    span: iter.span(),
+                    message: "iterated value's type could not be inferred here".to_string(),
+                }),
             );
             Type::Unit
         }
         other => {
             checker.errors.push(
                 error_at(format!("cannot iterate a value of type `{other}`"), span)
-                    .with_code(ErrorCode(34)),
+                    .with_code(ErrorCode(34))
+                    .with_secondary(zz_diag_core::SecondaryLabel {
+                        span: iter.span(),
+                        message: format!("iterated value of type `{other}` here"),
+                    }),
             );
             Type::Unit
         }
@@ -647,11 +673,14 @@ fn check_expr_slice(
         other => {
             checker.errors.push(
                 error_at(format!("cannot slice a value of type `{other}`"), span)
-                    .with_code(ErrorCode(11)),
+                    .with_code(ErrorCode(11))
+                    .with_secondary(zz_diag_core::SecondaryLabel {
+                        span: obj.span(),
+                        message: format!("sliced value of type `{other}` here"),
+                    }),
             );
             Type::Unit
         }
-    }
 }
 
 fn check_expr_while(checker: &mut Checker, cond: &Expr, body: &Block) -> Type {

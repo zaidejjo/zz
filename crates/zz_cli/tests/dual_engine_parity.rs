@@ -1826,6 +1826,10 @@ parity_strict_error!(
     parity_err_generic_bound_unconstrained_call,
     "generic_bound_unconstrained_call.zz"
 );
+parity_strict_error!(parity_err_fixit_add_import, "fixit_add_import.zz");
+parity_strict_error!(parity_err_fixit_missing_return, "fixit_missing_return.zz");
+parity_strict_error!(parity_err_fixit_cannot_infer, "fixit_cannot_infer.zz");
+parity_strict_error!(parity_err_fixit_wrap_atomic, "fixit_wrap_atomic.zz");
 parity_strict_error!(
     parity_err_generic_bound_inference_chain,
     "generic_bound_inference_chain.zz"

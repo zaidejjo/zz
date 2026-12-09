@@ -1,0 +1,10 @@
+// Z0055: check-then-act on state → wrap-in-atomic fixit
+state n := 0
+
+func f() -> int {
+    n = 1
+    if n > 0 {
+        n = n - 1
+    }
+    return 0
+}

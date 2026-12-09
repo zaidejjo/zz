@@ -375,7 +375,7 @@ fn check_stmt_func(checker: &mut Checker, stmt: &Stmt, span: Span) -> Type {
                     fname
                 ),
                 span,
-            ));
+            ).with_code(ErrorCode(69)));
             return Type::Unit;
         }
     };
@@ -560,10 +560,13 @@ fn check_stmt_destructure(checker: &mut Checker, pat: &Pattern, value: &Expr) ->
         }
     }
     if has_or(pat) {
-        checker.errors.push(error_at(
-            "or-patterns (`|`) are only allowed in match arms",
-            pat.span(),
-        ));
+        checker.errors.push(
+            error_at(
+                "or-patterns (`|`) are only allowed in match arms",
+                pat.span(),
+            )
+            .with_code(ErrorCode(63)),
+        );
     }
     // #518: `a, b := f(b)` re-declares the body-scoped `b` from
     // the untouched outer value every iteration, exactly like the
@@ -1299,11 +1302,14 @@ fn check_whitelist_only(checker: &mut Checker, expr: &Expr, span: Span) {
         Expr::Closure { .. } => {
             // A closure literal inside a state-touching statement is a
             // user function value — not whitelisted.
-            checker.errors.push(error_at(
-                "closure literal cannot appear in a statement that touches `state`\n\
+            checker.errors.push(
+                error_at(
+                    "closure literal cannot appear in a statement that touches `state`\n\
                  hint: wrap the statement in `atomic { }`",
-                span,
-            ));
+                    span,
+                )
+                .with_code(ErrorCode(53)),
+            );
         }
         Expr::Binary { left, right, .. } => {
             check_whitelist_only(checker, left, span);
@@ -1434,20 +1440,24 @@ pub(crate) fn check_r1_in_block(checker: &mut Checker, block: &zz_span_ast::ast:
             for &(ri, rspan) in read_entries {
                 for &(wi, _) in write_entries {
                     if ri < wi {
-                        checker.errors.push(
-                            error_at(
-                                format!(
-                                    "check-then-act on `state` `{name}`:\n\
-                                     read at statement {ri} can reach write at statement {wi}\n\
-                                     hint: wrap both in `atomic {{ }}`",
-                                    name = name,
-                                    ri = ri,
-                                    wi = wi,
-                                ),
-                                rspan,
-                            )
-                            .with_code(ErrorCode(55)),
-                        );
+                        let mut diag = error_at(
+                            format!(
+                                "check-then-act on `state` `{name}`:\n\
+                                 read at statement {ri} can reach write at statement {wi}\n\
+                                 hint: wrap both in `atomic {{ }}`",
+                                name = name,
+                                ri = ri,
+                                wi = wi,
+                            ),
+                            rspan,
+                        )
+                        .with_code(ErrorCode(55));
+                        diag = diag.with_note(format!(
+                            "wrap the read at statement {ri} and write at statement {wi} in `atomic {{ }}`",
+                            ri = ri,
+                            wi = wi,
+                        ));
+                        checker.errors.push(diag);
                     }
                 }
             }
