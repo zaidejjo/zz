@@ -1,0 +1,12 @@
+// features: for-loop, env-capture, closure, int-arith, print, string-literal
+// Chunk backend: `for` loop whose loop var `i` is captured by an inner
+// closure (`in_env: true`). The closure reads the env cell each iteration.
+func main() {
+    total := 0
+    for i in 0..5 {
+        f := |x: int| x + i
+        total = total + f(i)
+    }
+    println("total={total}")
+    println("chunk_for_env_test_ok")
+}
