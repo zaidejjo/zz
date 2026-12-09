@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use zz_arena::Interner;
-use zz_diag_core::{error_at, ErrorCode, RawDiag, SecondaryLabel};
+use zz_diag_core::{error_at, ErrorCode, FixIt, RawDiag, SecondaryLabel};
 use zz_span_ast::ast::{Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
@@ -878,11 +878,45 @@ impl Checker {
             if let Some(diff) = Self::type_diff_note(&err.left_ty, &err.right_ty) {
                 diag = diag.with_note(diff);
             }
+            // Primitive coercion fixit: suggest casting found → expected.
+            let found = err.left.as_str();
+            let expected = err.right.as_str();
+            let is_primitive = matches!(found, "int" | "float" | "str" | "bool")
+                && matches!(expected, "int" | "float" | "str" | "bool")
+                && found != expected;
+            if is_primitive {
+                if let Some(cast) = Self::primitive_cast(&err.left_ty, &err.right_ty) {
+                    if let Some(left_span) = err.left_span {
+                        diag = diag.with_fixit(FixIt::safe(
+                            left_span,
+                            format!("{cast}({found})"),
+                            format!("cast to `{expected}`"),
+                        ));
+                    }
+                }
+            }
         }
         self.errors.push(diag);
     }
 
-    /// Sherlock: returning an unwrapped `Result` where a plain value is
+    /// Return the name of a primitive coercion cast from `found` to
+    /// `expected` when one is known (int↔float, int↔str, float↔str,
+    /// bool↔str), else `None`. Returns `None` when the cast is ambiguous
+    /// or not a primitive coercion.
+    fn primitive_cast(found: &Type, expected: &Type) -> Option<&'static str> {
+        match (found, expected) {
+            (Type::Int, Type::Float) => Some("float"),
+            (Type::Float, Type::Int) => Some("int"),
+            (Type::Int, Type::Str) => Some("str"),
+            (Type::Str, Type::Int) => Some("int"),
+            (Type::Float, Type::Str) => Some("str"),
+            (Type::Str, Type::Float) => Some("float"),
+            (Type::Bool, Type::Str) => Some("str"),
+            (Type::Str, Type::Bool) => Some("bool"),
+            _ => None,
+        }
+    }
+
     /// expected (or vice versa) is the most common ZZ beginner error.
     /// Point at the value with the three actionable fixes (#245).
     /// Returns true when the hint was emitted (caller skips the generic

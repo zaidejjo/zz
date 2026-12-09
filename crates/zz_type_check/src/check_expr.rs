@@ -1,7 +1,7 @@
 //! Expression type-checking helpers extracted from `check_expr_impl`.
 //! Free functions following the `definite_assignment.rs` pattern.
 
-use zz_checker_core::Checker;
+use zz_checker_core::{Checker, UsageUsage};
 use zz_diag_core::{error_at, ErrorCode};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Block, Expr, FmtPart, Ident, Pattern};
@@ -291,8 +291,12 @@ fn check_expr_index(checker: &mut Checker, obj: &Expr, index: &Expr, span: Span)
     // Short-circuit cascade noise on an already-errored receiver (#711).
     if matches!(ot, Type::Error) {
         return Type::Error;
-    }
     let it = checker.check_expr(index);
+    // Record how each index variable is used, for inference hints.
+    if let Expr::Ident { name, .. } = index {
+        checker.record_usage(name, UsageUsage::Index);
+    }
+
     match ot {
         Type::Array(elem) => {
             checker.ensure_int(it, index.span());
