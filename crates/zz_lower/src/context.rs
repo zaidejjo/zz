@@ -233,6 +233,18 @@ pub struct NameCtx {
     /// ConstVal keys introduced per scope so `pop_scope` retires them
     /// with the scope (mirrors `loop_bounds_scopes`).
     pub(crate) const_val_scopes: Vec<Vec<String>>,
+    /// zz var name → loop nesting depth at which the binding was declared.
+    /// Mirrors the escape analysis' scope stack so lowering can tell a
+    /// loop-local binding (dies with the iteration) from an outer one
+    /// (must not land in a resettable arena) without re-consulting spans.
+    pub(crate) binding_loop_depth: HashMap<String, usize>,
+    /// Loop nesting depth in force when each scope was pushed, parallel to
+    /// `scope_markers`. Restored by `pop_scope` so nested scopes don't leak
+    /// depth into outer scopes.
+    pub(crate) scope_loop_depths: Vec<usize>,
+    /// Current loop nesting depth while lowering a body (0 = no loop).
+    /// Updated by the loop lowering around `for`/`while` bodies.
+    pub(crate) current_loop_depth: usize,
 }
 
 impl NameCtx {
@@ -268,6 +280,9 @@ impl NameCtx {
             in_monomorphized_body: false,
             const_vals: HashMap::new(),
             const_val_scopes: Vec::new(),
+            binding_loop_depth: HashMap::new(),
+            scope_loop_depths: Vec::new(),
+            current_loop_depth: 0,
         }
     }
 
@@ -287,6 +302,7 @@ impl NameCtx {
             .entry(name.to_string())
             .or_default()
             .push((cid.clone(), "zz_value".to_string()));
+        self.declare_depth(name);
         cid
     }
 
@@ -298,7 +314,28 @@ impl NameCtx {
             .entry(name.to_string())
             .or_default()
             .push((cid.clone(), ctype.to_string()));
+        self.declare_depth(name);
         cid
+    }
+
+    /// Record that `name` was declared at the current loop depth, so later
+    /// lowering can tell a loop-local binding from an outer one.
+    pub(crate) fn declare_depth(&mut self, name: &str) {
+        self.binding_loop_depth
+            .insert(name.to_string(), self.current_loop_depth);
+    }
+
+    /// Loop depth at which `name` was declared, or None if `name` is not
+    /// currently in scope (stale entries from closed scopes are ignored).
+    ///
+    /// Consumed by stack-promotion decisions (stack dicts/objects) to tell a
+    /// loop-local binding from an outer one without re-consulting spans.
+    #[allow(dead_code)]
+    pub(crate) fn binding_loop_depth(&self, name: &str) -> Option<usize> {
+        self.stack
+            .get(name)
+            .and_then(|vec| (!vec.is_empty()).then_some(()))?;
+        self.binding_loop_depth.get(name).copied()
     }
 
     /// Register a module-level global. Locals (stack) always shadow globals.
@@ -504,6 +541,7 @@ impl NameCtx {
         self.scope_markers.push(self.counter);
         self.loop_bounds_scopes.push(Vec::new());
         self.const_val_scopes.push(Vec::new());
+        self.scope_loop_depths.push(self.current_loop_depth);
     }
 
     /// Mark (or unmark) the variable currently bound to `name` as
@@ -571,6 +609,11 @@ impl NameCtx {
             // Non-negative facts belong to the binding that established them;
             // drop the ones introduced by the scope being closed.
             self.nonneg.retain(|cid| cid_counter(cid) < marker);
+        }
+        // Restore the loop depth in force for the enclosing scope so a
+        // nested loop body doesn't leak its depth outward.
+        if let Some(depth) = self.scope_loop_depths.pop() {
+            self.current_loop_depth = depth;
         }
     }
 

@@ -2197,7 +2197,9 @@ impl Lowerer {
             } => {
                 self.loop_depth.set(self.loop_depth.get() + 1);
                 self.loop_scope_depth.set(self.loop_scope_depth.get() + 1);
+                names.current_loop_depth += 1;
                 self.emit_for(vars, iter, body, *span, names, out);
+                names.current_loop_depth -= 1;
                 self.loop_scope_depth.set(self.loop_scope_depth.get() - 1);
                 self.loop_depth.set(self.loop_depth.get() - 1);
             }

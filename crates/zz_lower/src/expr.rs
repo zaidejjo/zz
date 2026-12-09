@@ -1841,9 +1841,11 @@ impl Lowerer {
                 // stale entry from a previous iteration.
                 self.accumulated_names.borrow_mut().clear();
                 // Loop body is never a function tail.
+                names.current_loop_depth += 1;
                 for bstmt in &body.stmts {
                     self.emit_stmt(bstmt, names, out, false);
                 }
+                names.current_loop_depth -= 1;
                 self.loop_scope_depth.set(self.loop_scope_depth.get() - 1);
                 self.loop_scope_end(names, out, while_scope);
                 // End-of-body literal knowledge must not escape the loop:
