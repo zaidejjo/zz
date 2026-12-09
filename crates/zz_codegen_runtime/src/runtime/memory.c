@@ -94,8 +94,15 @@ void *zz_arena_alloc(zz_arena *a, size_t size, size_t align) {
     // allocate a fresh block large enough for every class's region.
     // Adopting keeps in-flight pointers valid (callers may hold pointers
     // into this buffer).
-    size_t chunk_cap =
-        (class_size > region_size) ? class_size * ZZ_ARENA_NCLASSES : region_size;
+    //
+    // The new buffer must give every size class at least `class_size` bytes
+    // (needed = class_size * NCLASSES). Using plain `region_size` (= cap /
+    // NCLASSES) is wrong: after shrinking, new_region_size = chunk_cap /
+    // NCLASSES can fall below `class_size`, so the class that overflowed
+    // immediately overflows again and the buffer shrinks below the object
+    // size — heap buffer overflow. Also never shrink below the current cap.
+    size_t needed = (size_t)class_size * ZZ_ARENA_NCLASSES;
+    size_t chunk_cap = needed > a->cap * 2 ? needed : a->cap * 2;
 
     // Check if any class region has data worth preserving.
     int has_data = 0;

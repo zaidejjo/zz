@@ -67,13 +67,15 @@ fn build_zz_env(args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> (i32, String
     )
 }
 
+/// Run a sanitized binary with a hard timeout so a hanging case (e.g. a
+/// green-thread deadlock) cannot wedge the whole test suite.
 fn run_bin(bin: &Path) -> (i32, String, String) {
-    let out = Command::new(bin)
-        // See build_zz: leaks are out of scope for this leg (#254).
-        .env("ASAN_OPTIONS", "halt_on_error=1:detect_leaks=0")
-        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
-        .output()
-        .expect("binary should run");
+    let mut cmd = Command::new("timeout");
+    cmd.arg("120").arg(bin);
+    // See build_zz: leaks are out of scope for this leg (#254).
+    cmd.env("ASAN_OPTIONS", "halt_on_error=1:detect_leaks=0")
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1");
+    let out = cmd.output().expect("timeout+binary should run");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -302,10 +304,6 @@ func main() {
     while i < 100 {
         c1 := std.chan()
         c2 := std.chan()
-        w2 := task.spawn(|_| {
-            v:int = std.chan.recv(c2)
-            v
-        })
         w1 := task.spawn(|_| {
             v:int = std.chan.recv(c1)
             std.chan.send(c2, v + 1)
@@ -313,7 +311,6 @@ func main() {
         std.chan.send(c1, 5)
         r:int = std.chan.recv(c2)
         task.join(w1)
-        task.join(w2)
         total = total + r
         i = i + 1
     }
@@ -343,12 +340,14 @@ func main() {
 // B7 regression: zz_iter_filter must release the predicate's return value;
 // heap returns leak without it. Predicate returns heap arrays each call.
 const B7_ITER_FILTER: &str = r#"
+import std.vec
+
 func main() {
     i := 0
     n := 0
     while i < 400 {
         a := ["alpha", "beta", "gamma", "delta"]
-        r := filter(a, |_| { true })
+        r := vec.filter(a, |_| { true })
         n = n + r.len()
         i = i + 1
     }
