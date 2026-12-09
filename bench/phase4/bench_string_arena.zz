@@ -1,0 +1,24 @@
+// =====================================================================
+// Phase 4 benchmark — arena-routed string concatenation (C1).
+//
+// Tight loop building strings via concat. With escape analysis
+// classifying the concat as NonEscaping and codegen emitting
+// zz_binop_cat_arena against the loop arena, each iteration's string is
+// bump-allocated and reset each iteration: no heap buffer growth per
+// iteration.
+// =====================================================================
+
+import std.time
+
+func main() {
+    t0 := time.now_ms()
+    sum := 0
+    for i in 0..500000 {
+        s := "item_" + str(i) + "_data"
+        sum = sum + len(s)
+    }
+    t1 := time.now_ms()
+    println("sum: " + str(sum))
+    println("elapsed_ms: " + str(t1 - t0))
+    println("bench_string_arena_ok")
+}
