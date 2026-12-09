@@ -20,7 +20,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{BuildError, BuildOptions, Clang};
+use crate::{estimated_mem_for_clang_jobs, BuildError, BuildOptions, Clang};
 use zz_codegen_ffi::{target_os, TargetOs};
 
 /// Cache directory: the shared build cache root (`zz_paths::paths`,
@@ -66,7 +66,7 @@ fn clang_id(clang: &Clang) -> String {
 
 /// Compile-flag generation for the cached runtime archive. Bump on ANY
 /// change to `build_compile_flags` (the key does not hash flags).
-const RT_CACHE_VERSION: &str = "rt7";
+const RT_CACHE_VERSION: &str = "rt8";
 
 /// Assemble the 8-field cache key.
 ///
@@ -276,8 +276,15 @@ fn acquire_rt_lock(dir: &Path) -> RtBuildLock {
 
 /// Compile the C runtime into a static library and optionally save to `dest`.
 ///
-/// The runtime TU is assembled identically to the current single-TU approach:
-/// `RUNTIME_H` + `RUNTIME_C` concatenated, with quoted includes stripped.
+/// Each runtime `.c` module is compiled to its own object (`RUNTIME_H` +
+/// that module's source, quoted includes stripped), then all objects are
+/// archived together into `libzz_rt.a`. The archive on disk is interchangeable
+/// with the old single-TU archive (same `ar` format, per-member objects), so
+/// `push_link_inputs` keeps linking `libzz_rt.a` by path unchanged.
+///
+/// Because each object is separately archived, the linker pulls only members
+/// that resolve currently-undefined symbols, and `--ffunction-sections` +
+/// `--gc-sections` discard unreferenced functions within pulled objects.
 fn compile_rt_a(
     opts: &BuildOptions,
     clang: &Clang,
@@ -294,13 +301,20 @@ fn compile_rt_a(
         links_float_fmt(opts),
     );
 
-    // Assemble the runtime TU (same as the current single-TU approach).
-    let raw = format!(
-        "{}\n{}",
-        zz_codegen_runtime::RUNTIME_H,
-        zz_codegen_runtime::RUNTIME_C
-    );
-    let src = zz_codegen_runtime::strip_quoted_includes(&raw);
+    // Assemble each runtime module as its own TU: `RUNTIME_H` + that module's
+    // `.c` source, with quoted includes stripped (the headers are already
+    // all present in `RUNTIME_H` in dependency order).
+    let compile_flags = build_compile_flags(opts, target);
+    let rt_modules: Vec<(String, String)> = zz_codegen_runtime::RUNTIME_C_SOURCES
+        .iter()
+        .map(|(name, src)| {
+            let raw = format!("{}\n{}", zz_codegen_runtime::RUNTIME_H, src);
+            (
+                name.to_string(),
+                zz_codegen_runtime::strip_quoted_includes(&raw),
+            )
+        })
+        .collect();
 
     // Unique temporaries per call: parallel test threads (and processes)
     // share the pid + key namespace, and identical `zz-rt-*` paths used to
@@ -317,41 +331,101 @@ fn compile_rt_a(
         uniq,
         &key[..16.min(key.len())]
     ));
-    let c_path = tmpbase.with_extension("c");
-    let o_path = tmpbase.with_extension("o");
+    let _ = std::fs::create_dir_all(&tmpbase);
 
-    std::fs::write(&c_path, &src).map_err(BuildError::Io)?;
+    // Parallel compilation of each module TU, mirroring `compile_units` in
+    // `lib.rs`: same job counting (cores + memory budget + ZZ_CODEGEN_JOBS)
+    // and the same rayon thread pool. Only ~6 modules, but cold -O3 builds
+    // still benefit from parallel clang invocations.
+    let env_jobs = std::env::var("ZZ_CODEGEN_JOBS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&v| v > 0);
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let mem_jobs = estimated_mem_for_clang_jobs();
+    let jobs = env_jobs
+        .unwrap_or_else(|| std::cmp::min(rt_modules.len(), std::cmp::min(cores, mem_jobs).max(1)));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs.max(1))
+        .thread_name(|i| format!("zz-rt-{i}"))
+        .build()
+        .map_err(|e| BuildError::Io(std::io::Error::other(format!("{e}"))))?;
 
-    // Build the compilation flags (subset of clang_flags — compile-only).
-    let compile_flags = build_compile_flags(opts, target);
+    let results: Vec<Result<PathBuf, BuildError>> = pool.install(|| {
+        use rayon::prelude::*;
+        rt_modules
+            .par_iter()
+            .enumerate()
+            .map(|(i, (name, src))| -> Result<PathBuf, BuildError> {
+                let c_path = tmpbase.join(format!("{name}.{i}.c"));
+                let o_path = tmpbase.join(format!("{name}.{i}.o"));
+                std::fs::write(&c_path, src).map_err(BuildError::Io)?;
 
-    let mut cmd = Command::new(&clang.path);
-    if clang.zig {
-        cmd.arg("cc");
-        if let Some(t) = target {
-            cmd.arg("-target").arg(t);
+                let mut cmd = Command::new(&clang.path);
+                if clang.zig {
+                    cmd.arg("cc");
+                    if let Some(t) = target {
+                        cmd.arg("-target").arg(t);
+                    }
+                }
+                for flag in &compile_flags {
+                    // For zig the target travels via `-target`, not `--target=`.
+                    if clang.zig && flag.starts_with("--target=") {
+                        continue;
+                    }
+                    cmd.arg(flag);
+                }
+                cmd.arg(format!("-DZZ_HAS_CURL={}", u8::from(opts.curl_link)));
+                cmd.arg(format!("-DZZ_HAS_SQLITE3={}", u8::from(opts.sqlite_link)));
+                cmd.arg("-c");
+                cmd.arg(&c_path);
+                cmd.arg("-o");
+                cmd.arg(&o_path);
+
+                let mut last_err: Option<String> = None;
+                for _ in 0..2 {
+                    let out = match cmd.output() {
+                        Ok(o) => o,
+                        Err(e) => {
+                            last_err = Some(e.to_string());
+                            continue;
+                        }
+                    };
+                    if out.status.success() {
+                        last_err = None;
+                        break;
+                    }
+                    last_err = Some(String::from_utf8_lossy(&out.stderr).into_owned());
+                }
+                if let Some(stderr) = last_err {
+                    let _ = std::fs::remove_file(&c_path);
+                    let _ = std::fs::remove_file(&o_path);
+                    return Err(BuildError::CompileFailed { stderr });
+                }
+
+                // Keep the `.o` for archiving; the `.c` is no longer needed.
+                let _ = std::fs::remove_file(&c_path);
+                Ok(o_path)
+            })
+            .collect()
+    });
+
+    // Any compile failure aborts the whole archive (partial archives link
+    // badly). Clean up any objects we did build.
+    let mut o_paths: Vec<PathBuf> = Vec::new();
+    for result in results {
+        match result {
+            Ok(o) => o_paths.push(o),
+            Err(e) => {
+                for o in &o_paths {
+                    let _ = std::fs::remove_file(o);
+                }
+                let _ = std::fs::remove_dir_all(&tmpbase);
+                return Err(e);
+            }
         }
-    }
-    for flag in &compile_flags {
-        // For zig the target travels via `-target`, not `--target=`.
-        if clang.zig && flag.starts_with("--target=") {
-            continue;
-        }
-        cmd.arg(flag);
-    }
-    cmd.arg(format!("-DZZ_HAS_CURL={}", u8::from(opts.curl_link)));
-    cmd.arg(format!("-DZZ_HAS_SQLITE3={}", u8::from(opts.sqlite_link)));
-    cmd.arg("-c");
-    cmd.arg(&c_path);
-    cmd.arg("-o");
-    cmd.arg(&o_path);
-
-    let out = cmd.output().map_err(BuildError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let _ = std::fs::remove_file(&c_path);
-        let _ = std::fs::remove_file(&o_path);
-        return Err(BuildError::CompileFailed { stderr });
     }
 
     // On Windows/MSVC targets, clang drives link.exe, which cannot read GNU
@@ -384,35 +458,43 @@ fn compile_rt_a(
             tmp_archive.display()
         )))
     })?;
-    let o_path_str = o_path.to_str().ok_or_else(|| {
-        BuildError::Io(std::io::Error::other(format!(
-            "non-UTF8 object path: {}",
-            o_path.display()
-        )))
-    })?;
-    // lib.exe: lib.exe /out:<archive> <object> ; ar: ar rcs <archive> <object>
+    let o_path_strs: Vec<String> = o_paths
+        .iter()
+        .map(|p| {
+            p.to_str()
+                .ok_or_else(|| {
+                    BuildError::Io(std::io::Error::other(format!(
+                        "non-UTF8 object path: {}",
+                        p.display()
+                    )))
+                })
+                .map(|s| s.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // lib.exe: lib.exe /out:<archive> <object1> <object2> ... ;
+    // ar: ar rcs <archive> <object1> <object2> ...
     // On Windows/MSVC, try lib.exe then llvm-lib.exe (ships with LLVM/clang,
     // which is always on PATH when clang is). Fall back to reporting the last
     // Io error if none is found.
     let archive_out = if use_lib {
-        // On Windows/MSVC, clang drives link.exe which needs a COFF .lib.
-        // Try lib.exe then llvm-lib.exe (ships with LLVM/clang, always on
-        // PATH when clang is). Report the last Io error if none is found.
         let mut last_err: Option<std::io::Error> = None;
         let out = 'arch: {
             for archiver in ["lib.exe", "llvm-lib.exe"] {
-                match Command::new(archiver)
-                    .arg(format!("/out:{}", tmp_archive_str))
-                    .arg(o_path_str)
-                    .output()
-                {
+                let mut cmd = Command::new(archiver);
+                cmd.arg(format!("/out:{}", tmp_archive_str));
+                for o in &o_path_strs {
+                    cmd.arg(o);
+                }
+                match cmd.output() {
                     Ok(o) => {
                         if o.status.success() {
                             break 'arch o;
                         }
                         // Non-zero exit: real failure, don't fall back.
-                        let _ = std::fs::remove_file(&c_path);
-                        let _ = std::fs::remove_file(&o_path);
+                        for o in &o_paths {
+                            let _ = std::fs::remove_file(o);
+                        }
                         let _ = std::fs::remove_file(&tmp_archive);
                         return Err(BuildError::CompileFailed {
                             stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
@@ -433,28 +515,32 @@ fn compile_rt_a(
         };
         out
     } else {
-        Command::new("ar")
-            .args(["rcs", tmp_archive_str, o_path_str])
-            .output()?
+        let mut cmd = Command::new("ar");
+        cmd.arg("rcs").arg(tmp_archive_str);
+        for o in &o_path_strs {
+            cmd.arg(o);
+        }
+        cmd.output()?
     };
     if !archive_out.status.success() {
-        let _ = std::fs::remove_file(&c_path);
-        let _ = std::fs::remove_file(&o_path);
+        for o in &o_paths {
+            let _ = std::fs::remove_file(o);
+        }
         let _ = std::fs::remove_file(&tmp_archive);
         return Err(BuildError::CompileFailed {
             stderr: String::from_utf8_lossy(&archive_out.stderr).into_owned(),
         });
     }
     let published = std::fs::rename(&tmp_archive, archive_path).is_ok();
-    // Cleanup temporaries.
-    let _ = std::fs::remove_file(&c_path);
-    let _ = std::fs::remove_file(&o_path);
+    // Cleanup temporaries (objects already removed above on success path;
+    // remove dir too).
+    let _ = std::fs::remove_dir_all(&tmpbase);
     if published {
         return Ok(archive_path.to_path_buf());
     }
     if archive_path.exists() {
         // Lost a publish race with an identical archive: adopt the winner.
-        let _ = std::fs::remove_file(&tmp_archive);
+        let _ = std::fs::remove_dir_all(&tmpbase);
         return Ok(archive_path.to_path_buf());
     }
     // The cache directory vanished mid-build (e.g. a concurrent
@@ -618,5 +704,70 @@ mod tests {
             "acquirer waited for release, only waited {waited:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `compile_rt_a` builds an archive with one member per runtime module
+    /// (not one giant object), so `--gc-sections` can drop unreferenced
+    /// features at link time.
+    #[test]
+    fn compile_rt_a_emits_per_module_objects() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let opts = BuildOptions::dev();
+        let rt_a = compile_rt_a(&opts, &clang, None, None).expect("rt archive builds");
+
+        let ar_out = std::process::Command::new("ar")
+            .args(["t", rt_a.to_str().unwrap()])
+            .output()
+            .expect("ar runs");
+        assert!(ar_out.status.success(), "ar t failed");
+        let members = String::from_utf8_lossy(&ar_out.stdout);
+        // Six modules, one object each (names include a per-call index).
+        for m in ["memory", "strings", "collections", "json", "core", "math"] {
+            assert!(
+                members
+                    .lines()
+                    .any(|l| l.starts_with(m) && l.ends_with(".o")),
+                "archive missing member for module {m}: {members}"
+            );
+        }
+        // Exactly six members, no monolithic object.
+        let member_lines: Vec<&str> = members.lines().filter(|l| l.ends_with(".o")).collect();
+        assert_eq!(
+            member_lines.len(),
+            6,
+            "expected 6 members, got {member_lines:?}"
+        );
+    }
+
+    /// `nm` on the archive shows per-object symbols (each object's symbols
+    /// grouped under its member header), not one giant object block.
+    #[test]
+    fn compile_rt_a_has_per_object_symbols() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let opts = BuildOptions::dev();
+        let rt_a = compile_rt_a(&opts, &clang, None, None).expect("rt archive builds");
+
+        let nm_out = std::process::Command::new("nm")
+            .arg(rt_a.to_str().unwrap())
+            .output()
+            .expect("nm runs");
+        assert!(nm_out.status.success(), "nm failed");
+        let nm = String::from_utf8_lossy(&nm_out.stdout);
+        // `nm` on an archive prints each member as `member.o:` followed by
+        // that member's symbols. Multiple member headers means per-object
+        // symbols (not one giant object block).
+        let member_headers: Vec<&str> = nm.lines().filter(|l| l.ends_with(".o:")).collect();
+        assert!(
+            member_headers.len() >= 6,
+            "expected per-object symbol groups, got headers: {member_headers:?}"
+        );
     }
 }

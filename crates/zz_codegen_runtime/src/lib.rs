@@ -42,6 +42,28 @@ pub const RUNTIME_C: &str = concat!(
     include_str!("runtime/math.c"),
 );
 
+/// Ordered list of runtime `.c` module names. Matches `RUNTIME_C` concat
+/// order so archive members are emitted in dependency order (the symbol
+/// index from `ar rcs` makes order non-critical for resolution, but keeping
+/// it stable aids debugging).
+///
+/// The modules are: memory → strings → collections → json → core → math.
+/// `memory` and `strings` are lowest-level (used by everything); `core` sits
+/// last because it references symbols from all the other modules.
+pub const RUNTIME_MODULES: &[&str] = &["memory", "strings", "collections", "json", "core", "math"];
+
+/// Per-module runtime C sources, in `RUNTIME_MODULES` order. Built from
+/// `include_str!` so `zz_codegen_cc::cache` can assemble each TU independently
+/// without depending on the filesystem layout.
+pub const RUNTIME_C_SOURCES: &[(&str, &str)] = &[
+    ("memory", include_str!("runtime/memory.c")),
+    ("strings", include_str!("runtime/strings.c")),
+    ("collections", include_str!("runtime/collections.c")),
+    ("json", include_str!("runtime/json.c")),
+    ("core", include_str!("runtime/core.c")),
+    ("math", include_str!("runtime/math.c")),
+];
+
 /// Version marker for generated binaries.
 pub const C_BUILD_VERSION: &str = "0.1.0";
 
@@ -81,6 +103,20 @@ mod tests {
         assert!(RUNTIME_C.len() > 1024, "runtime source missing");
         // `build.rs` stamps this; the fallback only fires outside cargo.
         assert_eq!(RUNTIME_SRC_HASH.len(), 16);
+    }
+
+    #[test]
+    fn runtime_modules_match_runtime_c_order() {
+        // `RUNTIME_C_SOURCES` must cover every module in `RUNTIME_MODULES`,
+        // in the same order, so the archive emits members deterministically.
+        let names: Vec<&str> = RUNTIME_C_SOURCES.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, RUNTIME_MODULES);
+
+        // Concatenating the per-module sources must reproduce `RUNTIME_C`
+        // exactly (same bytes, same order) — this guards against drift
+        // between the monolithic TU and the per-module assembly.
+        let concat: String = RUNTIME_C_SOURCES.iter().map(|(_, s)| *s).collect();
+        assert_eq!(concat, RUNTIME_C);
     }
 
     #[test]
