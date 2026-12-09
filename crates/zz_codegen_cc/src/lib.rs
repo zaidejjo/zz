@@ -1301,7 +1301,7 @@ pub fn compile_units(
 /// clamped to a sane minimum so small boxes still get at least one job and
 /// huge boxes don't spawn more than cores can usefully run. Returns 1 when
 /// memory can't be probed.
-fn estimated_mem_for_clang_jobs() -> usize {
+pub(crate) fn estimated_mem_for_clang_jobs() -> usize {
     const BYTES_PER_JOB: u64 = 1_500_000_000; // ~1.5 GB per clang -O3 TU
     let mem_total_kb: u64 = std::fs::read_to_string("/proc/meminfo")
         .ok()
