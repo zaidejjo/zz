@@ -196,6 +196,46 @@ impl TypedProgram {
         // from `TypedResult`. Kept for convenience during construction.
         false
     }
+
+    /// True when any type, binding, or function signature anywhere in this
+    /// program can carry an `f64`.
+    ///
+    /// Intended for the *pre-merge* user [`TypedProgram`] (where `<top>`
+    /// span types still exist), e.g. to detect top-level `println(1.5)` /
+    /// `println(math.PI)` before [`merge_typed_programs`] drops `<top>`
+    /// span types. Scanning every entry here is sound (bias to safe): a
+    /// false positive only pays for a staticlib link; a false negative
+    /// breaks float Display. For the *merged* program use
+    /// [`super::needs_float_fmt`], which restricts the scan to reachable
+    /// scopes instead.
+    pub fn needs_float_fmt_all(&self) -> bool {
+        // Scan expression types and top-level bindings only. Function
+        // signatures are deliberately NOT scanned: `user_tp.funcs` is
+        // seeded with stdlib signatures (e.g. `math.pow -> float`), which
+        // would falsely flag every program as float-typed. A user-defined
+        // float-returning function only matters if its result flows into a
+        // typed expression (a call argument, a binding, a return), all of
+        // which are recorded in `types`/`bindings`.
+        self.types.values().any(type_has_float) || self.bindings.values().any(type_has_float)
+    }
+}
+
+/// True when a resolved type can carry an `f64` to a Display site.
+/// Recursive over every compound shape (no `Any` exists).
+pub fn type_has_float(t: &Type) -> bool {
+    match t {
+        Type::Float => true,
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(type_has_float),
+        Type::Option(b) | Type::Array(b) | Type::Range(b) => type_has_float(b),
+        Type::Result(a, b) | Type::Dict(a, b) => type_has_float(a) || type_has_float(b),
+        Type::Func(params, ret) => params.iter().any(type_has_float) || type_has_float(ret),
+        Type::Struct(_, args) | Type::Enum(_, args) => args.iter().any(type_has_float),
+        Type::Ptr { inner, .. } => type_has_float(inner),
+        // An opaque JSON value can hold a float at runtime; JSON.stringify
+        // routes floats through the Rust core formatter.
+        Type::Json => true,
+        _ => false,
+    }
 }
 
 /// Convenience: parse + type-check + HIR-build in one call.

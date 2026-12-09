@@ -1227,7 +1227,7 @@ fn typed_program_for(
     path: &Path,
     entry_ns: &str,
     features: &FeatureSelection,
-) -> Result<(TypedProgram, zz_hir::ReachableSet, String), String> {
+) -> Result<(TypedProgram, zz_hir::ReachableSet, String, bool), String> {
     typed_program_for_phased(path, entry_ns, features, &NoopObserver, None)
 }
 
@@ -1243,7 +1243,7 @@ fn typed_program_for_phased(
     features: &FeatureSelection,
     obs: &dyn BuildObserver,
     load_sink: Option<std::sync::Arc<dyn zz_loader::LoadSink + Send + Sync>>,
-) -> Result<(TypedProgram, zz_hir::ReachableSet, String), String> {
+) -> Result<(TypedProgram, zz_hir::ReachableSet, String, bool), String> {
     obs.start(STEP_CHECKING);
     // Discover plugin manifests from installed dependencies and merge their
     // function signatures into the checker's function table.
@@ -1327,6 +1327,11 @@ fn typed_program_for_phased(
     // split unit headers into a project section and a dependency section,
     // letting external package units be reused across projects.
     user_tp.program.module_origins = loaded.module_origins.clone();
+    // Detect float use in the *user* program before `merge_typed_programs`
+    // drops `<top>` span types (e.g. top-level `println(1.5)` / `println(math.PI)`).
+    // `needs_float_fmt` on the merged program only sees reachable scopes, so
+    // this is the one place top-level floats are caught.
+    let user_float = user_tp.program.needs_float_fmt_all();
     if !user_tp.diagnostics.is_empty() {
         for d in &user_tp.diagnostics {
             if d.severity == zz_frontend::diag::Severity::Error {
@@ -1357,7 +1362,7 @@ fn typed_program_for_phased(
     let merged = merge_typed_programs(all_tps);
     let main_key = format!("{entry_ns}.main");
     let (pruned, reach) = zz_hir::dce(&merged, &main_key);
-    Ok((pruned, reach, main_key))
+    Ok((pruned, reach, main_key, user_float))
 }
 
 /// Build the unified IR module for `path` (chunk-backend input): load,
@@ -1839,7 +1844,7 @@ pub fn build_release(
     }
 
     let t_front = std::time::Instant::now();
-    let (pruned, reach, main_key) = typed_program_for_phased(
+    let (pruned, reach, main_key, user_float) = typed_program_for_phased(
         path,
         &entry_ns,
         &rel.features,
@@ -1903,6 +1908,14 @@ pub fn build_release(
     // The final `build_native` ORs the same flags again from lowering.
     opts.curl_link = opts.curl_link || zz_codegen::ffi::needs_curl_link(&reach.natives);
     opts.sqlite_link = opts.sqlite_link || zz_codegen::ffi::needs_sqlite_link(&reach.natives);
+    // Native runtime (Rust staticlib): link it only when reachable natives
+    // actually need Rust-staticlib symbols, or the program can hold a float
+    // (float Display / JSON stringify route through `zz_float_format_raw`).
+    // `user_float` catches top-level floats (`println(1.5)`) that the merged
+    // program's reachable-scope scan misses because `<top>` span types are
+    // dropped by `merge_typed_programs`.
+    opts.native_rt = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
+    opts.float_link = opts.float_link || user_float;
     // Default-static fallback for missing static system libraries: only
     // the libraries the program actually needs are probed (cached per
     // provider + lib set). Downgrade to dynamic with a note instead of
@@ -2391,7 +2404,7 @@ pub fn transient_build(path: &Path) -> Result<(PathBuf, Box<dyn FnOnce()>), Stri
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (pruned, reach, main_key) =
+    let (pruned, reach, main_key, user_float) =
         typed_program_for(path, &entry_ns, &FeatureSelection::default())?;
 
     // Unique per call (pid + process-wide counter): parallel `zz run
@@ -2404,15 +2417,13 @@ pub fn transient_build(path: &Path) -> Result<(PathBuf, Box<dyn FnOnce()>), Stri
         zz_paths::paths::zz_temp_dir().join(format!("zz-native-{}-{uniq}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create tmp: {e}"))?;
     let bin = tmp.join("zz_out");
-    zz_codegen::build_native(
-        &pruned,
-        &reach,
-        &main_key,
-        BuildOptions::release(),
-        None,
-        &bin,
-    )
-    .map_err(|e| format!("{e}"))?;
+    // Seed float_link from the user program so top-level floats
+    // (`println(1.5)`) are caught here too; `apply_link_needs` inside
+    // `build_native` ORs in the reachable-scope result from lowering.
+    let mut opts = BuildOptions::release();
+    opts.float_link = user_float;
+    zz_codegen::build_native(&pruned, &reach, &main_key, opts, None, &bin)
+        .map_err(|e| format!("{e}"))?;
 
     let tmp_for_cleanup = tmp.clone();
     let cleanup = Box::new(move || {

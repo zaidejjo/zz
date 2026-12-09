@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 
+use zz_arena::Symbol;
 use zz_checker::{FuncSig, Type};
 
 use crate::callgraph::{build_callgraph, dce, reachable};
 use crate::walk::walk_exprs;
-use crate::{build_source, is_dynamic, is_int};
+use crate::{build_source, is_dynamic, is_int, Program, Span, SpanKey, TypedProgram};
 
 /// Seed a small stdlib surface for call-graph tests: print + http + str + vec
 /// natives so method dispatch and module pruning are observable.
@@ -711,4 +712,88 @@ fn merge_preserves_scoped_span_types() {
         Some(&Type::Int),
         "merged lookup must survive symbol re-interning"
     );
+}
+
+// ---- needs_float_fmt_all: top-level float detection on pre-merge user program ----
+
+#[test]
+fn needs_float_fmt_all_int_only_is_false() {
+    let tp = tp_with_types(vec![("main", 0, Type::Int)], vec![], vec![]);
+    assert!(!tp.needs_float_fmt_all());
+}
+
+#[test]
+fn needs_float_fmt_all_float_local_is_true() {
+    let tp = tp_with_types(vec![("main", 0, Type::Float)], vec![], vec![]);
+    assert!(tp.needs_float_fmt_all());
+}
+
+#[test]
+fn needs_float_fmt_all_float_binding_is_true() {
+    let tp = tp_with_types(vec![], vec![("x", Type::Float)], vec![]);
+    assert!(tp.needs_float_fmt_all());
+}
+
+#[test]
+fn needs_float_fmt_all_json_binding_is_true() {
+    let tp = tp_with_types(vec![], vec![("j", Type::Json)], vec![]);
+    assert!(tp.needs_float_fmt_all());
+}
+
+#[test]
+fn needs_float_fmt_all_all_int_signatures_is_false() {
+    let tp = tp_with_types(vec![], vec![], vec![("math.pow", sig(Type::Int))]);
+    assert!(!tp.needs_float_fmt_all());
+}
+
+fn sig(ret: Type) -> FuncSig {
+    FuncSig {
+        generics: Vec::new(),
+        bounds: Vec::new(),
+        params: Vec::new(),
+        has_default: Vec::new(),
+        ret,
+        is_extern: false,
+        readonly: false,
+        extern_c_symbol: None,
+    }
+}
+
+fn tp_with_types(
+    types: Vec<(&'static str, u32, Type)>,
+    bindings: Vec<(&'static str, Type)>,
+    funcs: Vec<(&'static str, FuncSig)>,
+) -> TypedProgram {
+    use std::collections::HashMap;
+    let mut symbol_map = HashMap::new();
+    let mut types_map = HashMap::new();
+    for (i, (name, _, _)) in types.iter().enumerate() {
+        symbol_map.insert(name.to_string(), i as u32);
+    }
+    for (name, span, ty) in types {
+        let id = *symbol_map.get(name).unwrap();
+        types_map.insert(SpanKey::new(Symbol(id), Span::new(span, span)), ty);
+    }
+    let bindings_map: HashMap<String, Type> = bindings
+        .into_iter()
+        .map(|(n, t)| (n.to_string(), t))
+        .collect();
+    let funcs_map: HashMap<String, FuncSig> =
+        funcs.into_iter().map(|(n, s)| (n.to_string(), s)).collect();
+    TypedProgram {
+        program: Program {
+            stmts: Vec::new(),
+            span: Span::new(0, 0),
+        },
+        types: types_map,
+        bindings: bindings_map,
+        funcs: funcs_map,
+        structs: Default::default(),
+        enums: Default::default(),
+        traits: Default::default(),
+        trait_impls: Default::default(),
+        try_converts: Default::default(),
+        module_origins: Default::default(),
+        symbol_map,
+    }
 }

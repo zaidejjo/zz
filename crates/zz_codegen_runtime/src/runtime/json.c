@@ -6,9 +6,56 @@
 
 #include <math.h>
 
-// `zz_float_format_raw` is provided by libzz_native_rt (weak symbol on
-// non-Windows). Declared here so json.c can call it directly.
-size_t zz_float_format_raw(double x, char *buf, size_t cap);
+// `zz_float_format_raw` is provided by libzz_native_rt. The reference is
+// weak: libzz_rt.a is linked for every AOT program (it is a single TU that
+// also pulls json.c), so a strong reference here would force every binary
+// to link `libzz_native_rt.a` even when no float is ever formatted. When
+// `ZZ_LINK_FLOAT == 0` the symbol is not provided and the call sites below
+// trap with a clear error instead of calling NULL.
+#ifndef ZZ_LINK_FLOAT
+#define ZZ_LINK_FLOAT 1
+#endif
+#if ZZ_LINK_FLOAT
+#if defined(__APPLE__)
+#define ZZ_JSON_WEAK_FLOAT __attribute__((weak_import))
+#elif defined(ZZ_OS_WINDOWS)
+// MSVC/link.exe has no weak symbols: reference strongly. libzz_native_rt.lib
+// is linked whenever floats are reachable (float_link), so the symbol
+// resolves for every program that can format a float.
+#define ZZ_JSON_WEAK_FLOAT 
+#else
+#define ZZ_JSON_WEAK_FLOAT __attribute__((weak))
+#endif
+size_t zz_float_format_raw(double x, char *buf, size_t cap) ZZ_JSON_WEAK_FLOAT;
+#endif
+
+// Format a float for JSON output, mirroring `zz_canonical_double`'s
+// fail-closed trap when the Rust core is unavailable. json.c formats
+// integral floats (< 1e15) itself via snprintf and only reaches this helper
+// for non-integral / large floats.
+#if ZZ_LINK_FLOAT
+static size_t json_format_float(double x, char *buf, size_t cap) {
+    if (!zz_float_format_raw) {
+        fprintf(stderr,
+                "zz error: float formatting needs the Rust core "
+                "(JSON value contains a float but libzz_native_rt is not "
+                "linked; rebuild without --static)\n");
+        exit(1);
+    }
+    return zz_float_format_raw(x, buf, cap);
+}
+#else
+static size_t json_format_float(double x, char *buf, size_t cap) {
+    (void)x;
+    (void)buf;
+    (void)cap;
+    fprintf(stderr,
+            "zz error: float formatting needs the Rust core "
+            "(JSON value contains a float but libzz_native_rt is not "
+            "linked; rebuild without --static)\n");
+    exit(1);
+}
+#endif
 
 // Wrap a raw value as a JSON value (mirrors the VM's `Value::Json`).
 // The payload is a reference-counted box on the same path as
@@ -335,7 +382,7 @@ void json_serialize(SB *sb, zz_value v) {
             n = snprintf(stack, sizeof stack, "%.0f", v.f);
             s = stack;
         } else {
-            n = zz_float_format_raw(v.f, stack, sizeof stack);
+            n = json_format_float(v.f, stack, sizeof stack);
             s = stack;
         }
         if (n >= sizeof stack) {
@@ -344,7 +391,7 @@ void json_serialize(SB *sb, zz_value v) {
                 fprintf(stderr, "zz: out of memory (float formatting)\n");
                 exit(1);
             }
-            n = zz_float_format_raw(v.f, heap, n + 1);
+            n = json_format_float(v.f, heap, n + 1);
             s = heap;
         }
         sb_str(sb, s, n);
@@ -686,7 +733,7 @@ static void json_pretty_print(SB *sb, zz_value v, int indent) {
             n = snprintf(stack, sizeof stack, "%.0f", v.f);
             s = stack;
         } else {
-            n = zz_float_format_raw(v.f, stack, sizeof stack);
+            n = json_format_float(v.f, stack, sizeof stack);
             s = stack;
         }
         if (n >= sizeof stack) {
@@ -695,7 +742,7 @@ static void json_pretty_print(SB *sb, zz_value v, int indent) {
                 fprintf(stderr, "zz: out of memory (float formatting)\n");
                 exit(1);
             }
-            n = zz_float_format_raw(v.f, heap, n + 1);
+            n = json_format_float(v.f, heap, n + 1);
             s = heap;
         }
         sb_str(sb, s, n);

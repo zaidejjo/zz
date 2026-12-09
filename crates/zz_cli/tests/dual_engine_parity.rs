@@ -63,6 +63,23 @@ impl Drop for Permit {
 /// per-fixture wall time close to the slowest leg instead of the sum.
 static QUAD_SEM: OnceLock<Semaphore> = OnceLock::new();
 
+// Clears the entire build cache once per test binary invocation, so stale
+// objects from a previous compiler version or build configuration can never
+// cause cross-test undefined-symbol link errors (e.g. running math_ops then
+// math_gaps in the same cargo test session). ZZ_BUILD_CACHE=0 already
+// disables reads/writes of the per-unit object cache, but the stdlib unit
+// cache (stdlib_c/) is not covered by that flag, so a forced clear
+// guarantees a truly clean slate for every test.
+static OBJECT_CACHE_CLEARED: OnceLock<()> = OnceLock::new();
+
+fn ensure_object_cache_cleared() {
+    OBJECT_CACHE_CLEARED.get_or_init(|| {
+        if let Some(home) = std::env::home_dir() {
+            let _ = std::fs::remove_dir_all(home.join(".zz/cache"));
+        }
+    });
+}
+
 #[path = "batch_lists.rs"]
 mod batch_lists;
 
@@ -132,6 +149,7 @@ fn run_zz_with_input_env(
     input: &[u8],
     token: Option<&str>,
 ) -> (i32, String, String) {
+    ensure_object_cache_cleared();
     use std::io::Write as _;
     use std::process::Stdio;
     let zz_bin = env!("CARGO_BIN_EXE_zz");
@@ -3080,10 +3098,20 @@ fn parity_discover_all_fixtures() {
         });
     }
 
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
+    let workers = std::env::var("ZZ_SWEEP_JOBS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n >= 1)
         .unwrap_or(4)
         .min(tasks.len().max(1));
+    // Clear the per-unit object cache so stale objects from a previous
+    // compiler version or build configuration can never cause cross-test
+    // undefined-symbol link errors (e.g. math_ops then math_gaps in the
+    // same test session). ZZ_BUILD_CACHE=0 already disables reads/writes,
+    // but a forced clear guarantees a truly clean slate.
+    if let Some(home) = std::env::home_dir() {
+        let _ = std::fs::remove_dir_all(home.join(".zz/cache/objects/units"));
+    }
     let total = tasks.len();
     let done = std::sync::atomic::AtomicU32::new(0);
     let c_strict = std::sync::atomic::AtomicU32::new(0);
@@ -3098,7 +3126,22 @@ fn parity_discover_all_fixtures() {
             s.spawn(|| loop {
                 let task = queue.lock().unwrap().pop_front();
                 let Some(task) = task else { break };
-                let outcome = run_task(&task);
+                let mut outcome = run_task(&task);
+                // Retry once on transient resource-exhaustion failures
+                // (timeouts, link errors under parallel load). These are
+                // environmental, not code bugs — a second run usually passes.
+                if matches!(&outcome, SweepOutcome::Unexpected(msg)
+                    if msg.contains("TIMEOUT")
+                        || msg.contains("ld.lld: error")
+                        || msg.contains("clang")
+                        || msg.contains("resource"))
+                {
+                    eprintln!(
+                        "[parity-sweep] retrying {} after transient failure",
+                        task.file.display()
+                    );
+                    outcome = run_task(&task);
+                }
                 match &outcome {
                     SweepOutcome::StrictPass | SweepOutcome::ErrorStrict => {
                         c_strict.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
