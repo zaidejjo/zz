@@ -918,9 +918,12 @@ impl Lowerer {
         entry_main: String,
         tp: zz_hir::TypedProgram,
     ) -> Self {
-        let escape = zz_hir::escape_analyze(&tp);
-        let (import_fn_aliases, import_ns_aliases) = Self::collect_import_aliases(&tp);
+        // Per-parameter read-only masks widen the escape analysis: an
+        // argument passed to a position the callee never retains can stay
+        // on the arena instead of being forced to ARC heap.
         let readonly_params = super::param_escape::analyze(&tp.program, &tp.funcs, &tp.structs);
+        let escape = zz_hir::escape_analyze_with(&tp, &readonly_params);
+        let (import_fn_aliases, import_ns_aliases) = Self::collect_import_aliases(&tp);
         // Must exist before `compute_specialized`/`collect_globals`, which
         // consult `is_unboxed_struct` for layout decisions.
         let trait_impl_types: std::collections::HashSet<String> =
@@ -1703,6 +1706,17 @@ impl Lowerer {
             .unwrap_or(false)
     }
 
+    /// Check if an expression span is classified as function-lifetime but
+    /// not iteration-lifetime (`NonEscapingOuter`). Such values may use the
+    /// function arena but must never be placed in a resettable loop arena.
+    pub(crate) fn is_non_escaping_outer(&self, span: zz_frontend::span::Span) -> bool {
+        self.escape
+            .classes
+            .get(&span)
+            .map(|c| *c == zz_hir::AllocClass::NonEscapingOuter)
+            .unwrap_or(false)
+    }
+
     /// Check if an expression produces a string value. Used to detect string
     /// concatenation for arena-aware allocation in loops.
     pub(crate) fn is_string_expr(&self, expr: &Expr, names: &NameCtx) -> bool {
@@ -1781,6 +1795,11 @@ impl Lowerer {
         // Unclassified spans (e.g. tail return expressions whose span was
         // never inserted into result.classes) default to heap to avoid
         // returning dangling arena pointers after _func_arena is destroyed.
+        if self.is_non_escaping_outer(span) {
+            // Outlives the enclosing block but not the function: the function
+            // arena is exact, and a loop arena would free it too early.
+            return Some("_func_arena".to_string());
+        }
         if !self.is_non_escaping(span) {
             return None;
         }
