@@ -291,6 +291,7 @@ fn check_expr_index(checker: &mut Checker, obj: &Expr, index: &Expr, span: Span)
     // Short-circuit cascade noise on an already-errored receiver (#711).
     if matches!(ot, Type::Error) {
         return Type::Error;
+    }
     let it = checker.check_expr(index);
     // Record how each index variable is used, for inference hints.
     if let Expr::Ident { name, .. } = index {
