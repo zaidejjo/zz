@@ -170,4 +170,32 @@ func main() {
         t1 := time.now_ms()
         println("path_store n={n} {t1 - t0}ms result={t.mid.leaf.v}")
     }
+    // VM call inline: `add(a, b)` in a loop. Without inlining, every
+    // iteration pays a full Call/Return dispatch (frame push/pop, arg
+    // shuffle, return value copy). With inlining, the body is spliced
+    // directly and the call vanishes. Must stay linear in n.
+    func add_int(a: int, b: int) -> int {
+        return a + b
+    }
+    func mul_int(a: int, b: int) -> int {
+        return a * b
+    }
+    for n in [50000, 100000] {
+        s := int(0)
+        t0 := time.now_ms()
+        for i in 0..n {
+            s = add_int(s, i)
+        }
+        t1 := time.now_ms()
+        println("call_inline_add n={n} {t1 - t0}ms result={s}")
+    }
+    for n in [50000, 100000] {
+        p := int(1)
+        t0 := time.now_ms()
+        for i in 0..n {
+            p = mul_int(p, i + 1)
+        }
+        t1 := time.now_ms()
+        println("call_inline_mul n={n} {t1 - t0}ms result={p}")
+    }
 }

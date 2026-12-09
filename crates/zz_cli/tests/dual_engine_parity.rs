@@ -1085,6 +1085,7 @@ parity_strict!(
 );
 parity_strict!(parity_syntax_field_store, "syntax", "field_store.zz");
 parity_strict!(parity_syntax_path_store, "syntax", "path_store.zz");
+parity_strict!(parity_syntax_call_inline, "syntax", "call_inline.zz");
 parity_strict!(
     parity_syntax_destructure_method_test,
     "syntax",

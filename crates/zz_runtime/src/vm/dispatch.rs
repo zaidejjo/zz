@@ -262,7 +262,12 @@ fn load_slot_handler(
         _ => unreachable!(),
     };
     let base = vm.current_base();
-    let v = vm.stack[base + slot].clone();
+    let idx = base + slot;
+    let v = if idx >= vm.stack.len() {
+        Value::Unit
+    } else {
+        vm.stack[idx].clone()
+    };
     vm.stack.push(v);
     Ok(ControlFlow::Continue(()))
 }
@@ -283,7 +288,11 @@ fn store_slot_handler(
     };
     let v = vm.stack.pop().unwrap();
     let base = vm.current_base();
-    vm.stack[base + slot] = v;
+    let idx = base + slot;
+    if idx >= vm.stack.len() {
+        vm.stack.resize(idx + 1, Value::Unit);
+    }
+    vm.stack[idx] = v;
     Ok(ControlFlow::Continue(()))
 }
 

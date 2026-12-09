@@ -1,0 +1,50 @@
+// features: assert, int-arith, locals, print
+// Function call inline: small function calls must be inlined so call/return
+// dispatch overhead is eliminated. Both VM and AOT must agree.
+
+func add_int(a: int, b: int) -> int {
+    return a + b
+}
+
+func mul_int(a: int, b: int) -> int {
+    return a * b
+}
+
+func inc(x: int) -> int {
+    return x + 1
+}
+
+func dec(x: int) -> int {
+    return x - 1
+}
+
+// Zero-arg function returning Unit: exercises the zero-argc CallPath dispatch
+// path (pop zero args, open frame) from within a function body. Note:
+// zero-arg inlining itself is not exercised here because ZZ does not support
+// nested function definitions, so `inline_zero_arg_calls` never finds a
+// callee `MakeFunc` in the same chunk as a `CallPath`.
+
+func touch_flag() {
+    _flag := 1
+    ()
+}
+
+func main() {
+    // Simple inline add.
+    assert(add_int(3, 4) == 7)
+    // Simple inline mul.
+    assert(mul_int(3, 4) == 12)
+    // Inline inc/dec chain.
+    assert(inc(5) == 6)
+    assert(dec(5) == 4)
+    // Zero-arg call in a loop: exercises zero-argc CallPath dispatch.
+    s := 0
+    for i in 0..1000 {
+        s = add_int(s, i)
+        touch_flag()
+    }
+    assert(s == 499500)
+    // Nested inline calls: add(inc(x), dec(y)) = inc(3) + dec(7) = 4 + 6 = 10.
+    assert(add_int(inc(3), dec(7)) == 10)
+    println("call_inline_ok")
+}

@@ -567,9 +567,11 @@ impl Compiler {
     /// Post-processing pass: inline zero-argument calls to known small
     /// functions. Scans the chunk for `MakeFunc` definitions, then replaces
     /// `CallPath { parts: [...], argc: 0, ... }` ops with the callee's body.
-    /// Only inlines when the callee body is ≤ 5 ops and contains no `Return`
-    /// (so no jump-target patching is needed). Behavior-preserving: if the
-    /// callee is too complex, the `CallPath` is left untouched.
+    /// Only inlines when the callee body is ≤ 5 ops and contains no `Return`.
+    /// Because splicing changes the chunk length, absolute jump targets after
+    /// the splice point are shifted via [`patch_jump_targets`] so control
+    /// flow still lands on the right op. Behavior-preserving: if the callee
+    /// is too complex, the `CallPath` is left untouched.
     fn inline_zero_arg_calls(&mut self) {
         // Collect MakeFunc definitions: name → chunk.
         let mut funcs: std::collections::HashMap<String, &Arc<Chunk>> =
@@ -632,7 +634,88 @@ impl Compiler {
                     }
                 })
                 .collect();
+            // We replaced exactly one op (the `CallPath`), so `net` is the
+            // change in chunk length. Every absolute jump/branch target
+            // sitting after the splice point must shift by `net`, or it will
+            // land on the wrong op after the splice.
+            let net = body_ops.len() as isize - 1;
             self.chunk.code.splice(i..i + 1, body_ops);
+            if net != 0 {
+                Self::patch_jump_targets(&mut self.chunk.code, i, net);
+            }
+        }
+    }
+
+    /// Shift every absolute jump/branch target sitting after `splice_index`
+    /// by `net` ops, so targets still land on the same instruction after a
+    /// `splice(i..i+1, replacement)` changed the chunk length at `i`.
+    /// Targets at or before `splice_index` are unaffected (a target equal to
+    /// `i` now lands on the first replacement op, which is correct).
+    fn patch_jump_targets(code: &mut [Op], splice_index: usize, net: isize) {
+        if net == 0 {
+            return;
+        }
+        for op in code.iter_mut() {
+            match op {
+                Op::Jump(t) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalse(t) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfTrue(t) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalseBool(t, _) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalseSlotCmpIntImm { target, .. } => {
+                    if *target > splice_index {
+                        *target = ((*target as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalseSlotCmpIntSlot { target, .. } => {
+                    if *target > splice_index {
+                        *target = ((*target as isize) + net) as usize;
+                    }
+                }
+                Op::ForSetup { exit, header, .. } => {
+                    if *exit > splice_index {
+                        *exit = ((*exit as isize) + net) as usize;
+                    }
+                    if *header > splice_index {
+                        *header = ((*header as isize) + net) as usize;
+                    }
+                }
+                Op::ForNext { exit, body, .. } => {
+                    if *exit > splice_index {
+                        *exit = ((*exit as isize) + net) as usize;
+                    }
+                    if *body > splice_index {
+                        *body = ((*body as isize) + net) as usize;
+                    }
+                }
+                Op::WhileSetup { exit, header, .. } => {
+                    if *exit > splice_index {
+                        *exit = ((*exit as isize) + net) as usize;
+                    }
+                    if *header > splice_index {
+                        *header = ((*header as isize) + net) as usize;
+                    }
+                }
+                Op::WhileCond { exit, .. } if *exit > splice_index => {
+                    *exit = ((*exit as isize) + net) as usize;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -4618,6 +4701,7 @@ impl Compiler {
             sub.emit(Op::ExitScope);
         }
         sub.emit_const(Value::Unit);
+        sub.inline_zero_arg_calls();
         Arc::new(sub.chunk)
     }
 

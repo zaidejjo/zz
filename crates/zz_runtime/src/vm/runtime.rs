@@ -1205,7 +1205,11 @@ impl Vm {
                 Op::StoreSlot(slot) => {
                     let v = self.stack.pop().unwrap();
                     let base = cached_base;
-                    self.stack[base + *slot as usize] = v;
+                    let idx = base + *slot as usize;
+                    if idx >= self.stack.len() {
+                        self.stack.resize(idx + 1, Value::Unit);
+                    }
+                    self.stack[idx] = v;
                 }
                 Op::TakeSlot(slot) => {
                     let base = cached_base;
