@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{estimated_mem_for_clang_jobs, BuildError, BuildOptions, Clang};
-use zz_codegen_ffi::{target_os, TargetOs};
+use zz_codegen_ffi::{needs_native_runtime_link, target_os, TargetOs};
 
 /// Cache directory: the shared build cache root (`zz_paths::paths`,
 /// honoring `ZZ_HOME` like every other ZZ path).
@@ -554,14 +554,19 @@ fn compile_rt_a(
 /// True when this link provides the Postgres backend from the Rust
 /// staticlib. `pg_link` only force-extracts archive members inside the
 /// `native_rt || float_link` block, so it is meaningless without it.
-fn links_pg(opts: &BuildOptions) -> bool {
-    opts.pg_link && (opts.native_rt || opts.float_link)
+/// Delegates the `native_rt || float_link` gate to the single source of
+/// truth in [`zz_codegen_ffi::needs_native_runtime_link`].
+pub(crate) fn links_pg(opts: &BuildOptions) -> bool {
+    opts.pg_link && needs_native_runtime_link(opts)
 }
 
 /// True when this link provides `zz_float_format_raw` (`float_link`
 /// implies the staticlib link in `push_link_inputs`).
-fn links_float_fmt(opts: &BuildOptions) -> bool {
-    opts.float_link
+///
+/// Behavior-identical to `opts.float_link`, but expressed through the
+/// single-source helper so the float gate is one canonical call site.
+pub(crate) fn links_float_fmt(opts: &BuildOptions) -> bool {
+    opts.float_link && needs_native_runtime_link(opts)
 }
 
 /// Build the compile-only flags for the C runtime archive.
@@ -666,6 +671,47 @@ mod tests {
         dangling.pg_link = true;
         let flags = build_compile_flags(&dangling, None);
         assert!(flags.iter().any(|f| f == "-DZZ_LINK_PG=0"), "{flags:?}");
+    }
+
+    /// All three link-gate sites agree for every option combination — the
+    /// single source of truth (`needs_native_runtime_link`) cannot drift.
+    #[test]
+    fn link_gates_agree_across_option_matrix() {
+        use zz_codegen_ffi::needs_native_runtime_link;
+
+        for native_rt in [false, true] {
+            for float_link in [false, true] {
+                for pg_link in [false, true] {
+                    let mut opts = BuildOptions::dev();
+                    opts.native_rt = native_rt;
+                    opts.float_link = float_link;
+                    opts.pg_link = pg_link;
+
+                    // The helper is the single source of truth.
+                    let helper = needs_native_runtime_link(&opts);
+
+                    // links_pg ≡ pg_link && helper; links_float_fmt ≡ helper && float_link.
+                    assert_eq!(
+                        links_pg(&opts),
+                        pg_link && helper,
+                        "links_pg must equal pg_link && helper"
+                    );
+                    assert_eq!(
+                        links_float_fmt(&opts),
+                        helper && float_link,
+                        "links_float_fmt must equal helper && float_link"
+                    );
+
+                    // build_compile_flags defines must match u8::from of the predicates.
+                    let flags = build_compile_flags(&opts, None);
+                    let pg_flag = format!("-DZZ_LINK_PG={}", u8::from(links_pg(&opts)));
+                    let float_flag =
+                        format!("-DZZ_LINK_FLOAT={}", u8::from(links_float_fmt(&opts)));
+                    assert!(flags.contains(&pg_flag), "{flags:?}");
+                    assert!(flags.contains(&float_flag), "{flags:?}");
+                }
+            }
+        }
     }
 
     #[test]

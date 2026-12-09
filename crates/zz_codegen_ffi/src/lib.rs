@@ -26,6 +26,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use zz_codegen_types::BuildOptions;
+
 /// FFI protocol version. Re-exported from `zz_native_rt` (single source of
 /// truth); AOT binaries built against a mismatched static library must be
 /// rebuilt.
@@ -101,6 +103,19 @@ pub fn needs_pg_link(natives: &HashSet<String>) -> bool {
 /// ride `http_client_perform`).
 pub fn needs_curl_link(natives: &HashSet<String>) -> bool {
     natives.iter().any(|n| is_http_client_native(n))
+}
+
+/// Single source of truth for the link-policy decision: should the AOT link
+/// pull in `libzz_native_rt.a` (and thereby provide `zz_float_format_raw`)?
+///
+/// The gate is `native_rt || float_link`: an explicit `--native-rt` opt-in,
+/// or float formatting (Display/JSON stringify) which needs the Rust-core
+/// formatter from the static library. Every site that decides whether to link
+/// the staticlib must call this instead of inlining `opts.native_rt ||
+/// opts.float_link`, so the policy cannot drift between link args, compile
+/// defines (`ZZ_LINK_PG` / `ZZ_LINK_FLOAT`), and cache keys.
+pub fn needs_native_runtime_link(opts: &BuildOptions) -> bool {
+    opts.native_rt || opts.float_link
 }
 
 /// ZZ spellings that lower to curl-backed C client calls, bare and
@@ -1967,5 +1982,39 @@ mod tests {
         assert_eq!(left.len(), 3, "newest 3 kept: {left:?}");
         assert!(rt.join("k4").exists(), "just-published entry survives");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn needs_native_runtime_link_matches_inline_gate() {
+        // Matrix over (native_rt, float_link): helper must equal the
+        // historical inline `opts.native_rt || opts.float_link` so the
+        // refactor is behavior-identical at every combination.
+        let matrix = [
+            (false, false, false),
+            (false, true, true),
+            (true, false, true),
+            (true, true, true),
+        ];
+        for (native_rt, float_link, expected) in matrix {
+            let opts = BuildOptions {
+                native_rt,
+                float_link,
+                ..BuildOptions::dev()
+            };
+            assert_eq!(
+                needs_native_runtime_link(&opts),
+                expected,
+                "native_rt={native_rt} float_link={float_link}"
+            );
+            assert_eq!(
+                needs_native_runtime_link(&opts),
+                opts.native_rt || opts.float_link,
+                "helper must equal the inline gate"
+            );
+        }
+        // pg_link does not affect the helper: only native_rt / float_link do.
+        let mut pg_only = BuildOptions::dev();
+        pg_only.pg_link = true;
+        assert!(!needs_native_runtime_link(&pg_only));
     }
 }
