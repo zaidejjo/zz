@@ -966,7 +966,7 @@ fn push_link_inputs(
     // like regex/crypto/http/process, or float Display/JSON stringify).
     // Int-only programs skip the `libzz_native_rt.a` link entirely, which
     // avoids a multi-minute `cargo build` on a cold cache.
-    if opts.native_rt || opts.float_link {
+    if zz_codegen_ffi::needs_native_runtime_link(opts) {
         let (extra, rt_lib) = zz_codegen_ffi::link_args_for_target(opts.optimize, target)
             .map_err(|e| BuildError::NativeRt { reason: e.0 })?;
         // Pre-#303 fallback (shared libstd): sidecar the shipped shared
@@ -1364,8 +1364,8 @@ pub fn compile_units_with_sink(
         clang,
         opts.curl_link,
         opts.sqlite_link,
-        opts.pg_link && (opts.native_rt || opts.float_link),
-        opts.float_link,
+        crate::cache::links_pg(opts),
+        crate::cache::links_float_fmt(opts),
     );
     let flags_hash = build_options_fingerprint_with(opts, target);
     let mut staged: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
@@ -1628,7 +1628,7 @@ pub fn emit_c_plus_script(
     // this machine's toolchain — the script header says so.
     let mut rt_link = String::new();
     let mut rt_note = String::new();
-    if opts.native_rt || opts.float_link {
+    if zz_codegen_ffi::needs_native_runtime_link(opts) {
         if opts.pg_link {
             for sym in zz_codegen_ffi::PG_LINK_SYMBOLS {
                 if let Some(flag) = force_undef_flag(sym, target, false) {
