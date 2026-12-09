@@ -707,8 +707,8 @@ mod tests {
                     let pg_flag = format!("-DZZ_LINK_PG={}", u8::from(links_pg(&opts)));
                     let float_flag =
                         format!("-DZZ_LINK_FLOAT={}", u8::from(links_float_fmt(&opts)));
-                    assert!(flags.iter().any(|f| *f == pg_flag), "{flags:?}");
-                    assert!(flags.iter().any(|f| *f == float_flag), "{flags:?}");
+                    assert!(flags.contains(&pg_flag), "{flags:?}");
+                    assert!(flags.contains(&float_flag), "{flags:?}");
                 }
             }
         }
