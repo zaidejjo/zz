@@ -72,6 +72,25 @@ pub(crate) struct StackArrayEntry {
     pub(crate) promoted: bool,
 }
 
+/// A compile-time constant value. Only literals (and const-propagated
+/// scalar bindings) reach here — handles, functions, and natives never do.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ConstValue {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+}
+
+/// A compile-time constant scalar value tracked for constant propagation.
+///
+/// Only `int64_t`/`double`/`bool` literals are propagated through variables
+/// (Phase 3c). String folding stays literal-only (3a) since tracking string
+/// bindings across calls/escapes is unsound without alias analysis.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ConstVal {
+    pub value: ConstValue,
+}
 /// Scope-aware C identifier allocator (handles shadowing).
 #[derive(Default, Clone)]
 pub struct NameCtx {
@@ -207,6 +226,13 @@ pub struct NameCtx {
     /// are already raw C scalars there — box_scalar_operand must not re-box
     /// them (would produce `zz_int(1)` where `int64_t` is expected).
     pub(crate) in_monomorphized_body: bool,
+    /// zz var name → compile-time constant scalar value (straight-line
+    /// code only). Used for constant propagation: `x := 5; y := x + 1`
+    /// folds to `y := 6` when `x` is provably still 5.
+    pub(crate) const_vals: HashMap<String, ConstVal>,
+    /// ConstVal keys introduced per scope so `pop_scope` retires them
+    /// with the scope (mirrors `loop_bounds_scopes`).
+    pub(crate) const_val_scopes: Vec<Vec<String>>,
 }
 
 impl NameCtx {
@@ -240,6 +266,8 @@ impl NameCtx {
             last_flat_comp: None,
             fresh_dict_locals: HashSet::new(),
             in_monomorphized_body: false,
+            const_vals: HashMap::new(),
+            const_val_scopes: Vec::new(),
         }
     }
 
@@ -475,6 +503,7 @@ impl NameCtx {
     pub(crate) fn push_scope(&mut self) {
         self.scope_markers.push(self.counter);
         self.loop_bounds_scopes.push(Vec::new());
+        self.const_val_scopes.push(Vec::new());
     }
 
     /// Mark (or unmark) the variable currently bound to `name` as
@@ -521,6 +550,14 @@ impl NameCtx {
         if let Some(keys) = self.loop_bounds_scopes.pop() {
             for k in keys {
                 self.loop_bounds.remove(&k);
+            }
+        }
+        // Compile-time constant values belong to the binding that
+        // established them; retire the ones introduced by the scope being
+        // closed so a fold never reads a stale binding past a merge.
+        if let Some(keys) = self.const_val_scopes.pop() {
+            for k in keys {
+                self.const_vals.remove(&k);
             }
         }
         if let Some(marker) = self.scope_markers.pop() {
@@ -583,6 +620,31 @@ impl NameCtx {
         self.dict_lens.clear();
         self.stack_array_elems.clear();
         self.last_promoted_array = None;
+    }
+
+    /// Record that `name` currently holds a compile-time constant scalar
+    /// value (`ctype`/`text`). Returns the previously recorded value, if any.
+    /// Callers should invalidate on any write/call that could mutate `name`.
+    pub(crate) fn set_const_val(&mut self, name: &str, val: ConstVal) -> Option<ConstVal> {
+        // Attribute this binding to the current scope so pop_scope retires it.
+        if let Some(scope) = self.const_val_scopes.last_mut() {
+            scope.push(name.to_string());
+        }
+        self.const_vals.insert(name.to_string(), val)
+    }
+
+    /// Return the compile-time constant value bound to `name`, if any.
+    pub(crate) fn const_val(&self, name: &str) -> Option<&ConstVal> {
+        self.const_vals.get(name)
+    }
+
+    /// Forget any compile-time constant value for `name`. Called when `name`
+    /// is reassigned with a non-literal value or aliased into a call that may
+    /// mutate it. Removes both the exact key and any namespaced variant
+    /// ending in `.{name}` (mirrors `invalidate_array_len`).
+    pub(crate) fn invalidate_const_val(&mut self, name: &str) {
+        self.const_vals
+            .retain(|k, _| k != name && !k.ends_with(&format!(".{name}")));
     }
 
     /// Record that `name` currently holds a pure-scalar array literal:

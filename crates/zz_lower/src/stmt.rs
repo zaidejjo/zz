@@ -758,6 +758,15 @@ impl Lowerer {
                     }
                     _ => val,
                 };
+                // Constant propagation (Phase 3c): record a literal scalar
+                // binding so a later `y := x + 1` folds `x` to its constant
+                // value. Invalidate any stale binding when the RHS is not a
+                // known constant (a missed fold, never a wrong one).
+                if let Some(cv) = const_of(value, names) {
+                    names.set_const_val(&name.name, ConstVal { value: cv });
+                } else {
+                    names.invalidate_const_val(&name.name);
+                }
                 // Captured bindings become shared heap cells instead of plain
                 // locals: the stack entry holds the deref expr so every use
                 // site transparently reads/writes the shared cell.
@@ -952,6 +961,7 @@ impl Lowerer {
                     names.invalidate_array_len(name);
                     names.invalidate_dict_len(name);
                     names.invalidate_stack_array_elems(name);
+                    names.invalidate_const_val(name);
                 }
                 // `x = arr` aliases the array: the target may mutate the
                 // shared buffer, so the source's forwarding dies too.
