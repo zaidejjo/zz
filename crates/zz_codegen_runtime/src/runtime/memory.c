@@ -21,7 +21,23 @@
 // Each generated function sets up its own arena on entry and resets on exit.
 static __thread zz_arena zz_thread_arena = {0};
 
+#if defined(ZZ_ALLOC_STATS) && ZZ_ALLOC_STATS
+zz_alloc_stats_t zz_alloc_stats = {0, 0, 0, 0};
+
+void zz_alloc_stats_dump(void) {
+    fprintf(stderr,
+            "zz_alloc_stats: arena=%llu heap_hdr=%llu heap_buf=%llu stack=%llu\n",
+            zz_alloc_stats.arena_allocs, zz_alloc_stats.heap_headers,
+            zz_alloc_stats.heap_buffers, zz_alloc_stats.stack_promotions);
+}
+
+__attribute__((destructor)) static void zz_alloc_stats_atexit(void) {
+    zz_alloc_stats_dump();
+}
+#endif
+
 void *zz_arena_alloc(zz_arena *a, size_t size, size_t align) {
+    ZZ_STAT_INC(arena_allocs);
     // Objects larger than the largest class can't fit in a class region.
     // Allocate a dedicated block for them.
     if (size > ZZ_ARENA_CLASS_SIZES[ZZ_ARENA_NCLASSES - 1]) {

@@ -161,6 +161,7 @@ zz_str *zz_str_header_alloc(void) {
         return s;
     }
     // Slab empty: allocate a block and chain all but the first into the slab.
+    ZZ_STAT_INC(heap_headers);
     zz_str *start = (zz_str *)malloc(ZZ_STR_BLOCK_SIZE * sizeof(zz_str));
     if (!start) {
         fprintf(stderr, "zz: out of memory\n");
@@ -208,6 +209,7 @@ zz_str *str_alloc(size_t need) {
         size_t cap = need;
         if (cap < 32) cap = 32;
         s->cap = cap;
+        ZZ_STAT_INC(heap_buffers);
         s->heap = (char *)malloc(cap + 1);
         if (!s->heap) {
             fprintf(stderr, "zz: out of memory\n");
@@ -232,6 +234,7 @@ zz_str *str_grow(zz_str *s, size_t new_len) {
     if (nc < new_len) nc = new_len;
     if (s->cap == 0) {
         // SSO → heap promotion: allocate fresh buffer, copy inline data.
+        ZZ_STAT_INC(heap_buffers);
         char *buf = (char *)malloc(nc + 1);
         if (!buf) {
             fprintf(stderr, "zz: out of memory\n");
@@ -243,6 +246,7 @@ zz_str *str_grow(zz_str *s, size_t new_len) {
         s->heap = buf;
     } else {
         // Heap → heap grow: realloc the buffer.
+        ZZ_STAT_INC(heap_buffers);
         char *buf = (char *)realloc(s->heap, nc + 1);
         if (!buf) {
             fprintf(stderr, "zz: out of memory\n");
@@ -346,6 +350,7 @@ zz_value zz_str_new_mut(size_t cap) {
         s->sso[0] = '\0';
     } else {
         s->cap = cap;
+        ZZ_STAT_INC(heap_buffers);
         s->heap = (char *)malloc(cap + 1);
         if (!s->heap) {
             fprintf(stderr, "zz: out of memory\n");

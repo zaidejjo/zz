@@ -191,6 +191,7 @@ static zz_value heal_deep_copy(zz_value v, int depth) {
         // container slot) would dangle its inner aliases past the reset.
         if (!value_needs_heal(v, depth)) return zz_clone(v);
         size_t n = v.obj->len;
+        ZZ_STAT_INC(heap_headers);
         zz_object *o = (zz_object *)malloc(sizeof(zz_object) + n * 2 * sizeof(zz_value));
         if (!o) return zz_clone(v);
         o->refs = 1;
@@ -223,6 +224,7 @@ zz_value zz_clone_for_store(zz_value v) {
     return zz_clone(v);
 }
 zz_value zz_array_new(void) {
+    ZZ_STAT_INC(heap_headers);
     zz_array *a = (zz_array *)calloc(1, sizeof(zz_array));
     a->refs = 1;  // ARC: initial reference count
     zz_value v;
@@ -236,10 +238,12 @@ zz_value zz_array_new(void) {
 // (e.g. `zz_array_dup`): all `cap` inserts fit without growth. The buffer
 // stays growable beyond `cap`.
 zz_value zz_array_new_sized(size_t cap) {
+    ZZ_STAT_INC(heap_headers);
     zz_array *a = (zz_array *)calloc(1, sizeof(zz_array));
     a->refs = 1;
     a->len = 0;
     a->cap = cap;
+    if (cap > 0) ZZ_STAT_INC(heap_buffers);
     a->items = cap > 0 ? (zz_value *)malloc(cap * sizeof(zz_value)) : NULL;
     zz_value v;
     v.tag = ZZ_ARRAY;
@@ -261,6 +265,7 @@ zz_value zz_array_new_arena(zz_arena *arena) {
         a->refs = 0;
         a->arena_hdr = true;
     } else {
+        ZZ_STAT_INC(heap_headers);
         a = (zz_array *)calloc(1, sizeof(zz_array));
         a->refs = 1;
     }
@@ -289,10 +294,12 @@ zz_value zz_array_new_arena_sized(zz_arena *arena, size_t cap) {
             a->items = NULL;
         }
     } else {
+        ZZ_STAT_INC(heap_headers);
         a = (zz_array *)calloc(1, sizeof(zz_array));
         a->refs = 1;
         a->len = 0;
         a->cap = cap;
+        if (cap > 0) ZZ_STAT_INC(heap_buffers);
         a->items = cap > 0 ? (zz_value *)malloc(cap * sizeof(zz_value)) : NULL;
     }
     zz_value v;
@@ -320,10 +327,12 @@ zz_value zz_array_new_lit(zz_arena *arena, size_t n) {
         a->items = n > 0 ? (zz_value *)zz_arena_alloc(arena, n * sizeof(zz_value), 8) : NULL;
     } else {
         // Escaping literal: single pre-allocated heap block, normal ARC.
+        ZZ_STAT_INC(heap_headers);
         a = (zz_array *)calloc(1, sizeof(zz_array));
         a->refs = 1;
         a->len = 0;
         a->cap = n;
+        if (n > 0) ZZ_STAT_INC(heap_buffers);
         a->items = (zz_value *)malloc(n * sizeof(zz_value));
     }
     zz_value v;
@@ -355,6 +364,7 @@ void zz_array_reserve(zz_value arr, size_t additional, int *err) {
     if (need <= a->cap) { if (err) *err = 0; return; }
     size_t nc = a->cap == 0 ? 8 : a->cap;
     while (nc < need) nc *= 2;
+    ZZ_STAT_INC(heap_buffers);
     zz_value *ni = (zz_value *)realloc(a->items, nc * sizeof(zz_value));
     if (!ni) { if (err) *err = 1; return; }
     a->items = ni;
@@ -379,6 +389,7 @@ void zz_array_push(zz_array *a, zz_value item) {
         // handled it).
         if (a->refs == ZZ_ARRAY_STACK_MAGIC || a->refs == ZZ_ARRAY_LIT_MAGIC
             || a->refs == ZZ_ARRAY_ARENA_MAGIC || a->items == NULL) {
+            ZZ_STAT_INC(heap_buffers);
             zz_value *new_items = (zz_value *)malloc(nc * sizeof(zz_value));
             for (size_t i = 0; i < a->len; i++) new_items[i] = a->items[i];
             // Stack/lit/arena items live on the stack or an arena — they must
@@ -391,6 +402,7 @@ void zz_array_push(zz_array *a, zz_value item) {
             // move-aware push relies on. Anything else becomes 1.
             if (a->refs != 1) a->refs = 1;
         } else {
+            ZZ_STAT_INC(heap_buffers);
             a->items = (zz_value *)realloc(a->items, nc * sizeof(zz_value));
             if (!a->items) {
                 fprintf(stderr, "zz: out of memory\n");
@@ -568,6 +580,7 @@ void zz_release_bytes(zz_bytes *b) {
 
 // ---- dicts ---------------------------------------------------------------
 zz_value zz_dict_new(void) {
+    ZZ_STAT_INC(heap_headers);
     zz_dict *d = (zz_dict *)calloc(1, sizeof(zz_dict));
     d->refs = 1;  // ARC: initial reference count
     zz_value v;
@@ -584,6 +597,7 @@ zz_value zz_dict_new_arena(zz_arena *arena) {
         memset(d, 0, sizeof(zz_dict));
         d->refs = 0;  // sentinel: arena-allocated, don't individually free
     } else {
+        ZZ_STAT_INC(heap_headers);
         d = (zz_dict *)calloc(1, sizeof(zz_dict));
         d->refs = 1;
     }
@@ -617,10 +631,12 @@ zz_value zz_dict_new_arena_sized(zz_arena *arena, size_t hint) {
             zz_dict_idx_build(d, arena, zz_dict_cap_for(hint));
         }
     } else {
+        ZZ_STAT_INC(heap_headers);
         d = (zz_dict *)calloc(1, sizeof(zz_dict));
         d->refs = 1;
         if (hint > 0) {
             d->cap = hint;
+            ZZ_STAT_INC(heap_buffers);
             d->entries = (zz_dict_entry *)malloc(hint * sizeof(zz_dict_entry));
             // Zero the slots: `zz_dict_set` releases `entry->val` through
             // `zz_assign`, which reads the tag. Uninitialized slots could
@@ -757,6 +773,7 @@ void zz_dict_reserve(zz_value d, size_t hint, int *err) {
     if (hint <= dict->cap) { *err = 0; return; }
     size_t nc = dict->cap == 0 ? 4 : dict->cap;
     while (nc < hint) nc *= 2;
+    ZZ_STAT_INC(heap_buffers);
     zz_dict_entry *ne = (zz_dict_entry *)realloc(dict->entries, nc * sizeof(zz_dict_entry));
     if (!ne) { *err = 1; return; }
     // Zero the new tail so zz_assign can safely release stale slots.
@@ -960,6 +977,7 @@ void zz_release_variant(zz_value *v) {
 
 zz_value zz_object_new(const char *type_name, zz_value *field_names, size_t n) {
     // Allocate: refs + type_name + len + (n * 2 fields: name, value pairs)
+    ZZ_STAT_INC(heap_headers);
     zz_object *obj = (zz_object *)malloc(sizeof(zz_object) + n * 2 * sizeof(zz_value));
     obj->refs = 1;
     obj->type_name = type_name;

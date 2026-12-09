@@ -83,6 +83,37 @@
 extern "C" {
 #endif
 
+// ---- optional allocation statistics -----------------------------------
+//
+// Compiled in only when the build passes `-DZZ_ALLOC_STATS=1` (the `zz`
+// binary sets that from the `ZZ_ALLOC_STATS` environment variable). The
+// counters are relaxed atomics so worker threads cannot lose increments;
+// a destructor prints one summary line to stderr at exit. Normal builds
+// compile every increment out, so the hot paths are unchanged.
+//
+// `arena_allocs` counts logical bump allocations (one per zz_arena_alloc
+// call) rather than underlying mallocs, because the arena amortizes them;
+// `heap_*` count real malloc/calloc/realloc calls, which is what a
+// benchmark can compare against zero.
+#if defined(ZZ_ALLOC_STATS) && ZZ_ALLOC_STATS
+typedef struct zz_alloc_stats_t {
+    unsigned long long arena_allocs;
+    unsigned long long heap_headers;
+    unsigned long long heap_buffers;
+    unsigned long long stack_promotions;
+} zz_alloc_stats_t;
+extern zz_alloc_stats_t zz_alloc_stats;
+void zz_alloc_stats_dump(void);
+#define ZZ_STAT_INC(field) \
+    __atomic_add_fetch(&zz_alloc_stats.field, 1ULL, __ATOMIC_RELAXED)
+#define ZZ_STAT_ADD(field, n)                                      \
+    __atomic_add_fetch(&zz_alloc_stats.field, (unsigned long long)(n), \
+                       __ATOMIC_RELAXED)
+#else
+#define ZZ_STAT_INC(field) ((void)0)
+#define ZZ_STAT_ADD(field, n) ((void)0)
+#endif
+
 typedef enum {
     ZZ_UNIT = 0,
     ZZ_INT,
@@ -811,6 +842,7 @@ static inline zz_value zz_state_load_checked(zz_value *slot, int *init_flag,
 // Allocate a box owning one reference to `inner`; returns the payload
 // pointer to store in the wrapper (NULL if the allocation failed).
 static inline zz_value *zz_vbox_new(zz_value inner) {
+    ZZ_STAT_INC(heap_headers);
     zz_vbox *b = (zz_vbox *)malloc(sizeof(zz_vbox));
     if (!b) {
         return NULL;

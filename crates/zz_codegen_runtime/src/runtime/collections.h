@@ -217,6 +217,7 @@ static inline void zz_dict_idx_build(zz_dict *d, zz_arena *arena, size_t cap) {
     size_t *slots = arena ? (size_t *)zz_arena_alloc(arena, bytes, 8)
                           : (size_t *)calloc(1, bytes);
     if (!slots) return;
+    if (!arena) ZZ_STAT_INC(heap_buffers);
     if (arena) memset(slots, 0, bytes);
     d->idx = slots;
     d->idx_cap = cap;
@@ -238,6 +239,7 @@ static inline void zz_dict_idx_insert(zz_dict *d, size_t i) {
             return;
         }
         size_t cap = d->idx_cap << 1;
+        ZZ_STAT_INC(heap_buffers);
         size_t *fresh = (size_t *)calloc(1, cap * sizeof(size_t));
         if (!fresh) return;
         free(d->idx);
@@ -394,6 +396,7 @@ static inline void zz_dict_set(zz_dict *d, zz_value key, zz_value val) {
             exit(1);
         }
         size_t old_cap = d->cap;
+        ZZ_STAT_INC(heap_buffers);
         d->entries = (zz_dict_entry *)realloc(d->entries, nc * sizeof(zz_dict_entry));
         memset(&d->entries[old_cap], 0, (nc - old_cap) * sizeof(zz_dict_entry));
         d->cap = nc;

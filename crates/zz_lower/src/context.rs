@@ -3321,6 +3321,7 @@ impl Lowerer {
         out.push_str(&format!(
             "    zz_value {v_var} = (zz_value){{ZZ_ARRAY, {{.arr = &{arr_var}}}}};\n"
         ));
+        out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
         // Remember the promoted var for the binding record: the very
         // next array `:=` / `=` matches it against its emitted RHS to
         // mark the entry release-elidable (see `take_promoted_array`).
