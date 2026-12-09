@@ -712,12 +712,17 @@ fn classify_expr(e: &Expr, tp: &TypedProgram, ctx: &FuncCtx<'_>) -> AllocClass {
         Expr::Paren { expr, .. } => classify_expr(expr, tp, ctx),
         Expr::Unary { expr, .. } => classify_expr(expr, tp, ctx),
 
-        // Binary: inherit from children.
+        // Binary: inherit from children. A non-scalar binary (string
+        // concatenation) outlives the longer-lived operand, so propagate
+        // NonEscapingOuter — a concat feeding an outer binding must not be
+        // placed in a resettable loop arena.
         Expr::Binary { left, right, .. } => {
             let l = classify_expr(left, tp, ctx);
             let r = classify_expr(right, tp, ctx);
             if l == AllocClass::Escaping || r == AllocClass::Escaping {
                 AllocClass::Escaping
+            } else if l == AllocClass::NonEscapingOuter || r == AllocClass::NonEscapingOuter {
+                AllocClass::NonEscapingOuter
             } else {
                 AllocClass::NonEscaping
             }
@@ -1212,6 +1217,83 @@ func main() {
             store_class,
             Some(AllocClass::NonEscapingOuter),
             "read-only param mask should keep the outer store function-lifetime, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn string_concat_loop_local_is_non_escaping() {
+        // String concat of loop-local literals is NonEscaping: the result
+        // dies with the iteration and can be arena-allocated.
+        let src = r#"
+func main() {
+    for i in 0..3 {
+        s := "a" + "b"
+    }
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let concat_at = src.find("\"a\" + \"b\"").expect("concat literal") as u32;
+        let concat_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == concat_at).then_some(*cls));
+        assert_eq!(
+            concat_class,
+            Some(AllocClass::NonEscaping),
+            "loop-local string concat should be NonEscaping, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn string_concat_outer_is_function_lifetime() {
+        // Concat stored to a binding declared outside any loop: the stored
+        // value is NonEscapingOuter (function-lifetime, _func_arena), never a
+        // resettable loop arena.
+        let src = r#"
+func main() {
+    s := "a"
+    s = s + "x"
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let concat_at = src.find("s + \"x\"").expect("concat") as u32;
+        let concat_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == concat_at).then_some(*cls));
+        assert_eq!(
+            concat_class,
+            Some(AllocClass::NonEscapingOuter),
+            "outer string concat stored to outer binding should be NonEscapingOuter, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn string_concat_with_escaped_operand_escapes() {
+        // If either operand escapes, the concat escapes.
+        let src = r#"
+func main() {
+    s := "a"
+    t := s + "x"
+    return t
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let concat_at = src.find("s + \"x\"").expect("concat") as u32;
+        let concat_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == concat_at).then_some(*cls));
+        assert_eq!(
+            concat_class,
+            Some(AllocClass::Escaping),
+            "concat feeding a return must be Escaping, classes: {:?}",
             result.classes
         );
     }

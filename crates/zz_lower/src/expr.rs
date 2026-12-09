@@ -1389,16 +1389,14 @@ impl Lowerer {
                             if matches!(op, zz_frontend::ast::BinOp::Add)
                                 && (self.is_string_expr(left, names)
                                     || self.is_string_expr(right, names))
-                                && self.loop_arenas.borrow().last().is_some()
+                                && self.arena_for(*span).is_some()
                             {
-                                // `is_some()` is checked above; `unwrap_or_default`
-                                // avoids a panic on the unreachable None path.
-                                let arena = self
-                                    .loop_arenas
-                                    .borrow()
-                                    .last()
-                                    .cloned()
-                                    .unwrap_or_default();
+                                // Arena-allocated concat: the escape analysis
+                                // classified this span NonEscaping (loop
+                                // arena) or NonEscapingOuter (_func_arena),
+                                // so the result cannot dangle at a loop
+                                // reset. Avoids a heap malloc per iteration.
+                                let arena = self.arena_for(*span).expect("checked above");
                                 if let zz_frontend::ast::Expr::Binary {
                                     op: inner_op,
                                     left: ll,
