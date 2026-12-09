@@ -265,7 +265,29 @@ fn check_stmt_decl(
     // Use deep resolution so nested vars (e.g. `Array(Option(Var))` where the
     // var was bound during merge) are resolved, avoiding false positives.
     if contains_var(&checker.unifier.resolve_deep(&vt)) {
-        let suggested_type = suggest_type_for_expr(value);
+        // Context-informed suggestion: if the variable has been used in a
+        // concrete way (arithmetic, index, string context, unified with a
+        // type), suggest that type instead of a guess from the initializer.
+        let suggested_type = checker.usage_context.get(&name.name).map_or_else(
+            || suggest_type_for_expr(value),
+            |ctx| {
+                if ctx.used_arithmetic || ctx.used_as_index {
+                    "int".to_string()
+                } else if ctx.used_as_string {
+                    "str".to_string()
+                } else if let Some(ty) = &ctx.unified_with {
+                    ty.to_string()
+                } else {
+                    suggest_type_for_expr(value)
+                }
+            },
+        );
+        let fixit_replacement = format!(
+            "{}: {} = {}",
+            name.name,
+            suggested_type,
+            value_to_string(value)
+        );
         checker.errors.push(
             error_at(format!("cannot infer type of `{}`", name.name), name.span)
                 .with_code(ErrorCode(28))
@@ -275,12 +297,7 @@ fn check_stmt_decl(
                 ))
                 .with_fixit(FixIt::safe(
                     name.span,
-                    format!(
-                        "{}: {} = {}",
-                        name.name,
-                        suggested_type,
-                        value_to_string(value)
-                    ),
+                    fixit_replacement,
                     "add type annotation",
                 )),
         );

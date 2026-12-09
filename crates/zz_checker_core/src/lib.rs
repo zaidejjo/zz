@@ -882,7 +882,25 @@ impl Checker {
         self.errors.push(diag);
     }
 
-    /// Sherlock: returning an unwrapped `Result` where a plain value is
+    /// Return the name of a primitive coercion cast from `found` to
+    /// `expected` when one is known (int↔float, int↔str, float↔str,
+    /// bool↔str), else `None`. Returns `None` when the cast is ambiguous
+    /// or not a primitive coercion.
+    #[allow(dead_code)]
+    fn primitive_cast(found: &Type, expected: &Type) -> Option<&'static str> {
+        match (found, expected) {
+            (Type::Int, Type::Float) => Some("float"),
+            (Type::Float, Type::Int) => Some("int"),
+            (Type::Int, Type::Str) => Some("str"),
+            (Type::Str, Type::Int) => Some("int"),
+            (Type::Float, Type::Str) => Some("str"),
+            (Type::Str, Type::Float) => Some("float"),
+            (Type::Bool, Type::Str) => Some("str"),
+            (Type::Str, Type::Bool) => Some("bool"),
+            _ => None,
+        }
+    }
+
     /// expected (or vice versa) is the most common ZZ beginner error.
     /// Point at the value with the three actionable fixes (#245).
     /// Returns true when the hint was emitted (caller skips the generic

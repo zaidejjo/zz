@@ -1070,6 +1070,93 @@ impl TypeCheckOps for Checker {
                                 return ret;
                             }
                         }
+                        // Unknown method: offer "did you mean" + safe fixit when there's a
+                        // confident candidate; otherwise emit the plain field error.
+                        let candidates: Vec<(String, zz_checker_core::FuncSig)> = {
+                            let mut c: Vec<(String, zz_checker_core::FuncSig)> = Vec::new();
+                            let prefix = match &other {
+                                Type::Str => "std.str.",
+                                Type::Array(_) => "std.vec.",
+                                Type::Bytes => "std.bytes.",
+                                Type::Option(_) => "std.option.",
+                                Type::Result(_, _) => "std.result.",
+                                Type::Int => "std.int.",
+                                Type::Float => "std.float.",
+                                Type::Bool => "std.bool.",
+                                Type::Struct(sname, _) => &format!("std.{sname}."),
+                                Type::Enum(ename, _) => &format!("std.{ename}."),
+                                _ => "",
+                            };
+                            if !prefix.is_empty() {
+                                for (k, sig) in self.funcs.iter() {
+                                    if let Some(rest) = k.strip_prefix(prefix) {
+                                        if !rest.contains('.') {
+                                            c.push((rest.to_string(), sig.clone()));
+                                        }
+                                    }
+                                }
+                            }
+                            c
+                        };
+                        if !candidates.is_empty() {
+                            let candidate_names: Vec<&str> =
+                                candidates.iter().map(|(n, _)| n.as_str()).collect();
+                            let ranked =
+                                zz_suggest::suggest_ranked(&method, &candidate_names, None);
+                            let top: Vec<&str> = ranked
+                                .iter()
+                                .filter(|s| {
+                                    zz_suggest::common_prefix_len_ci(&method, s.candidate) >= 1
+                                })
+                                .take(3)
+                                .map(|s| s.candidate)
+                                .collect();
+                            if !top.is_empty() {
+                                if top.len() == 1 {
+                                    let note = format!("did you mean `{}`?", top[0]);
+                                    self.errors.push(
+                                        error_at(
+                                            format!("unknown method `{method}` on `{other}`"),
+                                            *span,
+                                        )
+                                        .with_code(ErrorCode(70))
+                                        .with_note(note)
+                                        .with_fixit(
+                                            FixIt::safe(
+                                                *span,
+                                                top[0].to_string(),
+                                                "replace method name",
+                                            ),
+                                        ),
+                                    );
+                                    return Type::Error;
+                                } else {
+                                    let alternatives: Vec<String> =
+                                        top.iter().map(|s| s.to_string()).collect();
+                                    let alt_list = alternatives.join("`, `");
+                                    self.errors.push(
+                                        error_at(
+                                            format!("unknown method `{method}` on `{other}`"),
+                                            *span,
+                                        )
+                                        .with_code(ErrorCode(70))
+                                        .with_note(format!(
+                                            "did you mean `{}`? (`{alt_list}`)",
+                                            top[0]
+                                        ))
+                                        .with_fixit(
+                                            FixIt::ambiguous(
+                                                *span,
+                                                top[0].to_string(),
+                                                "replace method name",
+                                                alternatives,
+                                            ),
+                                        ),
+                                    );
+                                    return Type::Error;
+                                }
+                            }
+                        }
                         self.errors.push(
                             error_at(
                                 format!(

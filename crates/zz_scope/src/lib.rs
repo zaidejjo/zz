@@ -256,6 +256,7 @@ impl ScopeOps for Checker {
                         ),
                         binding.span,
                     )
+                    .with_code(ErrorCode(37))
                     .with_fixit(FixIt::safe(
                         binding.span,
                         fixit_name,
@@ -391,6 +392,7 @@ impl ScopeOps for Checker {
             if !used {
                 self.errors.push(
                     warning_at(format!("unused import `{alias}`"), *span)
+                        .with_code(ErrorCode(38))
                         .with_note("remove this import or use it in the program"),
                 );
             }
@@ -703,16 +705,15 @@ impl ScopeOps for Checker {
                         }
                         if providers.len() == 1 {
                             let m = &providers[0];
-                            // Primary fixit: selective import so bare `name`
-                            // works as typed.
+                            // Primary fixit: full-module import so `m.name(...)` works.
                             diag = diag.with_fixit(FixIt::safe(
                                 Span::new(0, 0),
-                                format!("import std.{m}({name})\n"),
-                                "add selective import",
+                                format!("import std.{m}\n"),
+                                "add import",
                             ));
-                            // Secondary note: alternative full-module import.
+                            // Secondary note: alternative selective import so bare `name` works as typed.
                             diag = diag.with_note(format!(
-                                "or `import std.{m}` and call `{m}.{name}(...)`",
+                                "or `import std.{m}({name})` and call `{name}(...)`",
                                 m = m,
                                 name = name
                             ));
