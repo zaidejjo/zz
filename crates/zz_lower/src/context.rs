@@ -1908,13 +1908,6 @@ impl Lowerer {
         }
     }
 
-    /// Returns true if the current emission position is inside a loop body
-    /// that has an arena reset injected. Used to force arena allocation
-    /// for loop-local collections.
-    pub(crate) fn current_loop_has_arena_reset(&self) -> bool {
-        self.loop_arenas.borrow().last().is_some()
-    }
-
     /// Check if a struct type is unboxed (all scalar or nested unboxed struct fields).
     /// Cycle-safe: a struct that (transitively) contains itself can never
     /// be inline — recursion forces the boxed (reference) layout. Without
@@ -3299,9 +3292,12 @@ impl Lowerer {
         out: &mut String,
     ) -> Option<String> {
         let non_esc = self.is_non_escaping(span);
-        let loop_arena = self.current_loop_has_arena_reset();
-        // Only promote when the array is provably non-escaping.
-        if !non_esc && !loop_arena {
+        // Only promote when the array is provably non-escaping (loop-local).
+        // NonEscapingOuter belongs to _func_arena (not a C stack array that
+        // could dangle after its block); Escaping belongs to the heap. The
+        // old `loop_arena` bypass promoted arrays regardless of
+        // classification, which could dangle after a loop-arena reset.
+        if !non_esc {
             return None;
         }
         // Skip empty literals — they have no items buffer to skip anyway
