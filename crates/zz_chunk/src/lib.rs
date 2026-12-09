@@ -2622,10 +2622,7 @@ impl<'a> Emitter<'a> {
             .ok_or_else(|| ChunkError::op("pattern const id"))?;
         Ok(match c {
             Const::Int(i) => format!("zz_int({})", c_int(i)),
-            Const::Float(f) => {
-                self.needs_float_fmt = true;
-                format!("zz_float({f:?})")
-            }
+            Const::Float(f) => format!("zz_float({f:?})"),
             Const::Bool(b) => format!("zz_bool({})", if b { "true" } else { "false" }),
             // Interned: immortal, so the comparison operand needs no
             // release (the same value the VM's literal holds).
@@ -2752,10 +2749,7 @@ impl<'a> Emitter<'a> {
             Const::Unit => Ok("zz_unit()".to_string()),
             Const::Bool(b) => Ok(format!("zz_bool({})", if b { "true" } else { "false" })),
             Const::Int(i) => Ok(format!("zz_int({})", c_int(i))),
-            Const::Float(f) => {
-                self.needs_float_fmt = true;
-                Ok(format!("zz_float({f:?})"))
-            }
+            Const::Float(f) => Ok(format!("zz_float({f:?})")),
             Const::Str(s) => {
                 let text = self.str(s).to_string();
                 Ok(format!("zz_str_new({}, {})", c_str(&text), text.len()))
@@ -5345,6 +5339,36 @@ static int zz_cenum_suffix(const zz_value *v, const char *suffix) {
 /// style: the entry chunk is the whole program, like the HIR backend's
 /// `zz_main`-only shape). Fails cleanly via [`coverage`] before emitting
 /// anything.
+/// True when the chunk IR contains anything that can carry an `f64` to a
+/// float Display site (`zz_float(...)` literal, float-typed op result,
+/// float local, or float-typed signature param/return).
+///
+/// Mirrors [`zz_lower::needs_float_fmt`] (reachable-scope scan) at the IR
+/// level: the chunk backend lowers every function in the module, and DCE
+/// already pruned unreachable code upstream, so a full-module IR scan is
+/// the chunk equivalent. Bias to safe — a false positive only pays for a
+/// staticlib link; a false negative breaks `println(1.0)`.
+/// True when [`IrType::Float`] appears at `type_id`'s index.
+fn type_is_float(module: &Module, type_id: TypeId) -> bool {
+    matches!(module.types.get(type_id.0 as usize), Some(IrType::Float))
+}
+
+fn module_needs_float_fmt(module: &Module) -> bool {
+    // Float constants: every `zz_float(...)` literal the emitter materializes.
+    if module.consts.iter().any(|c| matches!(c, Const::Float(_))) {
+        return true;
+    }
+    // Float-typed locals / signature params / return / op results.
+    module.funcs.iter().any(|f| {
+        f.locals.iter().any(|t| type_is_float(module, *t))
+            || f.sig.params.iter().any(|t| type_is_float(module, *t))
+            || type_is_float(module, f.sig.ret)
+            || f.op_result_types
+                .iter()
+                .any(|o| matches!(o, Some(t) if type_is_float(module, *t)))
+    })
+}
+
 pub fn build_module(module: &Module, entry_main: &str) -> Result<zz_lower::LoweredC, ChunkError> {
     // The format carries the VM's fused slot fast paths (the interpreter
     // runs them natively) and its rotated `for` layout. Every pass below
@@ -5367,7 +5391,7 @@ pub fn build_module(module: &Module, entry_main: &str) -> Result<zz_lower::Lower
         twins: closable_all(module),
         used_natives: Vec::new(),
         needs_native_rt: false,
-        needs_float_fmt: false,
+        needs_float_fmt: module_needs_float_fmt(module),
         atomic_slot_offset: 0,
         atomic_slot_offsets: HashMap::new(),
     };
@@ -5660,5 +5684,130 @@ mod condfuse_tests {
         let targets = HashSet::from([2u32]);
         let (fused, _) = condfuse_scan(&code, &consts(), &ints(&[0, 7]), &targets, &HashSet::new());
         assert!(fused.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod float_link_tests {
+    use super::module_needs_float_fmt;
+    use zz_ir::{Const, FuncDef, FuncId, FuncSig, IrType, Module, StrId, TypeId};
+
+    fn module_with(funcs: Vec<FuncDef>, consts: Vec<Const>) -> Module {
+        // TypeId(0) == Float, TypeId(1) == Int.
+        Module {
+            types: vec![IrType::Float, IrType::Int],
+            strings: Vec::new(),
+            consts,
+            funcs,
+            entry: FuncId(0),
+        }
+    }
+
+    fn func(
+        locals: Vec<TypeId>,
+        sig_params: Vec<TypeId>,
+        sig_ret: TypeId,
+        op_results: Vec<Option<TypeId>>,
+    ) -> FuncDef {
+        FuncDef {
+            name: StrId(0),
+            arity: 0,
+            params: Vec::new(),
+            sig: FuncSig {
+                params: sig_params,
+                ret: sig_ret,
+            },
+            locals,
+            vartab: Vec::new(),
+            toplevel_slots: Vec::new(),
+            code: Vec::new(),
+            spans: Vec::new(),
+            op_result_types: op_results,
+            max_stack: 0,
+        }
+    }
+
+    #[test]
+    fn int_only_module_is_false() {
+        let m = module_with(
+            vec![func(
+                vec![TypeId(1)],
+                vec![TypeId(1)],
+                TypeId(1),
+                vec![Some(TypeId(1))],
+            )],
+            Vec::new(),
+        );
+        assert!(!module_needs_float_fmt(&m));
+    }
+
+    #[test]
+    fn float_const_is_true() {
+        let m = module_with(
+            vec![func(
+                vec![TypeId(1)],
+                vec![TypeId(1)],
+                TypeId(1),
+                Vec::new(),
+            )],
+            vec![Const::Float(1.5)],
+        );
+        assert!(module_needs_float_fmt(&m));
+    }
+
+    #[test]
+    fn float_local_is_true() {
+        let m = module_with(
+            vec![func(
+                vec![TypeId(0)],
+                vec![TypeId(1)],
+                TypeId(1),
+                Vec::new(),
+            )],
+            Vec::new(),
+        );
+        assert!(module_needs_float_fmt(&m));
+    }
+
+    #[test]
+    fn float_sig_param_is_true() {
+        let m = module_with(
+            vec![func(
+                vec![TypeId(1)],
+                vec![TypeId(0)],
+                TypeId(1),
+                Vec::new(),
+            )],
+            Vec::new(),
+        );
+        assert!(module_needs_float_fmt(&m));
+    }
+
+    #[test]
+    fn float_sig_ret_is_true() {
+        let m = module_with(
+            vec![func(
+                vec![TypeId(1)],
+                vec![TypeId(1)],
+                TypeId(0),
+                Vec::new(),
+            )],
+            Vec::new(),
+        );
+        assert!(module_needs_float_fmt(&m));
+    }
+
+    #[test]
+    fn float_op_result_is_true() {
+        let m = module_with(
+            vec![func(
+                vec![TypeId(1)],
+                vec![TypeId(1)],
+                TypeId(1),
+                vec![Some(TypeId(0))],
+            )],
+            Vec::new(),
+        );
+        assert!(module_needs_float_fmt(&m));
     }
 }
