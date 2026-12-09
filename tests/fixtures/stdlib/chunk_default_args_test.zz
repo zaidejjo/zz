@@ -1,0 +1,11 @@
+// features: default-args, func-call, int-arith, print, string-literal
+// Chunk backend: function with default args; call with and without arg.
+func f(x: int = 10) -> int {
+    return x * 2
+}
+
+func main() {
+    println("a={f()}")
+    println("b={f(3)}")
+    println("chunk_default_args_test_ok")
+}

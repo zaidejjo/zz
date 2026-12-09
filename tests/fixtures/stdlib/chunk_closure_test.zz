@@ -1,0 +1,22 @@
+// features: closures, env-capture, mutation, int-arith, print, string-literal
+// Chunk backend: closure captures a mutable env var; outer scope reassigns
+// after closure creation; the closure must read the updated value.
+func make_adder(base: int) -> func(int) -> int {
+    return |x: int| base + x
+}
+
+func main() {
+    add_five := make_adder(5)
+    println("a={add_five(10)}")
+    add_ten := make_adder(10)
+    println("b={add_ten(10)}")
+
+    // Closure capturing a mutable var; outer reassigns after creation.
+    acc := 0
+    f := |_| {
+        acc
+    }
+    acc = 42
+    println("captured={f(0)}")
+    println("chunk_closure_test_ok")
+}

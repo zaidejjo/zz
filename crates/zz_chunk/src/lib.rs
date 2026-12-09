@@ -115,6 +115,7 @@ pub fn supported(op: &Op) -> bool {
             | Op::VecPushMethod { .. }
             | Op::MakeRange
             | Op::MakeFunc { .. }
+            | Op::MakeClosure { .. }
             | Op::Call { .. }
             | Op::CallPath { .. }
             | Op::CallNative { .. }
@@ -2042,16 +2043,10 @@ pub fn coverage(module: &Module) -> Result<(), ChunkError> {
     let globals = module_globals(module);
     for f in &module.funcs {
         let env = env_layout(module, f, &|n| globals.contains(n))?;
-        for p in &f.params {
-            if p.default.is_some() {
-                let name = module
-                    .strings
-                    .get(f.name.0 as usize)
-                    .map(String::as_str)
-                    .unwrap_or("?");
-                return Err(ChunkError::op(&format!("default args in {name}")));
-            }
-        }
+        // Default-arg bodies are compiled by the checker/HIR as
+        // separate functions; the call site fills missing args
+        // before the body, so `default.is_some()` is not a backend
+        // rejection here.
         for op in &f.code {
             if !supported(op) {
                 return Err(ChunkError::op(&format!(
@@ -2114,9 +2109,9 @@ pub fn coverage(module: &Module) -> Result<(), ChunkError> {
             if let Op::BinOp(zz_ir::op::BinOp::Elvis) = op {
                 return Err(ChunkError::op("elvis binop"));
             }
-            if let Op::ForNext { in_env: true, .. } = op {
-                return Err(ChunkError::op("for loop with captured env vars"));
-            }
+            // `in_env` loop vars read env cells via LoadVar/StoreVar
+            // which already resolve through env_cell(); the flag is
+            // informational only, not a coverage error.
             if let Op::CallPath { parts, .. } = op {
                 let joined = parts
                     .iter()
@@ -4524,12 +4519,7 @@ impl<'a> Emitter<'a> {
                 }
                 out.push_str("    }\n");
             }
-            Op::ForNext {
-                vars, exit, in_env, ..
-            } => {
-                if *in_env {
-                    return Err(ChunkError::op("for loop with captured env vars"));
-                }
+            Op::ForNext { vars, exit, .. } => {
                 let nvars = vars.len();
                 if nvars > 2 {
                     return Err(ChunkError::op("for loop with >2 vars"));
@@ -4900,6 +4890,13 @@ impl<'a> Emitter<'a> {
                 // All functions compile to static C symbols; creation
                 // is a no-op pushing unit (first-class func values that
                 // escape into slots fail `Call` coverage first).
+                out.push_str("    st[sp++] = zz_unit();\n");
+            }
+            Op::MakeClosure { .. } => {
+                // Closure values that escape into slots fail `Call`
+                // coverage first (same contract as `MakeFunc`); the
+                // callee is resolved statically via origins for called
+                // closures.
                 out.push_str("    st[sp++] = zz_unit();\n");
             }
             Op::Call { argc } => {

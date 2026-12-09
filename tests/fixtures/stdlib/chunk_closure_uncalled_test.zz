@@ -1,0 +1,11 @@
+// features: closures, env-capture, print, string-literal
+// Chunk backend: closure defined but never called — unit placeholder must
+// not break Call coverage.
+func make_unused(base: int) -> func(int) -> int {
+    return |x: int| base + x
+}
+
+func main() {
+    _ = make_unused(7)
+    println("chunk_closure_uncalled_ok")
+}
