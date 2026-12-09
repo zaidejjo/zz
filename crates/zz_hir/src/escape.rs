@@ -404,8 +404,24 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
                     result.classes.insert(value.span(), cls);
                     analyze_expr(value, tp, ctx, result);
                 }
+            } else if let Some(root) = assignment_root_name(target) {
+                // A1/A3: storing into a field/index of a binding whose root
+                // lifetime we know (a local binding, not escaped). The
+                // stored value shares the root's lifetime, so classify it by
+                // the root rather than forcing the heap.
+                if ctx.escaped_names.contains(root)
+                    || ctx.global_names.contains(root)
+                    || ctx.param_names.contains(root)
+                {
+                    mark_escaping_recursive(value, tp, ctx.func_name, result);
+                } else {
+                    let cls = classify_store_to_local(root, value, tp, ctx);
+                    result.classes.insert(value.span(), cls);
+                    analyze_expr(value, tp, ctx, result);
+                }
             } else {
-                // Assignment to a path (struct field, etc.) — conservative.
+                // Assignment to a path whose root we can't resolve —
+                // conservative: the RHS escapes.
                 mark_escaping_recursive(value, tp, ctx.func_name, result);
             }
         }
@@ -420,6 +436,17 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
                     mark_escaping_recursive(value, tp, ctx.func_name, result);
                 } else {
                     let cls = classify_store_to_local(name, value, tp, ctx);
+                    result.classes.insert(value.span(), cls);
+                    analyze_expr(value, tp, ctx, result);
+                }
+            } else if let Some(root) = assignment_root_name(target) {
+                if ctx.escaped_names.contains(root)
+                    || ctx.global_names.contains(root)
+                    || ctx.param_names.contains(root)
+                {
+                    mark_escaping_recursive(value, tp, ctx.func_name, result);
+                } else {
+                    let cls = classify_store_to_local(root, value, tp, ctx);
                     result.classes.insert(value.span(), cls);
                     analyze_expr(value, tp, ctx, result);
                 }
@@ -1217,6 +1244,93 @@ func main() {
             store_class,
             Some(AllocClass::Escaping),
             "a retaining parameter must force the feeding store to the heap, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn field_store_into_outer_binding_is_function_lifetime() {
+        // `s` is declared in function scope; storing `s.f` outlives the
+        // enclosing block but not the function: NonEscapingOuter (function
+        // arena), not a resettable loop arena.
+        let src = r#"
+func main() {
+    s := {f: [0, 0]}
+    if true {
+        s.f = [1, 2]
+    }
+    println(len(s.f))
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        assert!(
+            result
+                .classes
+                .values()
+                .any(|c| *c == AllocClass::NonEscapingOuter),
+            "struct field store to outer binding should be NonEscapingOuter, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn field_store_into_loop_local_stays_non_escaping() {
+        // `s` and its field store are both loop-local: die with the
+        // iteration, stay in the loop arena.
+        let src = r#"
+func main() {
+    for i in 0..3 {
+        s := {f: [0, 0]}
+        s.f = [i, i + 1]
+        println(len(s.f))
+    }
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let non_escaping = result
+            .classes
+            .values()
+            .filter(|c| **c == AllocClass::NonEscaping)
+            .count();
+        assert!(
+            non_escaping >= 2,
+            "loop-local struct literals/field stores should be NonEscaping, classes: {:?}",
+            result.classes
+        );
+        assert!(
+            !result
+                .classes
+                .values()
+                .any(|c| *c == AllocClass::NonEscapingOuter),
+            "loop-local field stores must not be NonEscapingOuter, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn field_store_into_escaped_binding_escapes() {
+        // `s` escapes (returned), so storing into `s.f` must be Escaping,
+        // even though the store was analyzed before the return was seen.
+        let src = r#"
+func make() -> dict {
+    s := {f: [0, 0]}
+    s.f = [1, 2]
+    return s
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let store_at = src.find("[1, 2]").expect("[1, 2] literal") as u32;
+        let store_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == store_at).then_some(*cls));
+        assert_eq!(
+            store_class,
+            Some(AllocClass::Escaping),
+            "store to an escaped binding's field must be Escaping, classes: {:?}",
             result.classes
         );
     }
