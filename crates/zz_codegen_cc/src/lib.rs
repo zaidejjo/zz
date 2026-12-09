@@ -1345,6 +1345,11 @@ pub fn compile_units_with_sink(
     );
     std::fs::create_dir_all(&tmpdir.0)?;
     let dump_dir = std::env::var("ZZ_DUMP_C").ok().map(PathBuf::from);
+    // `ZZ_BUILD_CACHE=0` disables both the binary cache probe (in zz_build)
+    // and this per-unit object cache: it never reads stale objects and
+    // never writes new ones, so cache pollution across compiler versions
+    // is impossible.
+    let cache_disabled = std::env::var("ZZ_BUILD_CACHE").ok().as_deref() == Some("0");
     // Per-unit object cache (`~/.zz/cache/objects/units/<slug>/`): a TU's
     // object depends only on the exact bytes we compile (this unit's header
     // + code) plus flags and toolchain, so unchanged modules skip clang
@@ -1371,7 +1376,7 @@ pub fn compile_units_with_sink(
             zz_codegen_runtime::strip_quoted_includes(&format!("{}\n{}", unit.header, unit.code));
         let slug = unit_obj_slug(&rt_base, flags_hash, &tu);
         let cached = obj_base.join(&slug).join(format!("{stem}.o"));
-        if is_usable_object(&cached) {
+        if !cache_disabled && is_usable_object(&cached) {
             staged.push((PathBuf::new(), cached, None));
             continue;
         }
@@ -1380,7 +1385,11 @@ pub fn compile_units_with_sink(
         if let Some(dir) = &dump_dir {
             let _ = std::fs::write(dir.join(format!("{stem}.c")), &tu);
         }
-        staged.push((src_path, tmpdir.0.join(format!("{stem}.o")), Some(cached)));
+        staged.push((
+            src_path,
+            tmpdir.0.join(format!("{stem}.o")),
+            if cache_disabled { None } else { Some(cached) },
+        ));
     }
     // Parallel unit compilation. clang -O3 TUs are memory-heavy (~1-2 GB
     // each), so we cap jobs by both core count and an estimated per-job

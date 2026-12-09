@@ -4084,6 +4084,28 @@ pub(crate) fn raw_scalar_text(
                 // path; a boxed emission means the raw variant is unknown.
                 return None;
             }
+            // If `try_emit_math_native_raw` already emitted a libm call
+            // (`(double)(sqrt(x))`, `(int64_t)(floor(x))`, etc.) and
+            // `emit_call` wrapped it in `zz_float((double)(...))`,
+            // strip that wrapper and return the raw scalar text. The
+            // caller will re-wrap with the appropriate `zz_*` constructor.
+            // Only strip for known libm functions to avoid replacing
+            // non-libm `zz_float(...)` wrappers (e.g. pure-ZZ stdlib calls
+            // that happen to be boxed as zz_float).
+            let stripped = emitted
+                .strip_prefix("zz_float(")
+                .or_else(|| emitted.strip_prefix("zz_int("))
+                .or_else(|| emitted.strip_prefix("zz_bool("))
+                .and_then(|s| s.strip_suffix(')'));
+            if let Some(inner) = stripped {
+                let libm_funcs = [
+                    "sin", "cos", "tan", "asin", "acos", "atan", "log", "log10", "exp", "sqrt",
+                    "floor", "ceil",
+                ];
+                if libm_funcs.iter().any(|f| inner.contains(&format!("({f}("))) {
+                    return Some((inner.to_string(), ret_str));
+                }
+            }
             // Non-generic call emitted boxed (outside `_u` bodies): the
             // `_u` variant is still valid raw C text for raw contexts.
             let mangled = mangle(&callee_name);
