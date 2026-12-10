@@ -1730,7 +1730,10 @@ impl<'a> Lexer<'a> {
 }
 
 pub(crate) fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_'
+    // Accept any Unicode letter in any script (Latin with accents, CJK,
+    // Arabic, Cyrillic, Greek, Devanagari, …) plus underscore, matching the
+    // docs' "letter or underscore" rule rather than restricting to ASCII.
+    c.is_alphabetic() || c == '_'
 }
 
 /// Interpolation trigger for both single-line and triple-quoted strings:
@@ -1781,7 +1784,9 @@ fn strip_up_to_indent(line: &str, n: usize) -> String {
 }
 
 fn is_ident_continue(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    // Accept any Unicode alphanumeric char (covers Arabic joining letters,
+    // CJK ideographs, digits in other scripts) plus underscore.
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Token text for a closed single-line string segment `[start, end)`.
