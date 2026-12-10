@@ -25,48 +25,65 @@ pub mod args;
 /// C ABI mirror of the AOT `zz_value` plus linkable runtime constructors.
 pub mod cabi;
 /// `std.crypto` asymmetric crypto + JWT (Ed25519, RSA-2048, HS256/EdDSA).
+#[cfg(feature = "crypto")]
 pub mod crypto_asym;
 /// `std.crypto` core primitives (hashing, HMAC, CSPRNG, constant-time eq).
+#[cfg(feature = "crypto")]
 pub mod crypto_core;
 /// `std.crypto` password hashing (Argon2id, bcrypt).
+#[cfg(feature = "crypto")]
 pub mod crypto_pw;
 /// Hostname-aware TCP dial with per-address fallback (#425, #426).
 pub mod dial;
 /// `std.encoding` text codecs (base64-bytes preserving binary payloads).
+#[cfg(feature = "encoding")]
 pub mod encoding;
 /// Canonical float formatting (IR spec §4): shortest round-trip `Display`
 /// semantics produced by the Rust core; the C backend calls it via the
 /// C ABI instead of reimplementing float printing.
+#[cfg(feature = "float-fmt")]
 pub mod float_fmt;
 /// `std.log` logging + tracing (levels, sinks, JSON, spans).
+#[cfg(feature = "log")]
 pub mod log;
 /// PostgreSQL wire-protocol driver for AOT (`zz_pg_*_raw` FFI over the
 /// shared [`pg_conn`]/[`pg_wire`] driver + pool-handle API).
+#[cfg(feature = "pg")]
 pub mod pg;
 /// PostgreSQL wire-protocol driver (v3.0 extended protocol over blocking
 /// TCP, rustls TLS upgrade): connection/auth, `?N`→`$N` placeholders.
 /// Shared by the VM (`zz_stdlib`) and AOT (`pg` FFI) from this one source.
+#[cfg(feature = "pg")]
 pub mod pg_conn;
 /// PostgreSQL message codecs: auth (MD5/SCRAM), startup/parse/bind/
 /// execute frames, backend parsing, column-type mapping.
+#[cfg(feature = "pg")]
 pub mod pg_wire;
 /// `?N` marker dialect rendering shared by the SQL backends.
+#[cfg(feature = "pg")]
 pub mod placeholders;
 /// `std.process` subprocess control (run, spawn/wait, exit, pid).
+#[cfg(feature = "process")]
 pub mod process;
 /// `std.pty` pseudo-terminal control (open, read/write, size, slave setup).
+#[cfg(feature = "pty")]
 pub mod pty;
 /// `std.regexp` implementation (safe pool API + `extern "C"` FFI).
+#[cfg(feature = "regex")]
 pub mod regexp;
 /// `std.signal` yield-point signal delivery (sigaction + pending flag).
+#[cfg(feature = "signal")]
 pub mod signal;
 /// `std.sys` system information (os, arch, cpu, hostname, memory).
+#[cfg(feature = "sys")]
 pub mod sys;
 /// `std.term` terminal control (raw mode, single-key reads, size).
+#[cfg(feature = "term")]
 pub mod term;
 /// `std.time` high-resolution extension (ns/µs clocks, micro sleeps).
 pub mod time_ext;
 /// `net.tls_connect` rustls TLS client shared by VM and AOT.
+#[cfg(feature = "tls")]
 pub mod tls_conn;
 /// `net.unix_connect` Unix-domain client shared by VM and AOT.
 #[cfg(unix)]
@@ -76,6 +93,7 @@ pub mod unix_conn;
 #[path = "unix_conn_stub.rs"]
 pub mod unix_conn;
 /// `std.uuid` identifier generation (v4 random, v7 time-ordered).
+#[cfg(feature = "uuid")]
 pub mod uuid;
 
 /// Opaque handle value: the tag of the owning module plus a pool id.

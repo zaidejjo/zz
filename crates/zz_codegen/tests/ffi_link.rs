@@ -23,7 +23,7 @@ use zz_codegen::ffi::{ffi_prelude, link_args, FFI_VERSION};
 #[test]
 #[cfg(not(windows))]
 fn link_staticlib_from_c() {
-    let (mut args, _rt_lib) = match link_args(false) {
+    let (mut args, _rt_lib) = match link_args(false, &["crypto".to_string()]) {
         Ok(a) => a,
         Err(e) => panic!("link_args failed: {e}"),
     };

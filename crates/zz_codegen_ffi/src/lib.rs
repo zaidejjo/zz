@@ -105,6 +105,138 @@ pub fn needs_curl_link(natives: &HashSet<String>) -> bool {
     natives.iter().any(|n| is_http_client_native(n))
 }
 
+/// Map reachable natives to the `zz_native_rt` Cargo features required to
+/// build a staticlib that provides their `zz_rt_*` symbols. Coarse feature
+/// groups (see `crates/zz_native_rt/Cargo.toml`); a program reaching
+/// `std.regexp.*` enables only the `regex` feature, not crypto/tls/etc.
+///
+/// Callers sort + dedup the result so the feature string is stable and the
+/// native-rt cache key is deterministic.
+pub fn native_rt_features(natives: &HashSet<String>) -> Vec<String> {
+    let mut out: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for n in natives {
+        if is_sql_native(n) {
+            // pg implies tls (pg_conn does the rustls TLS upgrade).
+            out.insert("pg".to_string());
+            out.insert("tls".to_string());
+            continue;
+        }
+        match n.as_str() {
+            "std.regexp.compile"
+            | "std.regexp.find"
+            | "std.regexp.is_match"
+            | "std.regexp.captures"
+            | "std.regexp.replace_all" => {
+                out.insert("regex".to_string());
+            }
+            "std.crypto.argon2_hash"
+            | "std.crypto.argon2_verify"
+            | "std.crypto.bcrypt_hash"
+            | "std.crypto.bcrypt_verify"
+            | "std.crypto.ct_eq"
+            | "std.crypto.ed25519_keypair"
+            | "std.crypto.ed25519_sign"
+            | "std.crypto.ed25519_verify"
+            | "std.crypto.hmac_sha256"
+            | "std.crypto.jwt_decode"
+            | "std.crypto.jwt_decode_ed"
+            | "std.crypto.jwt_encode"
+            | "std.crypto.jwt_encode_ed"
+            | "std.crypto.random_bytes"
+            | "std.crypto.rsa_keypair"
+            | "std.crypto.rsa_sign"
+            | "std.crypto.rsa_verify"
+            | "std.crypto.sha256"
+            | "std.crypto.sha256_bytes"
+            | "std.crypto.sha512" => {
+                out.insert("crypto".to_string());
+            }
+            "std.net.tls_connect"
+            | "std.net.tls_connect_insecure"
+            | "std.net.tls_connect_with_ca"
+            | "std.net.tls_write"
+            | "std.net.tls_write_bytes"
+            | "std.net.tls_read"
+            | "std.net.tls_read_bytes"
+            | "std.net.tls_read_exact"
+            | "std.net.tls_readline"
+            | "std.net.tls_set_read_timeout"
+            | "std.net.tls_set_write_timeout"
+            | "std.net.tls_close"
+            | "std.net.tls_peer_addr"
+            | "std.net.tls_listen"
+            | "std.net.tls_accept"
+            | "std.net.tls_shutdown"
+            | "std.tls.close"
+            | "std.tls.connect"
+            | "std.tls.connect_insecure"
+            | "std.tls.connect_with_ca"
+            | "std.tls.read"
+            | "std.tls.read_bytes"
+            | "std.tls.read_exact"
+            | "std.tls.read_line"
+            | "std.tls.set_read_timeout"
+            | "std.tls.set_write_timeout"
+            | "std.tls.shutdown"
+            | "std.tls.write"
+            | "std.tls.write_bytes"
+            | "std.tls_listener.accept"
+            | "std.tls_listener.close"
+            | "std.tls_listener.shutdown" => {
+                out.insert("tls".to_string());
+            }
+            "std.process.exit"
+            | "std.process.pid"
+            | "std.process.run"
+            | "std.process.run_with_env"
+            | "std.process.spawn"
+            | "std.process.spawn_pty"
+            | "std.process.wait" => {
+                out.insert("process".to_string());
+            }
+            "std.pty.open" | "std.pty.read" | "std.pty.write" | "std.pty.grantpt"
+            | "std.pty.ptsname" | "std.pty.unlockpt" | "std.pty.set_winsz" | "std.pty.isatty" => {
+                out.insert("pty".to_string());
+            }
+            "std.term.enable_raw"
+            | "std.term.disable_raw"
+            | "std.term.read_key"
+            | "std.term.flush"
+            | "std.term.is_tty"
+            | "std.term.get_size"
+            | "std.term.poll" => {
+                out.insert("term".to_string());
+            }
+            "std.signal.install"
+            | "std.signal.raise"
+            | "std.signal.pending"
+            | "std.signal.run_pending" => {
+                out.insert("signal".to_string());
+            }
+            "std.sys.os" | "std.sys.arch" | "std.sys.cpu_count" | "std.sys.hostname"
+            | "std.sys.total_mem" | "std.sys.avail_mem" => {
+                out.insert("sys".to_string());
+            }
+            "std.uuid.v4" | "std.uuid.v7" | "std.uuid.is_valid" | "std.uuid.parse" => {
+                out.insert("uuid".to_string());
+            }
+            "std.encoding.base64_decode_bytes" => {
+                out.insert("encoding".to_string());
+            }
+            "std.log.debug" | "std.log.error" | "std.log.info" | "std.log.warn"
+            | "std.log.trace" | "std.log.set_level" | "std.log.get_level"
+            | "std.log.set_format" | "std.log.span_begin" | "std.log.to_stderr"
+            | "std.log.to_file" => {
+                out.insert("log".to_string());
+            }
+            _ => {}
+        }
+    }
+    let mut out: Vec<String> = out.into_iter().collect();
+    out.sort();
+    out
+}
+
 /// Single source of truth for the link-policy decision: should the AOT link
 /// pull in `libzz_native_rt.a` (and thereby provide `zz_float_format_raw`)?
 ///
@@ -204,16 +336,19 @@ fn target_dir(root: &std::path::Path) -> PathBuf {
 /// Fast-path: if the archive already exists and is newer than every source
 /// file under `crates/zz_native_rt/src/`, skip `cargo build` entirely.
 /// This turns the common case (lib already built) from 0.5-50s → ~0ms.
-pub fn ensure_staticlib(release: bool) -> Result<PathBuf, FfiError> {
-    resolve_staticlib(release).map(|(lib, _)| lib)
+pub fn ensure_staticlib(release: bool, features: &[String]) -> Result<PathBuf, FfiError> {
+    resolve_staticlib(release, features).map(|(lib, _)| lib)
 }
 
 /// How the native runtime archive would be resolved: which strategy found
 /// it and where the archive lives. Used by `zz doctor` to audit the
 /// environment so contributors know whether `zz build` / `zz run --native`
 /// can link without `ZZ_NATIVE_RT_DIR`.
-pub fn native_rt_resolution(release: bool) -> Result<(PathBuf, RtSource, &'static str), FfiError> {
-    let (lib, source) = resolve_staticlib(release)?;
+pub fn native_rt_resolution(
+    release: bool,
+    features: &[String],
+) -> Result<(PathBuf, RtSource, &'static str), FfiError> {
+    let (lib, source) = resolve_staticlib(release, features)?;
     let strategy = match source {
         RtSource::Cargo => "cargo build from workspace sources",
         RtSource::Cached => "content-addressed cache",
@@ -237,12 +372,12 @@ pub enum RtSource {
     Prebuilt,
 }
 
-fn resolve_staticlib(release: bool) -> Result<(PathBuf, RtSource), FfiError> {
+fn resolve_staticlib(release: bool, features: &[String]) -> Result<(PathBuf, RtSource), FfiError> {
     // 1. Explicit `$ZZ_NATIVE_RT_DIR`: Cargo.toml → cargo build, bare
     // archive → use directly. Anything else is a loud misconfiguration.
     if let Some(dir) = std::env::var_os("ZZ_NATIVE_RT_DIR").map(PathBuf::from) {
         if dir.join("Cargo.toml").is_file() {
-            return build_staticlib(&dir, release);
+            return build_staticlib(&dir, release, features);
         }
         let prebuilt = dir.join(lib_file_name());
         if prebuilt.is_file() {
@@ -257,7 +392,7 @@ fn resolve_staticlib(release: bool) -> Result<(PathBuf, RtSource), FfiError> {
     }
     // 2. Dev checkout (compile-time baked layout).
     if let Some(root) = checkout_root() {
-        return build_staticlib(&root, release);
+        return build_staticlib(&root, release, features);
     }
     // 3. Runtime workspace-root fallback: walk up from CWD and the exe
     // directory looking for a Cargo.toml whose tree contains
@@ -265,7 +400,7 @@ fn resolve_staticlib(release: bool) -> Result<(PathBuf, RtSource), FfiError> {
     // checkout_root() path is stale, so no ZZ_NATIVE_RT_DIR is required
     // when building from a source checkout on any machine.
     if let Some(root) = runtime_checkout_root() {
-        return build_staticlib(&root, release);
+        return build_staticlib(&root, release, features);
     }
     // 4. Release install: archive shipped next to the binaries.
     if let Some(dir) = find_bundled_libdir() {
@@ -483,30 +618,48 @@ fn find_shipped_libstd(libdir: &std::path::Path, os: TargetOs) -> Option<String>
 
 /// Build or reuse the native runtime archive: returns the path to link and
 /// how it was obtained (content-addressed cache hit vs cargo build).
-fn build_staticlib(root: &std::path::Path, release: bool) -> Result<(PathBuf, RtSource), FfiError> {
+fn build_staticlib(
+    root: &std::path::Path,
+    release: bool,
+    features: &[String],
+) -> Result<(PathBuf, RtSource), FfiError> {
     // Content-addressed user cache first: survives `cargo clean`, crate
     // re-clones and separate checkouts of the same source. The key covers
     // the whole runtime tree, the workspace manifest/lockfile and
     // rustflags, so a hit is byte-equivalent to rebuilding.
     let cache_base = zz_paths::paths::build_cache_dir();
-    if let Some(hit) = cached_native_rt(&cache_base, root, release) {
+    if let Some(hit) = cached_native_rt(&cache_base, root, release, features) {
         return Ok((hit, RtSource::Cached));
     }
 
     let lib = target_dir(root)
         .join(if release { "release" } else { "debug" })
         .join(lib_file_name());
+    // Sidecar recording which feature set the archive at `lib` was built
+    // with, so the fast-path below never reuses an archive built for a
+    // different feature set (e.g. a regex-only archive for a tls program).
+    let features_sidecar = lib.with_extension("a.features");
+    let features_fp = features.join(",");
 
-    // Fast-path: skip cargo build when the archive is already up-to-date.
+    // Fast-path: skip cargo build when the archive is already up-to-date
+    // *and* was built for the same feature set. An absent sidecar means the
+    // archive predates feature tracking (or was built by plain `cargo
+    // build`), so we never fast-path it — cargo rebuilds and writes the
+    // sidecar.
     if lib.is_file() {
         if let Some(lib_mtime) = file_mtime(&lib) {
             let src_dir = root.join("crates").join("zz_native_rt").join("src");
-            if !src_dir_mtime_newer_than(&src_dir, lib_mtime) {
+            let sidecar_matches = std::fs::read_to_string(&features_sidecar)
+                .map(|s| s == features_fp)
+                .unwrap_or(false);
+            if !src_dir_mtime_newer_than(&src_dir, lib_mtime) && sidecar_matches {
                 let snap = snapshot_staticlib(&lib, release)?;
-                return Ok(match publish_native_rt(&cache_base, root, release, &snap) {
-                    Some(path) => (path, RtSource::Cached),
-                    None => (snap, RtSource::Cargo),
-                });
+                return Ok(
+                    match publish_native_rt(&cache_base, root, release, features, &snap) {
+                        Some(path) => (path, RtSource::Cached),
+                        None => (snap, RtSource::Cargo),
+                    },
+                );
             }
         }
     }
@@ -518,14 +671,25 @@ fn build_staticlib(root: &std::path::Path, release: bool) -> Result<(PathBuf, Rt
     // dual-engine parity harness on cold caches — whichever fixture
     // triggers the one-time staticlib build gains a stray stderr line).
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-        eprintln!("zz: building native runtime (cargo build -p zz_native_rt{release_flag})...");
+        let features_str = if features.is_empty() {
+            String::new()
+        } else {
+            format!(" --features {}", features.join(" "))
+        };
+        eprintln!(
+            "zz: building native runtime (cargo build -p zz_native_rt{release_flag}{features_str})..."
+        );
     }
     let mut cmd = Command::new("cargo");
     cmd.arg("build")
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
         .arg("-p")
-        .arg("zz_native_rt");
+        .arg("zz_native_rt")
+        .arg("--no-default-features");
+    if !features.is_empty() {
+        cmd.arg("--features").arg(features.join(","));
+    }
     if release {
         cmd.arg("--release");
     }
@@ -544,6 +708,9 @@ fn build_staticlib(root: &std::path::Path, release: bool) -> Result<(PathBuf, Rt
             lib.display()
         )));
     }
+    // Record which feature set this archive was built with so the fast-path
+    // never reuses it for a different feature set.
+    let _ = std::fs::write(&features_sidecar, &features_fp);
     // Release archives ship debug info (workspace profile keeps it:
     // ~200M with DWARF) and every downstream `-O3 -flto=thin` link
     // would page it all in — the link-time OOM on small boxes. The
@@ -551,25 +718,32 @@ fn build_staticlib(root: &std::path::Path, release: bool) -> Result<(PathBuf, Rt
     // link cost: `snapshot_staticlib` strips the copy it publishes and
     // never mutates the cargo output (a linker may be reading it).
     let snap = snapshot_staticlib(&lib, release)?;
-    Ok(match publish_native_rt(&cache_base, root, release, &snap) {
-        Some(path) => (path, RtSource::Cached),
-        None => (snap, RtSource::Cargo),
-    })
+    Ok(
+        match publish_native_rt(&cache_base, root, release, features, &snap) {
+            Some(path) => (path, RtSource::Cached),
+            None => (snap, RtSource::Cargo),
+        },
+    )
 }
 
 /// Bump when the key inputs or the on-disk layout change; old entries then
 /// stop matching (and are pruned by age/count).
-const NATIVE_RT_CACHE_VERSION: &str = "v1";
+const NATIVE_RT_CACHE_VERSION: &str = "v2";
 
 /// Content key for a workspace-built `zz_native_rt` archive.
 ///
 /// Covers every byte under `crates/zz_native_rt`, the workspace manifest
 /// and lockfile (dependency graph + `[profile.*]`), Cargo config and
-/// rustflags (they change codegen), and the profile. Returns `None` when
-/// `root` is not the workspace layout — an explicit `ZZ_NATIVE_RT_DIR`
-/// points at an arbitrary crate tree whose inputs cannot be enumerated
-/// safely, so those builds are never cached.
-fn native_rt_cache_key(root: &std::path::Path, release: bool) -> Option<String> {
+/// rustflags (they change codegen), the profile, and the enabled features
+/// (so a regex-only archive is never reused for a tls program). Returns
+/// `None` when `root` is not the workspace layout — an explicit
+/// `ZZ_NATIVE_RT_DIR` points at an arbitrary crate tree whose inputs cannot
+/// be enumerated safely, so those builds are never cached.
+fn native_rt_cache_key(
+    root: &std::path::Path,
+    release: bool,
+    features: &[String],
+) -> Option<String> {
     use std::hash::{Hash, Hasher};
 
     let crate_dir = root.join("crates").join("zz_native_rt");
@@ -602,6 +776,10 @@ fn native_rt_cache_key(root: &std::path::Path, release: bool) -> Option<String> 
         lock.hash(h);
         cargo_config.hash(h);
         rustflags.hash(h);
+        // Features are sorted + deduped by callers, so the key is stable.
+        for f in features {
+            f.hash(h);
+        }
         for (rel, bytes) in &files {
             rel.hash(h);
             bytes.hash(h);
@@ -663,8 +841,9 @@ fn cached_native_rt(
     base: &std::path::Path,
     root: &std::path::Path,
     release: bool,
+    features: &[String],
 ) -> Option<PathBuf> {
-    let key = native_rt_cache_key(root, release)?;
+    let key = native_rt_cache_key(root, release, features)?;
     let lib = base.join("native-rt").join(key).join(lib_file_name());
     is_static_archive(&lib).then_some(lib)
 }
@@ -680,9 +859,10 @@ fn publish_native_rt(
     base: &std::path::Path,
     root: &std::path::Path,
     release: bool,
+    features: &[String],
     snapshot: &std::path::Path,
 ) -> Option<PathBuf> {
-    let key = native_rt_cache_key(root, release)?;
+    let key = native_rt_cache_key(root, release, features)?;
     let dir = base.join("native-rt").join(&key);
     let dst = dir.join(lib_file_name());
     if is_static_archive(&dst) {
@@ -709,7 +889,7 @@ fn publish_native_rt(
     if std::fs::rename(&tmp, &dst).is_err() {
         // Lost the publish race: adopt the winner if it is complete.
         let _ = std::fs::remove_file(&tmp);
-        return cached_native_rt(base, root, release);
+        return cached_native_rt(base, root, release, features);
     }
     prune_native_rt_cache(&base.join("native-rt"), &key);
     Some(dst)
@@ -1234,8 +1414,11 @@ fn find_libstd(libdir: &std::path::Path, os: TargetOs) -> Result<String, FfiErro
 /// Returned flags are appended after the program object on the `cc` command
 /// line. Windows targets get the archive by absolute path plus MSVC import
 /// libraries (the driver is GNU-flavoured `clang`/`zig cc`, not clang-cl).
-pub fn link_args(release: bool) -> Result<(Vec<String>, PathBuf), FfiError> {
-    link_args_for_target(release, None)
+///
+/// `features` is the sorted, deduplicated set of `zz_native_rt` Cargo
+/// features used to build the archive (passed through to `resolve_staticlib`).
+pub fn link_args(release: bool, features: &[String]) -> Result<(Vec<String>, PathBuf), FfiError> {
+    link_args_for_target(release, None, features)
 }
 
 /// [`link_args`] scoped to a `--target=<triple>` cross triple: the
@@ -1243,8 +1426,9 @@ pub fn link_args(release: bool) -> Result<(Vec<String>, PathBuf), FfiError> {
 pub fn link_args_for_target(
     release: bool,
     target: Option<&str>,
+    features: &[String],
 ) -> Result<(Vec<String>, PathBuf), FfiError> {
-    let (lib, _source) = resolve_staticlib(release)?;
+    let (lib, _source) = resolve_staticlib(release, features)?;
     let libdir = lib
         .parent()
         .map(|p| p.to_path_buf())
@@ -1510,7 +1694,7 @@ mod tests {
     #[test]
     fn static_link_prefers_rlib_without_rpath() {
         // The #303 contract: static libstd, no `-l:`, no RUNPATH.
-        let (args, _lib) = link_args(false).expect("link_args");
+        let (args, _lib) = link_args(false, &[]).expect("link_args");
         let joined = args.join(" ");
         assert!(
             joined.contains(".rlib"),
@@ -1792,7 +1976,7 @@ mod tests {
         // native_rt_resolution should either resolve an archive (cargo
         // checkout or bundled libdir) or fail cleanly with all strategies
         // named. On this dev checkout it resolves via the cargo target dir.
-        match native_rt_resolution(false) {
+        match native_rt_resolution(false, &[]) {
             Ok((lib, source, strategy)) => {
                 assert!(
                     lib.is_file(),
@@ -1876,14 +2060,14 @@ mod tests {
     #[test]
     fn native_rt_cache_key_is_content_addressed() {
         let root = temp_workspace("key");
-        let key = native_rt_cache_key(&root, true).expect("workspace key");
-        assert_eq!(key, native_rt_cache_key(&root, true).unwrap());
+        let key = native_rt_cache_key(&root, true, &[]).expect("workspace key");
+        assert_eq!(key, native_rt_cache_key(&root, true, &[]).unwrap());
         // 128-bit hex + a readable version prefix.
         assert!(key.starts_with(NATIVE_RT_CACHE_VERSION));
         assert_eq!(key.len(), NATIVE_RT_CACHE_VERSION.len() + 1 + 32);
 
         // Profile, source bytes, and the locked dependency graph all feed it.
-        assert_ne!(key, native_rt_cache_key(&root, false).unwrap());
+        assert_ne!(key, native_rt_cache_key(&root, false, &[]).unwrap());
         std::fs::write(
             root.join("crates")
                 .join("zz_native_rt")
@@ -1892,15 +2076,15 @@ mod tests {
             "pub fn a() { let _ = 1; }\n",
         )
         .unwrap();
-        assert_ne!(key, native_rt_cache_key(&root, true).unwrap());
-        let changed = native_rt_cache_key(&root, true).unwrap();
+        assert_ne!(key, native_rt_cache_key(&root, true, &[]).unwrap());
+        let changed = native_rt_cache_key(&root, true, &[]).unwrap();
         std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-        assert_ne!(changed, native_rt_cache_key(&root, true).unwrap());
+        assert_ne!(changed, native_rt_cache_key(&root, true, &[]).unwrap());
 
         // A directory that is not the workspace layout is never cached.
         let plain = root.join("elsewhere");
         std::fs::create_dir_all(&plain).unwrap();
-        assert_eq!(native_rt_cache_key(&plain, true), None);
+        assert_eq!(native_rt_cache_key(&plain, true, &[]), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1914,27 +2098,27 @@ mod tests {
         bytes.resize(4096, 0x7f);
         std::fs::write(&snapshot, &bytes).unwrap();
 
-        assert_eq!(cached_native_rt(&base, &root, true), None);
-        let published = publish_native_rt(&base, &root, true, &snapshot).expect("publish");
+        assert_eq!(cached_native_rt(&base, &root, true, &[]), None);
+        let published = publish_native_rt(&base, &root, true, &[], &snapshot).expect("publish");
         assert!(published.starts_with(base.join("native-rt")));
         assert_eq!(std::fs::read(&published).unwrap(), bytes);
         assert_eq!(
-            cached_native_rt(&base, &root, true).as_ref(),
+            cached_native_rt(&base, &root, true, &[]).as_ref(),
             Some(&published)
         );
         // Empty or non-archive snapshots are never published.
         let empty = root.join("empty.a");
         std::fs::write(&empty, b"").unwrap();
-        assert_eq!(publish_native_rt(&base, &root, false, &empty), None);
+        assert_eq!(publish_native_rt(&base, &root, false, &[], &empty), None);
         let garbage = root.join("garbage.a");
         std::fs::write(&garbage, vec![0x7fu8; 4096]).unwrap();
-        assert_eq!(publish_native_rt(&base, &root, false, &garbage), None);
-        assert_eq!(cached_native_rt(&base, &root, false), None);
+        assert_eq!(publish_native_rt(&base, &root, false, &[], &garbage), None);
+        assert_eq!(cached_native_rt(&base, &root, false, &[]), None);
         // A corrupted cache entry (right key, wrong bytes) is not linked.
-        let key = native_rt_cache_key(&root, true).unwrap();
+        let key = native_rt_cache_key(&root, true, &[]).unwrap();
         let corrupt = base.join("native-rt").join(key).join(lib_file_name());
         std::fs::write(&corrupt, b"not an archive").unwrap();
-        assert_eq!(cached_native_rt(&base, &root, true), None);
+        assert_eq!(cached_native_rt(&base, &root, true, &[]), None);
 
         // Moving the source bumps the key: the old entry is not reused.
         std::fs::write(
@@ -1945,7 +2129,7 @@ mod tests {
             "pub fn b() {}\n",
         )
         .unwrap();
-        assert_eq!(cached_native_rt(&base, &root, true), None);
+        assert_eq!(cached_native_rt(&base, &root, true, &[]), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }

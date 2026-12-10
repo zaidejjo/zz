@@ -967,8 +967,9 @@ fn push_link_inputs(
     // Int-only programs skip the `libzz_native_rt.a` link entirely, which
     // avoids a multi-minute `cargo build` on a cold cache.
     if zz_codegen_ffi::needs_native_runtime_link(opts) {
-        let (extra, rt_lib) = zz_codegen_ffi::link_args_for_target(opts.optimize, target)
-            .map_err(|e| BuildError::NativeRt { reason: e.0 })?;
+        let (extra, rt_lib) =
+            zz_codegen_ffi::link_args_for_target(opts.optimize, target, &opts.native_rt_features)
+                .map_err(|e| BuildError::NativeRt { reason: e.0 })?;
         // Pre-#303 fallback (shared libstd): sidecar the shipped shared
         // libs next to the output binary (`$ORIGIN` rpath on Unix,
         // DLL next to .exe on Windows) so it runs with no toolchain.
@@ -1643,7 +1644,8 @@ pub fn emit_c_plus_script(
                 rt_link.push_str(&flag);
             }
         }
-        match zz_codegen_ffi::link_args_for_target(opts.optimize, target) {
+        match zz_codegen_ffi::link_args_for_target(opts.optimize, target, &opts.native_rt_features)
+        {
             Ok((args, _)) => {
                 for a in &args {
                     rt_link.push(' ');
