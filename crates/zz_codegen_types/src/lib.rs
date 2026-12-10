@@ -40,6 +40,11 @@ pub struct BuildOptions {
     /// float. Opt-in via `--optimize-max`; trades build time and float
     /// semantics for peak runtime speed.
     pub optimize_max: bool,
+    /// Features to enable when building the `zz_native_rt` staticlib, derived
+    /// from reachable natives (e.g. `std.regexp.*` → `regex`). Empty means the
+    /// archive is built with `--no-default-features` and no features (only the
+    /// ungated modules). Populated by `zz_build` from `reach.natives`.
+    pub native_rt_features: Vec<String>,
     pub plugin_artifacts: Vec<PathBuf>,
     pub plugin_link_args: Vec<String>,
     pub embed_assets: Vec<EmbedAsset>,
@@ -68,6 +73,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: false,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: false,
             optimize_max: false,
         }
@@ -94,6 +100,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: false,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: false,
             optimize_max: false,
         }
@@ -120,6 +127,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: false,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: false,
             optimize_max: false,
         }
@@ -146,6 +154,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: false,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: false,
             optimize_max: false,
         }
@@ -172,6 +181,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: true,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: true,
             optimize_max: true,
         }
@@ -198,6 +208,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: true,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: false,
             optimize_max: false,
         }
@@ -224,6 +235,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: true,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: false,
             optimize_max: false,
         }
@@ -250,6 +262,7 @@ impl BuildOptions {
             verbose: false,
             native_cpu: false,
             profile_path: None,
+            native_rt_features: Vec::new(),
             relaxed_float: false,
             optimize_max: false,
         }

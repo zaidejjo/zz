@@ -7,27 +7,93 @@ license.workspace = true
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[features]
+# Umbrella: every module + every heavy dep (preserves current behavior for
+# workspace dependents such as zz_stdlib / zz_runtime / zz_codegen_ffi).
+default = ["all"]
+all = [
+    "crypto",
+    "tls",
+    "pg",
+    "http",
+    "process",
+    "pty",
+    "term",
+    "signal",
+    "sys",
+    "uuid",
+    "encoding",
+    "log",
+    "regex",
+    "float-fmt",
+]
+# std.float_fmt: canonical float formatting, std-only (no heavy deps).
+float-fmt = []
+# std.regexp: regex engine (socket2 is pulled by the `tls` feature, used by
+# `tls_conn`; `regexp.rs` itself does not need it).
+regex = ["dep:regex"]
+# std.crypto: hashing/HMAC/rand/Ed25519/RSA/JWT/password hashing.
+crypto = [
+    "dep:sha2",
+    "dep:hmac",
+    "dep:subtle",
+    "dep:argon2",
+    "dep:bcrypt",
+    "dep:getrandom",
+    "dep:rand_core",
+    "dep:ed25519-dalek",
+    "dep:rsa",
+    "dep:serde_json",
+]
+# net.tls_* / std.tls_*: rustls client (+ socket2 TCP options in tls_conn).
+tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types", "dep:rustls-pemfile", "dep:socket2"]
+# std.sqlz / std.pg: postgres wire driver (implies tls for TLS upgrade).
+pg = ["tls"]
+# std.http.get/post/fetch/post_json: curl lives in the C runtime, so this
+# is a no-op feature kept for symmetry with the other groups.
+http = []
+# std.process: subprocess control (libc is unconditional).
+process = []
+# std.pty: pseudo-terminal control (libc is unconditional).
+pty = []
+# std.term: terminal control (libc is unconditional).
+term = []
+# std.signal: yield-point signal delivery (libc is unconditional).
+signal = []
+# std.sys: system information.
+sys = ["dep:sysinfo"]
+# std.uuid: identifier generation.
+uuid = ["dep:uuid"]
+# std.encoding: base64 text codecs.
+encoding = ["dep:base64"]
+# std.log: logging + tracing (serde_json for JSON output).
+log = ["dep:serde_json"]
+
 [dependencies]
-base64 = "0.22"
+# Gated behind features; base64/libc default off so a feature-specific build
+# (e.g. --no-default-features --features regex) does not pull them in.
+base64 = { version = "0.22", optional = true }
+# libc + getrandom stay unconditional: tiny crates used by unix_conn /
+# crypto_core without a dedicated feature gate.
 libc = "0.2"
-regex = "1"
-sha2 = { version = "0.10", features = ["oid"] }
-hmac = "0.12"
-subtle = "2"
-getrandom = "0.3"
-argon2 = "0.5"
-bcrypt = "0.15"
-rand_core = { version = "0.6", features = ["getrandom"] }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
-rsa = "0.9"
-serde_json = "1"
-sysinfo = "0.30"
-uuid = { version = "1", features = ["v4", "v7"] }
-rustls = { workspace = true }
-webpki-roots = "1"
-rustls-pki-types = "1"
-rustls-pemfile = "2.2.0"
-socket2 = "0.6"
+regex = { version = "1", optional = true }
+sha2 = { version = "0.10", features = ["oid"], optional = true }
+hmac = { version = "0.12", optional = true }
+subtle = { version = "2", optional = true }
+getrandom = { version = "0.3", optional = true }
+argon2 = { version = "0.5", optional = true }
+bcrypt = { version = "0.15", optional = true }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+ed25519-dalek = { version = "2", features = ["rand_core"], optional = true }
+rsa = { version = "0.9", optional = true }
+serde_json = { version = "1", optional = true }
+sysinfo = { version = "0.30", optional = true }
+uuid = { version = "1", features = ["v4", "v7"], optional = true }
+rustls = { workspace = true, optional = true }
+webpki-roots = { version = "1", optional = true }
+rustls-pki-types = { version = "1", optional = true }
+rustls-pemfile = { version = "2.2.0", optional = true }
+socket2 = { version = "0.6", optional = true }
 
 [dev-dependencies]
 rcgen = "0.13"

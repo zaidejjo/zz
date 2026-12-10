@@ -1915,6 +1915,17 @@ pub fn build_release(
     // program's reachable-scope scan misses because `<top>` span types are
     // dropped by `merge_typed_programs`.
     opts.native_rt = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
+    // Which `zz_native_rt` Cargo features the archive must be built with,
+    // derived from reachable natives. Derived before `float_link` so a
+    // float-bearing program also gets the `float-fmt` feature (the staticlib
+    // supplies `zz_float_format_raw`).
+    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
+    if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
+        features.push("float-fmt".to_string());
+    }
+    features.sort();
+    features.dedup();
+    opts.native_rt_features = features;
     opts.float_link = opts.float_link || user_float;
     // Default-static fallback for missing static system libraries: only
     // the libraries the program actually needs are probed (cached per

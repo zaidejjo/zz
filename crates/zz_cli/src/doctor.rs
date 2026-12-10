@@ -133,7 +133,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // dev checkouts may only have debug built. Report per-profile status.
     let mut rt_sources: Vec<(bool, RtSource, PathBuf, &'static str)> = Vec::new();
     for release in [false, true] {
-        match ffi::native_rt_resolution(release) {
+        match ffi::native_rt_resolution(release, &[]) {
             Ok((lib, source, strategy)) => {
                 rt_sources.push((release, source, lib, strategy));
             }
