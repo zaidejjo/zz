@@ -1124,20 +1124,25 @@ fn check_program_impl(
             } else if is_unresolved_container(&rt) {
                 // Z0071: an unresolved container (e.g. `n := []`) whose element
                 // type was pinned by later usage. Suggest a concrete annotation.
-                let suggested = checker.usage_context.get(&name).map_or_else(
-                    || "int".to_string(),
-                    |ctx| {
-                        if ctx.used_arithmetic || ctx.used_as_index {
-                            "int".to_string()
-                        } else if ctx.used_as_string {
-                            "str".to_string()
-                        } else if let Some(ty) = &ctx.unified_with {
-                            ty.to_string()
-                        } else {
-                            "int".to_string()
-                        }
-                    },
-                );
+                let bare = name.rsplit('.').next().unwrap_or(&name);
+                // Look up usage context under both the namespaced key
+                // (module-level standalone checks) and the bare name (as
+                // recorded by check_expr/check_arith for `n` in `n + 1`).
+                let ctx = checker
+                    .usage_context
+                    .get(&name)
+                    .or_else(|| checker.usage_context.get(bare));
+                let suggested = match ctx {
+                    Some(ctx) if ctx.used_arithmetic || ctx.used_as_index => {
+                        Some("int".to_string())
+                    }
+                    Some(ctx) if ctx.used_as_string => Some("str".to_string()),
+                    Some(ctx) => ctx.unified_with.as_ref().map(|ty| ty.to_string()),
+                    None => None,
+                };
+                let Some(suggested) = suggested else {
+                    continue;
+                };
                 // The binding key may be namespaced (`module.n`) for standalone
                 // file checks; the fixit must use the bare name so the
                 // replacement is valid source (`n: int = 0`).

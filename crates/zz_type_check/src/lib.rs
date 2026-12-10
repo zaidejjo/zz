@@ -274,6 +274,10 @@ pub trait TypeCheckOps {
     /// exactly, or one side can be unified with the other.
     fn check_array_concat(&mut self, a: &Type, b: &Type, span: Span) -> Type;
 
+    /// Record arithmetic usage for operands so the deferred Z0071 hint can
+    /// suggest a concrete type.
+    fn record_arith_usage(&mut self, left: &Expr, right: &Expr);
+
     /// True when a `head.method(args)` call must be read as a method call
     /// even though `head.method` also names a seeded free function: the
     /// head is a genuine local value, the direct reading is already
@@ -2176,23 +2180,13 @@ impl TypeCheckOps for Checker {
             (Type::Array(inner), _) | (_, Type::Array(inner))
                 if matches!(inner.as_ref(), Type::Var(_)) =>
             {
-                if let Expr::Ident { name, .. } = left {
-                    self.record_usage(name, UsageUsage::Arithmetic);
-                }
-                if let Expr::Ident { name, .. } = right {
-                    self.record_usage(name, UsageUsage::Arithmetic);
-                }
+                self.record_arith_usage(left, right);
                 Type::Int
             }
             (Type::Dict(k, v), _) | (_, Type::Dict(k, v))
                 if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_))) =>
             {
-                if let Expr::Ident { name, .. } = left {
-                    self.record_usage(name, UsageUsage::Arithmetic);
-                }
-                if let Expr::Ident { name, .. } = right {
-                    self.record_usage(name, UsageUsage::Arithmetic);
-                }
+                self.record_arith_usage(left, right);
                 Type::Int
             }
             (a, b) => {
@@ -2222,6 +2216,25 @@ impl TypeCheckOps for Checker {
                     self.errors.push(diag);
                 }
                 Type::Error
+            }
+        }
+    }
+
+    /// Record arithmetic usage for bare-identifier operands, so the deferred
+    /// Z0071 hint can suggest a concrete type. Handles both `Expr::Ident` and
+    /// namespaced `Expr::Path` (e.g. `n_empty.n`) that standalone-file checks
+    /// produce, recording under the bare name.
+    fn record_arith_usage(&mut self, left: &Expr, right: &Expr) {
+        for expr in [left, right] {
+            let name = match expr {
+                Expr::Ident { name, .. } => Some(name.clone()),
+                Expr::Path { parts, .. } => parts.last().cloned(),
+                _ => None,
+            };
+            if let Some(name) = name {
+                if !name.is_empty() {
+                    self.record_usage(&name, UsageUsage::Arithmetic);
+                }
             }
         }
     }
