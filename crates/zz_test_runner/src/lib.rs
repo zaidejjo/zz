@@ -35,7 +35,7 @@ use zz_frontend::doctest;
 use zz_frontend::span::Span;
 use zz_frontend::test_attr::{self, TestMeta};
 use zz_loader::rewrite::Rewriter;
-use zz_loader::{find_project_root, load_program, LoadResult};
+use zz_loader::{find_project_root, load_program, load_program_cached, LoadResult};
 use zz_plugin::{load_c_plugin, load_manifest, load_plugin, LoadError, PluginLib};
 use zz_pm::lock::Lockfile;
 use zz_pm::manifest::Manifest;
@@ -1177,7 +1177,7 @@ fn parse_git_output(stdout: &[u8]) -> Result<Vec<PathBuf>, String> {
 // ---------------------------------------------------------------------------
 
 fn discover_tests(path: &Path) -> Result<Vec<TestInfo>, String> {
-    let mut loaded = load_program(path)?;
+    let mut loaded = load_program_cached(path)?;
 
     let mut errors = false;
     for e in &loaded.errors {

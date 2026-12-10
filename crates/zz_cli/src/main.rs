@@ -1354,9 +1354,13 @@ pub(crate) fn prepare_run_with_features(
     let plugin_funcs = zz_build::discover_plugin_manifests(script_path);
 
     let loaded = if plugin_funcs.is_empty() {
-        zz_loader::load_program_with_features(script_path, features)?
+        zz_loader::load_program_cached_with_features(script_path, features)?
     } else {
-        zz_loader::load_program_with_plugins_and_features(script_path, &plugin_funcs, features)?
+        zz_loader::load_program_cached_with_plugins_and_features(
+            script_path,
+            &plugin_funcs,
+            features,
+        )?
     };
     let mut has_errors = false;
     for e in &loaded.errors {

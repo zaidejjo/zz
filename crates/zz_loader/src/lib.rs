@@ -401,6 +401,33 @@ pub fn load_program_with_plugins_and_features(
 ) -> Result<LoadResult, String> {
     load_program_impl(main_path, plugin_funcs, false, features.clone(), None)
 }
+/// Load an entry file and all of its imports, using the per-module check
+/// cache (S1 arena-scale). Unchanged modules skip re-checking via the
+/// content-addressed on-disk cache; `ZZ_CHECK_CACHE=0` disables entirely.
+/// Safe for `zz run`/`build`/`test` since `CachedModule.types` (span types)
+/// is stored and restored on a hit, preserving codegen inputs.
+pub fn load_program_cached(main_path: &Path) -> Result<LoadResult, String> {
+    load_program_impl(main_path, &[], true, FeatureSelection::default(), None)
+}
+
+/// [`load_program_with_features`] with the per-module check cache enabled.
+pub fn load_program_cached_with_features(
+    main_path: &Path,
+    features: &FeatureSelection,
+) -> Result<LoadResult, String> {
+    load_program_impl(main_path, &[], true, features.clone(), None)
+}
+
+/// [`load_program_with_plugins_and_features`] with the per-module check cache
+/// enabled. The cache key includes plugin names (genesis), so plugin
+/// signature changes invalidate cached outcomes.
+pub fn load_program_cached_with_plugins_and_features(
+    main_path: &Path,
+    plugin_funcs: &[(String, FuncSig)],
+    features: &FeatureSelection,
+) -> Result<LoadResult, String> {
+    load_program_impl(main_path, plugin_funcs, true, features.clone(), None)
+}
 
 /// [`load_program_with_plugins_and_features`] with progress notifications.
 /// Mirrors [`load_program_check_with_features_sink`] for the non-cached
