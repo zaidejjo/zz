@@ -255,6 +255,10 @@ void zz_retain_dict(zz_dict *d) {
 
 void zz_release_dict(zz_dict *d) {
     if (!d) return;
+    // Stack-promoted dict literal: header and entries both live on the C
+    // stack and die with the enclosing frame. Release is a no-op — nothing
+    // to free, nothing to decrement.
+    if (d->refs == ZZ_DICT_STACK_MAGIC) return;
     // Skip per-entry release when nothing needs it: all values are scalars
     // and all keys are interned strings (immortal, no refcount to drop).
     if (!d->has_heap_values && !d->has_heap_keys)

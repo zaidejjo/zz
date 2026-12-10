@@ -408,6 +408,12 @@ struct zz_array {
 // and dies at arena reset. Release is a no-op.
 #define ZZ_DICT_ARENA_MAGIC ((size_t)0xA1A2A3A4A5A6A7A8ULL)
 
+// Sentinel for dicts whose header and entries buffer both live on the C
+// stack (stack-promoted literals). The buffer has the exact literal
+// capacity, element stores write in place, and release is a no-op: the
+// whole dict dies when the enclosing frame exits.
+#define ZZ_DICT_STACK_MAGIC ((size_t)0xC1C2C3C4C5C6C7C8ULL)
+
 // Sentinel for arena-allocated arrays with pre-sized items buffer.
 // Items are bump-allocated on the arena. If zz_vec_append needs to grow
 // beyond the pre-sized capacity, it migrates to heap (malloc) and resets

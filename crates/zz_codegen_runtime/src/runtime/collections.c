@@ -37,7 +37,8 @@ int zz_array_is_arena(const zz_array *a) {
 
 int zz_dict_is_arena(const zz_dict *d) {
     if (!d) return 0;
-    return d->refs == 0 || d->refs == ZZ_DICT_ARENA_MAGIC;
+    return d->refs == 0 || d->refs == ZZ_DICT_ARENA_MAGIC ||
+           d->refs == ZZ_DICT_STACK_MAGIC;
 }
 
 // Out-of-line external definition (declared in collections.h) so the symbol

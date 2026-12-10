@@ -3387,6 +3387,79 @@ impl Lowerer {
         Some(v_var)
     }
 
+    /// Emit a stack-promoted dict literal: header and entries buffer both
+    /// live on the C stack, released in O(1) when the frame exits. Mirrors
+    /// `try_emit_stack_array`. Entries are written through `zz_dict_set`
+    /// (which clones keys and moves values into the dict), so refcounting
+    /// and healing match the arena/heap paths exactly. Only scalar keys and
+    /// values are supported; anything else falls back to the arena/heap.
+    pub(crate) fn try_emit_stack_dict(
+        &self,
+        entries: &[(Expr, Expr)],
+        span: zz_frontend::span::Span,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> Option<String> {
+        let non_esc = self.is_non_escaping(span);
+        if !non_esc {
+            return None;
+        }
+        // Skip empty literals — they have no entries buffer to skip anyway
+        // and the arena path is already O(1).
+        if entries.is_empty() {
+            return None;
+        }
+        // Cap at 8 entries: above this, the stack footprint starts to hurt
+        // cache behavior and the arena path is already fast enough.
+        const MAX_STACK_LEN: usize = 8;
+        if entries.len() > MAX_STACK_LEN {
+            return None;
+        }
+        // All keys and values must be scalar forms that box to plain C
+        // scalars (ints, floats, bools) or static strings. Anything else
+        // (heap strings, arrays, dicts, calls) requires healing/cloning
+        // beyond what the inline path can express cheaply — fall back.
+        let mut boxed: Vec<(String, String)> = Vec::with_capacity(entries.len());
+        for (k, v) in entries {
+            let mut kscratch = String::new();
+            let mut vscratch = String::new();
+            let key = self.emit_expr(k, names, &mut kscratch);
+            let val = self.emit_expr(v, names, &mut vscratch);
+            let kbox = box_scalar_operand(k, names, &key);
+            let vbox = box_scalar_operand(v, names, &val);
+            // Only accept keys/values whose boxing is a pure expression with
+            // no side-effect statements (scratch must stay empty).
+            if !kscratch.is_empty() || !vscratch.is_empty() {
+                return None;
+            }
+            boxed.push((kbox, vbox));
+        }
+
+        let counter = names.bump_counter();
+        let entries_var = format!("_sentries_{counter}");
+        let dict_var = format!("_sdict_{counter}");
+        let v_var = format!("_sv{counter}");
+        let n = entries.len();
+        // Zero-initialized stack entries buffer: zz_dict_set writes
+        // entries[len] and bumps len, so slots past len are never read.
+        out.push_str(&format!("    zz_dict_entry {entries_var}[{n}] = {{0}};\n"));
+        out.push_str(&format!(
+            "    zz_dict {dict_var} = {{ ZZ_DICT_STACK_MAGIC, 0, {n}, {entries_var}, NULL, 0, 0, 0 }};\n"
+        ));
+        for (key, val) in boxed.iter() {
+            let key_tmp = names.fresh("_sdk");
+            let val_tmp = names.fresh("_sdv");
+            out.push_str(&format!(
+                "    zz_value {key_tmp} = {key};\n    zz_value {val_tmp} = {val};\n    zz_dict_set(&{dict_var}, {key_tmp}, {val_tmp});\n    zz_release(&{key_tmp});\n    zz_release(&{val_tmp});\n"
+            ));
+        }
+        out.push_str(&format!(
+            "    zz_value {v_var} = (zz_value){{ZZ_DICT, {{.dict = &{dict_var}}}}};\n"
+        ));
+        out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
+        Some(v_var)
+    }
+
     /// Emit a C compound literal initializer for a scalar expression.
     /// Returns `{.tag=ZZ_INT, {.i=<expr>}}` / `{.tag=ZZ_FLOAT, {.f=<expr>}}`
     /// / `{.tag=ZZ_BOOL, {.b=<expr>}}` — or None for unsupported forms.

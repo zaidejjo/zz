@@ -2586,6 +2586,13 @@ impl Lowerer {
                 arr_var
             }
             Expr::Dict { entries, span, .. } => {
+                // Stack-promoted dict literal: header and entries both live
+                // on the C stack, released in O(1) at frame exit. Falls
+                // through to the arena/heap path when the dict escapes or
+                // has non-scalar keys/values.
+                if let Some(v) = self.try_emit_stack_dict(entries, *span, names, out) {
+                    return v;
+                }
                 // Create a temp to hold the dict, populate entries, return the temp.
                 let dv = names.fresh("__dict");
                 let n = entries.len();
