@@ -179,22 +179,110 @@ static inline int zz_arc_release_relaxed(int64_t *refs) {
 }
 
 // ---- shared mutable state lock (D7/D8) ----
-// One process-global reentrant lock. Green tasks never yield while holding
-// it (D3 runtime guard: `zz_state_yield_guard` aborts if they try), so a
-// TLS depth counter is sufficient even though tasks are green — verified
-// against both executors (VM: `safepoint_expired`/`yield_check!` in
-// zz_runtime; AOT: `zz_suspend_verdict` is TLS in core.c).
-static __thread int zz_state_depth = 0;   // -1 would mean "unprobed", 0 = not held
-static zz_mtx_t zz_state_mutex = ZZ_MTX_INIT;
+// Lock striping by binding name hash (ZZ_STATE_STRIPES stripes), with a
+// read-write distinction: concurrent reads of distinct keys proceed in
+// parallel; writes take a per-stripe mutex excluding readers and writers.
+// Green tasks never yield while holding it (D3 guard), so a TLS depth
+// counter is sufficient.
+#define ZZ_STATE_STRIPES 64
 
-static inline void zz_state_lock(void) {
-    if (zz_state_depth == 0) zz_mtx_lock(&zz_state_mutex);
+static __thread int zz_state_depth = 0;   // 0 = not held
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+// C11 <stdatomic.h> is provided by glibc/musl/BSD/MSVC (clang-cl too in
+// C11 mode). Use it for the per-stripe reader count instead of rolling our
+// own atomics, which would redefine compiler builtins on Linux/glibc.
+#include <stdatomic.h>
+#else
+// Target without C11 atomics: read_lock falls back to write_lock
+// (correct, less parallel, no deadlock).
+#ifndef atomic_int
+#define atomic_int volatile int
+#define ATOMIC_VAR_INIT(v) (v)
+#endif
+#endif
+
+typedef struct {
+    zz_mtx_t     mtx;   // held by a single writer, or by the first reader
+    int readers; // >0 = read lock held (one or more readers), via __atomic builtins
+} zz_state_stripe_t;
+
+#define ZZ_STATE_STRIPE_INIT {ZZ_MTX_INIT, 0}
+
+static zz_state_stripe_t zz_state_locks[ZZ_STATE_STRIPES] = {
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+    ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT, ZZ_STATE_STRIPE_INIT,
+};
+
+static inline int zz_state_stripe_index(const char *name) {
+    // FNV-1a 64-bit over the binding name bytes, mod stripe count.
+    const unsigned char *p = (const unsigned char *)name;
+    uint64_t h = 14695981039346656037ULL;
+    while (*p) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+        p++;
+    }
+    return (int)(h % ZZ_STATE_STRIPES);
+}
+
+static inline void zz_state_write_lock(const char *name) {
+    if (zz_state_depth == 0) {
+        zz_mtx_lock(&zz_state_locks[zz_state_stripe_index(name)].mtx);
+    }
     zz_state_depth++;
 }
 
-static inline void zz_state_unlock(void) {
+static inline void zz_state_write_unlock(const char *name) {
     zz_state_depth--;
-    if (zz_state_depth == 0) zz_mtx_unlock(&zz_state_mutex);
+    if (zz_state_depth == 0) {
+        zz_mtx_unlock(&zz_state_locks[zz_state_stripe_index(name)].mtx);
+    }
+}
+
+/* Exclusive write lock; aliases for callers that only need write. */
+static inline void zz_state_lock(const char *name)     { zz_state_write_lock(name); }
+static inline void zz_state_unlock(const char *name)   { zz_state_write_unlock(name); }
+
+/* Shared read lock: first reader takes the stripe mutex; last releases it. */
+static inline void zz_state_read_lock(const char *name) {
+    zz_state_stripe_t *s = &zz_state_locks[zz_state_stripe_index(name)];
+    if (__atomic_add_fetch(&s->readers, 1, __ATOMIC_ACQ_REL) == 1) {
+        zz_mtx_lock(&s->mtx);
+    }
+}
+
+static inline void zz_state_read_unlock(const char *name) {
+    zz_state_stripe_t *s = &zz_state_locks[zz_state_stripe_index(name)];
+    if (__atomic_sub_fetch(&s->readers, 1, __ATOMIC_RELEASE) == 0) {
+        zz_mtx_unlock(&s->mtx);
+    }
+}
+
+/* Global lock: acquire all stripes in index order (deadlock-free), used by
+ * `atomic { }` bodies and pure multi-state regions. Rare path. */
+static inline void zz_state_global_lock(void) {
+    for (int i = 0; i < ZZ_STATE_STRIPES; i++) zz_mtx_lock(&zz_state_locks[i].mtx);
+}
+static inline void zz_state_global_unlock(void) {
+    for (int i = ZZ_STATE_STRIPES - 1; i >= 0; i--) zz_mtx_unlock(&zz_state_locks[i].mtx);
 }
 
 /// Abort with a clear diagnostic if a task yields/blocks while holding the

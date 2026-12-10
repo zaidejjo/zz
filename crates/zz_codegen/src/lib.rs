@@ -461,11 +461,10 @@ pub fn build_native_with_sink(
 /// Native e2e suite: lowers, compiles with the system C toolchain, runs the
 /// binary and diffs stdout against the VM.
 ///
-/// Skipped on Windows: the C runtime is POSIX-thread based (`core.h`
-/// includes `<pthread.h>`, the channel/rep-pool code uses mutexes and
-/// condition variables) and the socket layer is written against POSIX
-/// `fcntl`/`poll`, so the AOT backend cannot build there yet. Windows CI
-/// runs the VM suites and the CLI/PM tests; native legs are gated by
-/// `ZZ_SKIP_NATIVE` in the integration tests for the same reason.
-#[cfg(all(test, not(windows)))]
+/// Runs on all targets including Windows: the C runtime uses `platform.h`'s
+/// pthread↔C11/Win32 shim and `socket.h`'s POSIX↔Winsock wrappers, so the
+/// AOT backend builds on Windows (MSVC via clang-cl). Native legs are
+/// exercised in CI for `windows-x86_64` (tier pr) and `windows-aarch64`
+/// (tier full).
+#[cfg(all(test))]
 mod tests;

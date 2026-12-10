@@ -645,7 +645,7 @@ impl Lowerer {
                 let flag = format!("{}_init", gid);
                 let mut out = String::new();
                 let val = self.emit_state_value(value, &mut names, &mut out);
-                self.emit_state_write(&gid, &flag, &val, &mut out);
+                self.emit_state_write(&gid, &flag, zz_name, &val, &mut out);
                 state_init.push_str(&out);
             }
         }

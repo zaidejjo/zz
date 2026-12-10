@@ -87,8 +87,13 @@ impl Lowerer {
         // retains the new value and releases the old slot; the temp's own
         // share is then dropped, leaving the slot as sole owner.
         if let Some((cid, _flag)) = self.state_target_ids(target) {
+            let name = match target {
+                Expr::Ident { name, .. } => name.clone(),
+                Expr::Path { parts, .. } => parts.join("."),
+                _ => String::new(),
+            };
             out.push_str(&format!(
-                "    zz_state_lock();\n    zz_assign(&{cid}, {tmp});\n    zz_release(&{tmp});\n    zz_state_unlock();\n"
+                "    zz_state_write_lock(\"{name}\");\n    zz_assign(&{cid}, {tmp});\n    zz_release(&{tmp});\n    zz_state_write_unlock(\"{name}\");\n"
             ));
             return;
         }
@@ -237,7 +242,7 @@ impl Lowerer {
         )
     }
 
-    /// Emit `zz_state_unlock()` once per enclosing `atomic { }` block, for
+    /// Emit `zz_state_global_unlock()` once per enclosing `atomic { }` block, for
     /// use before a `return` that escapes an `atomic { }` body (whose
     /// post-body unlock is unreachable). `atomic { }` only locks when
     /// `needs_state_lock()`, so `atomic_depth > 0` implies the lock is held.
@@ -246,7 +251,7 @@ impl Lowerer {
     fn emit_atomic_unlocks(&self, out: &mut String) {
         let n = self.atomic_depth.get() as usize;
         if n > 0 {
-            out.push_str(&"    zz_state_unlock();\n".repeat(n));
+            out.push_str(&"    zz_state_global_unlock();\n".repeat(n));
             self.atomic_depth.set(0);
         }
     }
@@ -944,17 +949,22 @@ impl Lowerer {
                     // The RHS is one pure region when it has no calls;
                     // otherwise `emit_state_value`'s children lock their own
                     // regions through `emit_expr` (R1/R2).
+                    let name = match target {
+                        Expr::Ident { name, .. } => name.clone(),
+                        Expr::Path { parts, .. } => parts.join("."),
+                        _ => String::new(),
+                    };
                     let val = if self.state_region_pure(value) {
                         self.state_read_batch_depth.set(1);
-                        out.push_str("    zz_state_lock();\n");
+                        out.push_str("    zz_state_global_lock();\n");
                         let val = self.emit_state_value(value, names, out);
-                        out.push_str("    zz_state_unlock();\n");
+                        out.push_str("    zz_state_global_unlock();\n");
                         self.state_read_batch_depth.set(0);
                         val
                     } else {
                         self.emit_state_value(value, names, out)
                     };
-                    self.emit_state_write(&cid, &flag, &val, out);
+                    self.emit_state_write(&cid, &flag, &name, &val, out);
                     return;
                 }
                 let val = self.emit_expr(value, names, out);
@@ -1072,7 +1082,7 @@ impl Lowerer {
                             let cid = Lowerer::state_cid(&sname);
                             let (boxed_val, boxed_needs_release) =
                                 self.box_index_store_value(value, val.clone(), names, out);
-                            out.push_str("    zz_state_lock();\n");
+                            out.push_str(&format!("    zz_state_write_lock(\"{sname}\");\n"));
                             let mut parents = vec![cid];
                             for field in &fields[..fields.len() - 1] {
                                 let parent = parents.last().cloned().unwrap_or_default();
@@ -1103,7 +1113,7 @@ impl Lowerer {
                             for tmp in &parents[1..] {
                                 out.push_str(&format!("    zz_release(&{tmp});\n"));
                             }
-                            out.push_str("    zz_state_unlock();\n");
+                            out.push_str(&format!("    zz_state_write_unlock(\"{sname}\");\n"));
                             return;
                         }
                         // Handle struct field assignment: p.x = 99 or r.origin.x = 42
@@ -2192,10 +2202,11 @@ impl Lowerer {
             | Stmt::Trait { .. }
             | Stmt::Import { .. } => {}
             Stmt::Atomic { body, .. } => {
-                // D3: execute the body while holding the state lock.
-                // D8: only lock when concurrency is reachable.
+                // D3: execute the body while holding the global state lock
+                // (all stripes, index order). D8: only lock when concurrency
+                // is reachable.
                 if self.needs_state_lock() {
-                    out.push_str("    zz_state_lock();\n");
+                    out.push_str("    zz_state_global_lock();\n");
                     self.atomic_depth.set(self.atomic_depth.get() + 1);
                 }
                 for s in &body.stmts {
@@ -2208,7 +2219,7 @@ impl Lowerer {
                 // unreachable and must not be emitted again.
                 if self.atomic_depth.get() > 0 {
                     self.atomic_depth.set(self.atomic_depth.get() - 1);
-                    out.push_str("    zz_state_unlock();\n");
+                    out.push_str("    zz_state_global_unlock();\n");
                 }
             }
             // Top-level only: emitted in the preamble by `Lowerer::lower`.

@@ -386,9 +386,9 @@ impl Lowerer {
     pub(crate) fn emit_expr(&self, e: &Expr, names: &mut NameCtx, out: &mut String) -> String {
         if self.state_region_pure(e) {
             self.state_read_batch_depth.set(1);
-            out.push_str("    zz_state_lock();\n");
+            out.push_str("    zz_state_global_lock();\n");
             let v = self.emit_expr_inner(e, names, out);
-            out.push_str("    zz_state_unlock();\n");
+            out.push_str("    zz_state_global_unlock();\n");
             self.state_read_batch_depth.set(0);
             return v;
         }
