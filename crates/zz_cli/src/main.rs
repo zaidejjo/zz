@@ -2405,7 +2405,7 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
     }
     // Feature gates (#488): strip before positional-path parsing so the
     // value never looks like a file, then thread into cache + loader.
-    let (features, build_args) = extract_feature_flags(args)?;
+    let (features, _build_args) = extract_feature_flags(args)?;
 
     // Training args for `--full -- <program args>`: everything after the
     // first `--` belongs to the training run, never to flag parsing —
