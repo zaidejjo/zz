@@ -1037,6 +1037,42 @@ impl<'a> Lexer<'a> {
             self.lex_raw_single(start, value, is_nested, clean);
             return;
         }
+        // A single-line, non-raw, non-interpolated string that reaches a
+        // newline without a closing quote is unterminated. Report at the
+        // opening quote, emit what we have as a string token, and stop so
+        // the newline is lexed as a statement terminator — otherwise the
+        // rest of the file gets swallowed and later errors point at the
+        // wrong line (#6 cascade).
+        if !is_nested
+            && !self
+                .contexts
+                .iter()
+                .any(|c| matches!(c, LexContext::Interp { .. }))
+            && self.peek_char() == Some('\n')
+        {
+            let end = (self.pos + '\n'.len_utf8()) as u32;
+            self.errors.push(
+                error_at(
+                    format!("unterminated string literal — add closing `\"` at end of line"),
+                    Span::new(start as u32, end),
+                )
+                .with_fixit(FixIt::safe(
+                    Span::new(end, end),
+                    "\"",
+                    "add closing `\"`",
+                )),
+            );
+            self.push_token(
+                TokenKind::Str,
+                Span::new(start as u32, self.pos as u32),
+                if clean {
+                    Cow::Owned(self.src[start + 1..self.pos].to_string())
+                } else {
+                    Cow::Owned(value)
+                },
+            );
+            return;
+        }
         match self.peek_char() {
             Some('"') => {
                 let end = self.pos + '"'.len_utf8();
