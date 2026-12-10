@@ -15,7 +15,6 @@ all = [
     "crypto",
     "tls",
     "pg",
-    "http",
     "process",
     "pty",
     "term",
@@ -49,9 +48,6 @@ crypto = [
 tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types", "dep:rustls-pemfile", "dep:socket2"]
 # std.sqlz / std.pg: postgres wire driver (implies tls for TLS upgrade).
 pg = ["tls"]
-# std.http.get/post/fetch/post_json: curl lives in the C runtime, so this
-# is a no-op feature kept for symmetry with the other groups.
-http = []
 # std.process: subprocess control (libc is unconditional).
 process = []
 # std.pty: pseudo-terminal control (libc is unconditional).
