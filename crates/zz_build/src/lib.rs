@@ -24,7 +24,7 @@ use zz_codegen::{build_options_fingerprint_with, BuildOptions, ClangProvider, Pg
 use zz_frontend::ast::Stmt;
 use zz_frontend::diag::{ColorMode, RawDiag};
 use zz_frontend::span::Span;
-use zz_hir::{callgraph, merge_typed_programs, TypedProgram};
+use zz_hir::{callgraph, merge_typed_programs, ReachableSet, TypedProgram};
 use zz_loader::{
     find_project_root, load_program_check_with_features, load_program_check_with_features_sink,
     load_program_with_features, load_program_with_features_sink,
@@ -1237,7 +1237,7 @@ fn typed_program_for(
 /// `load_sink` is installed) and opens `Optimizing`; the caller closes
 /// `Optimizing` once C generation finished, because lowering runs inside
 /// the codegen call.
-fn typed_program_for_phased(
+pub fn typed_program_for_phased(
     path: &Path,
     entry_ns: &str,
     features: &FeatureSelection,
@@ -2083,6 +2083,367 @@ pub fn build_release(
     }
     // Some compilers create the output without the exec bit when writing a
     // fresh file; force it so the rename only ever publishes runnable code.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let res = std::fs::metadata(&tmp)
+            .and_then(|m| {
+                let mut perms = m.permissions();
+                perms.set_mode(perms.mode() | 0o111);
+                std::fs::set_permissions(&tmp, perms)
+            })
+            .map_err(|e| format!("cannot set exec bit: {e}"));
+        if let Err(e) = res {
+            let _ = std::fs::remove_file(&tmp);
+            obs.failed(STEP_PUBLISHING, &e);
+            return Err(e);
+        }
+    }
+    obs.start(STEP_PUBLISHING);
+    if let Err(e) = std::fs::rename(&tmp, &cached) {
+        let _ = std::fs::remove_file(&tmp);
+        let msg = format!("cannot publish cache entry: {e}");
+        obs.failed(STEP_PUBLISHING, &msg);
+        return Err(msg);
+    }
+    alias(&cached);
+    let published = match publish_to_bin(&cached, path, target, output.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            obs.failed(STEP_PUBLISHING, &e);
+            return Err(e);
+        }
+    };
+    let bytes = std::fs::metadata(&published).map(|m| m.len()).unwrap_or(0);
+    obs.done(
+        STEP_PUBLISHING,
+        StepDetail::Published {
+            path: &published,
+            bytes,
+        },
+    );
+    Ok(published)
+}
+
+/// Like [`build_release`], but accepts an optional prechecked program.
+/// When `prechecked` is `Some`, the frontend (parse/type-check) is skipped
+/// entirely and the supplied `TypedProgram`/`ReachableSet` are fed straight
+/// into codegen. Used by the compilation daemon to avoid re-checking
+/// unchanged modules across builds.
+pub fn build_release_prechecked(
+    path: &Path,
+    mode: BuildMode,
+    rel: &ReleaseOptions,
+    prechecked: Option<(TypedProgram, ReachableSet, String, bool)>,
+) -> Result<PathBuf, String> {
+    let obs = rel.observer.sink();
+    obs.plan(&STEP_LABELS);
+    // `ZZ_BUILD_CACHE=0` forces a real build: no probe, no reuse.
+    let cache_disabled = std::env::var("ZZ_BUILD_CACHE").ok().as_deref() == Some("0");
+    let entry_ns = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut opts = opts_for(mode);
+    opts.allow_static_downgrade = rel.allow_static_downgrade;
+    opts.verbose = rel.verbose;
+    opts.native_cpu = matches!(
+        std::env::var("ZZ_NATIVE_CPU")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    );
+    opts.relaxed_float = matches!(
+        std::env::var("ZZ_RELAXED_FLOAT")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    );
+    if std::env::var("ZZ_NO_STRIP")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+        == Some("1")
+    {
+        opts.strip = false;
+    }
+    if let Some(p) = std::env::var_os("ZZ_PGO_PROFILE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        opts.profile_path = Some(p);
+        if mode != BuildMode::Pgo {
+            opts.pgo = PgoMode::Use;
+        }
+    }
+    let target = rel.target_opt();
+    let mut static_note: Option<&str> = None;
+    if opts.static_link && opts.allow_static_downgrade {
+        let macos = match target {
+            Some(t) => zz_codegen::is_macos_target(t),
+            None => cfg!(target_os = "macos"),
+        };
+        if macos {
+            opts.static_link = false;
+            static_note = Some("macOS targets cannot statically link; building dynamic");
+        }
+    }
+    let (plugin_artifacts, plugin_link_args) = discover_native_artifacts(
+        path,
+        NativeBuildOpts {
+            allow_source_builds: rel.allow_source_builds,
+            allow_hooks: rel.allow_hooks,
+        },
+    )?;
+    opts.plugin_artifacts = plugin_artifacts;
+    opts.plugin_link_args = plugin_link_args;
+    let embed_slug = match rel.embed.as_deref() {
+        None => String::new(),
+        Some(dir) => {
+            let files = collect_embed(dir)?;
+            opts.embed_assets = files
+                .into_iter()
+                .map(|(name, bytes)| zz_codegen::EmbedAsset { name, bytes })
+                .collect();
+            embed_sig(dir)
+        }
+    };
+    if let Err(e) = zz_codegen::validate(&opts, target, rel.provider) {
+        return Err(e.to_string());
+    }
+    let output = rel.output.clone();
+    let kind_slug = if rel.chunk {
+        format!("{mode:?}-chunk")
+    } else {
+        format!("{mode:?}")
+    };
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create cache: {e}"))?;
+    let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
+    let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
+    let probe_fp = build_options_fingerprint_with(&opts, target);
+    let probe_key = cache_key(path, &source, &opts, target, &rel.features)?;
+    let probe_entry = cache_path(&probe_key, &kind_slug, target, &embed_slug);
+    if !cache_disabled && is_usable_cache_binary(&probe_entry) {
+        if rel.verbose {
+            eprintln!("zz: cache hit {}", probe_entry.display());
+        }
+        let label = build_target(path).label();
+        obs.cached(&label);
+        return publish_to_bin(&probe_entry, path, target, output.as_deref());
+    }
+    // Project-owned sources publish under `<root>/bin/` — make sure the
+    // root ignores it even when the project predates the redesign (new
+    // projects get this from `init`/`new`). Append-only, idempotent,
+    // silent; failures (read-only checkouts) never fail the build.
+    // Standalone builds leave the invocation dir alone.
+    if let Some(root) = find_project_root(path) {
+        let _ = zz_pm::manifest::Manifest::ensure_gitignore(&root);
+    }
+
+    // Frontend: reuse a prechecked program (daemon path) or run the
+    // full parse/type-check/DCE path (fresh `zz build` path).
+    let (pruned, reach, main_key, user_float) = match prechecked {
+        Some((pruned, reach, main_key, user_float)) => (pruned, reach, main_key, user_float),
+        None => typed_program_for_phased(
+            path,
+            &entry_ns,
+            &rel.features,
+            obs,
+            Some(std::sync::Arc::new(StepLoadSink {
+                slot: rel.observer.clone(),
+            })),
+        )?,
+    };
+
+    // D5 R2: plain globals reachable from a `task.spawn` closure must be
+    // `state`. Mirror the VM's whole-program check (main.rs:1329-1343) so
+    // `zz run --native` fails with the same Z0017 diagnostic instead of
+    // silently succeeding on a racy global. `pruned` still contains `main`
+    // and anything reachable from it (including spawn closures), so a plain
+    // global assigned inside a task is caught here.
+    let cg = callgraph::build_callgraph(&pruned);
+    let mut r2_errors: Vec<RawDiag> = Vec::new();
+    callgraph::check_r2_globals_vs_tasks(&pruned, &cg, &mut r2_errors);
+    if !r2_errors.is_empty() {
+        let mut msg = format!(
+            "{} error(s) checking plain globals vs tasks:",
+            r2_errors.len()
+        );
+        for d in &r2_errors {
+            let code = d.code.map(|c| format!("[{c}] ")).unwrap_or_default();
+            msg.push_str(&format!("\n{code}{}", d.message));
+        }
+        return Err(msg);
+    }
+
+    // Native runtime (Rust staticlib): derive which Cargo features the
+    // archive must be built with, from reachable natives. Derived here
+    // (before clang resolution) so the no-clang fallback script below
+    // gets the same feature set as the main build path.
+    let native_rt_needed = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
+    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
+    if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
+        features.push("float-fmt".to_string());
+    }
+    features.sort();
+    features.dedup();
+
+    // Resolve the provider now so a missing toolchain fails fast — but
+    // still leave app.c + scripts behind for manual builds, next to the
+    // planned destination (project-root `bin/` or standalone CWD).
+    let clang = match zz_codegen::detect_clang_with(rel.provider) {
+        Some(c) => c,
+        None => {
+            let lowered = zz_codegen::lower_only(&pruned, &reach, &main_key);
+            let mut script_opts = opts.clone();
+            script_opts.curl_link = script_opts.curl_link || lowered.needs_curl;
+            script_opts.sqlite_link = script_opts.sqlite_link || lowered.needs_sqlite;
+            script_opts.native_rt = native_rt_needed;
+            script_opts.native_rt_features = features.clone();
+            script_opts.float_link = opts.float_link || user_float;
+            let dir = planned_dest_for(path, rel.output.as_deref(), target)
+                .parent()
+                .map(Path::to_path_buf)
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let _ = zz_codegen::emit_c_plus_script(&lowered.source, &dir, target, &script_opts);
+            let msg = zz_codegen::BuildError::NoClang.to_string();
+            obs.failed(STEP_OPTIMIZING, &msg);
+            return Err(msg);
+        }
+    };
+    opts.curl_link = opts.curl_link || zz_codegen::ffi::needs_curl_link(&reach.natives);
+    opts.sqlite_link = opts.sqlite_link || zz_codegen::ffi::needs_sqlite_link(&reach.natives);
+    opts.native_rt = native_rt_needed;
+    opts.native_rt_features = features;
+    opts.float_link = opts.float_link || user_float;
+    if opts.static_link
+        && opts.allow_static_downgrade
+        && !zz_codegen::compile::static_syslibs_available_for(
+            &clang,
+            opts.curl_link,
+            opts.sqlite_link,
+        )
+    {
+        opts.static_link = false;
+        static_note = if opts.curl_link && opts.sqlite_link {
+            Some("static system libraries (libcurl.a, libsqlite3.a) not found; building dynamic")
+        } else if opts.curl_link {
+            Some("static system library (libcurl.a) not found; building dynamic")
+        } else {
+            Some("static system library (libsqlite3.a) not found; building dynamic")
+        };
+    }
+    if rel.verbose {
+        eprintln!(
+            "zz: {} {} {}",
+            clang.label,
+            clang.version(),
+            zz_codegen::compile::clang_flags(&opts, target).join(" ")
+        );
+    }
+
+    let final_fp = build_options_fingerprint_with(&opts, target);
+    let key = if final_fp == probe_fp {
+        probe_key
+    } else {
+        cache_key(path, &source, &opts, target, &rel.features)?
+    };
+    let cached = cache_path(&key, &kind_slug, target, &embed_slug);
+    let alias = |entry: &Path| {
+        if final_fp != probe_fp {
+            alias_cache_entry(entry, &probe_entry);
+        }
+    };
+
+    if !cache_disabled && is_usable_cache_binary(&cached) {
+        if rel.verbose {
+            eprintln!("zz: cache hit {}", cached.display());
+        }
+        alias(&cached);
+        obs.cached(&build_target(path).label());
+        return publish_to_bin(&cached, path, target, output.as_deref());
+    }
+    let _ = std::fs::remove_file(&cached);
+    if let Some(note) = static_note {
+        eprintln!("zz: note: {note}");
+    }
+
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        "{key}-{kind_slug}-{}.{}.{}.tmp",
+        target.unwrap_or("host"),
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    if rel.chunk {
+        let t_chunk = std::time::Instant::now();
+        let (module, chunk_main) = chunk_module_for_phased(
+            path,
+            &rel.features,
+            obs,
+            Some(std::sync::Arc::new(StepLoadSink {
+                slot: rel.observer.clone(),
+            })),
+        )?;
+        let lowered = match zz_codegen::build_chunk_module(&module, &chunk_main) {
+            Ok(l) => l,
+            Err(e) => {
+                let msg = e.to_string();
+                obs.failed(STEP_OPTIMIZING, &msg);
+                return Err(msg);
+            }
+        };
+        if rel.verbose {
+            eprintln!("zz: timing chunk_lower={}ms", t_chunk.elapsed().as_millis());
+        }
+        lowered.apply_link_needs(&mut opts);
+        obs.done(
+            STEP_OPTIMIZING,
+            StepDetail::Optimized {
+                functions: module.funcs.len(),
+            },
+        );
+        obs.start(STEP_COMPILING);
+        if let Err(e) = zz_codegen::compile::build_with(&lowered.source, &tmp, opts, target, &clang)
+        {
+            let _ = std::fs::remove_file(&tmp);
+            let msg = e.to_string();
+            obs.failed(STEP_COMPILING, &msg);
+            return Err(msg);
+        }
+        obs.detail(STEP_COMPILING, StepDetail::Files { done: 1, total: 1 });
+        obs.done(STEP_COMPILING, StepDetail::Files { done: 1, total: 1 });
+        obs.start(STEP_LINKING);
+        obs.done(STEP_LINKING, StepDetail::Linked { files: 1 });
+    } else {
+        let bridge = CodegenBridge {
+            obs,
+            functions: reach.funcs.len(),
+            total: std::sync::atomic::AtomicUsize::new(0),
+            current: std::sync::atomic::AtomicUsize::new(STEP_OPTIMIZING),
+        };
+        let res = if std::env::var("ZZ_CODEGEN_UNITS").is_ok_and(|v| v == "0") {
+            zz_codegen::build_native_with_sink(
+                &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
+            )
+            .map(|_| ())
+        } else {
+            zz_codegen::build_native_units_with_sink(
+                &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
+            )
+            .map(|_| ())
+        };
+        if let Err(e) = res {
+            let _ = std::fs::remove_file(&tmp);
+            let msg = e.to_string();
+            obs.failed(bridge.current.load(Ordering::Relaxed), &msg);
+            return Err(msg);
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

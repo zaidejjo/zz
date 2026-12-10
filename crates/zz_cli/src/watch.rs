@@ -25,7 +25,7 @@ const TICK_MS: u64 = 100;
 /// How long a replaced generation gets to drain before SIGKILL.
 const GRACE_MS: u64 = 3000;
 /// Directories never descended into while snapshotting.
-const SKIP_DIRS: &[&str] = &[
+pub(crate) const SKIP_DIRS: &[&str] = &[
     "vendor",
     ".git",
     "bin",
@@ -39,7 +39,7 @@ const SKIP_DIRS: &[&str] = &[
 /// Upper bound on directory entries visited per scan. A standalone file in
 /// a giant tree (e.g. `$HOME` with no `zz.toml`) must fail fast with a
 /// hint instead of statting the world every 100ms.
-const WALK_ENTRY_CAP: usize = 20_000;
+pub(crate) const WALK_ENTRY_CAP: usize = 20_000;
 
 /// Parsed `--watch` family flags plus the scrubbed child argv.
 pub struct WatchFlags {

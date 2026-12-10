@@ -18,6 +18,7 @@ use std::process::ExitCode;
 mod bench_runner;
 mod build_progress;
 mod cover;
+mod daemon;
 mod doctor;
 mod pm;
 mod setup;
@@ -291,6 +292,12 @@ fn main_inner() -> ExitCode {
             let native = rest.iter().any(|a| a == "--native");
             let bytecode = rest.iter().any(|a| a == "--bytecode");
             let watching = rest.iter().any(|a| a == "--watch");
+            let daemon_native = rest.iter().any(|a| a == "--daemon");
+            if daemon_native && !native {
+                eprintln!("zz: `--daemon` requires `--native`");
+                return ExitCode::FAILURE;
+            }
+
             let embed = parse_flag_value(rest, "--embed").map(std::path::PathBuf::from);
             // `-o` / `--output` names the published binary, `--native`
             // only: VM runs forward everything after the file to the
@@ -363,6 +370,46 @@ fn main_inner() -> ExitCode {
                     }
                 }
             } else if native {
+                if daemon_native {
+                    let resolved = match resolve_run_entry(
+                        file,
+                        "zz run --native --daemon [<file.zz>]",
+                        "provide the path to a .zz file to compile and execute",
+                    ) {
+                        Ok(r) => r,
+                        Err(msg) => {
+                            eprintln!("zz: {msg}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    let p = std::path::Path::new(&resolved);
+                    match crate::daemon::daemon_build(p) {
+                        Ok(bin) => {
+                            let code = match zz_build::exec_binary(&bin, &script_args) {
+                                Ok(c) => c,
+                                Err(e) => {
+                                    eprintln!("zz: {e}");
+                                    return ExitCode::FAILURE;
+                                }
+                            };
+                            if code != 0 {
+                                let hint = if code == 1 {
+                                    "hint: the program stopped on a runtime error; see the `zz error:` line above"
+                                } else {
+                                    "hint: the program may have crashed (signal or abort); re-run with `zz run` (VM) to compare behavior"
+                                };
+                                eprintln!("native program exited with code {code}\n{hint}");
+                                return ExitCode::FAILURE;
+                            }
+                            return ExitCode::SUCCESS;
+                        }
+                        Err(msg) => {
+                            eprintln!("zz: {msg}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+
                 match run_native(file, &script_args, embed, output, &features) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(msg) => {
@@ -425,6 +472,14 @@ fn main_inner() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("daemon") => match daemon::daemon_cmd(rest) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("zz: {msg}");
+                ExitCode::FAILURE
+            }
+        },
+
         Some("check") => {
             // `--help` must short-circuit every subcommand (#586): `check`
             // scans a whole tree, `fix` rewrites files and `fmt` rewrites
@@ -2350,8 +2405,8 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
     }
     // Feature gates (#488): strip before positional-path parsing so the
     // value never looks like a file, then thread into cache + loader.
-    let (features, build_args) = extract_feature_flags(args)?;
-    let args = build_args.as_slice();
+    let (features, _build_args) = extract_feature_flags(args)?;
+
     // Training args for `--full -- <program args>`: everything after the
     // first `--` belongs to the training run, never to flag parsing —
     // so the split happens before any flag is read. A bare `--` still
@@ -2359,6 +2414,12 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
     let dashdash = args.iter().position(|a| a == "--");
     let (flag_args, train_args) = split_train_args(args);
     let flag_args: Vec<String> = flag_args.to_vec();
+
+    // `--daemon`: delegate the build to the long-lived compilation server.
+    // The daemon holds the checked program in memory across edits; the
+    // frontend step is skipped entirely on no-change rebuilds.
+    let use_daemon = flag_args.iter().any(|a| a == "--daemon");
+
     if flag_args.iter().any(|a| a == "--dev") {
         return Err(
             "`--dev` was removed: use `--dynamic` for the fast dynamic debug build\n\
@@ -2550,7 +2611,13 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
     let progress = std::sync::Arc::new(crate::build_progress::BuildProgress::new(
         crate::build_progress::Style::Top,
     ));
-    progress.header(&zz_build::build_target(p), mode_str);
+    if use_daemon {
+        let dest = crate::daemon::daemon_build(p)?;
+        crate::ui::ok(&format!("built {} (daemon)", dest.display()));
+        println!("built {}", dest.display());
+        return Ok(());
+    }
+    let dest = zz_build::build_release(p, mode, &rel)?;
     let rel = zz_build::ReleaseOptions {
         observer: zz_build::ObserverSlot::new(progress.clone()),
         ..rel
