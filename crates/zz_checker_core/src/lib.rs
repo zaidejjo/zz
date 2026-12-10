@@ -810,6 +810,19 @@ impl Checker {
     }
 }
 
+/// True when `rt` is an unresolved container whose element type could still
+/// be pinned by later usage (e.g. `n := []` → `Array(Var)`, `{}` →
+/// `Dict(Var, Var)`). Such declarations are not hard errors; they get the
+/// Z0071 usage-based inference hint instead.
+pub fn is_unresolved_container(rt: &Type) -> bool {
+    matches!(rt, Type::Array(inner) if matches!(inner.as_ref(), Type::Var(_)))
+        || matches!(
+            rt,
+            Type::Dict(k, v)
+                if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_)))
+        )
+}
+
 impl Checker {
     // --- errors -----------------------------------------------------------
 

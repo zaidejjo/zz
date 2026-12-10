@@ -2,7 +2,7 @@
 //! Free functions following the `definite_assignment.rs` pattern.
 
 use zz_checker_core::{Checker, UsageUsage};
-use zz_diag_core::{error_at, ErrorCode};
+use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Block, Expr, FmtPart, Ident, Pattern};
 use zz_span_ast::span::Span;
@@ -11,6 +11,7 @@ use zz_types::Type;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
 use zz_sigs::enums::EnumOps;
+use zz_suggest::suggest_top3;
 use zz_structs::StructOps;
 
 /// Type-check an expression, dispatching to per-expression-kind helpers.
@@ -191,6 +192,53 @@ fn check_expr_field(checker: &mut Checker, obj: &Expr, name: &str, span: Span) -
                     let _ = subs;
                     ret
                 } else {
+                    // Method not found on this primitive namespace: suggest the
+                    // closest method (e.g. `s.lenth()` → `str.length`). Members
+                    // may be registered as `str.X` or `std.str.X`.
+                    let prefix = format!("{ns}.");
+                    let members: Vec<String> = checker
+                        .funcs
+                        .keys()
+                        .filter_map(|k| {
+                            let stripped = k.strip_prefix("std.").unwrap_or(k.as_str());
+                            if stripped.starts_with(&prefix)
+                                && !stripped[prefix.len()..].contains('.')
+                            {
+                                Some(stripped[prefix.len()..].to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let members_ref: Vec<&str> = members.iter().map(String::as_str).collect();
+                    if let Some(suggestion) =
+                        suggest_top3(&method, &members_ref).into_iter().next()
+                    {
+                        let qualified = format!("{ns}.{suggestion}");
+                        let desc = zz_checker_core::meta_for(&qualified)
+                            .and_then(|m| m.description)
+                            .unwrap_or("");
+                        let note = if desc.is_empty() {
+                            format!("did you mean `{ns}.{suggestion}`?")
+                        } else {
+                            format!("did you mean `{ns}.{suggestion}`? — {desc}")
+                        };
+                        let field_span =
+                            Span::new(span.end - method.len() as u32, span.end);
+                        checker.errors.push(
+                            error_at(
+                                format!("cannot access field `{method}` on a value of type `{other}`"),
+                                span,
+                            )
+                            .with_code(ErrorCode(18))
+                            .with_note(note)
+                            .with_fixit(FixIt::safe(
+                                field_span,
+                                suggestion.to_string(),
+                                "replace method name",
+                            )),
+                        );
+                    }
                     Type::Error
                 }
             } else {

@@ -3,7 +3,7 @@
 //! free functions can read/write them directly.
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
-use zz_checker_core::Checker;
+use zz_checker_core::{is_unresolved_container, Checker};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::{contains_var, default_variant_vars, InferOps};
 use zz_lints::http_lint::HttpLintOps;
@@ -267,7 +267,9 @@ fn check_stmt_decl(
     // suggest a type annotation based on the value expression.
     // Use deep resolution so nested vars (e.g. `Array(Option(Var))` where the
     // var was bound during merge) are resolved, avoiding false positives.
-    if contains_var(&checker.unifier.resolve_deep(&vt)) {
+    if contains_var(&checker.unifier.resolve_deep(&vt))
+        && !is_unresolved_container(&checker.unifier.resolve_deep(&vt))
+    {
         // Context-informed suggestion: if the variable has been used in a
         // concrete way (arithmetic, index, string context, unified with a
         // type), suggest that type instead of a guess from the initializer.
@@ -629,32 +631,45 @@ fn check_stmt_assign(checker: &mut Checker, target: &Expr, value: &Expr, span: S
         _ => {}
     }
     if checker.errors.len() == errors_before {
-        if let Err(e) = checker.unifier.unify(&vt, &tt) {
-            checker.report_mismatch(e, span);
-        } else {
-            // Unification succeeded, but a heterogeneous literal may have
-            // produced a union whose members don't all fit the target type.
-            // Reject any inferred union member that does not fit.
-            if let Some((member, expected)) = find_union_violation(checker, &vt, &tt) {
-                let vt_r = checker.unifier.resolve_deep(&vt);
-                let tt_r = checker.unifier.resolve_deep(&tt);
-                let mut notes = Vec::new();
-                notes.push(format!(
-                    "array element `{member}` does not fit expected element type `{expected}`"
-                ));
-                let e = UnifyError {
-                    message: "type mismatch".into(),
-                    left: vt_r.to_string(),
-                    right: tt_r.to_string(),
-                    context: None,
-                    left_span: None,
-                    right_span: None,
-                    left_ty: Box::new(vt_r),
-                    right_ty: Box::new(tt_r),
-                };
-                checker.report_mismatch_with_notes(e, span, notes);
-            }
-        }
+        // When the target is an unresolved container (`n := []` →
+        // `Array(Var)`, `m := {}` → `Dict(Var, Var)`) the real problem is
+        // that `n`/`m`'s type is unknown — not that `n + 1` is an `int`.
+        // Unifying `Array(Var)` with `Int` here would emit a spurious Z0002
+        // alongside the Z0071 usage hint reported at module end (double
+        // report, same class as finding #5). Skip it: Z0071 is the
+        // actionable diagnostic.
+        let target_is_unresolved_container = matches!(&tt, Type::Array(inner)
+            if matches!(inner.as_ref(), Type::Var(_)))
+            || matches!(&tt, Type::Dict(k, v)
+                if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_))));
+        if !target_is_unresolved_container {
+            if let Err(e) = checker.unifier.unify(&vt, &tt) {
+                checker.report_mismatch(e, span);
+            } else {
+                // Unification succeeded, but a heterogeneous literal may have
+                // produced a union whose members don't all fit the target type.
+                // Reject any inferred union member that does not fit.
+                if let Some((member, expected)) = find_union_violation(checker, &vt, &tt) {
+                    let vt_r = checker.unifier.resolve_deep(&vt);
+                    let tt_r = checker.unifier.resolve_deep(&tt);
+                    let mut notes = Vec::new();
+                    notes.push(format!(
+                        "array element `{member}` does not fit expected element type `{expected}`"
+                    ));
+                    let e = UnifyError {
+                        message: "type mismatch".into(),
+                        left: vt_r.to_string(),
+                        right: tt_r.to_string(),
+                        context: None,
+                        left_span: None,
+                        right_span: None,
+                        left_ty: Box::new(vt_r),
+                        right_ty: Box::new(tt_r),
+                    };
+                    checker.report_mismatch_with_notes(e, span, notes);
+                }
+            } // closes `else`
+        } // closes `if !target_is_unresolved_container`
     }
     // D2/D3: if this assignment WRITES a state variable (target is state),
     // enforce auto-atomic safety on all expressions — a non-whitelisted call
