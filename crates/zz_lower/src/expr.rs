@@ -325,7 +325,24 @@ fn emit_const(v: &ConstValue) -> String {
         ConstValue::Float(f) => {
             // Match VM float printing: `{:.1}` for integral values < 1e15,
             // else full `to_string()`. Mirrors `Expr::Float` lowering.
-            if f.is_finite() && *f == f.floor() && f.abs() < 1e15 {
+            // Non-finite values (NaN / ±Inf) have no standard C identifier,
+            // so emit the same expressions the C runtime uses
+            // (`math_const_c_literal` for `math.NAN` / `math.INF`) to keep
+            // native builds compiling.
+            if f.is_nan() {
+                return "zz_float(0.0/0.0)".to_string();
+            }
+            if f.is_infinite() {
+                return format!(
+                    "zz_float({})",
+                    if f.is_sign_positive() {
+                        "1.0/0.0"
+                    } else {
+                        "-1.0/0.0"
+                    }
+                );
+            }
+            if *f == f.floor() && f.abs() < 1e15 {
                 format!("zz_float({f:.1})")
             } else {
                 format!("zz_float({f})")
@@ -9501,6 +9518,20 @@ mod tests {
             r#"zz_str_static("ab")"#
         );
         assert_eq!(emit_const(&ConstValue::Float(1.5)), "zz_float(1.5)");
+        // Non-finite floats have no standard C identifier; emit the same
+        // expressions the C runtime uses (matching math_const_c_literal).
+        assert_eq!(
+            emit_const(&ConstValue::Float(f64::NAN)),
+            "zz_float(0.0/0.0)"
+        );
+        assert_eq!(
+            emit_const(&ConstValue::Float(f64::INFINITY)),
+            "zz_float(1.0/0.0)"
+        );
+        assert_eq!(
+            emit_const(&ConstValue::Float(f64::NEG_INFINITY)),
+            "zz_float(-1.0/0.0)"
+        );
     }
 
     #[test]
