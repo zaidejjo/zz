@@ -2182,7 +2182,7 @@ impl TypeCheckOps for Checker {
                 if let Expr::Ident { name, .. } = right {
                     self.record_usage(name, UsageUsage::Arithmetic);
                 }
-                return Type::Int;
+                Type::Int
             }
             (Type::Dict(k, v), _) | (_, Type::Dict(k, v))
                 if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_))) =>
@@ -2193,7 +2193,7 @@ impl TypeCheckOps for Checker {
                 if let Expr::Ident { name, .. } = right {
                     self.record_usage(name, UsageUsage::Arithmetic);
                 }
-                return Type::Int;
+                Type::Int
             }
             (a, b) => {
                 // `Error` (earlier failure) and `Never` (divergent,
