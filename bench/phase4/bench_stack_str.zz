@@ -1,0 +1,23 @@
+// =====================================================================
+// Phase 4 benchmark — stack strings (C2).
+//
+// Tight loop creating SSO-sized string literals classified non-escaping.
+// With stack-resident zz_str headers (C2), each iteration's string header
+// lives on the C stack and is released in O(1) at frame exit: no heap
+// allocation per iteration.
+// =====================================================================
+
+import std.time
+
+func main() {
+    t0 := time.now_ms()
+    sum := 0
+    for i in 0..500000 {
+        s := "hi"
+        sum = sum + len(s)
+    }
+    t1 := time.now_ms()
+    println("sum: " + str(sum))
+    println("elapsed_ms: " + str(t1 - t0))
+    println("bench_stack_str_ok")
+}

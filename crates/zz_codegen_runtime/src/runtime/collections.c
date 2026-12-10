@@ -995,6 +995,26 @@ zz_value zz_object_new(const char *type_name, zz_value *field_names, size_t n) {
     return (zz_value){ZZ_OBJECT, {.obj = obj}};
 }
 
+// Arena-allocated object: header bump-allocated on `arena`, released by
+// arena reset. Field values are retained by zz_object_set_field; callers
+// must ensure heap-allocated field values outlive the arena (healed on
+// store via zz_heal_for_move). Release skips `free(o)` but still drops
+// field refcounts.
+zz_value zz_object_new_arena(const char *type_name, zz_value *field_names, size_t n, zz_arena *arena) {
+    ZZ_STAT_INC(arena_allocs);
+    zz_object *obj = (zz_object *)zz_arena_alloc(arena, sizeof(zz_object) + n * 2 * sizeof(zz_value), 8);
+    obj->refs = ZZ_OBJECT_ARENA_MAGIC;
+    obj->type_name = type_name;
+    obj->len = n;
+    for (size_t i = 0; i < n * 2; i++) {
+        obj->fields[i] = (zz_value){ZZ_UNIT, {.i = 0}};
+    }
+    for (size_t i = 0; i < n; i++) {
+        obj->fields[i * 2] = field_names[i];
+    }
+    return (zz_value){ZZ_OBJECT, {.obj = obj}};
+}
+
 // Maximum promotion depth when searching embedded structs. Struct values
 // are finite trees, so this is only a safety bound.
 #define ZZ_EMBED_MAX_DEPTH 32
@@ -1229,7 +1249,6 @@ static int zz_object_get_depth(const zz_value *obj, const char *name, int depth,
 }
 
 zz_value zz_object_get_field(zz_value *obj, const char *name) {
-    if (!obj) return zz_unit();
     // Struct field access — works on both ZZ_OBJECT (boxed structs) and
     // ZZ_DICT (e.g. rows returned by the AOT C FFI for db.query).
     if (obj->tag == ZZ_OBJECT && obj->obj) {
@@ -1250,6 +1269,16 @@ zz_value zz_object_get_field(zz_value *obj, const char *name) {
 void zz_release_object(zz_value *v) {
     if (v->tag != ZZ_OBJECT || !v->obj) return;
     zz_object *o = v->obj;
+    // Arena objects: header reclaimed by arena reset. Release field values
+    // but do not free the header.
+    if (o->refs == ZZ_OBJECT_ARENA_MAGIC) {
+        for (size_t i = 0; i < o->len; i++) {
+            zz_release(&o->fields[i * 2]);     // name (str)
+            zz_release(&o->fields[i * 2 + 1]); // value
+        }
+        v->obj = NULL;
+        return;
+    }
     if (__atomic_load_n(&o->refs, __ATOMIC_ACQUIRE) == 0) return; // already freed
     if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         for (size_t i = 0; i < o->len; i++) {

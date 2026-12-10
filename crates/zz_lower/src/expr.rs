@@ -702,7 +702,7 @@ impl Lowerer {
             Expr::Bool { value, .. } => {
                 format!("zz_bool({})", if *value { "true" } else { "false" })
             }
-            Expr::Str { value, .. } => self.emit_str_literal(value),
+            Expr::Str { value, span } => self.emit_str_literal(value, *span, names, out),
             Expr::Fmt { parts, .. } => {
                 // Full fstring: build with a pre-sized mutable string builder,
                 // then freeze to an immutable ZZ_STR. Avoids the per-part
@@ -2286,8 +2286,8 @@ impl Lowerer {
                 };
                 format!("zz_call_native3(zz_slice_value, {o}, {s}, {e})")
             }
-            Expr::StructInit { name, fields, .. } => {
-                self.emit_struct_init(name, fields, names, out)
+            Expr::StructInit { name, fields, span } => {
+                self.emit_struct_init(name, fields, *span, names, out)
             }
             Expr::Field { obj, name, .. } => {
                 // SROA: if `obj` is a flat struct loop var (`p` in
@@ -2669,7 +2669,7 @@ impl Lowerer {
                 for part in parts {
                     match part {
                         zz_frontend::ast::FmtPart::Text(value) => {
-                            let lit = self.emit_str_literal(value);
+                            let lit = Self::emit_str_literal_plain(value);
                             out.push_str(&format!("    {{ zz_value _r __attribute__((cleanup(zz_release))) = zz_to_str({lit}, &(int){{0}}); zz_release(&{fvar}); {fvar} = zz_binop_cat({fvar}, _r); }}\n"));
                         }
                         zz_frontend::ast::FmtPart::Expr(expr, spec) => {
@@ -6623,6 +6623,7 @@ impl Lowerer {
         &self,
         sname: &str,
         fields: &[(String, Expr)],
+        span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
@@ -6648,13 +6649,13 @@ impl Lowerer {
                 .all(|(fname, _)| sig.fields.iter().any(|(n, _)| n == fname))
         });
         if all_direct {
-            return self.emit_struct_init_direct(sname, fields, names, out);
+            return self.emit_struct_init_direct(sname, fields, span, names, out);
         }
         let entries: Vec<(Vec<String>, &Expr)> = fields
             .iter()
             .map(|(fname, fexpr)| (self.literal_field_path(sname, fname), fexpr))
             .collect();
-        self.emit_struct_lit(sname, &entries, names, out, false)
+        self.emit_struct_lit(sname, &entries, span, names, out, false)
     }
 
     /// Historical struct-literal emission for literals whose fields are all
@@ -6663,6 +6664,7 @@ impl Lowerer {
         &self,
         name: &str,
         fields: &[(String, Expr)],
+        span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
@@ -6718,10 +6720,15 @@ impl Lowerer {
                     "    {names_arr_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
                 ));
             }
-            // Create the object
-            out.push_str(&format!(
-                "    zz_value {obj_tmp} = zz_object_new(\"{name}\", {names_arr_tmp}, {n});\n",
-            ));
+            // Create the object: route to the arena when the struct is
+            // classified non-escaping, otherwise heap-allocate.
+            let obj_ctor = match self.arena_for(span) {
+                Some(arena) => {
+                    format!("zz_object_new_arena(\"{name}\", {names_arr_tmp}, {n}, &{arena})")
+                }
+                None => format!("zz_object_new(\"{name}\", {names_arr_tmp}, {n})"),
+            };
+            out.push_str(&format!("    zz_value {obj_tmp} = {obj_ctor};\n"));
             // Set each field from the StructInit's fields list
             for (fname, fexpr) in fields {
                 // An unboxed struct value stored in a boxed parent must be
@@ -6777,12 +6784,13 @@ impl Lowerer {
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
+        let span = value.span();
         if let Expr::StructInit { fields, .. } = value {
             let entries: Vec<(Vec<String>, &Expr)> = fields
                 .iter()
                 .map(|(fname, fexpr)| (self.literal_field_path(sname, fname), fexpr))
                 .collect();
-            return self.emit_struct_lit(sname, &entries, names, out, true);
+            return self.emit_struct_lit(sname, &entries, span, names, out, true);
         }
         let sig_fields: Vec<(String, zz_checker::Type)> = self
             .tp
@@ -6799,9 +6807,14 @@ impl Lowerer {
                 "    {names_arr_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
             ));
         }
-        out.push_str(&format!(
-            "    zz_value {obj_tmp} = zz_object_new(\"{sname}\", {names_arr_tmp}, {n});\n",
-        ));
+        // Create the object: route to the arena when classified non-escaping.
+        let obj_ctor = match self.arena_for(span) {
+            Some(arena) => {
+                format!("zz_object_new_arena(\"{sname}\", {names_arr_tmp}, {n}, &{arena})")
+            }
+            None => format!("zz_object_new(\"{sname}\", {names_arr_tmp}, {n})"),
+        };
+        out.push_str(&format!("    zz_value {obj_tmp} = {obj_ctor};\n"));
         for (fname, fty) in &sig_fields {
             let access = Expr::Field {
                 obj: Box::new(value.clone()),
@@ -6836,6 +6849,7 @@ impl Lowerer {
         &self,
         sname: &str,
         entries: &[(Vec<String>, &Expr)],
+        span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
         force_boxed: bool,
@@ -6873,7 +6887,8 @@ impl Lowerer {
                         .map(|(p, e)| (p[1..].to_vec(), *e))
                         .collect();
                     if !child.is_empty() {
-                        let child_val = self.emit_struct_lit(inner, &child, names, out, false);
+                        let child_val =
+                            self.emit_struct_lit(inner, &child, span, names, out, false);
                         field_inits.push(format!(".{fname} = {child_val}"));
                     }
                     // Otherwise missing (rejected by the checker) — C
@@ -6892,9 +6907,14 @@ impl Lowerer {
                     "    {names_arr_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
                 ));
             }
-            out.push_str(&format!(
-                "    zz_value {obj_tmp} = zz_object_new(\"{sname}\", {names_arr_tmp}, {n});\n",
-            ));
+            // Create the object: route to the arena when classified non-escaping.
+            let obj_ctor = match self.arena_for(span) {
+                Some(arena) => {
+                    format!("zz_object_new_arena(\"{sname}\", {names_arr_tmp}, {n}, &{arena})")
+                }
+                None => format!("zz_object_new(\"{sname}\", {names_arr_tmp}, {n})"),
+            };
+            out.push_str(&format!("    zz_value {obj_tmp} = {obj_ctor};\n",));
             for (fname, fty) in &sig_fields {
                 if let Some((_, fexpr)) =
                     entries.iter().find(|(p, _)| p.len() == 1 && &p[0] == fname)
@@ -6924,7 +6944,7 @@ impl Lowerer {
                         .map(|(p, e)| (p[1..].to_vec(), *e))
                         .collect();
                     if !child.is_empty() {
-                        let child_val = self.emit_struct_lit(inner, &child, names, out, true);
+                        let child_val = self.emit_struct_lit(inner, &child, span, names, out, true);
                         out.push_str(&format!(
                             "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {child_val});\n",
                         ));
@@ -8049,12 +8069,43 @@ impl Lowerer {
         }
     }
 
-    pub(crate) fn emit_str_literal(&self, s: &str) -> String {
-        // NUL-containing literals cannot use `zz_str_static`: it measures
-        // with `strlen`, truncating at the first NUL (so `"\x00"` became
-        // `""` and `str.contains(x, "\x00")` was always true). Emit a
-        // length-aware `zz_str_new` instead, with 3-digit octal escapes
-        // (unambiguous in C no matter what follows) and the true length.
+    /// Emit a C expression for a string literal. For SSO-sized literals
+    /// classified non-escaping, emits a stack-resident zz_str header
+    /// (released in O(1) at frame exit) instead of `zz_str_static` /
+    /// `zz_str_new`. Emits any needed declaration into `out` and returns
+    /// the `zz_value` expression referencing it.
+    pub(crate) fn emit_str_literal(
+        &self,
+        s: &str,
+        span: zz_frontend::span::Span,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        // Stack-resident zz_str header for non-escaping SSO literals:
+        // header + inline data both live on the C stack, released when the
+        // frame exits. Only safe for SSO-sized strings (<= 23 bytes,
+        // matching ZZ_SSO_MAX) with no NUL (heap data would leak on stack
+        // exit).
+        let is_sso = s.len() <= 23 && !s.contains('\0');
+        if is_sso && self.arena_for(span).is_some() {
+            let s_var = names.fresh("_sstr");
+            let v_var = names.fresh("_sv");
+            let escaped = Self::c_escape(s);
+            let len = s.len();
+            out.push_str(&format!(
+                "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
+            ));
+            out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
+            return v_var;
+        }
+        Self::emit_str_literal_plain(s)
+    }
+
+    /// Plain string-literal emission without stack promotion: `zz_str_static`
+    /// for normal literals, `zz_str_new` for NUL-containing ones. Used by
+    /// call sites that don't have span/names/out available (pattern
+    /// literals, format-string text parts).
+    pub(crate) fn emit_str_literal_plain(s: &str) -> String {
         if s.contains('\0') {
             let mut o = String::from("\"");
             for c in s.chars() {
@@ -8081,10 +8132,6 @@ impl Lowerer {
                 '\r' => o.push_str("\\r"),
                 '\t' => o.push_str("\\t"),
                 c if (c as u32) < 32 => {
-                    // C `\x` escapes consume ALL following hex digits, so
-                    // `\x1f` + `1` would compile as `\x1f1` (out of range).
-                    // Close + reopen the literal when a hex digit follows;
-                    // adjacent literals concatenate in C.
                     o.push_str(&format!("\\x{:02x}", c as u32));
                     if matches!(it.peek(), Some(n) if n.is_ascii_hexdigit()) {
                         o.push_str("\" \"");
@@ -8731,7 +8778,7 @@ impl Lowerer {
                     zz_frontend::ast::Lit::Bool(v) => {
                         format!("zz_bool({})", if *v { "true" } else { "false" })
                     }
-                    zz_frontend::ast::Lit::Str(v) => self.emit_str_literal(v),
+                    zz_frontend::ast::Lit::Str(v) => Self::emit_str_literal_plain(v),
                 };
                 conds.push(format!("zz_truthy(zz_binop(ZZOP_EQ, {scrut}, {lit_c}))"));
                 true
@@ -9170,7 +9217,7 @@ impl Lowerer {
                         zz_frontend::ast::Lit::Bool(v) => {
                             format!("zz_bool({})", if *v { "true" } else { "false" })
                         }
-                        zz_frontend::ast::Lit::Str(v) => self.emit_str_literal(v),
+                        zz_frontend::ast::Lit::Str(v) => Self::emit_str_literal_plain(v),
                     };
                     let cond = format!("zz_truthy(zz_binop(ZZOP_EQ, {scrut_tmp}, {lit_c}))");
                     let full_cond = if let Some(guard_expr) = &arm.guard {

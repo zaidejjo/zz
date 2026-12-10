@@ -575,6 +575,7 @@ void zz_release_variant(zz_value *v);
 
 // ---- boxed struct (object) constructors and accessors --------------------
 zz_value zz_object_new(const char *type_name, zz_value *field_names, size_t n);
+zz_value zz_object_new_arena(const char *type_name, zz_value *field_names, size_t n, zz_arena *arena);
 void zz_object_set_field(zz_value *obj, const char *name, zz_value val);
 zz_value zz_object_get_field(zz_value *obj, const char *name);
 

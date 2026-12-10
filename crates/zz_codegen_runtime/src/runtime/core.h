@@ -414,6 +414,18 @@ struct zz_array {
 // whole dict dies when the enclosing frame exits.
 #define ZZ_DICT_STACK_MAGIC ((size_t)0xC1C2C3C4C5C6C7C8ULL)
 
+// Sentinel for objects whose header is bump-allocated on the arena.
+// zz_release_object releases field values but skips `free(o)` since the
+// arena reclaims the header. Field values that are heap-allocated must
+// already have been healed/copied to outlive the arena (see zz_heal_for_move).
+#define ZZ_OBJECT_ARENA_MAGIC ((size_t)0xD1D2D3D4D5D6D7D8ULL)
+
+// Sentinel for strings whose header lives on the C stack (stack-promoted
+// literals). Only safe for SSO-sized strings (<= ZZ_SSO_MAX bytes) whose
+// data is inline in the header; longer strings keep a separate heap buffer
+// that would leak on stack exit and must fall back to heap/arena.
+#define ZZ_STR_STACK_MAGIC ((size_t)0xE1E2E3E4E5E6E7E8ULL)
+
 // Sentinel for arena-allocated arrays with pre-sized items buffer.
 // Items are bump-allocated on the arena. If zz_vec_append needs to grow
 // beyond the pre-sized capacity, it migrates to heap (malloc) and resets
@@ -943,8 +955,10 @@ static inline void zz_release(zz_value *v) {
         // header/buffer. They must be freed exactly like immutable strings;
         // omitting this tag leaked every unfrozen loop accumulator.
         if (v->s && !v->s->interned) {
-            // Arena-allocated strings have refs==0 sentinel — skip free.
-            if (v->s->refs == 0) {
+            // Arena-allocated strings have refs==0 sentinel; stack strings
+            // have ZZ_STR_STACK_MAGIC. Both are reclaimed by their
+            // enclosing frame/arena, so skip free.
+            if (v->s->refs == 0 || v->s->refs == ZZ_STR_STACK_MAGIC) {
                 return;
             }
             int last = zz_arc_relaxed_enabled()

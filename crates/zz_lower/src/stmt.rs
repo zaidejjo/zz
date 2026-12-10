@@ -2400,7 +2400,7 @@ impl Lowerer {
         for term in &terms[1..] {
             match term {
                 Expr::Str { value: lit, .. } => {
-                    let lit_c = self.emit_str_literal(lit);
+                    let lit_c = Self::emit_str_literal_plain(lit);
                     plan.push(Term::Lit(extract_c_literal(&lit_c).to_string()));
                 }
                 Expr::Ident { name: rname, .. } => {
@@ -2464,7 +2464,7 @@ impl Lowerer {
                                     all_scalar = false;
                                     break;
                                 }
-                                let lit_c = self.emit_str_literal(t);
+                                let lit_c = Self::emit_str_literal_plain(t);
                                 expanded.push(Term::Lit(extract_c_literal(&lit_c).to_string()));
                             }
                             FmtPart::Expr(inner, None) => match scalar_operand_type(inner, names) {

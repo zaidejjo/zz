@@ -1,0 +1,28 @@
+// =====================================================================
+// Phase 4 benchmark — stack structs/objects (B3).
+//
+// Tight loop creating boxed struct literals with string fields. With
+// arena-routed object construction (B3), each iteration's object header
+// is bump-allocated on the loop arena and reset each iteration: no heap
+// header malloc per iteration.
+// =====================================================================
+
+import std.time
+
+struct Pair {
+    a: str,
+    b: int,
+}
+
+func main() {
+    t0 := time.now_ms()
+    sum := 0
+    for i in 0..200000 {
+        p := Pair{a: "x", b: i}
+        sum = sum + p.b
+    }
+    t1 := time.now_ms()
+    println("sum: " + str(sum))
+    println("elapsed_ms: " + str(t1 - t0))
+    println("bench_stack_struct_ok")
+}
