@@ -1881,6 +1881,18 @@ pub fn build_release(
         return Err(msg);
     }
 
+    // Native runtime (Rust staticlib): derive which Cargo features the
+    // archive must be built with, from reachable natives. Derived here
+    // (before clang resolution) so the no-clang fallback script below
+    // gets the same feature set as the main build path.
+    let native_rt_needed = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
+    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
+    if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
+        features.push("float-fmt".to_string());
+    }
+    features.sort();
+    features.dedup();
+
     // Resolve the provider now so a missing toolchain fails fast — but
     // still leave app.c + scripts behind for manual builds, next to the
     // planned destination (project-root `bin/` or standalone CWD).
@@ -1891,6 +1903,9 @@ pub fn build_release(
             let mut script_opts = opts.clone();
             script_opts.curl_link = script_opts.curl_link || lowered.needs_curl;
             script_opts.sqlite_link = script_opts.sqlite_link || lowered.needs_sqlite;
+            script_opts.native_rt = native_rt_needed;
+            script_opts.native_rt_features = features.clone();
+            script_opts.float_link = opts.float_link || user_float;
             let dir = planned_dest_for(path, rel.output.as_deref(), target)
                 .parent()
                 .map(Path::to_path_buf)
@@ -1908,23 +1923,7 @@ pub fn build_release(
     // The final `build_native` ORs the same flags again from lowering.
     opts.curl_link = opts.curl_link || zz_codegen::ffi::needs_curl_link(&reach.natives);
     opts.sqlite_link = opts.sqlite_link || zz_codegen::ffi::needs_sqlite_link(&reach.natives);
-    // Native runtime (Rust staticlib): link it only when reachable natives
-    // actually need Rust-staticlib symbols, or the program can hold a float
-    // (float Display / JSON stringify route through `zz_float_format_raw`).
-    // `user_float` catches top-level floats (`println(1.5)`) that the merged
-    // program's reachable-scope scan misses because `<top>` span types are
-    // dropped by `merge_typed_programs`.
-    opts.native_rt = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
-    // Which `zz_native_rt` Cargo features the archive must be built with,
-    // derived from reachable natives. Derived before `float_link` so a
-    // float-bearing program also gets the `float-fmt` feature (the staticlib
-    // supplies `zz_float_format_raw`).
-    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
-    if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
-        features.push("float-fmt".to_string());
-    }
-    features.sort();
-    features.dedup();
+    opts.native_rt = native_rt_needed;
     opts.native_rt_features = features;
     opts.float_link = opts.float_link || user_float;
     // Default-static fallback for missing static system libraries: only
