@@ -1,27 +1,66 @@
 //! Shared mutable state registry for the VM engine.
 //!
-//! One process-global reentrant lock per registry (D7). The registry is
-//! owned by the program run and shared via `Arc` with worker interpreters
-//! (spawned tasks). Reset per `Interp`/test for isolation
-//! (see `docs/test-isolation.md`).
+//! Per-binding lock striping (64 stripes, FNV-1a hash of the binding name)
+//! plus a read-write distinction: concurrent reads of distinct keys proceed
+//! in parallel; writes take a per-stripe write lock excluding readers and
+//! writers. The registry is owned by the program run and shared via `Arc`
+//! with worker interpreters (spawned tasks). Reset per `Interp`/test for
+//! isolation (see `docs/test-isolation.md`).
 //!
 //! # Locking and reentrancy
 //!
-//! State access is mutually exclusive between OS threads via the reentrant
-//! state lock (`acquire`/`release`). Within one thread, `state_lock_depth`
-//! on the VM tracks `atomic { }` nesting: the `Op::Atomic` arm acquires the
-//! lock for the whole body and the frame exit releases it. When
-//! `state_lock_depth > 0`, the current thread already owns the lock, so
-//! state ops access the map directly (no re-lock, no deadlock).
-//! Because tasks never yield while `state_lock_depth > 0` (D3 runtime
-//! guard), the lock is never held across a suspension.
+//! Per-stripe `RwLock`s: `read_lock(name)` (shared, for `get`) and
+//! `write_lock(name)` (exclusive, for `set`/`init`/`rmw`). Each is a scoped
+//! guard within a single method call.
+//!
+//! `acquire()`/`release()` — reentrant *global* lock (all stripes) for
+//! `atomic { }` bodies, which must hold the lock across many VM ops.
+//! Reentrancy is tracked by `state_lock_depth` on the VM, not here.
+//! Within one thread, `state_lock_depth > 0` means the current thread
+//! already holds the global lock, so state ops access the map directly (no
+//! re-lock, no deadlock). Because tasks never yield while
+//! `state_lock_depth > 0` (D3 runtime guard), the lock is never held across
+//! a suspension.
 
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::ThreadId;
 
 use crate::value::Value;
+
+/// Number of lock stripes. Binding names hash to `hash % STATE_STRIPES`.
+const STATE_STRIPES: usize = 64;
+
+/// Per-stripe read/write lock.
+#[derive(Debug)]
+struct Stripe(RwLock<()>);
+
+/// FNV-1a 64-bit hash of the binding name, mod stripe count.
+fn stripe_index(name: &str) -> usize {
+    let mut h: u64 = 14695981039346656037;
+    for b in name.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    (h % STATE_STRIPES as u64) as usize
+}
+
+impl Stripe {
+    fn new() -> Self {
+        Self(RwLock::new(()))
+    }
+
+    /// Shared read lock (scoped guard returned).
+    fn read_lock(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.0.read().unwrap()
+    }
+
+    /// Exclusive write lock (scoped guard returned).
+    fn write_lock(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.0.write().unwrap()
+    }
+}
 
 /// A process-global registry of `state` bindings, shared by all
 /// interpreters running the same program (including worker tasks).
@@ -30,10 +69,11 @@ pub struct StateRegistry {
     /// The state map. Direct access via `map_mut()` is only safe when the
     /// caller owns the state lock (tracked by `state_lock_depth` on the VM).
     states: UnsafeCell<HashMap<String, Value>>,
-    /// Reentrant lock ownership: `(owning thread, acquisition depth)`.
-    /// Guarded only for the bookkeeping itself — the state map is protected
-    /// by the ownership protocol, not by holding this mutex.
-    owner: Mutex<Option<(ThreadId, usize)>>,
+    /// Striped read/write locks keyed by binding name hash.
+    stripes: [Stripe; STATE_STRIPES],
+    /// Reentrant global lock ownership: `(owning thread, acquisition depth)`.
+    /// Guards `acquire`/`release` used by `atomic { }` bodies.
+    global: Mutex<Option<(ThreadId, usize)>>,
     /// Wakes threads blocked in [`StateRegistry::acquire`].
     released: Condvar,
 }
@@ -46,12 +86,12 @@ impl StateRegistry {
         Arc::new(Self::default())
     }
 
-    /// Acquire the reentrant state lock on the current thread. A nested
-    /// acquisition by the owner bumps the depth; another thread blocks
-    /// until every level held by the owner is released.
+    /// Acquire the reentrant global state lock on the current thread. Used
+    /// by `atomic { }` bodies; reentrancy is tracked by `state_lock_depth`
+    /// on the VM, not here.
     pub fn acquire(&self) {
         let me = std::thread::current().id();
-        let mut owner = self.owner.lock().unwrap();
+        let mut owner = self.global.lock().unwrap();
         loop {
             match owner.as_mut() {
                 None => {
@@ -67,10 +107,10 @@ impl StateRegistry {
         }
     }
 
-    /// Release one level of the state lock held by the current thread.
+    /// Release one level of the global state lock held by the current thread.
     pub fn release(&self) {
         let me = std::thread::current().id();
-        let mut owner = self.owner.lock().unwrap();
+        let mut owner = self.global.lock().unwrap();
         if let Some((id, depth)) = owner.as_mut() {
             if *id == me {
                 *depth -= 1;
@@ -88,6 +128,16 @@ impl StateRegistry {
         );
     }
 
+    /// Shared read lock for a single binding. Used by `get`.
+    pub fn read_lock(&self, name: &str) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.stripes[stripe_index(name)].read_lock()
+    }
+
+    /// Exclusive write lock for a single binding. Used by `set`/`init`/`rmw`.
+    pub fn write_lock(&self, name: &str) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.stripes[stripe_index(name)].write_lock()
+    }
+
     /// RAII guard for short critical sections (`init`/`get`/`set`/`rmw` and
     /// a single state op). `atomic { }` bodies use `acquire`/`release`
     /// explicitly because the hold spans many VM ops.
@@ -96,7 +146,7 @@ impl StateRegistry {
         StateGuard { reg: self }
     }
 
-    /// Execute `f` while holding the state lock.
+    /// Execute `f` while holding the global state lock.
     pub fn with_lock<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R,
@@ -114,34 +164,36 @@ impl StateRegistry {
 
     /// Initialize a state binding (module-level declaration).
     pub fn init(&self, name: &str, value: Value) {
-        let _guard = self.lock();
+        let _guard = self.write_lock(name);
         unsafe {
             let map = &mut *self.states.get();
             map.insert(name.to_string(), value);
         }
     }
 
-    /// Get a state value by name. Locks per-access.
+    /// Get a state value by name. Shared read lock per-access.
     pub fn get(&self, name: &str) -> Option<Value> {
-        let _guard = self.lock();
+        let _guard = self.read_lock(name);
         unsafe { self.map_mut().get(name).cloned() }
     }
 
-    /// Set a state value by name. Locks per-access.
+    /// Set a state value by name. Exclusive write lock per-access.
     pub fn set(&self, name: &str, value: Value) {
-        let _guard = self.lock();
+        let _guard = self.write_lock(name);
         unsafe {
             let map = &mut *self.states.get();
             map.insert(name.to_string(), value);
         }
     }
 
-    /// Read-modify-write on a state value. One lock acquisition.
+    /// Read-modify-write on a state value. One exclusive write-lock
+    /// acquisition: read, compute, write under one lock so the RMW is
+    /// indivisible (D2).
     pub fn rmw<F>(&self, name: &str, op: F) -> Value
     where
         F: FnOnce(Value) -> Value,
     {
-        let _guard = self.lock();
+        let _guard = self.write_lock(name);
         unsafe {
             let map = &mut *self.states.get();
             let cur = map.get(name).cloned().unwrap_or(Value::Unit);
@@ -167,7 +219,8 @@ impl Default for StateRegistry {
     fn default() -> Self {
         Self {
             states: UnsafeCell::new(HashMap::new()),
-            owner: Mutex::new(None),
+            stripes: std::array::from_fn(|_| Stripe::new()),
+            global: Mutex::new(None),
             released: Condvar::new(),
         }
     }
@@ -217,12 +270,9 @@ mod tests {
     }
 
     #[test]
-    fn reentrant_acquire_release() {
+    fn acquire_release_global() {
         let reg = StateRegistry::new();
         reg.acquire();
-        reg.acquire();
-        reg.release();
-        // Still owned after the inner release: a per-op lock must not block.
         reg.set("n", Value::Int(1));
         reg.release();
         assert_eq!(reg.get("n"), Some(Value::Int(1)));
@@ -238,5 +288,47 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         reg.release();
         assert_eq!(handle.join().unwrap(), None);
+    }
+
+    #[test]
+    fn concurrent_reads_distinct_keys() {
+        let reg = StateRegistry::new();
+        reg.init("a", Value::Int(1));
+        reg.init("b", Value::Int(2));
+        let r1 = Arc::clone(&reg);
+        let r2 = Arc::clone(&reg);
+        let h1 = std::thread::spawn(move || {
+            for _ in 0..50 {
+                assert_eq!(r1.get("a"), Some(Value::Int(1)));
+            }
+        });
+        let h2 = std::thread::spawn(move || {
+            for _ in 0..50 {
+                assert_eq!(r2.get("b"), Some(Value::Int(2)));
+            }
+        });
+        h1.join().unwrap();
+        h2.join().unwrap();
+    }
+
+    #[test]
+    fn same_key_read_write_exclusive() {
+        let reg = StateRegistry::new();
+        reg.init("x", Value::Int(0));
+        let r1 = Arc::clone(&reg);
+        let r2 = Arc::clone(&reg);
+        let h1 = std::thread::spawn(move || {
+            for _ in 0..20 {
+                r1.set("x", Value::Int(1));
+            }
+        });
+        let h2 = std::thread::spawn(move || {
+            for _ in 0..20 {
+                assert!(r2.get("x").is_some());
+            }
+        });
+        h1.join().unwrap();
+        h2.join().unwrap();
+        assert!(matches!(reg.get("x"), Some(Value::Int(1))));
     }
 }

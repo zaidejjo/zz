@@ -1165,15 +1165,18 @@ impl Lowerer {
         tmp: &str,
         out: &mut String,
     ) {
-        if self.state_read_batch_depth.get() > 0 {
-            // Inside a batched read: the outermost caller holds the lock,
-            // so just emit the read without lock/unlock.
+        if self.state_read_batch_depth.get() > 0 || self.atomic_depth.get() > 0 {
+            // Inside a batched read or an `atomic { }` body: the lock is
+            // already held (batched region outermost caller, or global
+            // lock via `zz_state_global_lock`), so just emit the read
+            // without lock/unlock. Mirrors VM `map_mut()` direct access
+            // when `state_lock_depth > 0`.
             out.push_str(&format!(
                 "    zz_value {tmp} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n"
             ));
         } else if self.needs_state_lock() {
             out.push_str(&format!(
-                "    zz_state_lock();\n    zz_value {tmp} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    zz_state_unlock();\n"
+                "    zz_state_read_lock(\"{name}\");\n    zz_value {tmp} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    zz_state_read_unlock(\"{name}\");\n"
             ));
         } else {
             out.push_str(&format!(
@@ -1184,18 +1187,62 @@ impl Lowerer {
 
     /// Emit code to write `val` into a `state` binding, conditionally under
     /// the lock. Sets the init flag after the write.
-    pub(crate) fn emit_state_write(&self, cid: &str, flag: &str, val: &str, out: &mut String) {
-        if self.needs_state_lock() {
+    pub(crate) fn emit_state_write(
+        &self,
+        cid: &str,
+        flag: &str,
+        name: &str,
+        val: &str,
+        out: &mut String,
+    ) {
+        if self.atomic_depth.get() > 0 {
+            // Inside an `atomic { }` body: the global lock is already held,
+            // so write directly without per-stripe locking (mirrors VM
+            // `map_mut()` direct access when `state_lock_depth > 0`).
+            out.push_str(&format!("    {cid} = zz_clone({val});\n    {flag} = 1;\n"));
+        } else if self.needs_state_lock() {
             out.push_str(&format!(
-                "    zz_state_lock();\n    {cid} = zz_clone({val});\n    {flag} = 1;\n    zz_state_unlock();\n"
+                "    zz_state_write_lock(\"{name}\");\n    {cid} = zz_clone({val});\n    {flag} = 1;\n    zz_state_write_unlock(\"{name}\");\n"
             ));
         } else {
             out.push_str(&format!("    {cid} = zz_clone({val});\n    {flag} = 1;\n"));
         }
     }
 
+    /// Emit code for a state read-modify-write (compound assign), one lock
+    /// acquisition when locking is enabled, else plain access. The `rhs`
+    /// expression is already on the value stack / in `val`; `cur` holds the
+    /// previous value read under the lock.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_state_rmw(
+        &self,
+        cid: &str,
+        flag: &str,
+        name: &str,
+        tmp_cur: &str,
+        op_sym: &str,
+        rhs: &str,
+        out: &mut String,
+    ) {
+        if self.atomic_depth.get() > 0 {
+            // Inside an `atomic { }` body: the global lock is already held,
+            // so access the map directly (mirrors VM `map_mut()` when
+            // `state_lock_depth > 0`).
+            out.push_str(&format!(
+                "    zz_value {tmp_cur} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    {cid} = zz_clone(zz_binop({op_sym}, {tmp_cur}, {rhs}));\n    {flag} = 1;\n"
+            ));
+        } else if self.needs_state_lock() {
+            out.push_str(&format!(
+                "    zz_state_write_lock(\"{name}\");\n    zz_value {tmp_cur} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    {cid} = zz_clone(zz_binop({op_sym}, {tmp_cur}, {rhs}));\n    {flag} = 1;\n    zz_state_write_unlock(\"{name}\");\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "    zz_value {tmp_cur} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    {cid} = zz_clone(zz_binop({op_sym}, {tmp_cur}, {rhs}));\n    {flag} = 1;\n"
+            ));
+        }
+    }
+
     /// True when `e` itself (not its bodies) reads any `state` binding,
-    /// using the shared pure-region analysis so the AOT lowering agrees with
     /// the checker (Z0019) and the VM (`StateBatchBegin`/`End`).
     pub(crate) fn expr_reads_state_direct(&self, e: &Expr) -> bool {
         !zz_frontend::ast::expr_state_reads(e, &|n| self.state_set.contains(n)).is_empty()
@@ -1269,32 +1316,6 @@ impl Lowerer {
         match self.struct_box_name(value, names) {
             Some(sname) => self.emit_boxed_value(&sname, value, names, out),
             None => self.emit_expr(value, names, out),
-        }
-    }
-
-    /// Emit code for a state read-modify-write (compound assign), one lock
-    /// acquisition when locking is enabled, else plain access. The `rhs`
-    /// expression is already on the value stack / in `val`; `cur` holds the
-    /// previous value read under the lock.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn emit_state_rmw(
-        &self,
-        cid: &str,
-        flag: &str,
-        name: &str,
-        tmp_cur: &str,
-        op_sym: &str,
-        rhs: &str,
-        out: &mut String,
-    ) {
-        if self.needs_state_lock() {
-            out.push_str(&format!(
-                "    zz_state_lock();\n    zz_value {tmp_cur} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    {cid} = zz_clone(zz_binop({op_sym}, {tmp_cur}, {rhs}));\n    {flag} = 1;\n    zz_state_unlock();\n"
-            ));
-        } else {
-            out.push_str(&format!(
-                "    zz_value {tmp_cur} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    {cid} = zz_clone(zz_binop({op_sym}, {tmp_cur}, {rhs}));\n    {flag} = 1;\n"
-            ));
         }
     }
 

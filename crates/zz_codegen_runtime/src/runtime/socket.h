@@ -212,6 +212,13 @@ ZZ_INLINE int zz_getsockopt_int(int fd, int level, int optname, int *out) {
     return getsockopt(fd, level, optname, out, &len);
 #endif
 }
+ZZ_INLINE int zz_shutdown(int fd, int how) {
+#ifdef ZZ_OS_WINDOWS
+    return shutdown((SOCKET)fd, how);
+#else
+    return shutdown(fd, how);
+#endif
+}
 
 // ---- string helpers (POSIX vs Win32) -------------------------------------
 // strcasecmp/strncasecmp are POSIX; Windows CRT has _stricmp/_strnicmp.

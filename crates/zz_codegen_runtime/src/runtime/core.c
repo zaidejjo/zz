@@ -4038,7 +4038,7 @@ zz_value zz_tcp_shutdown(zz_value stream, int *err) {
 #else
     int how = SHUT_RDWR;
 #endif
-    if (shutdown(stream.net->fd, how) != 0 && zz_socket_errno() != ZZ_ENOTCONN) {
+    if (zz_shutdown(stream.net->fd, how) != 0 && zz_socket_errno() != ZZ_ENOTCONN) {
         char msg[192];
         int m = snprintf(msg, sizeof msg, "tcp_shutdown failed: %s",
                          zz_socket_strerror(zz_socket_errno()));

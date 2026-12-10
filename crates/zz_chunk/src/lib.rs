@@ -5015,37 +5015,40 @@ impl<'a> Emitter<'a> {
                 let flag = format!("{}_init", cname);
                 let sname = self.str(*name).to_string();
                 out.push_str(&format!(
-                    "    zz_state_lock();\n    st[sp++] = zz_state_load_checked(&{cname}, &{flag}, \"{sname}\");\n    zz_state_unlock();\n"
+                    "    zz_state_read_lock(\"{sname}\");\n    st[sp++] = zz_state_load_checked(&{cname}, &{flag}, \"{sname}\");\n    zz_state_read_unlock(\"{sname}\");\n"
                 ));
             }
             Op::StoreState { name } => {
                 let cname = format!("zz_state_{}", mangle(self.str(*name)));
+                let sname = self.str(*name).to_string();
                 out.push_str(&format!(
-                    "    zz_state_lock();\n    zz_cstore(&{cname}, st[--sp]);\n    zz_state_unlock();\n"
+                    "    zz_state_write_lock(\"{sname}\");\n    zz_cstore(&{cname}, st[--sp]);\n    zz_state_write_unlock(\"{sname}\");\n"
                 ));
             }
             Op::RmwState { name, op } => {
                 let cname = format!("zz_state_{}", mangle(self.str(*name)));
                 let zzop =
                     binop_const(op).ok_or_else(|| ChunkError::op("rmwstate non-int binop"))?;
+                let sname = self.str(*name).to_string();
                 out.push_str(&format!(
-                    "    zz_state_lock();\n    {{\n        zz_value _cur = zz_clone({cname});\n        zz_value _rhs = st[--sp];\n        zz_value _new = zz_binop({zzop}, _cur, _rhs);\n        st[sp++] = zz_clone(_new);\n        zz_cstore(&{cname}, _new);\n        zz_release(&_cur);\n        zz_release(&_rhs);\n    }}\n    zz_state_unlock();\n"
+                    "    zz_state_write_lock(\"{sname}\");\n    {{\n        zz_value _cur = zz_clone({cname});\n        zz_value _rhs = st[--sp];\n        zz_value _new = zz_binop({zzop}, _cur, _rhs);\n        st[sp++] = zz_clone(_new);\n        zz_cstore(&{cname}, _new);\n        zz_release(&_cur);\n        zz_release(&_rhs);\n    }}\n    zz_state_write_unlock(\"{sname}\");\n"
                 ));
             }
             Op::Atomic { body } => {
-                // D3: run the body under the state lock. The body is a
-                // tabled function (lowered from the VM's sub-chunk); inline
-                // its ops into this function so that `return`/`break`/
-                // `continue`/`defer` propagate correctly. Remap the body's
-                // slots to reserved slots in this function's frame.
+                // D3: run the body under the global state lock (all stripes).
+                // The body is a tabled function (lowered from the VM's
+                // sub-chunk); inline its ops into this function so that
+                // `return`/`break`/`continue`/`defer` propagate correctly.
+                // Remap the body's slots to reserved slots in this
+                // function's frame.
                 let offset = self
                     .atomic_slot_offsets
                     .get(&(body.0 as usize))
                     .copied()
                     .unwrap_or(0);
-                out.push_str("    zz_state_lock();\n");
+                out.push_str("    zz_state_global_lock();\n");
                 self.emit_atomic_body(*body, offset, out)?;
-                out.push_str("    zz_state_unlock();\n");
+                out.push_str("    zz_state_global_unlock();\n");
             }
             _ => return Err(ChunkError::op(op.name())),
         }
