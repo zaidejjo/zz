@@ -954,7 +954,7 @@ impl Lowerer {
                         Expr::Path { parts, .. } => parts.join("."),
                         _ => String::new(),
                     };
-                    let val = if self.state_region_pure(value) {
+                    let val = if self.state_region_pure(value) && self.atomic_depth.get() == 0 {
                         self.state_read_batch_depth.set(1);
                         out.push_str("    zz_state_global_lock();\n");
                         let val = self.emit_state_value(value, names, out);

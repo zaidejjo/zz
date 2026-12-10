@@ -1165,9 +1165,12 @@ impl Lowerer {
         tmp: &str,
         out: &mut String,
     ) {
-        if self.state_read_batch_depth.get() > 0 {
-            // Inside a batched read: the outermost caller holds the lock,
-            // so just emit the read without lock/unlock.
+        if self.state_read_batch_depth.get() > 0 || self.atomic_depth.get() > 0 {
+            // Inside a batched read or an `atomic { }` body: the lock is
+            // already held (batched region outermost caller, or global
+            // lock via `zz_state_global_lock`), so just emit the read
+            // without lock/unlock. Mirrors VM `map_mut()` direct access
+            // when `state_lock_depth > 0`.
             out.push_str(&format!(
                 "    zz_value {tmp} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n"
             ));
@@ -1192,7 +1195,12 @@ impl Lowerer {
         val: &str,
         out: &mut String,
     ) {
-        if self.needs_state_lock() {
+        if self.atomic_depth.get() > 0 {
+            // Inside an `atomic { }` body: the global lock is already held,
+            // so write directly without per-stripe locking (mirrors VM
+            // `map_mut()` direct access when `state_lock_depth > 0`).
+            out.push_str(&format!("    {cid} = zz_clone({val});\n    {flag} = 1;\n"));
+        } else if self.needs_state_lock() {
             out.push_str(&format!(
                 "    zz_state_write_lock(\"{name}\");\n    {cid} = zz_clone({val});\n    {flag} = 1;\n    zz_state_write_unlock(\"{name}\");\n"
             ));
@@ -1216,7 +1224,14 @@ impl Lowerer {
         rhs: &str,
         out: &mut String,
     ) {
-        if self.needs_state_lock() {
+        if self.atomic_depth.get() > 0 {
+            // Inside an `atomic { }` body: the global lock is already held,
+            // so access the map directly (mirrors VM `map_mut()` when
+            // `state_lock_depth > 0`).
+            out.push_str(&format!(
+                "    zz_value {tmp_cur} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    {cid} = zz_clone(zz_binop({op_sym}, {tmp_cur}, {rhs}));\n    {flag} = 1;\n"
+            ));
+        } else if self.needs_state_lock() {
             out.push_str(&format!(
                 "    zz_state_write_lock(\"{name}\");\n    zz_value {tmp_cur} = zz_state_load_checked(&{cid}, &{flag}, \"{name}\");\n    {cid} = zz_clone(zz_binop({op_sym}, {tmp_cur}, {rhs}));\n    {flag} = 1;\n    zz_state_write_unlock(\"{name}\");\n"
             ));
@@ -1226,6 +1241,7 @@ impl Lowerer {
             ));
         }
     }
+
     /// True when `e` itself (not its bodies) reads any `state` binding,
     /// the checker (Z0019) and the VM (`StateBatchBegin`/`End`).
     pub(crate) fn expr_reads_state_direct(&self, e: &Expr) -> bool {

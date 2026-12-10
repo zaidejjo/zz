@@ -466,5 +466,5 @@ pub fn build_native_with_sink(
 /// AOT backend builds on Windows (MSVC via clang-cl). Native legs are
 /// exercised in CI for `windows-x86_64` (tier pr) and `windows-aarch64`
 /// (tier full).
-#[cfg(all(test))]
+#[cfg(test)]
 mod tests;
