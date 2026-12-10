@@ -22,7 +22,7 @@ use zz_checker::{
     StructSig, TraitSig, Type,
 };
 use zz_frontend::ast::{Block, Expr, ImportItem, Program, Stmt, Ty, TyKind};
-use zz_frontend::diag::{error_at, warning_at, RawDiag};
+use zz_frontend::diag::{error_at, warning_at, ErrorCode, RawDiag};
 use zz_frontend::parse;
 use zz_frontend::span::Span;
 use zz_pm::manifest::FeatureSelection;
@@ -515,7 +515,7 @@ fn load_program_impl(
         loader.plugin_names.push(name.clone());
     }
     loader.validate_declared_collections();
-    loader.load_file(main_path, None, None)?;
+    loader.load_file(main_path, None, None, true)?;
     Ok(loader.finish())
 }
 
@@ -1403,14 +1403,37 @@ impl Loader {
         path: &Path,
         alias: Option<&str>,
         import_path: Option<&[String]>,
+        is_main: bool,
     ) -> Result<(), String> {
-        let canon = cache::canon(path).map_err(|e| {
-            format!(
-                "cannot read imported file `{}`: {e}\n\
+        let canon = match cache::canon(path) {
+            Ok(c) => c,
+            Err(_e) => {
+                // A missing imported module is a check diagnostic (Z0045),
+                // not a hard loader failure — report it and keep loading so
+                // the user sees every missing import at once.
+                if !is_main {
+                    self.errors.push(LoadError {
+                        name: path.display().to_string(),
+                        source: String::new(),
+                        diags: vec![error_at(
+                            format!("module not found: `{}`", path.display()),
+                            Span::new(0, 0),
+                        )
+                        .with_code(ErrorCode(45))
+                        .with_note(format!(
+                            "check that the file `{}` exists relative to the importing module",
+                            path.display()
+                        ))],
+                    });
+                    return Ok(());
+                }
+                return Err(format!(
+                    "cannot read imported file `{}`: {_e}\n\
                      hint: check that the file exists relative to the importing module",
-                path.display()
-            )
-        })?;
+                    path.display()
+                ));
+            }
+        };
 
         if self.done.contains(&canon) {
             return Ok(());
@@ -1430,13 +1453,32 @@ impl Loader {
             return Ok(());
         }
 
-        let source = std::fs::read_to_string(&canon).map_err(|e| {
-            format!(
-                "cannot read imported file `{}`: {e}\n\
+        let source = match std::fs::read_to_string(&canon) {
+            Ok(s) => s,
+            Err(e) => {
+                if !is_main {
+                    self.errors.push(LoadError {
+                        name: path.display().to_string(),
+                        source: String::new(),
+                        diags: vec![error_at(
+                            format!("module not found: `{}`", path.display()),
+                            Span::new(0, 0),
+                        )
+                        .with_code(ErrorCode(45))
+                        .with_note(format!(
+                            "check that the file `{}` exists and you have permission to read it",
+                            path.display()
+                        ))],
+                    });
+                    return Ok(());
+                }
+                return Err(format!(
+                    "cannot read imported file `{}`: {e}\n\
                       hint: check that the file exists and you have permission to read it",
-                path.display()
-            )
-        })?;
+                    path.display()
+                ));
+            }
+        };
         // Shared parse memo (#327): every entry file re-parses its whole
         // dependency closure; serve repeats from memory. Keyed by content
         // hash (edits, including `--fix` writes mid-run, miss soundly).
@@ -1734,7 +1776,7 @@ impl Loader {
                         // namespace in `register_ns`, and references
                         // rewrite through it. Nothing to check here.
                     }
-                    self.load_file(&candidate, effective_alias.as_deref(), Some(&imp))?;
+                    self.load_file(&candidate, effective_alias.as_deref(), Some(&imp), false)?;
                     // S1 dep edge (package file). Re-canonicalize
                     // defensively (filesystem cache hot).
                     if let Ok(dep) = cache::canon(&candidate) {
@@ -1868,7 +1910,7 @@ impl Loader {
                         }
                         self.note_dep_features(&root, &imp[0]);
                         let alias = imp_alias.clone().unwrap_or_else(|| imp[0].clone());
-                        self.load_file(&entry, Some(alias.as_str()), Some(&imp))?;
+                        self.load_file(&entry, Some(alias.as_str()), Some(&imp), false)?;
                         // S1 dep edge (registry package file).
                         Self::record_edge(
                             &mut self.dep_edges,
@@ -1957,7 +1999,7 @@ impl Loader {
                             continue;
                         }
                     }
-                    self.load_file(&candidate, Some(&eff_ns), Some(&imp))?;
+                    self.load_file(&candidate, Some(&eff_ns), Some(&imp), false)?;
                     // S1 dep edge (dependency submodule file).
                     if let Ok(dep) = cache::canon(&candidate) {
                         Self::record_edge(&mut self.dep_edges, &canon, &dep);
@@ -2063,7 +2105,7 @@ impl Loader {
                 // namespace in `register_ns`, and references rewrite
                 // through it. Nothing further to check here.
             }
-            self.load_file(&rel, imp_alias.as_deref(), Some(&imp))?;
+            self.load_file(&rel, imp_alias.as_deref(), Some(&imp), false)?;
             // S1 dep edge (local file). `rel_canon` was verified above;
             // re-canonicalize defensively (filesystem cache hot).
             if let Ok(dep) = cache::canon(&rel) {
@@ -2274,7 +2316,7 @@ impl Loader {
         let mut loaded = Vec::new();
         for member in members {
             let member_ns = format!("__collect_{name}_{}", member.name);
-            if let Err(e) = self.load_file(&member.path, Some(&member_ns), None) {
+            if let Err(e) = self.load_file(&member.path, Some(&member_ns), None, false) {
                 self.errors.push(LoadError {
                     name: importer.display().to_string(),
                     source: source.to_string(),
@@ -2535,7 +2577,7 @@ impl Loader {
             .find(|p| p.exists());
         if let Some(entry) = entry {
             // load_file records its own diagnostics; the entry exists.
-            let _ = self.load_file(&entry, Some(ns), None);
+            let _ = self.load_file(&entry, Some(ns), None, false);
         } else {
             // Namespace bookkeeping (re-import diagnostics stay consistent).
             self.register_ns(ns, &pkg_dir.join("plugin.zzi"), importer, source);

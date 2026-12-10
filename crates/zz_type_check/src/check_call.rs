@@ -575,7 +575,7 @@ pub(crate) fn check_call_unknown_suggestion(
     // their own diagnostics.
     let is_other_qualified = name.contains('.') && !name.starts_with("std.");
     if checker.funcs.contains_key(name)
-        || !matches!(callee, Expr::Path { .. })
+        || !matches!(callee, Expr::Path { .. } | Expr::Ident { .. })
         || head_is_local
         || is_other_qualified
     {
@@ -649,7 +649,7 @@ pub(crate) fn check_call_unknown_suggestion(
         return None;
     }
     let callee_span = match callee {
-        Expr::Path { span, .. } => *span,
+        Expr::Path { span, .. } | Expr::Ident { span, .. } => *span,
         _ => span,
     };
     let desc = |cand: &str| -> String {

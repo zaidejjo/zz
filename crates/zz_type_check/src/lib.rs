@@ -1,6 +1,6 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
-use zz_checker_core::{Checker, FuncSig};
+use zz_checker_core::{Checker, FuncSig, UsageUsage};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
@@ -273,6 +273,10 @@ pub trait TypeCheckOps {
     /// Type-check array concatenation `[T] + [U]`: element types must match
     /// exactly, or one side can be unified with the other.
     fn check_array_concat(&mut self, a: &Type, b: &Type, span: Span) -> Type;
+
+    /// Record arithmetic usage for operands so the deferred Z0071 hint can
+    /// suggest a concrete type.
+    fn record_arith_usage(&mut self, left: &Expr, right: &Expr);
 
     /// True when a `head.method(args)` call must be read as a method call
     /// even though `head.method` also names a seeded free function: the
@@ -2167,6 +2171,24 @@ impl TypeCheckOps for Checker {
                 self.unifier.bind_var(&rt, t.clone());
                 t.clone()
             }
+            // An unresolved empty container (`n := []` → `Array(Var)`, `{}`
+            // → `Dict(Var, Var)`) used in arithmetic cannot meaningfully be
+            // added to a number — the real problem is that `n`'s type is
+            // unknown. Don't hard-error here; record the arithmetic usage so
+            // the deferred Z0071 hint (module end) can suggest a concrete
+            // type such as `n: int = []`.
+            (Type::Array(inner), _) | (_, Type::Array(inner))
+                if matches!(inner.as_ref(), Type::Var(_)) =>
+            {
+                self.record_arith_usage(left, right);
+                Type::Int
+            }
+            (Type::Dict(k, v), _) | (_, Type::Dict(k, v))
+                if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_))) =>
+            {
+                self.record_arith_usage(left, right);
+                Type::Int
+            }
             (a, b) => {
                 // `Error` (earlier failure) and `Never` (divergent,
                 // unreachable operand) both suppress cascading errors.
@@ -2194,6 +2216,25 @@ impl TypeCheckOps for Checker {
                     self.errors.push(diag);
                 }
                 Type::Error
+            }
+        }
+    }
+
+    /// Record arithmetic usage for bare-identifier operands, so the deferred
+    /// Z0071 hint can suggest a concrete type. Handles both `Expr::Ident` and
+    /// namespaced `Expr::Path` (e.g. `n_empty.n`) that standalone-file checks
+    /// produce, recording under the bare name.
+    fn record_arith_usage(&mut self, left: &Expr, right: &Expr) {
+        for expr in [left, right] {
+            let name = match expr {
+                Expr::Ident { name, .. } => Some(name.clone()),
+                Expr::Path { parts, .. } => parts.last().cloned(),
+                _ => None,
+            };
+            if let Some(name) = name {
+                if !name.is_empty() {
+                    self.record_usage(&name, UsageUsage::Arithmetic);
+                }
             }
         }
     }

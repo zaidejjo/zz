@@ -1537,6 +1537,60 @@ fn empty_dict_deferred_inference() {
 }
 
 #[test]
+fn empty_array_usage_z0071_hint() {
+    // `n := []` followed by arithmetic usage should emit Z0071 "usage
+    // suggests int" with a safe fixit, and NOT a spurious Z0002 companion
+    // for the same root cause (double-report class of finding #5).
+    let r = check_src("n := []\nn = n + 1");
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("usage suggests `int`")),
+        "expected Z0071 usage hint, got notes: {notes:?}"
+    );
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("expected `[_]`, found `int`")),
+        "expected no spurious Z0002 companion, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors
+            .iter()
+            .flat_map(|e| e.fixits.iter())
+            .any(|f| f.replacement.contains("n: int = 0")),
+        "expected safe fixit `n: int = 0`, got fixits: {:?}",
+        r.errors
+            .iter()
+            .flat_map(|e| e.fixits.iter())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn empty_array_without_usage_no_error() {
+    // `v := []` with no later usage: deferred silently, no error (#712
+    // analogue for empty containers).
+    let r = check_src("v := []");
+    assert!(
+        !has_errors(&r),
+        "empty array without context should not error: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn empty_dict_usage_z0071_hint() {
+    // `m := {}` followed by arithmetic usage also gets Z0071.
+    let r = check_src("m := {}\nm = m + 1");
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("usage suggests `int`")),
+        "expected Z0071 usage hint for empty dict, got notes: {notes:?}"
+    );
+}
+
+#[test]
 fn import_is_noop() {
     let r = check_src("x := 1");
     assert!(!has_errors(&r), "errors: {:?}", r.errors);
@@ -2632,6 +2686,93 @@ fn typo_suggestion_user_defined_function() {
     assert!(
         notes.iter().any(|n| n.contains("calculate_total")),
         "expected `calculate_total` suggestion for `calcuate_total`, got: {notes:?}"
+    );
+}
+
+#[test]
+fn unknown_function_did_you_mean_hint() {
+    // `calcluate(1, 2)` with a seeded `calculate` should suggest `calculate`.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "calculate".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![("a".to_string(), Type::Int), ("b".to_string(), Type::Int)],
+            has_default: vec![false, false],
+            ret: Type::Int,
+        },
+    );
+    let parsed = zz_frontend::parse("calcluate(1, 2)");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("calculate")),
+        "expected `calculate` suggestion for `calcluate`, got: {notes:?}"
+    );
+}
+
+#[test]
+fn primitive_method_did_you_mean_hint() {
+    // `s.lenth()` on a `str` should suggest `str.len` (closest str method).
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "str.len".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![],
+            has_default: vec![false],
+            ret: Type::Int,
+        },
+    );
+    let parsed = zz_frontend::parse("s: str = \"hi\"\ns.lenth()");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("str.len")),
+        "expected `str.len` suggestion for `s.lenth()`, got: {notes:?}"
+    );
+}
+
+#[test]
+fn namespace_member_no_far_candidate() {
+    // `math.remve` must not suggest `math.INF` (no shared leading char).
+    let r = check_src("math.remve(\"x\")");
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        !notes.iter().any(|n| n.contains("INF")),
+        "expected no far/no-prefix candidate like INF, got notes: {notes:?}"
     );
 }
 

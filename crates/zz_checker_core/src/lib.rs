@@ -435,7 +435,11 @@ pub struct Checker {
     /// declaration checking because a callee's return-type variable was
     /// still unresolved. Re-checked after all function bodies are checked;
     /// an error is emitted only if the type is still unresolved then.
-    pub deferred_type_errors: Vec<(String, Span)>,
+    ///
+    /// Each entry is `(name, declaration span, value hint)`. The value hint
+    /// (e.g. `"[]"`) is used to build the fixit replacement when emitting
+    /// the Z0071 usage-based inference hint.
+    pub deferred_type_errors: Vec<(String, Span, String)>,
     /// Top-level names marked `pub` — should not emit unused warnings.
     pub pub_names: std::collections::HashSet<String>,
     /// Functions annotated with `@test`, `@bench`, `@setup`, or `@teardown`.
@@ -804,6 +808,19 @@ impl Checker {
             false
         }
     }
+}
+
+/// True when `rt` is an unresolved container whose element type could still
+/// be pinned by later usage (e.g. `n := []` → `Array(Var)`, `{}` →
+/// `Dict(Var, Var)`). Such declarations are not hard errors; they get the
+/// Z0071 usage-based inference hint instead.
+pub fn is_unresolved_container(rt: &Type) -> bool {
+    matches!(rt, Type::Array(inner) if matches!(inner.as_ref(), Type::Var(_)))
+        || matches!(
+            rt,
+            Type::Dict(k, v)
+                if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_)))
+        )
 }
 
 impl Checker {

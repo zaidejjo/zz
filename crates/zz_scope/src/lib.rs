@@ -1168,7 +1168,11 @@ impl ScopeOps for Checker {
                             span,
                         )
                         .with_code(ErrorCode(30));
-                        if let Some((suggestion, _dist)) = suggest_all(field, &members).first() {
+                        // Require a shared leading character (like suggest_top3)
+                        // so a far/no-prefix candidate such as `math.INF` is
+                        // never suggested for a typo like `math.remve`.
+                        let suggestion = suggest_top3(field, &members).into_iter().next();
+                        if let Some(suggestion) = suggestion {
                             let qualified = format!("{ns}.{suggestion}");
                             let desc = zz_checker_core::meta_for(&qualified)
                                 .and_then(|m| m.description)
@@ -1206,6 +1210,55 @@ impl ScopeOps for Checker {
                         span,
                     )
                     .with_code(ErrorCode(18));
+                    // Primitive receivers (str/vec/option/result/int/float/bool):
+                    // suggest the closest method, e.g. `s.lenth()` → `str.length`.
+                    let ns = match &other {
+                        Type::Str => Some("str"),
+                        Type::Array(_) => Some("vec"),
+                        Type::Option(_) => Some("option"),
+                        Type::Result(_, _) => Some("result"),
+                        Type::Int => Some("int"),
+                        Type::Float => Some("float"),
+                        Type::Bool => Some("bool"),
+                        _ => None,
+                    };
+                    if let Some(ns) = ns {
+                        let prefix = format!("{ns}.");
+                        let members: Vec<String> = self
+                            .funcs
+                            .keys()
+                            .filter_map(|k| {
+                                let stripped = k.strip_prefix("std.").unwrap_or(k.as_str());
+                                if stripped.starts_with(&prefix)
+                                    && !stripped[prefix.len()..].contains('.')
+                                {
+                                    Some(stripped[prefix.len()..].to_string())
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        let members_ref: Vec<&str> = members.iter().map(String::as_str).collect();
+                        if let Some(suggestion) =
+                            suggest_top3(field, &members_ref).into_iter().next()
+                        {
+                            let qualified = format!("{ns}.{suggestion}");
+                            let desc = zz_checker_core::meta_for(&qualified)
+                                .and_then(|m| m.description)
+                                .unwrap_or("");
+                            let note = if desc.is_empty() {
+                                format!("did you mean `{ns}.{suggestion}`?")
+                            } else {
+                                format!("did you mean `{ns}.{suggestion}`? — {desc}")
+                            };
+                            let field_span = Span::new(span.end - field.len() as u32, span.end);
+                            diag = diag.with_note(note).with_fixit(FixIt::safe(
+                                field_span,
+                                suggestion.to_string(),
+                                "replace method name",
+                            ));
+                        }
+                    }
                     // Unimported-but-known std module root (`sqlz.open`
                     // without `import std.sqlz`): suggest the import even
                     // when the root name itself is bound to something else

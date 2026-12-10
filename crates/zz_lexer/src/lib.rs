@@ -773,10 +773,9 @@ impl<'a> Lexer<'a> {
             }
         } else if base == 10 && self.peek_char() == Some('.') && self.peek_char_at(1) != Some('.') {
             // `1.` — a dot with no digits after it is not a float (and not a
-            // range start, which would be `1..`).
-            let span = Span::new(start as u32, (self.pos + '.'.len_utf8()) as u32);
-            self.errors
-                .push(error_at("expected digit after decimal point", span));
+            // range start, which would be `1..`). Leave the `.` unconsumed so
+            // it is lexed as a `Dot` token; e.g. `5.method()` parses as a
+            // method call on the integer `5` instead of a lex error.
         }
         // `123abc` / `0xFFabc` is a single invalid token, not two.
         // Exception: inside interpolation `{val:.2f}`, allow number+ident
@@ -1035,6 +1034,42 @@ impl<'a> Lexer<'a> {
         // collapsing — braces, quotes, and backslashes stay verbatim.
         if raw {
             self.lex_raw_single(start, value, is_nested, clean);
+            return;
+        }
+        // A single-line, non-raw, non-interpolated string that reaches a
+        // newline without a closing quote is unterminated. Report at the
+        // opening quote, emit what we have as a string token, and stop so
+        // the newline is lexed as a statement terminator — otherwise the
+        // rest of the file gets swallowed and later errors point at the
+        // wrong line (#6 cascade).
+        if !is_nested
+            && !self
+                .contexts
+                .iter()
+                .any(|c| matches!(c, LexContext::Interp { .. }))
+            && self.peek_char() == Some('\n')
+        {
+            let end = (self.pos + '\n'.len_utf8()) as u32;
+            self.errors.push(
+                error_at(
+                    "unterminated string literal — add closing `\"` at end of line",
+                    Span::new(start as u32, end),
+                )
+                .with_fixit(FixIt::safe(
+                    Span::new(end, end),
+                    "\"",
+                    "add closing `\"`",
+                )),
+            );
+            self.push_token(
+                TokenKind::Str,
+                Span::new(start as u32, self.pos as u32),
+                if clean {
+                    Cow::Owned(self.src[start + 1..self.pos].to_string())
+                } else {
+                    Cow::Owned(value)
+                },
+            );
             return;
         }
         match self.peek_char() {
@@ -1730,7 +1765,10 @@ impl<'a> Lexer<'a> {
 }
 
 pub(crate) fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_'
+    // Accept any Unicode letter in any script (Latin with accents, CJK,
+    // Arabic, Cyrillic, Greek, Devanagari, …) plus underscore, matching the
+    // docs' "letter or underscore" rule rather than restricting to ASCII.
+    c.is_alphabetic() || c == '_'
 }
 
 /// Interpolation trigger for both single-line and triple-quoted strings:
@@ -1781,7 +1819,9 @@ fn strip_up_to_indent(line: &str, n: usize) -> String {
 }
 
 fn is_ident_continue(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    // Accept any Unicode alphanumeric char (covers Arabic joining letters,
+    // CJK ideographs, digits in other scripts) plus underscore.
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Token text for a closed single-line string segment `[start, end)`.
