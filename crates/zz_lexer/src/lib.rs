@@ -773,10 +773,9 @@ impl<'a> Lexer<'a> {
             }
         } else if base == 10 && self.peek_char() == Some('.') && self.peek_char_at(1) != Some('.') {
             // `1.` — a dot with no digits after it is not a float (and not a
-            // range start, which would be `1..`).
-            let span = Span::new(start as u32, (self.pos + '.'.len_utf8()) as u32);
-            self.errors
-                .push(error_at("expected digit after decimal point", span));
+            // range start, which would be `1..`). Leave the `.` unconsumed so
+            // it is lexed as a `Dot` token; e.g. `5.method()` parses as a
+            // method call on the integer `5` instead of a lex error.
         }
         // `123abc` / `0xFFabc` is a single invalid token, not two.
         // Exception: inside interpolation `{val:.2f}`, allow number+ident
@@ -1053,7 +1052,7 @@ impl<'a> Lexer<'a> {
             let end = (self.pos + '\n'.len_utf8()) as u32;
             self.errors.push(
                 error_at(
-                    format!("unterminated string literal — add closing `\"` at end of line"),
+                    "unterminated string literal — add closing `\"` at end of line",
                     Span::new(start as u32, end),
                 )
                 .with_fixit(FixIt::safe(

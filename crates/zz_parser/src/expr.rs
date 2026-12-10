@@ -959,6 +959,14 @@ impl<'a> Parser<'a> {
                 {
                     return self.parse_struct_init(parts, tok.span.join(end));
                 }
+                // Empty struct construction: `Point{}` — a zero-field struct
+                // value. Only trigger when `{}` is adjacent to the type name.
+                if self.at(TokenKind::LBrace)
+                    && self.peek_kind_at(1) == TokenKind::RBrace
+                    && end.end == self.peek().span.start
+                {
+                    return self.parse_struct_init(parts, tok.span.join(end));
+                }
                 if parts.len() == 1 {
                     Expr::Ident {
                         name: parts.pop().unwrap(),
