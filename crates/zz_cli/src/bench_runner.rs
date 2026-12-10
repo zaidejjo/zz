@@ -27,7 +27,7 @@ use zz_frontend::diag::{render_to_string, ColorMode, Files};
 use zz_frontend::span::Span;
 use zz_runtime::{Interp, Value};
 
-use zz_loader::{find_project_root, load_program};
+use zz_loader::{find_project_root, load_program, load_program_cached};
 
 /// Default timed iterations / warmup when neither CLI nor decorator sets them.
 const DEFAULT_ITERS: u64 = 1000;
@@ -614,7 +614,7 @@ fn apply_filters(benches: &mut Vec<BenchInfo>, config: &BenchConfig) {
 // ---------------------------------------------------------------------------
 
 fn discover_benches(path: &Path) -> Result<Vec<BenchInfo>, String> {
-    let loaded = load_program(path)?;
+    let loaded = load_program_cached(path)?;
 
     let mut errors = false;
     for e in &loaded.errors {
