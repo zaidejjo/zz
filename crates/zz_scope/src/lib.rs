@@ -1168,7 +1168,11 @@ impl ScopeOps for Checker {
                             span,
                         )
                         .with_code(ErrorCode(30));
-                        if let Some((suggestion, _dist)) = suggest_all(field, &members).first() {
+                        // Require a shared leading character (like suggest_top3)
+                        // so a far/no-prefix candidate such as `math.INF` is
+                        // never suggested for a typo like `math.remve`.
+                        let suggestion = suggest_top3(field, &members).into_iter().next();
+                        if let Some(suggestion) = suggestion {
                             let qualified = format!("{ns}.{suggestion}");
                             let desc = zz_checker_core::meta_for(&qualified)
                                 .and_then(|m| m.description)
