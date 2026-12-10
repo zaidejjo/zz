@@ -374,17 +374,30 @@ pub fn render_to_string(
                 if let Ok(file) = files.get(file_id) {
                     let name = file.name();
                     let source: &str = file.source().as_ref();
-                    let (ln, col) = line_col_for(source, span.start as usize);
-                    let _ = write!(out, "\n  --> {name}:{ln}:{}", col + 1);
-                    let _ = write!(out, "\n    |");
-                    let lstart = line_start_for(source, span.start as usize);
-                    let lend = line_end_for(source, span.start as usize);
-                    let line_text = &source[lstart..lend];
-                    let _ = write!(out, "\n {:>4} | {line_text}", ln);
-                    let col_off = span.start as usize - lstart;
-                    let len = ((span.end - span.start).max(1)) as usize;
-                    let _ = write!(out, "\n {:>4} |", "");
-                    let _ = write!(out, " {}{}", " ".repeat(col_off), "^".repeat(len));
+                    let start = span.start as usize;
+                    let end = span.end as usize;
+                    // A span that doesn't fit the loaded source must not
+                    // panic the renderer: emit the location without context.
+                    if start > end
+                        || end > source.len()
+                        || !source.is_char_boundary(start)
+                        || !source.is_char_boundary(end)
+                    {
+                        let (ln, col) = line_col_for(source, start.min(source.len()));
+                        let _ = write!(out, "\n  --> {name}:{ln}:{}", col + 1);
+                    } else {
+                        let (ln, col) = line_col_for(source, start);
+                        let _ = write!(out, "\n  --> {name}:{ln}:{}", col + 1);
+                        let _ = write!(out, "\n    |");
+                        let lstart = line_start_for(source, start);
+                        let lend = line_end_for(source, start);
+                        let line_text = &source[lstart..lend];
+                        let _ = write!(out, "\n {:>4} | {line_text}", ln);
+                        let col_off = start - lstart;
+                        let len = (end - start).max(1);
+                        let _ = write!(out, "\n {:>4} |", "");
+                        let _ = write!(out, " {}{}", " ".repeat(col_off), "^".repeat(len));
+                    }
                     // Inline the first fixit hint under the carets only when
                     // it targets a real source span. Insert-at-top fixits
                     // (span 0,0, e.g. "add import") render as notes below.
