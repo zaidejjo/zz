@@ -1,6 +1,6 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
-use zz_checker_core::{Checker, FuncSig};
+use zz_checker_core::{Checker, FuncSig, UsageUsage};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
@@ -2166,6 +2166,34 @@ impl TypeCheckOps for Checker {
             (t, Type::Var(_)) => {
                 self.unifier.bind_var(&rt, t.clone());
                 t.clone()
+            }
+            // An unresolved empty container (`n := []` → `Array(Var)`, `{}`
+            // → `Dict(Var, Var)`) used in arithmetic cannot meaningfully be
+            // added to a number — the real problem is that `n`'s type is
+            // unknown. Don't hard-error here; record the arithmetic usage so
+            // the deferred Z0071 hint (module end) can suggest a concrete
+            // type such as `n: int = []`.
+            (Type::Array(inner), _) | (_, Type::Array(inner))
+                if matches!(inner.as_ref(), Type::Var(_)) =>
+            {
+                if let Expr::Ident { name, .. } = left {
+                    self.record_usage(name, UsageUsage::Arithmetic);
+                }
+                if let Expr::Ident { name, .. } = right {
+                    self.record_usage(name, UsageUsage::Arithmetic);
+                }
+                return Type::Int;
+            }
+            (Type::Dict(k, v), _) | (_, Type::Dict(k, v))
+                if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_))) =>
+            {
+                if let Expr::Ident { name, .. } = left {
+                    self.record_usage(name, UsageUsage::Arithmetic);
+                }
+                if let Expr::Ident { name, .. } = right {
+                    self.record_usage(name, UsageUsage::Arithmetic);
+                }
+                return Type::Int;
             }
             (a, b) => {
                 // `Error` (earlier failure) and `Never` (divergent,

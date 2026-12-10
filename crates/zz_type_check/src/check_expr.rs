@@ -375,7 +375,12 @@ fn check_expr_array(checker: &mut Checker, elems: &[Expr]) -> Type {
     }
     // Unify all element types
     let merged = if elem_types.is_empty() {
-        Type::Unit
+        // An empty array literal has no elements to infer from, so its
+        // element type stays an inference variable that later usage (e.g.
+        // `n := []; n = n + 1`) can pin down — see the Z0071 deferred hint
+        // in check_program_impl / check_stmt. Do NOT collapse to `Unit`,
+        // which would make the type concrete and kill the inference hint.
+        checker.unifier.fresh_var()
     } else {
         checker.merge_types(elem_types)
     };

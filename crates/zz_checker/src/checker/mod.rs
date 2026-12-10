@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
-use zz_diag_core::ErrorCode;
+use zz_diag_core::{ErrorCode, FixIt};
 use zz_scope::ScopeOps;
 
 use zz_span_ast::ast::{Program, Stmt};
@@ -1084,10 +1084,24 @@ fn check_program_impl(
             }
         }
     }
+
+    /// True when `rt` is an unresolved container whose element type could still
+    /// be pinned by later usage (e.g. `n := []` → `Array(Var)`, `{}` →
+    /// `Dict(Var, Var)`). Such declarations are not hard errors; they get the
+    /// Z0071 usage-based inference hint instead.
+    fn is_unresolved_container(rt: &Type) -> bool {
+        matches!(rt, Type::Array(inner) if matches!(inner.as_ref(), Type::Var(_)))
+            || matches!(
+                rt,
+                Type::Dict(k, v)
+                    if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_)))
+            )
+    }
+
     // Step 6: resolve deferred type-inference errors. A declaration like
     // `z := five()` defers its "cannot infer type" error until `five`'s
     // body has been checked and its return-type variable resolved.
-    for (name, span) in std::mem::take(&mut checker.deferred_type_errors) {
+    for (name, span, value_hint) in std::mem::take(&mut checker.deferred_type_errors) {
         if let Some(ty) = checker.new_bindings.get(&name) {
             let rt = checker.unifier.resolve_deep(ty);
             // Error only when the unresolved var is at the top level of the
@@ -1095,7 +1109,7 @@ fn check_program_impl(
             // `f := |x| x` → `Type::Func([Var(_)], Var(_))`). Nested vars
             // inside containers (e.g. `[]` → `Type::Array(Var(fresh_var))`)
             // are OK: they represent empty containers with unknown element
-            // types.
+            // types — those get the Z0071 usage-based hint below instead.
             let is_top_level_var = matches!(rt, Type::Var(_))
                 || matches!(rt, Type::Func(ref ps, _) if ps.iter().any(|p| matches!(p, Type::Var(_))))
                 || matches!(rt, Type::Func(_, ref ret) if matches!(ret.as_ref(), Type::Var(_)));
@@ -1106,6 +1120,50 @@ fn check_program_impl(
                         span,
                     )
                     .with_code(ErrorCode(2)),
+                );
+            } else if is_unresolved_container(&rt) {
+                // Z0071: an unresolved container (e.g. `n := []`) whose element
+                // type was pinned by later usage. Suggest a concrete annotation.
+                let suggested = checker.usage_context.get(&name).map_or_else(
+                    || "int".to_string(),
+                    |ctx| {
+                        if ctx.used_arithmetic || ctx.used_as_index {
+                            "int".to_string()
+                        } else if ctx.used_as_string {
+                            "str".to_string()
+                        } else if let Some(ty) = &ctx.unified_with {
+                            ty.to_string()
+                        } else {
+                            "int".to_string()
+                        }
+                    },
+                );
+                // The binding key may be namespaced (`module.n`) for standalone
+                // file checks; the fixit must use the bare name so the
+                // replacement is valid source (`n: int = 0`).
+                let bare = name.rsplit('.').next().unwrap_or(&name);
+                // When retyping an empty container (`[]`) to a scalar, keep the
+                // original literal (`[]`) would be wrong; suggest a default of
+                // the suggested type instead.
+                let default_literal = match suggested.as_str() {
+                    "int" => "0",
+                    "float" => "0.0",
+                    "str" => "\"\"",
+                    "bool" => "false",
+                    _ => value_hint.as_str(),
+                };
+                let fixit_replacement = format!("{bare}: {suggested} = {default_literal}");
+                checker.errors.push(
+                    zz_diag_core::error_at(format!("cannot infer type of `{name}`"), span)
+                        .with_code(ErrorCode(71))
+                        .with_note(format!(
+                            "usage suggests `{suggested}`; write `{bare}: {suggested} = {default_literal}`"
+                        ))
+                        .with_fixit(FixIt::safe(
+                            span,
+                            fixit_replacement,
+                            "add type annotation",
+                        )),
                 );
             }
         }

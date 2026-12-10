@@ -23,11 +23,11 @@ pub(crate) fn check_stmt(checker: &mut Checker, stmt: &Stmt) -> Type {
             name,
             ty,
             value,
-            span: _,
+            span,
             pub_: _,
             is_const,
             is_state,
-        } => check_stmt_decl(checker, name, ty, value, *is_const, *is_state),
+        } => check_stmt_decl(checker, name, ty, value, *span, *is_const, *is_state),
         Stmt::Import {
             path,
             alias,
@@ -93,6 +93,7 @@ fn check_stmt_decl(
     name: &zz_span_ast::ast::Ident,
     ty: &Option<Ty>,
     value: &Expr,
+    decl_span: Span,
     is_const: bool,
     is_state: bool,
 ) -> Type {
@@ -246,9 +247,11 @@ fn check_stmt_decl(
             // which may be constrained by later usages (e.g. `n + 1` binds
             // it to `int`). If nothing constrains it, the error is reported
             // at module end (see check_program_impl).
-            checker
-                .deferred_type_errors
-                .push((name.name.clone(), name.span));
+            checker.deferred_type_errors.push((
+                name.name.clone(),
+                decl_span,
+                value_to_string(value),
+            ));
             checker.define_var_at(&name.name, rt.clone(), name.span, is_const);
             if checker.env.len() == 1 {
                 checker.new_bindings.insert(name.name.clone(), vt.clone());
