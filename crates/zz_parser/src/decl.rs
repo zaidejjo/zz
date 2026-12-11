@@ -90,7 +90,11 @@ impl<'a> Parser<'a> {
                     ts
                 };
                 if !self.eat(TokenKind::RParen) {
-                    self.error_missing_close(")", "expected `)` to close function type parameters");
+                    self.error_missing_close(
+                        ")",
+                        "expected `)` to close function type parameters",
+                        None,
+                    );
                 } else {
                     self.pop_delim(TokenKind::RParen, self.previous().span);
                 }
@@ -233,7 +237,7 @@ impl<'a> Parser<'a> {
                 let end = if self.eat_close(TokenKind::RBracket) {
                     self.previous().span
                 } else {
-                    self.error_missing_close("]", "expected `]` to close array type");
+                    self.error_missing_close("]", "expected `]` to close array type", None);
                     tok.span
                 };
                 Ty {
@@ -251,7 +255,7 @@ impl<'a> Parser<'a> {
                 let end = if self.eat_close(TokenKind::RBrace) {
                     self.previous().span
                 } else {
-                    self.error_missing_close("}", "expected `}` to close dict type");
+                    self.error_missing_close("}", "expected `}` to close dict type", None);
                     tok.span
                 };
                 Ty {
@@ -297,7 +301,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     } else {
-                        self.error_missing_close(")", "expected `)` to close tuple type");
+                        self.error_missing_close(")", "expected `)` to close tuple type", None);
                         Ty {
                             kind: TyKind::Tuple(ts),
                             span: tok.span.join(first_span),
@@ -324,7 +328,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     } else {
-                        self.error_missing_close(")", "expected `)` to close type");
+                        self.error_missing_close(")", "expected `)` to close type", None);
                         Ty {
                             kind: first.kind,
                             span: tok.span.join(first_span),

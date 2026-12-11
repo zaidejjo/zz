@@ -363,7 +363,10 @@ pub fn render_to_string(
 ) -> String {
     use std::fmt::Write;
     let mut out = String::new();
-    for raw in diags {
+    for (i, raw) in diags.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
         if color_mode.color_enabled() {
             out.push_str(&render_one_colored(files, file_id, raw));
         } else {
@@ -497,7 +500,10 @@ pub fn render_to_stderr(files: &Files, file_id: FileId, diags: &[RawDiag], color
     let use_color = color_mode.color_enabled();
     let mut writer = std::io::stderr();
 
-    for raw in diags {
+    for (i, raw) in diags.iter().enumerate() {
+        if i > 0 {
+            let _ = writer.write_all(b"\n");
+        }
         if use_color {
             let rendered = render_one_colored(files, file_id, raw);
             let _ = writer.write_all(rendered.as_bytes());

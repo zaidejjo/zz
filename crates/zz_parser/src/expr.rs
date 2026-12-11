@@ -464,12 +464,16 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek_kind() {
                 TokenKind::LParen => {
-                    self.advance();
+                    let lparen = self.advance();
                     let (args, named) = self.parse_call_args();
                     let end = if self.eat_close(TokenKind::RParen) {
                         self.previous().span
                     } else {
-                        self.error_missing_close(")", "expected `)` to close call");
+                        self.error_missing_close(
+                            ")",
+                            "expected `)` to close call",
+                            Some(lparen.span),
+                        );
                         expr.span()
                     };
                     let span = expr.span().join(end);
@@ -535,7 +539,7 @@ impl<'a> Parser<'a> {
                     let close = if self.eat_close(TokenKind::RBracket) {
                         self.previous().span
                     } else {
-                        self.error_missing_close("]", "expected `]` to close index");
+                        self.error_missing_close("]", "expected `]` to close index", None);
                         expr.span()
                     };
                     let span = expr.span().join(close);
@@ -698,7 +702,7 @@ impl<'a> Parser<'a> {
                 None
             };
             if !self.eat(TokenKind::RBrace) {
-                self.error_missing_close("}", "expected `}` to close interpolation");
+                self.error_missing_close("}", "expected `}` to close interpolation", None);
             }
             parts.push(FmtPart::Expr(Box::new(expr), fmt_spec));
             // After `}`, the next token is either StrFmt (more interpolation
@@ -1034,7 +1038,7 @@ impl<'a> Parser<'a> {
                         self.pop_delim(TokenKind::RParen, rparen);
                         rparen
                     } else {
-                        self.error_missing_close(")", "expected `)` to close tuple expression");
+                        self.error_missing_close(")", "expected `)` to close tuple expression", None);
                         items.last().map(|e| e.span()).unwrap_or(first_span)
                     };
                     return Expr::Tuple {
@@ -1048,7 +1052,7 @@ impl<'a> Parser<'a> {
                     self.pop_delim(TokenKind::RParen, rparen);
                     rparen
                 } else {
-                    self.error_missing_close(")", "expected `)` to close parenthesized expression");
+                    self.error_missing_close(")", "expected `)` to close parenthesized expression", None);
                     first.span()
                 };
                 let span = tok.span.join(end);
@@ -1175,7 +1179,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBrace) {
             self.previous().span
         } else {
-            self.error_missing_close("}", "expected `}` to close struct literal");
+            self.error_missing_close("}", "expected `}` to close struct literal", None);
             self.peek().span
         };
         Expr::StructInit {
@@ -1211,13 +1215,13 @@ impl<'a> Parser<'a> {
             if self.eat_close(TokenKind::RBrace) {
                 self.previous().span
             } else {
-                self.error_missing_close("}", "expected `}` to close `sqlz!{...}`");
+                self.error_missing_close("}", "expected `}` to close `sqlz!{...}`", None);
                 sql_expr.span()
             }
         } else if self.eat_close(TokenKind::RParen) {
             self.previous().span
         } else {
-            self.error_missing_close(")", "expected `)` to close `sqlz!(...)`");
+            self.error_missing_close(")", "expected `)` to close `sqlz!(...)`", None);
             sql_expr.span()
         };
         let span = start.join(end);
@@ -1389,7 +1393,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat_close(TokenKind::RBrace) {
             self.previous().span
         } else {
-            self.error_missing_close("}", "expected `}` to close dict literal");
+            self.error_missing_close("}", "expected `}` to close dict literal", None);
             lbrace.span
         };
         Some(Expr::Dict {
@@ -1460,7 +1464,11 @@ impl<'a> Parser<'a> {
             self.pop_delim(TokenKind::RBracket, rbracket);
             rbracket
         } else {
-            self.error_missing_close("]", "expected `]` to close array literal");
+            self.error_missing_close(
+                "]",
+                "expected `]` to close array literal",
+                Some(lbracket.span),
+            );
             lbracket.span
         };
         Expr::Array {
@@ -1491,7 +1499,7 @@ impl<'a> Parser<'a> {
             self.pop_delim(TokenKind::RBracket, rbracket);
             rbracket
         } else {
-            self.error_missing_close("]", "expected `]` to close list comprehension");
+            self.error_missing_close("]", "expected `]` to close list comprehension", None);
             lbracket.span
         };
         Expr::ListComp {
@@ -1732,7 +1740,7 @@ impl<'a> Parser<'a> {
             let end = if self.eat_close(TokenKind::RParen) {
                 self.previous().span
             } else {
-                self.error_missing_close(")", "expected `)` to close variant argument");
+                self.error_missing_close(")", "expected `)` to close variant argument", None);
                 e.span()
             };
             Some((Box::new(e), end))
@@ -1847,7 +1855,7 @@ impl<'a> Parser<'a> {
                         let end = if self.eat(TokenKind::RParen) {
                             self.previous().span
                         } else {
-                            self.error_missing_close(")", "expected `)` to close pattern");
+                            self.error_missing_close(")", "expected `)` to close pattern", None);
                             self.peek().span
                         };
                         Pattern::Tuple {
@@ -1858,7 +1866,7 @@ impl<'a> Parser<'a> {
                         let end = if self.eat(TokenKind::RParen) {
                             self.previous().span
                         } else {
-                            self.error_missing_close(")", "expected `)` to close pattern");
+                            self.error_missing_close(")", "expected `)` to close pattern", None);
                             first_span
                         };
                         let _ = end;
@@ -1893,7 +1901,7 @@ impl<'a> Parser<'a> {
                 let end = if self.eat(TokenKind::RParen) {
                     self.previous().span
                 } else {
-                    self.error_missing_close(")", "expected `)` to close tuple pattern");
+                    self.error_missing_close(")", "expected `)` to close tuple pattern", None);
                     self.peek().span
                 };
                 let span = tok.span.join(end);

@@ -260,29 +260,89 @@ fn check_program_impl(
     // option, or other indirection) stays an error, reported when the
     // real signature lands in Pass 1/1b. The placeholders are always
     // overwritten below; a duplicate definition still errors there.
-    for stmt in &program.stmts {
-        match stmt {
-            Stmt::Struct { name, generics, .. } => {
-                checker.structs.entry(name.join(".")).or_insert(StructSig {
-                    generics: generics.iter().map(|g| g.name.clone()).collect(),
-                    fields: Vec::new(),
-                });
+    //
+    // Recursively walks into function and impl-method bodies so that
+    // structs/enums defined inside a function body are registered before
+    // any use site (e.g. `struct Point { ... }` then `Point{...}` in the
+    // same function).
+    fn collect_structs_enums(checker: &mut Checker, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Struct {
+                    name,
+                    generics,
+                    fields,
+                    ..
+                } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    // Insert placeholder first so recursive/self-referential
+                    // field types (e.g. `struct Node { v: Node }`) resolve.
+                    checker
+                        .structs
+                        .entry(full_name.clone())
+                        .or_insert_with(|| StructSig {
+                            generics: gen_names.clone(),
+                            fields: Vec::new(),
+                        });
+                    // Resolve field types now that the struct is in the table.
+                    let sig_fields = fields
+                        .iter()
+                        .map(|(fname, fty)| {
+                            (fname.name.clone(), checker.ast_to_type(fty, &gen_names))
+                        })
+                        .collect();
+                    // Update with resolved fields.
+                    if let Some(sig) = checker.structs.get_mut(&full_name) {
+                        sig.fields = sig_fields;
+                        sig.generics = gen_names;
+                    }
+                }
+                Stmt::Enum {
+                    name,
+                    generics,
+                    variants,
+                    variable,
+                    ..
+                } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    // Insert placeholder first for self-referential enums.
+                    checker
+                        .enums
+                        .entry(full_name.clone())
+                        .or_insert_with(|| EnumSig {
+                            generics: gen_names.clone(),
+                            variants: Vec::new(),
+                            variable: *variable,
+                        });
+                    // Resolve variant payload types now.
+                    let mut resolved = Vec::new();
+                    for (vname, payload) in variants {
+                        let pty = payload.as_ref().map(|t| checker.ast_to_type(t, &gen_names));
+                        resolved.push((vname.name.clone(), pty));
+                    }
+                    if let Some(sig) = checker.enums.get_mut(&full_name) {
+                        sig.variants = resolved;
+                        sig.generics = gen_names;
+                        sig.variable = *variable;
+                    }
+                }
+                Stmt::Func { body, .. } => {
+                    collect_structs_enums(checker, &body.stmts);
+                }
+                Stmt::Impl { methods, .. } => {
+                    for method in methods {
+                        if let Stmt::Func { body, .. } = method {
+                            collect_structs_enums(checker, &body.stmts);
+                        }
+                    }
+                }
+                _ => {}
             }
-            Stmt::Enum {
-                name,
-                generics,
-                variable,
-                ..
-            } => {
-                checker.enums.entry(name.join(".")).or_insert(EnumSig {
-                    generics: generics.iter().map(|g| g.name.clone()).collect(),
-                    variants: Vec::new(),
-                    variable: *variable,
-                });
-            }
-            _ => {}
         }
     }
+    collect_structs_enums(&mut checker, &program.stmts);
 
     // Pass 1a: register type aliases. Raw targets are recorded first so
     // aliases may reference structs regardless of order; conversion to
