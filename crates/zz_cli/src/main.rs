@@ -3863,124 +3863,176 @@ pub(crate) fn check_or_fix_path(
             continue;
         }
 
-        // Fix mode.
-        // Collect all approved fixits (safe + accepted ambiguous) into one list.
-        let mut approved: Vec<zz_frontend::diag::FixIt> = safe_fixits;
+        // Fix mode: apply fixits iteratively, re-checking after each pass,
+        // until no new fixits are produced (fixed-point). This prevents
+        // interacting fixes (e.g. a rename that invalidates another fix's
+        // target) from leaving dangling references (#3). Capped to avoid
+        // infinite loops on pathological fixit interactions.
+        let mut current_source: String = source.to_string();
+        let mut fix_iteration = 0u32;
+        const MAX_FIX_ITERATIONS: u32 = 5;
 
-        // Handle ambiguous fixes based on mode.
-        if !ambiguous_fixits.is_empty() {
-            if force {
-                // --hard: auto-apply all ambiguous fixes.
-                approved.extend(ambiguous_fixits);
-            } else if interactive {
-                // -i / --interactive: prompt user for each ambiguous fix.
-                for fixit in &ambiguous_fixits {
-                    let start = fixit.span.start as usize;
-                    let end = fixit.span.end as usize;
-                    if end > source.len() || start > end {
-                        continue;
-                    }
-                    let original = &source[start..end];
-                    let line_num = source[..start].matches('\n').count() + 1;
-
-                    if fixit.alternatives.len() > 1 {
-                        // Multiple candidates: show numbered menu.
-                        eprintln!("  Ambiguous field `{original}` at {path_str}:{line_num}:");
-                        for (i, alt) in fixit.alternatives.iter().enumerate() {
-                            eprintln!("    [{}] {}", i + 1, alt);
+        loop {
+            // Collect fixits from current loaded.errors.
+            let mut safe_fixits: Vec<zz_frontend::diag::FixIt> = Vec::new();
+            let mut ambiguous_fixits: Vec<zz_frontend::diag::FixIt> = Vec::new();
+            for e in &loaded.errors {
+                // A dependency's spans index that dependency's source, never the
+                // entry file's. Applying them to `new_source` below would edit
+                // the wrong bytes, so `--fix <dir>` only fixes the file it is
+                // currently writing.
+                if !same_source_path(&e.name, &path_str) {
+                    continue;
+                }
+                for d in &e.diags {
+                    match d.severity {
+                        Severity::Error | Severity::Warning => {
+                            for fixit in &d.fixits {
+                                match fixit.safety {
+                                    FixSafety::Safe => safe_fixits.push(fixit.clone()),
+                                    FixSafety::Ambiguous => ambiguous_fixits.push(fixit.clone()),
+                                }
+                            }
                         }
-                        eprintln!("    [s] Skip");
-                        eprint!("  Choice [1-{}]: ", fixit.alternatives.len());
+                        _ => {}
+                    }
+                }
+            }
 
-                        let mut input = String::new();
-                        std::io::stdin()
-                            .read_line(&mut input)
-                            .map_err(|e| format!("stdin error: {e}"))?;
-                        let trimmed = input.trim();
+            let mut approved: Vec<zz_frontend::diag::FixIt> = safe_fixits;
 
-                        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("s") {
-                            eprintln!("    skipped");
+            // Handle ambiguous fixes based on mode.
+            if !ambiguous_fixits.is_empty() {
+                if force {
+                    // --hard: auto-apply all ambiguous fixes.
+                    approved.extend(ambiguous_fixits);
+                } else if interactive {
+                    // -i / --interactive: prompt user for each ambiguous fix.
+                    for fixit in &ambiguous_fixits {
+                        let start = fixit.span.start as usize;
+                        let end = fixit.span.end as usize;
+                        if end > current_source.len() || start > end {
                             continue;
                         }
+                        let original = &current_source[start..end];
+                        let line_num = current_source[..start].matches('\n').count() + 1;
 
-                        // Parse number.
-                        match trimmed.parse::<usize>() {
-                            Ok(n) if n >= 1 && n <= fixit.alternatives.len() => {
-                                let mut chosen_fixit = fixit.clone();
-                                chosen_fixit.replacement = fixit.alternatives[n - 1].clone();
-                                approved.push(chosen_fixit);
-                                eprintln!(
-                                    "    applied: `{original}` → `{}`",
-                                    fixit.alternatives[n - 1]
-                                );
+                        if fixit.alternatives.len() > 1 {
+                            // Multiple candidates: show numbered menu.
+                            eprintln!("  Ambiguous field `{original}` at {path_str}:{line_num}:");
+                            for (i, alt) in fixit.alternatives.iter().enumerate() {
+                                eprintln!("    [{}] {}", i + 1, alt);
                             }
-                            _ => {
-                                eprintln!("    invalid choice, skipped");
+                            eprintln!("    [s] Skip");
+                            eprint!("  Choice [1-{}]: ", fixit.alternatives.len());
+
+                            let mut input = String::new();
+                            std::io::stdin()
+                                .read_line(&mut input)
+                                .map_err(|e| format!("stdin error: {e}"))?;
+                            let trimmed = input.trim();
+
+                            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("s") {
+                                eprintln!("    skipped");
+                                continue;
                             }
-                        }
-                    } else {
-                        // Single candidate: simple Y/n prompt.
-                        eprint!(
-                            "  ambiguous fix: `{original}` at {path_str}:{} — apply `{}`? [Y/n]: ",
-                            fixit.span.start, fixit.replacement,
-                        );
-                        let mut input = String::new();
-                        std::io::stdin()
-                            .read_line(&mut input)
-                            .map_err(|e| format!("stdin error: {e}"))?;
-                        let trimmed = input.trim();
-                        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("y") {
-                            approved.push(fixit.clone());
-                            eprintln!("    applied: `{original}` → `{}`", fixit.replacement);
+
+                            // Parse number.
+                            match trimmed.parse::<usize>() {
+                                Ok(n) if n >= 1 && n <= fixit.alternatives.len() => {
+                                    let mut chosen_fixit = fixit.clone();
+                                    chosen_fixit.replacement = fixit.alternatives[n - 1].clone();
+                                    approved.push(chosen_fixit);
+                                    eprintln!(
+                                        "    applied: `{original}` → `{}`",
+                                        fixit.alternatives[n - 1]
+                                    );
+                                }
+                                _ => {
+                                    eprintln!("    invalid choice, skipped");
+                                }
+                            }
                         } else {
-                            eprintln!("    skipped");
+                            // Single candidate: simple Y/n prompt.
+                            eprint!(
+                                "  ambiguous fix: `{original}` at {path_str}:{} — apply `{}`? [Y/n]: ",
+                                fixit.span.start, fixit.replacement,
+                            );
+                            let mut input = String::new();
+                            std::io::stdin()
+                                .read_line(&mut input)
+                                .map_err(|e| format!("stdin error: {e}"))?;
+                            let trimmed = input.trim();
+                            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("y") {
+                                approved.push(fixit.clone());
+                                eprintln!("    applied: `{original}` → `{}`", fixit.replacement);
+                            } else {
+                                eprintln!("    skipped");
+                            }
                         }
                     }
+                } else {
+                    // Default --fix: skip ambiguous, hint user.
+                    any_ambiguous = true;
                 }
-            } else {
-                // Default --fix: skip ambiguous, hint user.
-                any_ambiguous = true;
             }
-        }
 
-        // Apply all approved fixits in one pass, right-to-left to avoid offset shifts.
-        // Zero-width spans are insertions (`start == end`): replacing an
-        // empty range inserts text. The old `start < end` guard silently
-        // skipped every insertion fixit (missing commas/closers).
-        let mut applied = 0u32;
-        if !approved.is_empty() {
-            let mut new_source = source.to_string();
-            approved.sort_by_key(|b| std::cmp::Reverse(b.span.start));
-            for fixit in &approved {
-                let start = fixit.span.start as usize;
-                let end = fixit.span.end as usize;
-                if end <= new_source.len() && start <= end {
-                    let original = source[start..end].to_string();
-                    new_source.replace_range(start..end, &fixit.replacement);
-                    applied += 1;
-                    let label = if fixit.safety == zz_frontend::diag::FixSafety::Safe {
-                        if start == end {
-                            "inserted"
+            // Apply all approved fixits in one pass, right-to-left to avoid
+            // offset shifts. Zero-width spans are insertions (`start == end`):
+            // replacing an empty range inserts text.
+            let mut applied = 0u32;
+            if !approved.is_empty() {
+                let mut new_source = current_source.clone();
+                approved.sort_by_key(|b| std::cmp::Reverse(b.span.start));
+                for fixit in &approved {
+                    let start = fixit.span.start as usize;
+                    let end = fixit.span.end as usize;
+                    if end <= current_source.len() && start <= end {
+                        let original = current_source[start..end].to_string();
+                        new_source.replace_range(start..end, &fixit.replacement);
+                        applied += 1;
+                        let label = if fixit.safety == zz_frontend::diag::FixSafety::Safe {
+                            if start == end {
+                                "inserted"
+                            } else {
+                                "fixed"
+                            }
                         } else {
-                            "fixed"
-                        }
-                    } else {
-                        "fixed (force)"
-                    };
-                    let (line, col) = line_col(source, start);
-                    eprintln!(
-                        "  {label}: `{original}` → `{}` at {path_str}:{line}:{col}",
-                        fixit.replacement,
-                    );
+                            "fixed (force)"
+                        };
+                        let (line, col) = line_col(&current_source, start);
+                        eprintln!(
+                            "  {label}: `{original}` → `{}` at {path_str}:{line}:{col}",
+                            fixit.replacement,
+                        );
+                    }
+                }
+
+                if applied > 0 {
+                    std::fs::write(path, &new_source)
+                        .map_err(|e| format!("cannot write `{path_str}`: {e}"))?;
+                    current_source = new_source.clone();
+                    eprintln!("zz: applied {applied} fix(es) to `{path_str}`");
+                    total_fixes += applied;
                 }
             }
 
-            if applied > 0 {
-                std::fs::write(path, &new_source)
-                    .map_err(|e| format!("cannot write `{path_str}`: {e}"))?;
-                eprintln!("zz: applied {applied} fix(es) to `{path_str}`");
-                total_fixes += applied;
+            if applied == 0 {
+                break;
             }
+
+            fix_iteration += 1;
+            if fix_iteration >= MAX_FIX_ITERATIONS {
+                eprintln!("zz: reached maximum fix iterations ({MAX_FIX_ITERATIONS}), stopping");
+                break;
+            }
+
+            // Re-check the modified file to discover any new fixits produced
+            // by the previous round (e.g. a rename that now leaves a dangling
+            // reference which itself has a fixit).
+            let reloaded = zz_loader::load_program_check_with_features(path, features)
+                .map_err(|e| format!("cannot re-check `{path_str}`: {e}"))?;
+            loaded = reloaded;
         }
     }
 

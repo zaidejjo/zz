@@ -689,6 +689,13 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         bad_example: "func f<T: A + B>(t: T) { t.draw() }\nf(x)",
         fixed_example: "func f<T: A>(t: T) { t.draw() }\nf(x)",
     },
+    ErrorCatalogEntry {
+        code: ErrorCode(76),
+        title: "discarded non-unit function tail",
+        description: "A function without a `->` return type ends in a non-`unit` expression that is silently discarded.",
+        bad_example: "func f() { if cond { 1 } }\nfn main() { f() }",
+        fixed_example: "func f() -> int { if cond { 1 } else { 0 } }\nfn main() { f() }",
+    },
 ];
 
 /// Look up a catalog entry by code. Returns `None` for unknown codes.

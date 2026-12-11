@@ -1493,20 +1493,10 @@ impl Loader {
                 // semicolon) are reported to the user but must not silently
                 // drop the module — otherwise `atomic { x = 1; x = 2 }`
                 // would run with no lock and lose updates under contention.
-                let has_errors = parsed
-                    .errors
-                    .iter()
-                    .any(|d| d.severity == zz_frontend::diag::Severity::Error);
-                if has_errors {
-                    self.errors.push(LoadError {
-                        name: path.display().to_string(),
-                        source,
-                        diags: parsed.errors,
-                    });
-                    return Ok(());
-                }
-                // Report warnings (without aborting) so the user still sees
-                // them even though the module loads and runs.
+                // Report all parse diagnostics (errors and warnings) without
+                // aborting: type checking still runs on the recovered AST, so
+                // a parse error in one function must not suppress type errors
+                // in another function of the same file (#2 cascading).
                 if !parsed.errors.is_empty() {
                     self.errors.push(LoadError {
                         name: path.display().to_string(),
