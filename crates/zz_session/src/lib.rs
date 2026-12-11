@@ -295,6 +295,7 @@ impl Session {
             self.aliases.clone(),
             self.enums.clone(),
             self.consts.clone(),
+            &[],
         );
         let has_errors = checked
             .errors

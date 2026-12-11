@@ -243,6 +243,12 @@ impl ScopeOps for Checker {
             if !binding.warn_unused {
                 continue;
             }
+            // Skip declarations whose initializer had a parse/lex error —
+            // the declaration itself is already broken, no need to pile on
+            // unused-variable warnings.
+            if self.poisoned_decls.contains(name) {
+                continue;
+            }
             let display = Self::display_name(name);
             if !self.used_bindings.contains(&(scope_index, name.clone()))
                 && !self.pub_names.contains(name)

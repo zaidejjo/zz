@@ -31,6 +31,7 @@ pub fn check_program(
     initial_structs: HashMap<String, StructSig>,
     initial_aliases: HashMap<String, AliasSig>,
     initial_enums: HashMap<String, EnumSig>,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckResult {
     check_program_impl(
         program,
@@ -43,6 +44,7 @@ pub fn check_program(
         HashMap::new(),
         HashMap::new(),
         "",
+        parse_errors,
     )
     .result
 }
@@ -57,6 +59,7 @@ pub fn check_program_with_consts(
     initial_aliases: HashMap<String, AliasSig>,
     initial_enums: HashMap<String, EnumSig>,
     initial_consts: HashMap<String, Span>,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckResult {
     check_program_impl(
         program,
@@ -69,6 +72,7 @@ pub fn check_program_with_consts(
         HashMap::new(),
         initial_consts,
         "",
+        parse_errors,
     )
     .result
 }
@@ -89,6 +93,7 @@ pub fn check_program_typed(
     initial_enums: HashMap<String, EnumSig>,
     initial_traits: HashMap<String, TraitSig>,
     initial_trait_impls: HashMap<String, Vec<String>>,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> (CheckResult, std::collections::HashMap<SpanKey, Type>) {
     let out = check_program_impl(
         program,
@@ -101,6 +106,7 @@ pub fn check_program_typed(
         initial_trait_impls,
         HashMap::new(),
         "",
+        parse_errors,
     );
     (out.result, out.span_types)
 }
@@ -118,6 +124,7 @@ pub fn check_program_with_module_ns(
     initial_aliases: HashMap<String, AliasSig>,
     initial_enums: HashMap<String, EnumSig>,
     module_ns: &str,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckResult {
     check_program_impl(
         program,
@@ -130,6 +137,7 @@ pub fn check_program_with_module_ns(
         HashMap::new(),
         HashMap::new(),
         module_ns,
+        parse_errors,
     )
     .result
 }
@@ -149,6 +157,7 @@ pub fn check_program_with_module_ns_typed(
     initial_traits: HashMap<String, TraitSig>,
     initial_trait_impls: HashMap<String, Vec<String>>,
     module_ns: &str,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> (CheckResult, HashMap<SpanKey, Type>) {
     let outcome = check_program_impl(
         program,
@@ -161,6 +170,7 @@ pub fn check_program_with_module_ns_typed(
         initial_trait_impls,
         HashMap::new(),
         module_ns,
+        parse_errors,
     );
     (outcome.result, outcome.span_types)
 }
@@ -181,6 +191,7 @@ fn check_program_impl(
     initial_trait_impls: HashMap<String, Vec<String>>,
     initial_consts: HashMap<String, Span>,
     module_ns: &str,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckerOutcome {
     // Resolve explicit decorators first: `@dec func f` becomes `f__inner` +
     // a same-signature wrapper, so all downstream passes see ordinary
@@ -209,6 +220,10 @@ fn check_program_impl(
         initial_trait_impls,
         initial_consts,
     );
+    // Seed parse/lex errors so the checker can suppress spurious follow-on
+    // warnings (e.g. unused variable on a declaration whose initializer had
+    // a lex error like `f := 3.`).
+    checker.errors.extend(parse_errors.iter().cloned());
     // Offset fresh-var ids above any `Var(id)` carried in seed signatures
     // from already-checked modules. Those ids were allocated by a previous
     // checker's unifier; reusing them here would unify unrelated types

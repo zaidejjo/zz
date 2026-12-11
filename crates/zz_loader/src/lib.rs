@@ -164,6 +164,10 @@ struct Loader {
     visiting: HashSet<PathBuf>,
     done: HashSet<PathBuf>,
     errors: Vec<LoadError>,
+    /// Parse/lex errors per file, keyed by canonical path. Used to seed
+    /// `checker.errors` so that declarations with broken initializers don't
+    /// produce spurious unused-variable warnings.
+    parse_errors_by_file: HashMap<PathBuf, Vec<zz_diag_core::RawDiag>>,
     /// Cross-module seed: only `pub` items from previously loaded modules.
     funcs: HashMap<String, FuncSig>,
     bindings: HashMap<String, Type>,
@@ -475,6 +479,7 @@ fn load_program_impl(
         seed_struct_keys: HashSet::new(),
         seed_alias_keys: HashSet::new(),
         seed_enum_keys: HashSet::new(),
+        parse_errors_by_file: HashMap::new(),
         contributed_seeds: false,
         use_cache,
         pkg_cache: HashMap::new(),
@@ -1503,6 +1508,8 @@ impl Loader {
                         source: source.clone(),
                         diags: parsed.errors.clone(),
                     });
+                    self.parse_errors_by_file
+                        .insert(canon.clone(), parsed.errors.clone());
                 }
 
                 // Expand explicit decorators before import scanning and namespacing
@@ -3493,6 +3500,10 @@ impl Loader {
                                 std::mem::take(&mut self.traits),
                                 std::mem::take(&mut self.trait_impls),
                                 &module_ns,
+                                self.parse_errors_by_file
+                                    .get(path)
+                                    .map(|v| v.as_slice())
+                                    .unwrap_or(&[]),
                             );
                             (checked, Some(key), Some(st))
                         }
@@ -3511,6 +3522,10 @@ impl Loader {
                             std::mem::take(&mut self.traits),
                             std::mem::take(&mut self.trait_impls),
                             &module_ns,
+                            self.parse_errors_by_file
+                                .get(path)
+                                .map(|v| v.as_slice())
+                                .unwrap_or(&[]),
                         );
                         (checked, None, Some(st))
                     }
@@ -3527,6 +3542,10 @@ impl Loader {
                     std::mem::take(&mut self.traits),
                     std::mem::take(&mut self.trait_impls),
                     &module_ns,
+                    self.parse_errors_by_file
+                        .get(path)
+                        .map(|v| v.as_slice())
+                        .unwrap_or(&[]),
                 );
                 (checked, None, Some(st))
             };
