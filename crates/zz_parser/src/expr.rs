@@ -1741,6 +1741,30 @@ impl<'a> Parser<'a> {
                 );
                 continue;
             }
+            // Same-line missing comma: `1 => "one" 2 => "two"`. A literal
+            // or identifier here almost certainly starts the next arm
+            // pattern, not something else. Offer the comma and keep
+            // parsing instead of dropping the rest of the match.
+            let starts_pattern = matches!(
+                self.peek_kind(),
+                TokenKind::Int
+                    | TokenKind::Float
+                    | TokenKind::Str
+                    | TokenKind::True
+                    | TokenKind::False
+                    | TokenKind::Ident
+                    | TokenKind::LParen
+            );
+            if starts_pattern {
+                let tok = self.peek().span;
+                let at = Span::new(tok.start, tok.start);
+                self.push_error(
+                    error_at("expected `,` or newline between match arms", tok)
+                        .with_note("separate arms with a comma or put each arm on its own line")
+                        .with_fixit(FixIt::safe(at, ", ".to_string(), "insert missing comma")),
+                );
+                continue;
+            }
             self.error_here("expected `,` or `}` after match arm");
             self.skip_to_rbrace();
         }

@@ -4175,7 +4175,17 @@ impl TypeCheckOps for Checker {
         // Implicit return type (no `->` annotation): warn when the body's
         // tail expression has a non-unit type, since it is silently
         // discarded and the function effectively returns `unit`.
-        if matches!(resolved_ret, Type::Var(_))
+        // Skip if any declaration in the body had a parse/lex error
+        // (poisoned declaration) — that declaration is already broken.
+        let body_has_poisoned = body.stmts.iter().any(|s| {
+            if let Stmt::Decl { name, .. } = s {
+                self.poisoned_decls.contains(&name.name)
+            } else {
+                false
+            }
+        });
+        if !body_has_poisoned
+            && matches!(resolved_ret, Type::Var(_))
             && !matches!(
                 resolved_body,
                 Type::Unit | Type::Void | Type::Never | Type::Error
