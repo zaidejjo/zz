@@ -274,8 +274,19 @@ impl<'a> Parser<'a> {
             if self.peek_kind_at(1) == TokenKind::Ident
                 && matches!(self.peek_kind_at(2), TokenKind::ColonEq | TokenKind::Assign)
             {
+                let decl_name = self
+                    .toks
+                    .get(self.pos + 1)
+                    .map(|t| t.text.as_ref())
+                    .unwrap_or("");
                 self.errors.push(error_at(
-                    format!("expected expression after `{}`", op.symbol()),
+                    format!(
+                        "expected an expression after '{}', but found a declaration '{} := ...'. \
+                         Did you mean to put '{} := ...' on its own line?",
+                        op.symbol(),
+                        decl_name,
+                        decl_name
+                    ),
                     self.peek().span,
                 ));
                 self.advance(); // consume the operator so we don't get stuck on it
@@ -326,8 +337,19 @@ impl<'a> Parser<'a> {
             if self.peek_kind_at(1) == TokenKind::Ident
                 && matches!(self.peek_kind_at(2), TokenKind::ColonEq | TokenKind::Assign)
             {
+                let decl_name = self
+                    .toks
+                    .get(self.pos + 1)
+                    .map(|t| t.text.as_ref())
+                    .unwrap_or("");
                 self.errors.push(error_at(
-                    format!("expected expression after `{}`", op.symbol()),
+                    format!(
+                        "expected an expression after '{}', but found a declaration '{} := ...'. \
+                         Did you mean to put '{} := ...' on its own line?",
+                        op.symbol(),
+                        decl_name,
+                        decl_name
+                    ),
                     self.peek().span,
                 ));
                 self.advance(); // consume the operator so we don't get stuck on it
@@ -1038,7 +1060,11 @@ impl<'a> Parser<'a> {
                         self.pop_delim(TokenKind::RParen, rparen);
                         rparen
                     } else {
-                        self.error_missing_close(")", "expected `)` to close tuple expression", None);
+                        self.error_missing_close(
+                            ")",
+                            "expected `)` to close tuple expression",
+                            None,
+                        );
                         items.last().map(|e| e.span()).unwrap_or(first_span)
                     };
                     return Expr::Tuple {
@@ -1052,7 +1078,11 @@ impl<'a> Parser<'a> {
                     self.pop_delim(TokenKind::RParen, rparen);
                     rparen
                 } else {
-                    self.error_missing_close(")", "expected `)` to close parenthesized expression", None);
+                    self.error_missing_close(
+                        ")",
+                        "expected `)` to close parenthesized expression",
+                        None,
+                    );
                     first.span()
                 };
                 let span = tok.span.join(end);
