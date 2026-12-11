@@ -267,6 +267,20 @@ impl<'a> Parser<'a> {
                 TokenKind::Minus => BinOp::Sub,
                 _ => break,
             };
+            // Inside `{ }` newlines are trivia, so `x := 1 +\ny := 2` looks
+            // like `1 + y := 2` to the parser. Don't consume a declaration
+            // (ident followed by `:=` or `=`) as the right operand of an
+            // operator — report a missing operand instead.
+            if self.peek_kind_at(1) == TokenKind::Ident
+                && matches!(self.peek_kind_at(2), TokenKind::ColonEq | TokenKind::Assign)
+            {
+                self.errors.push(error_at(
+                    format!("expected expression after `{}`", op.symbol()),
+                    self.peek().span,
+                ));
+                self.advance(); // consume the operator so we don't get stuck on it
+                break;
+            }
             self.advance();
             let right = self.parse_multiplicative();
             let span = left.span().join(right.span());
@@ -306,6 +320,19 @@ impl<'a> Parser<'a> {
                 TokenKind::Percent => BinOp::Rem,
                 _ => break,
             };
+            // Inside `{ }` newlines are trivia, so `x := 1 *\ny := 2` looks
+            // like `1 * y := 2` to the parser. Don't consume a declaration
+            // (ident followed by `:=` or `=`) as the right operand.
+            if self.peek_kind_at(1) == TokenKind::Ident
+                && matches!(self.peek_kind_at(2), TokenKind::ColonEq | TokenKind::Assign)
+            {
+                self.errors.push(error_at(
+                    format!("expected expression after `{}`", op.symbol()),
+                    self.peek().span,
+                ));
+                self.advance(); // consume the operator so we don't get stuck on it
+                break;
+            }
             self.advance();
             let right = self.parse_power();
             let span = left.span().join(right.span());

@@ -62,7 +62,11 @@ impl<'a> Parser<'a> {
                         "expected end of statement, found {}",
                         self.peek_kind().describe()
                     ));
-                    self.skip_to_stmt_end();
+                    // Do NOT skip to stmt end here: inside `{ }` newlines are
+                    // trivia, so skip_to_stmt_end would swallow everything up
+                    // to the closing `}`, hiding the root error. The
+                    // pos_before guard above advances past the offending
+                    // token to avoid an infinite loop.
                 }
             }
             stmts.push(stmt);
