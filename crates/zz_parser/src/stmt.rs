@@ -42,7 +42,12 @@ impl<'a> Parser<'a> {
             let pos_before = self.pos;
             let stmt = self.parse_stmt();
             if self.errors.len() > errors_before {
-                self.skip_to_stmt_end();
+                // parse_stmt already reported the error. Do not skip to stmt
+                // end here: skip_to_stmt_end can eat enclosing close brackets
+                // (e.g. a match's `}`) and terminate the enclosing block early,
+                // which hides the root error and cascades into unrelated
+                // statements. The next loop iteration parses from the current
+                // position; the pos_before guard below prevents infinite loops.
             } else if self.pos == pos_before {
                 // No progress and no error: force forward to avoid a loop.
                 self.advance();

@@ -756,6 +756,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        let digits_end = self.pos;
         let mut is_float = false;
         // Floats are decimal-only; hex/binary/octal literals are integers.
         if base == 10
@@ -772,10 +773,25 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else if base == 10 && self.peek_char() == Some('.') && self.peek_char_at(1) != Some('.') {
-            // `1.` — a dot with no digits after it is not a float (and not a
-            // range start, which would be `1..`). Leave the `.` unconsumed so
-            // it is lexed as a `Dot` token; e.g. `5.method()` parses as a
-            // method call on the integer `5` instead of a lex error.
+            // `1.` — a dot with no digits after it. If the next character
+            // starts an identifier, this is a method call (`5.method()`):
+            // leave the `.` unconsumed so the parser can handle it.
+            // Otherwise it's a malformed float literal — report it.
+            let next_after_dot = self.peek_char_at(1);
+            if next_after_dot.is_some_and(|c| is_ident_start(c) || c == '_') {
+                // Leave `.` unconsumed for method call like `5.method()`.
+            } else {
+                let dot_start = self.pos as u32;
+                self.bump_char(); // consume the `.`
+                let span = Span::new(dot_start, self.pos as u32);
+                self.errors.push(
+                    error_at("expected digit after decimal point", span).with_fixit(FixIt::safe(
+                        span,
+                        "0",
+                        "add a digit after the decimal point",
+                    )),
+                );
+            }
         }
         // `123abc` / `0xFFabc` is a single invalid token, not two.
         // Exception: inside interpolation `{val:.2f}`, allow number+ident
@@ -797,7 +813,14 @@ impl<'a> Lexer<'a> {
             self.errors.push(error_at("invalid number literal", span));
             return;
         }
-        let span = Span::new(start as u32, self.pos as u32);
+        let span = Span::new(
+            start as u32,
+            if is_float {
+                self.pos as u32
+            } else {
+                digits_end as u32
+            },
+        );
         let src = self.src;
         let text = Cow::Borrowed(&src[span.to_range()]);
         let kind = if is_float {
