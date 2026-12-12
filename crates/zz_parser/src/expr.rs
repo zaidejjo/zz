@@ -1020,6 +1020,26 @@ impl<'a> Parser<'a> {
                 {
                     return self.parse_struct_init(parts, tok.span.join(end));
                 }
+                // Malformed struct literal with garbage inside: `Point{ 123 }`.
+                // A literal cannot be a struct field name, so `{ literal ... }`
+                // immediately after a type name is a (broken) struct init, not a
+                // block — route it to `parse_struct_init` so it recovers by
+                // emitting errors and consuming to `}` instead of leaving the
+                // braces as a stray statement that cascades.
+                if self.at(TokenKind::LBrace)
+                    && matches!(
+                        self.peek_kind_at(1),
+                        TokenKind::Int
+                            | TokenKind::Float
+                            | TokenKind::Str
+                            | TokenKind::StrFmt
+                            | TokenKind::True
+                            | TokenKind::False
+                    )
+                    && end.end == self.peek().span.start
+                {
+                    return self.parse_struct_init(parts, tok.span.join(end));
+                }
                 if parts.len() == 1 {
                     Expr::Ident {
                         name: parts.pop().unwrap(),
