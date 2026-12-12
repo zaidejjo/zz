@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use zz_checker::type_::Type;
 use zz_checker::{check_program, check_program_typed, FuncSig, StructSig};
 use zz_checker_core::Checker;
+use zz_diag_core::ErrorCode;
 use zz_frontend::span::Span;
 use zz_type_check::TypeCheckOps;
 
@@ -6237,4 +6238,100 @@ fn partial_results_on_broken_code() {
     // Note: parse errors may or may not be present depending on parser
     // behavior; the key point is the checker still produced results.
     let _ = has_parse_error;
+}
+#[test]
+fn single_z0002_on_annotated_mismatch() {
+    // An annotated declaration with a type mismatch must emit exactly one
+    // Z0002 diagnostic — not a duplicate pair (finding #1 of the plan).
+    let r = check_src("x: str = 1 + 2");
+    let z0002: Vec<_> = r
+        .errors
+        .iter()
+        .filter(|e| e.message.contains("Z0002") || e.message.contains("type mismatch"))
+        .collect();
+    assert_eq!(
+        z0002.len(),
+        1,
+        "expected exactly one Z0002/type-mismatch error, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn ensure_bool_cast_hint_z0072() {
+    // `str` used as a `bool` condition should get the Z0072 cast hint
+    // (`cast "x" to `bool` with `bool(...)`), since `str -> bool` is a
+    // known primitive cast and `"x"` is not a GLOB pattern.
+    let r = check_src("if \"x\" { 1 } else { 2 }");
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("cast") && n.contains("bool(")),
+        "expected cast-to-bool note, got notes: {notes:?}"
+    );
+    assert!(
+        r.errors.iter().any(|e| e.code == Some(ErrorCode(72))),
+        "expected Z0072 code, got errors: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn ensure_int_cast_hint_z0072() {
+    // `str` used as an index should get the Z0072 cast hint
+    // (`cast "a" to `int` with `int(...)`), since `str -> int` is known.
+    let r = check_src("x := [1]\nx[\"a\"]");
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("cast") && n.contains("int(")),
+        "expected cast-to-int note, got notes: {notes:?}"
+    );
+    assert!(
+        r.errors.iter().any(|e| e.code == Some(ErrorCode(72))),
+        "expected Z0072 code, got errors: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn arity_missing_named_arg_note_mixed() {
+    // `f(1, c = 3)` against `f(a: int, b: int, c: int)` supplies `a`
+    // positionally and `c` by name; `b` is genuinely omitted. The missing
+    // note must name `b`, never `a`.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "f".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: vec![],
+            params: vec![
+                ("a".to_string(), Type::Int),
+                ("b".to_string(), Type::Int),
+                ("c".to_string(), Type::Int),
+            ],
+            has_default: vec![false, false, false],
+            ret: Type::Int,
+        },
+    );
+    let r = check_src_with_funcs("func main() { f(1, c = 3) }", funcs);
+    let missing_note: Vec<String> = r
+        .errors
+        .into_iter()
+        .flat_map(|e| e.notes.clone())
+        .filter(|n| n.contains("missing argument"))
+        .collect();
+    assert!(
+        missing_note.iter().any(|n| n.contains("`b:")),
+        "missing note should name `b`, got: {missing_note:?}"
+    );
+    assert!(
+        !missing_note.iter().any(|n| n.contains("`a:")),
+        "missing note must not name positionally-supplied `a`, got: {missing_note:?}"
+    );
 }

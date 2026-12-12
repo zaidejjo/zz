@@ -2967,10 +2967,13 @@ impl TypeCheckOps for Checker {
         let ret = match &self.current_ret {
             Some(r) => self.unifier.resolve(r),
             None => {
-                self.errors.push(error_at(
-                    "`?`/`try` can only be used inside a function returning `Result` or `Option`",
-                    span,
-                ));
+                self.errors.push(
+                    error_at(
+                        "`?`/`try` can only be used inside a function returning `Result` or `Option`",
+                        span,
+                    )
+                    .with_code(ErrorCode(65)),
+                );
                 return Type::Error;
             }
         };

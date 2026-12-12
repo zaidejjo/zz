@@ -908,7 +908,6 @@ impl Checker {
     /// `expected` when one is known (int↔float, int↔str, float↔str,
     /// bool↔str), else `None`. Returns `None` when the cast is ambiguous
     /// or not a primitive coercion.
-    #[allow(dead_code)]
     fn primitive_cast(found: &Type, expected: &Type) -> Option<&'static str> {
         match (found, expected) {
             (Type::Int, Type::Float) => Some("float"),
@@ -1093,6 +1092,7 @@ impl Checker {
                     .with_code(ErrorCode(15));
                 // A `str` that looks like a GLOB/pattern is a common mistake
                 // where the author meant a truthy check, not a boolean.
+                let mut glob_note_added = false;
                 if matches!(other, Type::Str) {
                     if let Some(s) = glob_hint {
                         if Self::looks_like_glob(s) {
@@ -1101,7 +1101,16 @@ impl Checker {
                                  — use a truthy check (e.g. `{}` != \"\") or pass a `bool`",
                                 s, s
                             ));
+                            glob_note_added = true;
                         }
+                    }
+                }
+                // Primitive cast hint (Z0072): cast `other` to `bool` when possible.
+                if !glob_note_added {
+                    if let Some(cast) = Self::primitive_cast(&other, &Type::Bool) {
+                        diag =
+                            diag.with_note(format!("cast `{other}` to `bool` with `{cast}(...)`"));
+                        diag = diag.with_code(ErrorCode(72));
                     }
                 }
                 self.errors.push(diag);
@@ -1128,10 +1137,14 @@ impl Checker {
             // must not spawn a new "index must be `int`" diagnostic (#711).
             Type::Error => {}
             other => {
-                self.errors.push(
-                    error_at(format!("index must be `int`, found `{other}`"), span)
-                        .with_code(ErrorCode(11)),
-                );
+                let mut diag = error_at(format!("index must be `int`, found `{other}`"), span);
+                if let Some(cast) = Self::primitive_cast(&other, &Type::Int) {
+                    diag = diag.with_note(format!("cast `{other}` to `int` with `{cast}(...)`"));
+                    diag = diag.with_code(ErrorCode(72));
+                } else {
+                    diag = diag.with_code(ErrorCode(11));
+                }
+                self.errors.push(diag);
             }
         }
     }
