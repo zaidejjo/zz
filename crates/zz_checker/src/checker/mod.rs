@@ -51,6 +51,7 @@ pub fn check_program(
 
 /// Like [`check_program`], but seeds the `const` (immutable) bindings from a
 /// prior session so REPL snippets remember which names are immutable.
+#[allow(clippy::too_many_arguments)]
 pub fn check_program_with_consts(
     program: &Program,
     initial_bindings: HashMap<String, Type>,
@@ -116,6 +117,7 @@ pub fn check_program_typed(
 /// imported one) warn instead of failing only at runtime (#376, #361).
 /// The loader passes each module's namespace; merged programs and REPL
 /// snippets pass `""` (no single owner).
+#[allow(clippy::too_many_arguments)]
 pub fn check_program_with_module_ns(
     program: &Program,
     initial_bindings: HashMap<String, Type>,
