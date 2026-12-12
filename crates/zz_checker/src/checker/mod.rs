@@ -281,6 +281,56 @@ fn check_program_impl(
     // any use site (e.g. `struct Point { ... }` then `Point{...}` in the
     // same function).
     fn collect_structs_enums(checker: &mut Checker, stmts: &[Stmt]) {
+        // Sub-pass A: register every struct/enum name as a placeholder first,
+        // so fields and payloads may reference their own type or each other
+        // in *either* declaration order. Recurses into func/impl bodies so
+        // locally-defined names are registered before any use site.
+        for stmt in stmts {
+            match stmt {
+                Stmt::Struct { name, generics, .. } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    checker
+                        .structs
+                        .entry(full_name.clone())
+                        .or_insert_with(|| StructSig {
+                            generics: gen_names.clone(),
+                            fields: Vec::new(),
+                        });
+                }
+                Stmt::Enum {
+                    name,
+                    generics,
+                    variable,
+                    ..
+                } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    checker
+                        .enums
+                        .entry(full_name.clone())
+                        .or_insert_with(|| EnumSig {
+                            generics: gen_names.clone(),
+                            variants: Vec::new(),
+                            variable: *variable,
+                        });
+                }
+                Stmt::Func { body, .. } => {
+                    collect_structs_enums(checker, &body.stmts);
+                }
+                Stmt::Impl { methods, .. } => {
+                    for method in methods {
+                        if let Stmt::Func { body, .. } = method {
+                            collect_structs_enums(checker, &body.stmts);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Sub-pass B: now that every name is registered, resolve field and
+        // payload types. Recurses into func/impl bodies so locally-defined
+        // structs/enums also get their fields resolved.
         for stmt in stmts {
             match stmt {
                 Stmt::Struct {
@@ -291,23 +341,12 @@ fn check_program_impl(
                 } => {
                     let full_name = name.join(".");
                     let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
-                    // Insert placeholder first so recursive/self-referential
-                    // field types (e.g. `struct Node { v: Node }`) resolve.
-                    checker
-                        .structs
-                        .entry(full_name.clone())
-                        .or_insert_with(|| StructSig {
-                            generics: gen_names.clone(),
-                            fields: Vec::new(),
-                        });
-                    // Resolve field types now that the struct is in the table.
                     let sig_fields = fields
                         .iter()
                         .map(|(fname, fty)| {
                             (fname.name.clone(), checker.ast_to_type(fty, &gen_names))
                         })
                         .collect();
-                    // Update with resolved fields.
                     if let Some(sig) = checker.structs.get_mut(&full_name) {
                         sig.fields = sig_fields;
                         sig.generics = gen_names;
@@ -322,16 +361,6 @@ fn check_program_impl(
                 } => {
                     let full_name = name.join(".");
                     let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
-                    // Insert placeholder first for self-referential enums.
-                    checker
-                        .enums
-                        .entry(full_name.clone())
-                        .or_insert_with(|| EnumSig {
-                            generics: gen_names.clone(),
-                            variants: Vec::new(),
-                            variable: *variable,
-                        });
-                    // Resolve variant payload types now.
                     let mut resolved = Vec::new();
                     for (vname, payload) in variants {
                         let pty = payload.as_ref().map(|t| checker.ast_to_type(t, &gen_names));
