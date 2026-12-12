@@ -231,7 +231,7 @@ fn park_or_block_send(
         if state.spill.load(Ordering::Acquire) < state.spill_cap.load(Ordering::Acquire) {
             guard.queue.push_back(back);
             state.spill.fetch_add(1, Ordering::Release);
-            service_chan_waiters(&state, guard, span);
+            service_chan_waiters(state, guard, span);
             return Ok(Value::Unit);
         }
         // Announce then wait: sends that drain signal only when sleepers
