@@ -1,5 +1,18 @@
 import std.time
 
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Inner {
+    f: int,
+}
+
+struct Outer {
+    b: Inner,
+}
+
 // Index-write scaling probe. `arr[i] = v`, `arr[i] += v` and `d[k] = v`
 // must stay linear in `n`: each store used to share the container with its
 // slot, so `set_index`'s copy-on-write deep-copied the whole array/dict per
@@ -42,5 +55,147 @@ func main() {
         }
         t1 := time.now_ms()
         println("dict_store n={n} {t1 - t0}ms result={d[n - 1]}")
+    }
+    // RHS reads the same dict: this used to skip the take window (any
+    // mention of `d` disqualified it), so every store deep-copied the whole
+    // dict -> O(n^2). Must now scale like the plain store above.
+    for n in [5000, 10000, 20000] {
+        d:{int: int} = {}
+        d[0] = 0
+        t0 := time.now_ms()
+        for i in 1..n {
+            d[i] = d[i - 1] + 1
+        }
+        t1 := time.now_ms()
+        println("dict_store_read_prev n={n} {t1 - t0}ms result={d[n - 1]}")
+    }
+    // Nested index store: `m[i][j] = i`. The outer array `m` must NOT be
+    // deep-copied on every inner write — the take window keeps it uniquely
+    // owned so each row write mutates in place. Must stay linear in rows.
+    for n in [10000, 20000] {
+        m:[[int]] = []
+        for _i in 0..n {
+            row:[int] = []
+            for _j in 0..3 {
+                row.push(0)
+            }
+            m.push(row)
+        }
+        t0 := time.now_ms()
+        for i in 0..n {
+            for j in 0..3 {
+                m[i][j] = i
+            }
+        }
+        t1 := time.now_ms()
+        println("nested_store n={n} {t1 - t0}ms result={m[n - 1][2]}")
+    }
+    // Same with wider rows (10 cells): the cost must be attributable to the
+    // outer container take, not the row width.
+    for n in [5000, 10000] {
+        m:[[int]] = []
+        for _i in 0..n {
+            row:[int] = []
+            for _j in 0..10 {
+                row.push(0)
+            }
+            m.push(row)
+        }
+        t0 := time.now_ms()
+        for i in 0..n {
+            for j in 0..10 {
+                m[i][j] = i
+            }
+        }
+        t1 := time.now_ms()
+        println("nested_store10 n={n} {t1 - t0}ms result={m[n - 1][9]}")
+    }
+    // String self-concat: `s = s + "x"` builds a string one char at a time.
+    // Without the take window, every iteration clones the whole prefix
+    // (O(n^2)); with it, `Arc::get_mut` appends in place (O(n)).
+    for n in [25000, 50000, 100000] {
+        s:str = ""
+        t0 := time.now_ms()
+        for i in 0..n {
+            s = s + "x"
+        }
+        t1 := time.now_ms()
+        println("str_self_concat n={n} {t1 - t0}ms len={s.len()}")
+    }
+    // Field write: `s.f = i` in a loop. The struct `s` must NOT be
+    // deep-copied on every field write — the take window keeps it uniquely
+    // owned so each field write mutates in place. Must stay linear in n.
+    // Covers both a direct local (`s.f = i`) and a chained field (`a.b.f = i`)
+    // where `b` is the direct home being written back.
+    for n in [50000, 100000] {
+        p:Point = Point{x: 0, y: 0}
+        t0 := time.now_ms()
+        for i in 0..n {
+            p.x = i
+            p.y = i
+        }
+        t1 := time.now_ms()
+        println("field_store n={n} {t1 - t0}ms result={p.x},{p.y}")
+    }
+    // Chained field write: `a.b.f = i`. The take window must write `b` back
+    // to `a` without cloning `a`. Must stay linear in n.
+    for n in [25000, 50000] {
+        o:Outer = Outer{b: Inner{f: 0}}
+        t0 := time.now_ms()
+        for i in 0..n {
+            o.b.f = i
+        }
+        t1 := time.now_ms()
+        println("field_store_chained n={n} {t1 - t0}ms result={o.b.f}")
+    }
+    // Path store: `a.b.c.d = i`. The take window takes root `a` once,
+    // navigates fields by reference, sets the deepest field, restores —
+    // zero intermediate clones regardless of path depth. Must stay linear
+    // in n and in path depth.
+    struct Leaf {
+        v: int,
+    }
+    struct Mid {
+        leaf: Leaf,
+    }
+    struct Top {
+        mid: Mid,
+    }
+    for n in [10000, 20000] {
+        t:Top = Top{mid: Mid{leaf: Leaf{v: 0}}}
+        t0 := time.now_ms()
+        for i in 0..n {
+            t.mid.leaf.v = i
+        }
+        t1 := time.now_ms()
+        println("path_store n={n} {t1 - t0}ms result={t.mid.leaf.v}")
+    }
+    // VM call inline: `add(a, b)` in a loop. Without inlining, every
+    // iteration pays a full Call/Return dispatch (frame push/pop, arg
+    // shuffle, return value copy). With inlining, the body is spliced
+    // directly and the call vanishes. Must stay linear in n.
+    func add_int(a: int, b: int) -> int {
+        return a + b
+    }
+    func mul_int(a: int, b: int) -> int {
+        return a * b
+    }
+    for n in [50000, 100000] {
+        s := int(0)
+        t0 := time.now_ms()
+        for i in 0..n {
+            s = add_int(s, i)
+        }
+        t1 := time.now_ms()
+        println("call_inline_add n={n} {t1 - t0}ms result={s}")
+    }
+    for n in [50000, 100000] {
+        p := int(1)
+        t0 := time.now_ms()
+        for i in 0..n {
+            p = mul_int(p, i + 1)
+        }
+        t1 := time.now_ms()
+        println("call_inline_mul n={n} {t1 - t0}ms result={p}")
     }
 }

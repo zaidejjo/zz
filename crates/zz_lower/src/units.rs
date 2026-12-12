@@ -538,11 +538,13 @@ impl Lowerer {
                 .map(|t| self.type_to_c(&t));
             match first_struct_c {
                 Some(sct) => decls.push_str(&format!(
-                    "zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    self.link_kw(),
                     mangle(fname)
                 )),
                 None => decls.push_str(&format!(
-                    "zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    "{} zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    self.link_kw(),
                     mangle(fname)
                 )),
             }
@@ -559,7 +561,11 @@ impl Lowerer {
                     } else {
                         params.join(", ")
                     };
-                    decls.push_str(&format!("{ret} zz_fn_{}_u({psig});\n", mangle(fname)));
+                    decls.push_str(&format!(
+                        "{} {ret} zz_fn_{}_u({psig});\n",
+                        self.link_kw(),
+                        mangle(fname)
+                    ));
                 }
             }
         }

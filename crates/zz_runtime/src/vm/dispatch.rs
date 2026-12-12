@@ -60,10 +60,10 @@ pub fn hot_tag(op: &Op) -> Option<u8> {
         Op::SlotBinaryInt { .. } => Some(2),
         Op::LoadSlot { .. } => Some(3),
         Op::StoreSlot { .. } => Some(4),
-        Op::ForNext { .. } => Some(5),
+        Op::JumpIfFalseSlotCmpIntImm { .. } => Some(5),
         Op::Jump { .. } => Some(6),
         Op::JumpIfFalse { .. } => Some(7),
-        Op::CallNative { .. } => Some(8),
+        Op::JumpIfFalseSlotCmpIntSlot { .. } => Some(8),
         Op::IndexDictInt { .. } => Some(9),
         // ---- typed integer arithmetic ----
         Op::IntAdd { .. } => Some(10),
@@ -90,10 +90,10 @@ static DISPATCH_TABLE: [Option<OpHandler>; DISPATCH_TABLE_SIZE] = [
     Some(slot_binary_int_handler),
     Some(load_slot_handler),
     Some(store_slot_handler),
-    None, // tag 5: ForNext — delegates to general match (complex logic)
+    Some(jump_if_false_slot_cmp_int_imm_handler),
     Some(jump_handler),
     Some(jump_if_false_handler),
-    None, // tag 8: CallNative — delegates to general match (scratch args, arity gate, yield)
+    Some(jump_if_false_slot_cmp_int_slot_handler),
     Some(index_dict_int_handler),
     Some(int_add_handler),
     Some(int_sub_handler),
@@ -127,6 +127,22 @@ pub fn dispatch_op(
     }
     // Non-hot opcodes fall through to the general match in run_loop_impl.
     None
+}
+
+/// Inlined integer comparison for fused compare-and-jump ops.
+/// Mirrors `int_cmp` in `vm/runtime.rs` but is self-contained here so the
+/// hot dispatch table doesn't depend on the runtime module.
+#[inline(always)]
+fn int_cmp_inline(op: BinOp, a: i64, b: i64) -> Option<bool> {
+    Some(match op {
+        BinOp::Eq => a == b,
+        BinOp::Ne => a != b,
+        BinOp::Lt => a < b,
+        BinOp::Gt => a > b,
+        BinOp::Le => a <= b,
+        BinOp::Ge => a >= b,
+        _ => return None,
+    })
 }
 
 // =========================================================================
@@ -246,7 +262,12 @@ fn load_slot_handler(
         _ => unreachable!(),
     };
     let base = vm.current_base();
-    let v = vm.stack[base + slot].clone();
+    let idx = base + slot;
+    let v = if idx >= vm.stack.len() {
+        Value::Unit
+    } else {
+        vm.stack[idx].clone()
+    };
     vm.stack.push(v);
     Ok(ControlFlow::Continue(()))
 }
@@ -267,7 +288,11 @@ fn store_slot_handler(
     };
     let v = vm.stack.pop().unwrap();
     let base = vm.current_base();
-    vm.stack[base + slot] = v;
+    let idx = base + slot;
+    if idx >= vm.stack.len() {
+        vm.stack.resize(idx + 1, Value::Unit);
+    }
+    vm.stack[idx] = v;
     Ok(ControlFlow::Continue(()))
 }
 
@@ -305,6 +330,99 @@ fn jump_if_false_handler(
     };
     let v = vm.stack.pop().unwrap();
     if !v.is_truthy() {
+        *ip = target;
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// `JumpIfFalseSlotCmpIntImm` — fused `SlotCmpIntImm` + `JumpIfFalseBool`:
+/// jump to `target` unless `Int(slot[a]) op imm` holds.
+#[inline(always)]
+fn jump_if_false_slot_cmp_int_imm_handler(
+    vm: &mut Vm,
+    _interp: &mut Interp,
+    ip: &mut usize,
+    _code: &[Op],
+    _constants: &[Value],
+    op: &Op,
+) -> Result<OpResult, EvalError> {
+    let (a, imm, op, target, span) = match op {
+        Op::JumpIfFalseSlotCmpIntImm {
+            a,
+            imm,
+            op,
+            target,
+            span,
+        } => (*a as usize, *imm, *op, *target, *span),
+        _ => unreachable!(),
+    };
+    let idx = vm.current_base() + a;
+    let cond = match &vm.stack[idx] {
+        Value::Int(x) => match int_cmp_inline(op, *x, imm) {
+            Some(c) => Value::Bool(c),
+            None => {
+                let l = vm.stack[idx].clone();
+                eval_binary(op, l, Value::Int(imm), span)?
+            }
+        },
+        _ => {
+            let l = vm.stack[idx].clone();
+            eval_binary(op, l, Value::Int(imm), span)?
+        }
+    };
+    let jumped = match cond {
+        Value::Bool(b) => !b,
+        _ => {
+            return Err(EvalError::new("`if` condition must be a bool", span));
+        }
+    };
+    if jumped {
+        *ip = target;
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// `JumpIfFalseSlotCmpIntSlot` — fused `SlotCmpIntSlot` + `JumpIfFalseBool`:
+/// jump to `target` unless `Int(slot[a]) op Int(slot[b])` holds.
+#[inline(always)]
+fn jump_if_false_slot_cmp_int_slot_handler(
+    vm: &mut Vm,
+    _interp: &mut Interp,
+    ip: &mut usize,
+    _code: &[Op],
+    _constants: &[Value],
+    op: &Op,
+) -> Result<OpResult, EvalError> {
+    let (a, b, op, target, span) = match op {
+        Op::JumpIfFalseSlotCmpIntSlot {
+            a,
+            b,
+            op,
+            target,
+            span,
+        } => (*a as usize, *b as usize, *op, *target, *span),
+        _ => unreachable!(),
+    };
+    let base = vm.current_base();
+    let idx_a = base + a;
+    let idx_b = base + b;
+    let cond = match (&vm.stack[idx_a], &vm.stack[idx_b]) {
+        (Value::Int(x), Value::Int(y)) => match int_cmp_inline(op, *x, *y) {
+            Some(c) => Value::Bool(c),
+            None => eval_int_binary(op, *x, *y, span)?,
+        },
+        _ => {
+            let (l, r) = (vm.stack[idx_a].clone(), vm.stack[idx_b].clone());
+            eval_binary(op, l, r, span)?
+        }
+    };
+    let jumped = match cond {
+        Value::Bool(b) => !b,
+        _ => {
+            return Err(EvalError::new("`if` condition must be a bool", span));
+        }
+    };
+    if jumped {
         *ip = target;
     }
     Ok(ControlFlow::Continue(()))

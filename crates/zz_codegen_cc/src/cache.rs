@@ -106,11 +106,12 @@ pub fn cache_key(
         san
     };
     let deps = format!(
-        "c{}s{}p{}f{}",
+        "c{}s{}p{}f{}a{}",
         u8::from(curl),
         u8::from(sqlite),
         u8::from(pg),
-        u8::from(float_fmt)
+        u8::from(float_fmt),
+        u8::from(crate::alloc_stats_enabled())
     );
     format!(
         "{}-{}-{}-{}-{}-{}-{}-{}",
@@ -616,6 +617,9 @@ fn build_compile_flags(opts: &BuildOptions, target: Option<&str>) -> Vec<String>
     // Sanitizer leg: the archive must be instrumented with the same
     // flags as the program, or ASan/UBSan miss every runtime bug.
     flags.extend(crate::sanitize_flags());
+    // Allocation counters live in the runtime; the archive must be
+    // compiled with them when the program is (see `cache_key`).
+    flags.extend(crate::alloc_stats_flags());
     // Optional staticlib backends: only reference their symbols when this
     // link actually provides them (see the doc comment above).
     flags.push(format!("-DZZ_LINK_PG={}", u8::from(links_pg(opts))));
@@ -712,6 +716,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn alloc_stats_flag_matches_the_env_gate() {
+        // The runtime archive and the program TU must agree about
+        // ZZ_ALLOC_STATS, otherwise the counters link against the wrong
+        // shape. Assert the compile flags follow the gate exactly.
+        let flags = build_compile_flags(&BuildOptions::dev(), None);
+        let has = flags.iter().any(|f| f == "-DZZ_ALLOC_STATS=1");
+        assert_eq!(has, crate::alloc_stats_enabled(), "{flags:?}");
     }
 
     #[test]

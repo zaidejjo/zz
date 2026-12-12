@@ -1,0 +1,23 @@
+// =====================================================================
+// Phase 4 benchmark — arena dict literals (B4).
+//
+// Tight loop creating int-keyed dict literals. With direct `zz_dict_set`
+// insertion (skipping zz_index_set's refs!=1 heap dup), each iteration's
+// dict is bump-allocated on the loop arena and reset each iteration: no
+// heap buffer growth per iteration.
+// =====================================================================
+
+import std.time
+
+func main() {
+    t0 := time.now_ms()
+    sum := 0
+    for i in 0..500000 {
+        d := {i: i, (i + 1): (i + 1)}
+        sum = sum + d[i] + d[i + 1]
+    }
+    t1 := time.now_ms()
+    println("sum: " + str(sum))
+    println("elapsed_ms: " + str(t1 - t0))
+    println("bench_arena_dict_ok")
+}

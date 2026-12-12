@@ -72,6 +72,25 @@ pub(crate) struct StackArrayEntry {
     pub(crate) promoted: bool,
 }
 
+/// A compile-time constant value. Only literals (and const-propagated
+/// scalar bindings) reach here — handles, functions, and natives never do.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ConstValue {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+}
+
+/// A compile-time constant scalar value tracked for constant propagation.
+///
+/// Only `int64_t`/`double`/`bool` literals are propagated through variables
+/// (Phase 3c). String folding stays literal-only (3a) since tracking string
+/// bindings across calls/escapes is unsound without alias analysis.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ConstVal {
+    pub value: ConstValue,
+}
 /// Scope-aware C identifier allocator (handles shadowing).
 #[derive(Default, Clone)]
 pub struct NameCtx {
@@ -207,6 +226,25 @@ pub struct NameCtx {
     /// are already raw C scalars there — box_scalar_operand must not re-box
     /// them (would produce `zz_int(1)` where `int64_t` is expected).
     pub(crate) in_monomorphized_body: bool,
+    /// zz var name → compile-time constant scalar value (straight-line
+    /// code only). Used for constant propagation: `x := 5; y := x + 1`
+    /// folds to `y := 6` when `x` is provably still 5.
+    pub(crate) const_vals: HashMap<String, ConstVal>,
+    /// ConstVal keys introduced per scope so `pop_scope` retires them
+    /// with the scope (mirrors `loop_bounds_scopes`).
+    pub(crate) const_val_scopes: Vec<Vec<String>>,
+    /// zz var name → loop nesting depth at which the binding was declared.
+    /// Mirrors the escape analysis' scope stack so lowering can tell a
+    /// loop-local binding (dies with the iteration) from an outer one
+    /// (must not land in a resettable arena) without re-consulting spans.
+    pub(crate) binding_loop_depth: HashMap<String, usize>,
+    /// Loop nesting depth in force when each scope was pushed, parallel to
+    /// `scope_markers`. Restored by `pop_scope` so nested scopes don't leak
+    /// depth into outer scopes.
+    pub(crate) scope_loop_depths: Vec<usize>,
+    /// Current loop nesting depth while lowering a body (0 = no loop).
+    /// Updated by the loop lowering around `for`/`while` bodies.
+    pub(crate) current_loop_depth: usize,
 }
 
 impl NameCtx {
@@ -240,6 +278,11 @@ impl NameCtx {
             last_flat_comp: None,
             fresh_dict_locals: HashSet::new(),
             in_monomorphized_body: false,
+            const_vals: HashMap::new(),
+            const_val_scopes: Vec::new(),
+            binding_loop_depth: HashMap::new(),
+            scope_loop_depths: Vec::new(),
+            current_loop_depth: 0,
         }
     }
 
@@ -259,6 +302,7 @@ impl NameCtx {
             .entry(name.to_string())
             .or_default()
             .push((cid.clone(), "zz_value".to_string()));
+        self.declare_depth(name);
         cid
     }
 
@@ -270,7 +314,28 @@ impl NameCtx {
             .entry(name.to_string())
             .or_default()
             .push((cid.clone(), ctype.to_string()));
+        self.declare_depth(name);
         cid
+    }
+
+    /// Record that `name` was declared at the current loop depth, so later
+    /// lowering can tell a loop-local binding from an outer one.
+    pub(crate) fn declare_depth(&mut self, name: &str) {
+        self.binding_loop_depth
+            .insert(name.to_string(), self.current_loop_depth);
+    }
+
+    /// Loop depth at which `name` was declared, or None if `name` is not
+    /// currently in scope (stale entries from closed scopes are ignored).
+    ///
+    /// Consumed by stack-promotion decisions (stack dicts/objects) to tell a
+    /// loop-local binding from an outer one without re-consulting spans.
+    #[allow(dead_code)]
+    pub(crate) fn binding_loop_depth(&self, name: &str) -> Option<usize> {
+        self.stack
+            .get(name)
+            .and_then(|vec| (!vec.is_empty()).then_some(()))?;
+        self.binding_loop_depth.get(name).copied()
     }
 
     /// Register a module-level global. Locals (stack) always shadow globals.
@@ -475,6 +540,8 @@ impl NameCtx {
     pub(crate) fn push_scope(&mut self) {
         self.scope_markers.push(self.counter);
         self.loop_bounds_scopes.push(Vec::new());
+        self.const_val_scopes.push(Vec::new());
+        self.scope_loop_depths.push(self.current_loop_depth);
     }
 
     /// Mark (or unmark) the variable currently bound to `name` as
@@ -523,6 +590,14 @@ impl NameCtx {
                 self.loop_bounds.remove(&k);
             }
         }
+        // Compile-time constant values belong to the binding that
+        // established them; retire the ones introduced by the scope being
+        // closed so a fold never reads a stale binding past a merge.
+        if let Some(keys) = self.const_val_scopes.pop() {
+            for k in keys {
+                self.const_vals.remove(&k);
+            }
+        }
         if let Some(marker) = self.scope_markers.pop() {
             for vec in self.stack.values_mut() {
                 vec.retain(|(cid, _)| cid_counter(cid) < marker);
@@ -534,6 +609,11 @@ impl NameCtx {
             // Non-negative facts belong to the binding that established them;
             // drop the ones introduced by the scope being closed.
             self.nonneg.retain(|cid| cid_counter(cid) < marker);
+        }
+        // Restore the loop depth in force for the enclosing scope so a
+        // nested loop body doesn't leak its depth outward.
+        if let Some(depth) = self.scope_loop_depths.pop() {
+            self.current_loop_depth = depth;
         }
     }
 
@@ -583,6 +663,31 @@ impl NameCtx {
         self.dict_lens.clear();
         self.stack_array_elems.clear();
         self.last_promoted_array = None;
+    }
+
+    /// Record that `name` currently holds a compile-time constant scalar
+    /// value (`ctype`/`text`). Returns the previously recorded value, if any.
+    /// Callers should invalidate on any write/call that could mutate `name`.
+    pub(crate) fn set_const_val(&mut self, name: &str, val: ConstVal) -> Option<ConstVal> {
+        // Attribute this binding to the current scope so pop_scope retires it.
+        if let Some(scope) = self.const_val_scopes.last_mut() {
+            scope.push(name.to_string());
+        }
+        self.const_vals.insert(name.to_string(), val)
+    }
+
+    /// Return the compile-time constant value bound to `name`, if any.
+    pub(crate) fn const_val(&self, name: &str) -> Option<&ConstVal> {
+        self.const_vals.get(name)
+    }
+
+    /// Forget any compile-time constant value for `name`. Called when `name`
+    /// is reassigned with a non-literal value or aliased into a call that may
+    /// mutate it. Removes both the exact key and any namespaced variant
+    /// ending in `.{name}` (mirrors `invalidate_array_len`).
+    pub(crate) fn invalidate_const_val(&mut self, name: &str) {
+        self.const_vals
+            .retain(|k, _| k != name && !k.ends_with(&format!(".{name}")));
     }
 
     /// Record that `name` currently holds a pure-scalar array literal:
@@ -831,6 +936,12 @@ pub struct Lowerer {
     /// per-module translation units link together. Off = single-TU
     /// `static` (byte-identical legacy output).
     pub(crate) unit_mode: std::cell::Cell<bool>,
+    /// Weak-emission mode: definitions/prototypes carry
+    /// `__attribute__((weak))` instead of plain external linkage. Used by
+    /// `zz_stdlib_native` so a program that also lowers the same stdlib
+    /// module as its own unit links cleanly: the program's strong
+    /// definition wins and weak duplicates never collide.
+    pub(crate) weak_linkage: std::cell::Cell<bool>,
     /// Skip entry glue (`zz_main`/`zz_call_main`) when true. Used by
     /// `zz_stdlib_native` so stdlib modules don't define entry points
     /// that conflict with user programs.
@@ -850,9 +961,12 @@ impl Lowerer {
         entry_main: String,
         tp: zz_hir::TypedProgram,
     ) -> Self {
-        let escape = zz_hir::escape_analyze(&tp);
-        let (import_fn_aliases, import_ns_aliases) = Self::collect_import_aliases(&tp);
+        // Per-parameter read-only masks widen the escape analysis: an
+        // argument passed to a position the callee never retains can stay
+        // on the arena instead of being forced to ARC heap.
         let readonly_params = super::param_escape::analyze(&tp.program, &tp.funcs, &tp.structs);
+        let escape = zz_hir::escape_analyze_with(&tp, &readonly_params);
+        let (import_fn_aliases, import_ns_aliases) = Self::collect_import_aliases(&tp);
         // Must exist before `compute_specialized`/`collect_globals`, which
         // consult `is_unboxed_struct` for layout decisions.
         let trait_impl_types: std::collections::HashSet<String> =
@@ -889,6 +1003,7 @@ impl Lowerer {
             readonly_params,
             trait_impl_types,
             unit_mode: std::cell::Cell::new(false),
+            weak_linkage: std::cell::Cell::new(false),
             skip_entry_glue: std::cell::Cell::new(false),
             impl_self_lvalue: std::cell::RefCell::new(None),
             impl_self_writeback: std::cell::RefCell::new(None),
@@ -1073,9 +1188,14 @@ impl Lowerer {
     }
 
     /// Linkage keyword for emitted definitions/prototypes: `static` for
-    /// the single-TU path, empty (external linkage) for per-module units.
+    /// the single-TU path, empty (external linkage) for per-module units,
+    /// `__attribute__((weak))` for the precompiled stdlib archive (weak so
+    /// a program's own strong definition of the same module wins without a
+    /// linker `--allow-multiple-definition` flag, which zig cc rejects).
     pub(crate) fn link_kw(&self) -> &'static str {
-        if self.unit_mode.get() {
+        if self.weak_linkage.get() {
+            "__attribute__((weak))"
+        } else if self.unit_mode.get() {
             ""
         } else {
             "static"
@@ -1094,6 +1214,13 @@ impl Lowerer {
     /// units. Used by `zz_stdlib_native` to build `libzz_stdlib.a`.
     pub fn set_unit_mode(&mut self, v: bool) {
         self.unit_mode.set(v);
+    }
+
+    /// Set weak-emission mode: definitions/prototypes use
+    /// `__attribute__((weak))`. Implies external linkage, so it is set
+    /// together with [`Self::set_unit_mode`] by `zz_stdlib_native`.
+    pub fn set_weak_linkage(&mut self, v: bool) {
+        self.weak_linkage.set(v);
     }
 
     /// Set skip-entry-glue mode: when true, the generated C omits `zz_main`
@@ -1643,6 +1770,17 @@ impl Lowerer {
             .unwrap_or(false)
     }
 
+    /// Check if an expression span is classified as function-lifetime but
+    /// not iteration-lifetime (`NonEscapingOuter`). Such values may use the
+    /// function arena but must never be placed in a resettable loop arena.
+    pub(crate) fn is_non_escaping_outer(&self, span: zz_frontend::span::Span) -> bool {
+        self.escape
+            .classes
+            .get(&span)
+            .map(|c| *c == zz_hir::AllocClass::NonEscapingOuter)
+            .unwrap_or(false)
+    }
+
     /// Check if an expression produces a string value. Used to detect string
     /// concatenation for arena-aware allocation in loops.
     pub(crate) fn is_string_expr(&self, expr: &Expr, names: &NameCtx) -> bool {
@@ -1721,6 +1859,11 @@ impl Lowerer {
         // Unclassified spans (e.g. tail return expressions whose span was
         // never inserted into result.classes) default to heap to avoid
         // returning dangling arena pointers after _func_arena is destroyed.
+        if self.is_non_escaping_outer(span) {
+            // Outlives the enclosing block but not the function: the function
+            // arena is exact, and a loop arena would free it too early.
+            return Some("_func_arena".to_string());
+        }
         if !self.is_non_escaping(span) {
             return None;
         }
@@ -1827,13 +1970,6 @@ impl Lowerer {
             Some(arena) => format!("zz_str_new_arena({s}, {len}, &{arena})"),
             None => format!("zz_str_new({s}, {len})"),
         }
-    }
-
-    /// Returns true if the current emission position is inside a loop body
-    /// that has an arena reset injected. Used to force arena allocation
-    /// for loop-local collections.
-    pub(crate) fn current_loop_has_arena_reset(&self) -> bool {
-        self.loop_arenas.borrow().last().is_some()
     }
 
     /// Check if a struct type is unboxed (all scalar or nested unboxed struct fields).
@@ -3287,9 +3423,12 @@ impl Lowerer {
         out: &mut String,
     ) -> Option<String> {
         let non_esc = self.is_non_escaping(span);
-        let loop_arena = self.current_loop_has_arena_reset();
-        // Only promote when the array is provably non-escaping.
-        if !non_esc && !loop_arena {
+        // Only promote when the array is provably non-escaping (loop-local).
+        // NonEscapingOuter belongs to _func_arena (not a C stack array that
+        // could dangle after its block); Escaping belongs to the heap. The
+        // old `loop_arena` bypass promoted arrays regardless of
+        // classification, which could dangle after a loop-arena reset.
+        if !non_esc {
             return None;
         }
         // Skip empty literals — they have no items buffer to skip anyway
@@ -3328,10 +3467,84 @@ impl Lowerer {
         out.push_str(&format!(
             "    zz_value {v_var} = (zz_value){{ZZ_ARRAY, {{.arr = &{arr_var}}}}};\n"
         ));
+        out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
         // Remember the promoted var for the binding record: the very
         // next array `:=` / `=` matches it against its emitted RHS to
         // mark the entry release-elidable (see `take_promoted_array`).
         names.last_promoted_array = Some(v_var.clone());
+        Some(v_var)
+    }
+
+    /// Emit a stack-promoted dict literal: header and entries buffer both
+    /// live on the C stack, released in O(1) when the frame exits. Mirrors
+    /// `try_emit_stack_array`. Entries are written through `zz_dict_set`
+    /// (which clones keys and moves values into the dict), so refcounting
+    /// and healing match the arena/heap paths exactly. Only scalar keys and
+    /// values are supported; anything else falls back to the arena/heap.
+    pub(crate) fn try_emit_stack_dict(
+        &self,
+        entries: &[(Expr, Expr)],
+        span: zz_frontend::span::Span,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> Option<String> {
+        let non_esc = self.is_non_escaping(span);
+        if !non_esc {
+            return None;
+        }
+        // Skip empty literals — they have no entries buffer to skip anyway
+        // and the arena path is already O(1).
+        if entries.is_empty() {
+            return None;
+        }
+        // Cap at 8 entries: above this, the stack footprint starts to hurt
+        // cache behavior and the arena path is already fast enough.
+        const MAX_STACK_LEN: usize = 8;
+        if entries.len() > MAX_STACK_LEN {
+            return None;
+        }
+        // All keys and values must be scalar forms that box to plain C
+        // scalars (ints, floats, bools) or static strings. Anything else
+        // (heap strings, arrays, dicts, calls) requires healing/cloning
+        // beyond what the inline path can express cheaply — fall back.
+        let mut boxed: Vec<(String, String)> = Vec::with_capacity(entries.len());
+        for (k, v) in entries {
+            let mut kscratch = String::new();
+            let mut vscratch = String::new();
+            let key = self.emit_expr(k, names, &mut kscratch);
+            let val = self.emit_expr(v, names, &mut vscratch);
+            let kbox = box_scalar_operand(k, names, &key);
+            let vbox = box_scalar_operand(v, names, &val);
+            // Only accept keys/values whose boxing is a pure expression with
+            // no side-effect statements (scratch must stay empty).
+            if !kscratch.is_empty() || !vscratch.is_empty() {
+                return None;
+            }
+            boxed.push((kbox, vbox));
+        }
+
+        let counter = names.bump_counter();
+        let entries_var = format!("_sentries_{counter}");
+        let dict_var = format!("_sdict_{counter}");
+        let v_var = format!("_sv{counter}");
+        let n = entries.len();
+        // Zero-initialized stack entries buffer: zz_dict_set writes
+        // entries[len] and bumps len, so slots past len are never read.
+        out.push_str(&format!("    zz_dict_entry {entries_var}[{n}] = {{0}};\n"));
+        out.push_str(&format!(
+            "    zz_dict {dict_var} = {{ ZZ_DICT_STACK_MAGIC, 0, {n}, {entries_var}, NULL, 0, 0, 0 }};\n"
+        ));
+        for (key, val) in boxed.iter() {
+            let key_tmp = names.fresh("_sdk");
+            let val_tmp = names.fresh("_sdv");
+            out.push_str(&format!(
+                "    zz_value {key_tmp} = {key};\n    zz_value {val_tmp} = {val};\n    zz_dict_set(&{dict_var}, {key_tmp}, {val_tmp});\n    zz_release(&{key_tmp});\n    zz_release(&{val_tmp});\n"
+            ));
+        }
+        out.push_str(&format!(
+            "    zz_value {v_var} = (zz_value){{ZZ_DICT, {{.dict = &{dict_var}}}}};\n"
+        ));
+        out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
         Some(v_var)
     }
 
@@ -4029,25 +4242,17 @@ pub(crate) fn raw_scalar_text(
     if let (Some(raw), Some(t)) = (scalar_operand_c(e, names), scalar_operand_type(e, names)) {
         return Some((raw, t));
     }
-    // Handle `Expr::Field` reads on unboxed struct locals (`p.field` where
-    // `p` is a raw C struct, type starts with "zz_struct_"). The emitted
-    // text is already `(cid).field` (raw C), but scalar_operand_c/type
-    // lack a Field arm, so classify it here. field_read_scalar (called in
-    // the Binary handler override) refines the exact type; we default to
-    // int64_t which covers the common arithmetic case.
-    if let Expr::Field { obj, name, .. } = e {
-        if let Expr::Ident { name: obj_name, .. } = obj.as_ref() {
-            // SROA: if `p` is a flat struct loop var, rewrite `p.x` to
-            // `({arr})[_idx].x` directly.
-            if let Some((arr_cid, idx_var, _elem_ctype)) = names.flat_struct_loop_vars.get(obj_name)
-            {
-                let idx_text = names.lookup(idx_var).unwrap_or(idx_var).to_string();
-                return Some((format!("({arr_cid})[{idx_text}].{name}"), "int64_t"));
-            }
-            let ctype = names.lookup_type(obj_name).unwrap_or("");
+    // Handle `Expr::Field` reads on unboxed struct locals — both direct
+    // (`p.field`) and chained (`a.b.c.field`) where the chain root is a
+    // raw C struct (type starts with "zz_struct_"). The emitted text is
+    // already raw C, but scalar_operand_c/type lack a Field arm, so
+    // classify it here by walking the chain to the root Ident.
+    if let Expr::Field { obj, .. } = e {
+        let root_name = field_chain_root(obj);
+        if let Some(root_name) = root_name {
+            let ctype = names.lookup_type(root_name).unwrap_or("");
             if ctype.starts_with("zz_struct_") {
-                let cid = names.lookup(obj_name).unwrap_or(obj_name);
-                return Some((format!("({cid}).{name}"), "int64_t"));
+                return Some((emitted.to_string(), "int64_t"));
             }
         }
     }
@@ -4176,6 +4381,18 @@ pub(crate) fn raw_scalar_text(
         return Some((raw.to_string(), t));
     }
     None
+}
+
+/// Walk a field/paren chain down to its root `Ident`, returning the root's
+/// name. Used by `raw_scalar_text` to classify chained field reads
+/// (`a.b.c.field`) on unboxed struct locals as raw scalars.
+fn field_chain_root(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Ident { name, .. } => Some(name),
+        Expr::Field { obj, .. } => field_chain_root(obj),
+        Expr::Paren { expr, .. } => field_chain_root(expr),
+        _ => None,
+    }
 }
 
 /// Return the unboxed C scalar expression for a binary operand. Used

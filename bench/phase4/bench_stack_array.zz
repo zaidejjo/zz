@@ -1,0 +1,23 @@
+// =====================================================================
+// Phase 4 benchmark — stack arrays (B1.1).
+//
+// Tight loop creating small scalar array literals. With escape analysis
+// + stack promotion, each iteration's array lives on the C stack (or the
+// per-iteration loop arena) and is freed in O(1): no heap buffer growth
+// per iteration.
+// =====================================================================
+
+import std.time
+
+func main() {
+    t0 := time.now_ms()
+    sum := 0
+    for i in 0..1000000 {
+        arr := [i, i + 1, i + 2]
+        sum = sum + arr[0] + arr[2]
+    }
+    t1 := time.now_ms()
+    println("sum: " + str(sum))
+    println("elapsed_ms: " + str(t1 - t0))
+    println("bench_stack_array_ok")
+}

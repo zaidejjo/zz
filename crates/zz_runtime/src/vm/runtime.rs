@@ -1128,6 +1128,75 @@ impl Vm {
                     let v = self.stack.pop().unwrap();
                     interp.assign_path(parts, v, *span)?;
                 }
+                Op::StorePathTake { home, parts, span } => {
+                    // Pop the value, take the root from its home, navigate
+                    // the field chain by reference (no intermediate clones),
+                    // set the deepest field, and restore the root.
+                    let value = self.stack.pop().unwrap();
+                    let Some(mut root) = Self::take_home(self, interp, home) else {
+                        self.stack.push(value);
+                        return Err(self.error(
+                            format!(
+                                "undefined variable `{}`",
+                                match home {
+                                    TakeHome::Slot(_) => String::from("<slot>"),
+                                    TakeHome::Env(n) => n.clone(),
+                                }
+                            ),
+                            *span,
+                        ));
+                    };
+                    let last = parts.last().unwrap();
+                    if parts.len() == 2 {
+                        // Direct field on root: root.field = value
+                        if let Err(e) = set_object_field(&mut root, last, value, *span) {
+                            Self::restore_home(self, interp, home, root);
+                            return Err(e);
+                        }
+                    } else {
+                        // Navigate to the parent of the last field by
+                        // reference, using make_mut at each level so shared
+                        // nested objects are copied on write. The closure
+                        // confines the mutable borrow of `root` so it ends
+                        // before `restore_home` moves `root`.
+                        let nav_result = (|| {
+                            let mut current = &mut root;
+                            for part in &parts[1..parts.len() - 1] {
+                                current = match current {
+                                    Value::Object(o) => {
+                                        let o = std::sync::Arc::make_mut(o);
+                                        match o.fields.iter_mut().find(|(n, _)| n.as_ref() == part)
+                                        {
+                                            Some((_, v)) => v,
+                                            None => {
+                                                let type_name = o.name.clone();
+                                                return Err(EvalError::new(
+                                                    format!("struct `{type_name}` has no field `{part}`"),
+                                                    *span,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    other => {
+                                        return Err(EvalError::new(
+                                            format!(
+                                                "cannot access field `{part}` on a value of type `{}`",
+                                                other.type_name()
+                                            ),
+                                            *span,
+                                        ));
+                                    }
+                                };
+                            }
+                            set_object_field(current, last, value, *span)
+                        })();
+                        if let Err(e) = nav_result {
+                            Self::restore_home(self, interp, home, root);
+                            return Err(e);
+                        }
+                    }
+                    Self::restore_home(self, interp, home, root);
+                }
                 Op::LoadSlot(slot) => {
                     let base = cached_base;
                     let v = self.stack[base + *slot as usize].clone();
@@ -1136,7 +1205,11 @@ impl Vm {
                 Op::StoreSlot(slot) => {
                     let v = self.stack.pop().unwrap();
                     let base = cached_base;
-                    self.stack[base + *slot as usize] = v;
+                    let idx = base + *slot as usize;
+                    if idx >= self.stack.len() {
+                        self.stack.resize(idx + 1, Value::Unit);
+                    }
+                    self.stack[idx] = v;
                 }
                 Op::TakeSlot(slot) => {
                     let base = cached_base;
@@ -3104,6 +3177,54 @@ impl Vm {
                     if is_dict {
                         self.inline_cache_invalidate();
                     }
+                    res?;
+                }
+                Op::StrConcatTake { home, span } => {
+                    // Stack layout is [rhs]: the base string lives in the
+                    // home and only the rhs was evaluated, so the take
+                    // window is this instruction alone.
+                    let rhs = self.stack.pop().unwrap();
+                    let Some(mut ov) = Self::take_home(self, interp, home) else {
+                        self.stack.push(rhs);
+                        return Err(self.error(
+                            format!(
+                                "undefined variable `{}`",
+                                match home {
+                                    TakeHome::Slot(_) => String::from("<slot>"),
+                                    TakeHome::Env(n) => n.clone(),
+                                }
+                            ),
+                            *span,
+                        ));
+                    };
+                    // In-place append when the taken string is uniquely
+                    // owned (refs==1). `Arc::get_mut` succeeds only when
+                    // `ov` is not shared, preserving value semantics — a
+                    // shared string is cloned below. `s = s + s` is
+                    // rejected at compile time, so aliasing is impossible
+                    // here: `rhs` is a distinct string.
+                    let res = match (&mut ov, &rhs) {
+                        (Value::Str(a), Value::Str(b)) => {
+                            if let Some(s) = std::sync::Arc::get_mut(a) {
+                                s.push_str(b.as_str());
+                                Ok(())
+                            } else {
+                                let mut out = (**a).clone();
+                                out.push_str(b.as_str());
+                                *a = std::sync::Arc::new(out);
+                                Ok(())
+                            }
+                        }
+                        _ => Err(self.error(
+                            format!(
+                                "cannot concatenate `{}` with `{}`",
+                                ov.type_name(),
+                                rhs.type_name()
+                            ),
+                            *span,
+                        )),
+                    };
+                    Self::restore_home(self, interp, home, ov);
                     res?;
                 }
                 Op::CompoundIndexOp { op, span } => {

@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use zz_codegen_ffi::ffi_impl;
-use zz_frontend::ast::{Block, Decorator, Expr, FmtPart, Ident, MatchArm, Param, Pattern, Stmt};
+use zz_frontend::ast::{
+    BinOp, Block, Decorator, Expr, FmtPart, Ident, MatchArm, Param, Pattern, Stmt, UnOp,
+};
 
 use super::green::GreenCtx;
 use super::*;
@@ -91,6 +93,288 @@ fn is_stdlib_cname(cname: &str) -> bool {
                 | "test"
         )
     )
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Constant expression folding (Phase 3)
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// Resolve an expression to a compile-time constant, if it is one.
+///
+/// Accepts literal expressions (`Int`, `Float`, `Bool`, `Str`) and, for
+/// constant propagation (3c), an `Ident`/`Path` whose binding is provably a
+/// scalar constant in `NameCtx::const_vals`. Strings are not propagated
+/// through variables (literal-only), so a non-literal `Str` operand returns
+/// `None`.
+pub(crate) fn const_of(expr: &Expr, names: &NameCtx) -> Option<ConstValue> {
+    match expr {
+        Expr::Int { value, .. } => Some(ConstValue::Int(*value)),
+        Expr::Float { value, .. } => Some(ConstValue::Float(*value)),
+        Expr::Bool { value, .. } => Some(ConstValue::Bool(*value)),
+        Expr::Str { value, .. } => Some(ConstValue::Str(value.clone())),
+        Expr::Ident { .. } | Expr::Path { .. } => {
+            let joined = match expr {
+                Expr::Ident { name, .. } => name.clone(),
+                Expr::Path { parts, .. } => parts.join("."),
+                _ => unreachable!(),
+            };
+            names
+                .const_val(&joined)
+                .map(|ConstVal { value }| value.clone())
+        }
+        Expr::Paren { expr, .. } => const_of(expr, names),
+        // Recursively fold constant (sub)expressions so e.g. `2 + 3 * 4`
+        // resolves to `Int(14)`: the inner `3 * 4` folds first, then the
+        // outer `2 + 12`. Short-circuit ops (`&&`, `||`, `??`) on non-bool
+        // operands are not folded (they're short-circuited at runtime).
+        Expr::Binary {
+            op, left, right, ..
+        } => {
+            let l = const_of(left, names)?;
+            let r = const_of(right, names)?;
+            fold_bin(*op, &l, &r)
+        }
+        Expr::Unary { op, expr, .. } => {
+            let v = const_of(expr, names)?;
+            fold_unary(*op, &v)
+        }
+        _ => None,
+    }
+}
+
+/// Compute the compile-time result of `left op right`, matching the VM's
+/// `eval_binary`/`eval_int_binary` semantics exactly.
+///
+/// Returns `None` when the operation would raise at runtime (int division by
+/// zero, `i64::MIN / -1`, negative shift count, negative int exponent, string
+/// non-concat ops, ...) so the caller keeps the runtime code path that raises
+/// the error.
+fn fold_bin(op: BinOp, l: &ConstValue, r: &ConstValue) -> Option<ConstValue> {
+    use zz_frontend::ast::BinOp::*;
+
+    match (l, r) {
+        (ConstValue::Int(a), ConstValue::Int(b)) => match op {
+            Add => Some(ConstValue::Int(a.wrapping_add(*b))),
+            Sub => Some(ConstValue::Int(a.wrapping_sub(*b))),
+            Mul => Some(ConstValue::Int(a.wrapping_mul(*b))),
+            Div => {
+                if *b == 0 || (*a == i64::MIN && *b == -1) {
+                    None
+                } else {
+                    Some(ConstValue::Int(a.wrapping_div(*b)))
+                }
+            }
+            Rem => {
+                if *b == 0 || (*a == i64::MIN && *b == -1) {
+                    None
+                } else {
+                    Some(ConstValue::Int(a.wrapping_rem(*b)))
+                }
+            }
+            Pow => {
+                if *b < 0 {
+                    None
+                } else {
+                    Some(ConstValue::Int(a.wrapping_pow(*b as u32)))
+                }
+            }
+            BitAnd => Some(ConstValue::Int(a & b)),
+            BitOr => Some(ConstValue::Int(a | b)),
+            BitXor => Some(ConstValue::Int(a ^ b)),
+            Shl => {
+                if *b < 0 {
+                    None
+                } else {
+                    Some(ConstValue::Int(
+                        ((*a as u64).wrapping_shl((*b as u64 & 63) as u32)) as i64,
+                    ))
+                }
+            }
+            Shr => {
+                if *b < 0 {
+                    None
+                } else {
+                    Some(ConstValue::Int(a.wrapping_shr((*b & 63) as u32)))
+                }
+            }
+            Eq => Some(ConstValue::Bool(a == b)),
+            Ne => Some(ConstValue::Bool(a != b)),
+            Lt => Some(ConstValue::Bool(a < b)),
+            Gt => Some(ConstValue::Bool(a > b)),
+            Le => Some(ConstValue::Bool(a <= b)),
+            Ge => Some(ConstValue::Bool(a >= b)),
+            // `&&`/`||`/`??` are short-circuited at runtime, not via
+            // eval_int_binary; don't fold them on ints.
+            And | Or | Elvis => None,
+        },
+        (ConstValue::Float(a), ConstValue::Float(b)) => match op {
+            Add => Some(ConstValue::Float(a + b)),
+            Sub => Some(ConstValue::Float(a - b)),
+            Mul => Some(ConstValue::Float(a * b)),
+            Div => Some(ConstValue::Float(a / b)), // IEEE: div by zero → inf/nan, foldable
+            Rem => Some(ConstValue::Float(a % b)),
+            Pow => Some(ConstValue::Float(a.powf(*b))),
+            Eq => Some(ConstValue::Bool(a == b)),
+            Ne => Some(ConstValue::Bool(a != b)),
+            Lt => Some(ConstValue::Bool(a < b)),
+            Gt => Some(ConstValue::Bool(a > b)),
+            Le => Some(ConstValue::Bool(a <= b)),
+            Ge => Some(ConstValue::Bool(a >= b)),
+            _ => None, // Bitwise/shift/logical not defined for floats
+        },
+        // Mixed int/float → promote to float (VM does this).
+        (ConstValue::Int(a), ConstValue::Float(b)) => match op {
+            Add => Some(ConstValue::Float(*a as f64 + b)),
+            Sub => Some(ConstValue::Float(*a as f64 - b)),
+            Mul => Some(ConstValue::Float(*a as f64 * b)),
+            Div => Some(ConstValue::Float(*a as f64 / b)),
+            Rem => Some(ConstValue::Float(*a as f64 % b)),
+            Pow => Some(ConstValue::Float((*a as f64).powf(*b))),
+            Lt => Some(ConstValue::Bool((*a as f64) < *b)),
+            Gt => Some(ConstValue::Bool((*a as f64) > *b)),
+            Le => Some(ConstValue::Bool((*a as f64) <= *b)),
+            Ge => Some(ConstValue::Bool((*a as f64) >= *b)),
+            Eq => Some(ConstValue::Bool((*a as f64) == *b)),
+            Ne => Some(ConstValue::Bool((*a as f64) != *b)),
+            _ => None,
+        },
+        (ConstValue::Float(a), ConstValue::Int(b)) => match op {
+            Add => Some(ConstValue::Float(a + *b as f64)),
+            Sub => Some(ConstValue::Float(a - *b as f64)),
+            Mul => Some(ConstValue::Float(a * *b as f64)),
+            Div => Some(ConstValue::Float(a / *b as f64)),
+            Rem => Some(ConstValue::Float(a % *b as f64)),
+            Pow => Some(ConstValue::Float(a.powf(*b as f64))),
+            Lt => Some(ConstValue::Bool(*a < *b as f64)),
+            Gt => Some(ConstValue::Bool(*a > *b as f64)),
+            Le => Some(ConstValue::Bool(*a <= *b as f64)),
+            Ge => Some(ConstValue::Bool(*a >= *b as f64)),
+            Eq => Some(ConstValue::Bool(*a == *b as f64)),
+            Ne => Some(ConstValue::Bool(*a != *b as f64)),
+            _ => None,
+        },
+        (ConstValue::Str(a), ConstValue::Str(b)) => match op {
+            Add => Some(ConstValue::Str(format!("{a}{b}"))),
+            Eq => Some(ConstValue::Bool(a == b)),
+            Ne => Some(ConstValue::Bool(a != b)),
+            Lt => Some(ConstValue::Bool(a < b)),
+            Gt => Some(ConstValue::Bool(a > b)),
+            Le => Some(ConstValue::Bool(a <= b)),
+            Ge => Some(ConstValue::Bool(a >= b)),
+            _ => None, // string ops other than concat/comparison error at runtime
+        },
+        (ConstValue::Bool(a), ConstValue::Bool(b)) => match op {
+            Eq => Some(ConstValue::Bool(a == b)),
+            Ne => Some(ConstValue::Bool(a != b)),
+            // VM `eval_binary` only supports `==`/`!=` on bools; ordering
+            // (`<`/`>`/`<=`/`>=`) raises a runtime error, so do not fold it.
+            Lt | Gt | Le | Ge => None,
+            And => Some(ConstValue::Bool(*a && *b)),
+            Or => Some(ConstValue::Bool(*a || *b)),
+            _ => None,
+        },
+        // Any other type combination (str vs int/float/bool, etc.) → runtime error.
+        _ => None,
+    }
+}
+
+/// Compute the compile-time result of `op expr`, matching the VM's
+/// `eval_unary` semantics exactly. Returns `None` on a type mismatch that
+/// would raise at runtime.
+fn fold_unary(op: UnOp, v: &ConstValue) -> Option<ConstValue> {
+    use zz_frontend::ast::UnOp::*;
+
+    match (op, v) {
+        (Pos, v) => Some(v.clone()),
+        (Neg, ConstValue::Int(i)) => Some(ConstValue::Int(i.wrapping_neg())),
+        (Neg, ConstValue::Float(f)) => Some(ConstValue::Float(-f)),
+        (Neg, _) => None,
+        (Not, ConstValue::Bool(b)) => Some(ConstValue::Bool(!b)),
+        (Not, _) => None,
+        (BitNot, ConstValue::Int(i)) => Some(ConstValue::Int(!i)),
+        (BitNot, _) => None,
+    }
+}
+
+/// Fold a binary expression whose operands are compile-time constants into a
+/// single emitted C expression. Returns `None` when not foldable (non-literal
+/// operand or an op that would trap at runtime).
+///
+/// The returned C expression is the "boxed" form the caller expects
+/// (`zz_int(...)`, `zz_float(...)`, `zz_bool(...)`, `zz_str_static(...)`),
+/// so it can be spliced directly in place of `LoadConst; LoadConst; BinOp`.
+fn fold_constant_expr(op: BinOp, left: &Expr, right: &Expr, names: &NameCtx) -> Option<String> {
+    let l = const_of(left, names)?;
+    let r = const_of(right, names)?;
+    let res = fold_bin(op, &l, &r)?;
+    Some(emit_const(&res))
+}
+
+/// Fold a unary expression whose operand is a compile-time constant into a
+/// single emitted C expression. Returns `None` when not foldable.
+fn fold_constant_unary(op: UnOp, expr: &Expr, names: &NameCtx) -> Option<String> {
+    let v = const_of(expr, names)?;
+    let res = fold_unary(op, &v)?;
+    Some(emit_const(&res))
+}
+
+/// Emit a `ConstValue` as its boxed C expression form.
+fn emit_const(v: &ConstValue) -> String {
+    match v {
+        ConstValue::Int(i) => format!("zz_int({i})"),
+        ConstValue::Float(f) => {
+            // Match VM float printing: `{:.1}` for integral values < 1e15,
+            // else full `to_string()`. Mirrors `Expr::Float` lowering.
+            // Non-finite values (NaN / ±Inf) have no standard C identifier,
+            // so emit the same expressions the C runtime uses
+            // (`math_const_c_literal` for `math.NAN` / `math.INF`) to keep
+            // native builds compiling.
+            if f.is_nan() {
+                return "zz_float(0.0/0.0)".to_string();
+            }
+            if f.is_infinite() {
+                return format!(
+                    "zz_float({})",
+                    if f.is_sign_positive() {
+                        "1.0/0.0"
+                    } else {
+                        "-1.0/0.0"
+                    }
+                );
+            }
+            if *f == f.floor() && f.abs() < 1e15 {
+                format!("zz_float({f:.1})")
+            } else {
+                format!("zz_float({f})")
+            }
+        }
+        ConstValue::Bool(b) => format!("zz_bool({})", if *b { "true" } else { "false" }),
+        ConstValue::Str(s) => format!("zz_str_static({})", c_escape_str(s)),
+    }
+}
+
+/// C-escape a string for embedding in a `zz_str_static("...")` literal.
+fn c_escape_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 32 => {
+                o.push_str(&format!("\\x{:02x}", c as u32));
+                if matches!(it.peek(), Some(n) if n.is_ascii_hexdigit()) {
+                    o.push_str("\" \"");
+                }
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
 }
 
 pub(crate) fn mentions_ident(e: &Expr, name: &str) -> bool {
@@ -418,7 +702,7 @@ impl Lowerer {
             Expr::Bool { value, .. } => {
                 format!("zz_bool({})", if *value { "true" } else { "false" })
             }
-            Expr::Str { value, .. } => self.emit_str_literal(value),
+            Expr::Str { value, span } => self.emit_str_literal(value, *span, names, out),
             Expr::Fmt { parts, .. } => {
                 // Full fstring: build with a pre-sized mutable string builder,
                 // then freeze to an immutable ZZ_STR. Avoids the per-part
@@ -868,6 +1152,12 @@ impl Lowerer {
                 unimplemented!("`expr is T` is not yet lowered to C")
             }
             Expr::Unary { op, expr, .. } => {
+                // Constant folding: evaluate a literal (or const-propagated)
+                // operand at compile time. Returns None for non-literal
+                // operands or type mismatches that would raise at runtime.
+                if let Some(folded) = fold_constant_unary(*op, expr, names) {
+                    return folded;
+                }
                 let v = self.emit_expr(expr, names, out);
                 match op {
                     // `zz_neg` / `zz_not` take `zz_value`: box raw scalars
@@ -892,6 +1182,15 @@ impl Lowerer {
                 right,
                 span,
             } => {
+                // Constant folding: evaluate literal (or const-propagated)
+                // operands at compile time, emitting a single boxed constant
+                // instead of LoadConst; LoadConst; BinOp. Returns None for
+                // non-literal operands or ops that would trap at runtime
+                // (int div by zero, negative shift, ...), in which case the
+                // normal runtime path is taken.
+                if let Some(folded) = fold_constant_expr(*op, left, right, names) {
+                    return folded;
+                }
                 // Strength reduction: `x ** 2` → `x * x`, `x ** 3` →
                 // `x * x * x`. The generic pow path boxes both operands
                 // and routes through double-precision `dpow` — pure
@@ -1117,16 +1416,14 @@ impl Lowerer {
                             if matches!(op, zz_frontend::ast::BinOp::Add)
                                 && (self.is_string_expr(left, names)
                                     || self.is_string_expr(right, names))
-                                && self.loop_arenas.borrow().last().is_some()
+                                && self.arena_for(*span).is_some()
                             {
-                                // `is_some()` is checked above; `unwrap_or_default`
-                                // avoids a panic on the unreachable None path.
-                                let arena = self
-                                    .loop_arenas
-                                    .borrow()
-                                    .last()
-                                    .cloned()
-                                    .unwrap_or_default();
+                                // Arena-allocated concat: the escape analysis
+                                // classified this span NonEscaping (loop
+                                // arena) or NonEscapingOuter (_func_arena),
+                                // so the result cannot dangle at a loop
+                                // reset. Avoids a heap malloc per iteration.
+                                let arena = self.arena_for(*span).expect("checked above");
                                 if let zz_frontend::ast::Expr::Binary {
                                     op: inner_op,
                                     left: ll,
@@ -1578,9 +1875,11 @@ impl Lowerer {
                 // stale entry from a previous iteration.
                 self.accumulated_names.borrow_mut().clear();
                 // Loop body is never a function tail.
+                names.current_loop_depth += 1;
                 for bstmt in &body.stmts {
                     self.emit_stmt(bstmt, names, out, false);
                 }
+                names.current_loop_depth -= 1;
                 self.loop_scope_depth.set(self.loop_scope_depth.get() - 1);
                 self.loop_scope_end(names, out, while_scope);
                 // End-of-body literal knowledge must not escape the loop:
@@ -2006,8 +2305,8 @@ impl Lowerer {
                 };
                 format!("zz_call_native3(zz_slice_value, {o}, {s}, {e})")
             }
-            Expr::StructInit { name, fields, .. } => {
-                self.emit_struct_init(name, fields, names, out)
+            Expr::StructInit { name, fields, span } => {
+                self.emit_struct_init(name, fields, *span, names, out)
             }
             Expr::Field { obj, name, .. } => {
                 // SROA: if `obj` is a flat struct loop var (`p` in
@@ -2306,6 +2605,13 @@ impl Lowerer {
                 arr_var
             }
             Expr::Dict { entries, span, .. } => {
+                // Stack-promoted dict literal: header and entries both live
+                // on the C stack, released in O(1) at frame exit. Falls
+                // through to the arena/heap path when the dict escapes or
+                // has non-scalar keys/values.
+                if let Some(v) = self.try_emit_stack_dict(entries, *span, names, out) {
+                    return v;
+                }
                 // Create a temp to hold the dict, populate entries, return the temp.
                 let dv = names.fresh("__dict");
                 let n = entries.len();
@@ -2339,16 +2645,33 @@ impl Lowerer {
                         ));
                     }
                 } else {
+                    let arena = self.arena_for(*span).is_some();
                     for (k, v) in entries {
                         let raw_key = self.emit_expr(k, names, out);
                         let raw_val = self.emit_expr(v, names, out);
                         // Box raw-scalar keys/values (loop vars, arithmetic)
-                        // so every `zz_index_set` argument is a real zz_value.
+                        // so every insert argument is a real zz_value.
                         let key = box_scalar_operand(k, names, &raw_key);
                         let val = box_scalar_operand(v, names, &raw_val);
-                        out.push_str(&format!(
-                            "    {{ int _de = 0; zz_index_set(&{dv}, {key}, {val}, &_de); }}\n"
-                        ));
+                        if arena {
+                            // Fresh arena literal: pre-sized (cap == n) and
+                            // uniquely owned, so skip zz_index_set's `refs !=
+                            // 1` heap-dup — which would copy an arena dict to
+                            // heap on every literal evaluation inside a loop
+                            // (the B4 target). Insert directly with zz_dict_set,
+                            // then release the caller's share of the value
+                            // (mirrors zz_index_set's dict arm, which releases
+                            // its local `item` copy). Keys are cloned by
+                            // zz_dict_set, so the caller keeps its key share.
+                            let val_tmp = names.fresh("_dv");
+                            out.push_str(&format!(
+                                "    zz_value {val_tmp} = {val};\n    zz_dict_set({dv}.dict, {key}, {val_tmp});\n    zz_release(&{val_tmp});\n"
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "    {{ int _de = 0; zz_index_set(&{dv}, {key}, {val}, &_de); }}\n"
+                            ));
+                        }
                     }
                 }
                 dv
@@ -2365,7 +2688,7 @@ impl Lowerer {
                 for part in parts {
                     match part {
                         zz_frontend::ast::FmtPart::Text(value) => {
-                            let lit = self.emit_str_literal(value);
+                            let lit = Self::emit_str_literal_plain(value);
                             out.push_str(&format!("    {{ zz_value _r __attribute__((cleanup(zz_release))) = zz_to_str({lit}, &(int){{0}}); zz_release(&{fvar}); {fvar} = zz_binop_cat({fvar}, _r); }}\n"));
                         }
                         zz_frontend::ast::FmtPart::Expr(expr, spec) => {
@@ -5312,16 +5635,14 @@ impl Lowerer {
             }
             // ── Len native inlining: raw C field access ──────────────────
             // Bypass zz_call_native1(zz_vec_len, ...) box/unbox round-trip for
-            // `vec.len(arr)` / `std.vec.len(arr)` / `std.len(arr)` where the
-            // argument type is known at compile time.
-            //
-            // `len()` (zz_len) is deliberately NOT inlined here: a dynamic
-            // `len(local)` must emit `zz_call_native1(zz_len, local)` so the
-            // borrowed-arg fast path above applies (no `zz_clone` temporary,
-            // no leaked share) and so post-control-flow reads (post-if/join)
-            // stay a live native call rather than a baked field read (#1941d709
-            // repaired the tests to assert exactly that shape).
-            if matches!(effective_name, "zz_vec_len" | "std.vec.len" | "std.len") && args.len() == 1
+            // `vec.len(arr)` / `std.vec.len(arr)` / `std.len(arr)` / `len(arr)`
+            // where the argument type is known at compile time. `len()` on a
+            // local string inlines to `zz_str_char_len(s)` — a direct field
+            // read with no box/unbox round-trip and no `zz_clone` temporary.
+            if matches!(
+                effective_name,
+                "zz_len" | "zz_vec_len" | "std.vec.len" | "std.len"
+            ) && args.len() == 1
             {
                 if let Some(c_expr) = self.try_emit_len_raw(&args[0], names) {
                     return c_expr;
@@ -6795,6 +7116,7 @@ impl Lowerer {
         &self,
         sname: &str,
         fields: &[(String, Expr)],
+        span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
@@ -6820,13 +7142,13 @@ impl Lowerer {
                 .all(|(fname, _)| sig.fields.iter().any(|(n, _)| n == fname))
         });
         if all_direct {
-            return self.emit_struct_init_direct(sname, fields, names, out);
+            return self.emit_struct_init_direct(sname, fields, span, names, out);
         }
         let entries: Vec<(Vec<String>, &Expr)> = fields
             .iter()
             .map(|(fname, fexpr)| (self.literal_field_path(sname, fname), fexpr))
             .collect();
-        self.emit_struct_lit(sname, &entries, names, out, false)
+        self.emit_struct_lit(sname, &entries, span, names, out, false)
     }
 
     /// Historical struct-literal emission for literals whose fields are all
@@ -6835,6 +7157,7 @@ impl Lowerer {
         &self,
         name: &str,
         fields: &[(String, Expr)],
+        span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
@@ -6890,10 +7213,15 @@ impl Lowerer {
                     "    {names_arr_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
                 ));
             }
-            // Create the object
-            out.push_str(&format!(
-                "    zz_value {obj_tmp} = zz_object_new(\"{name}\", {names_arr_tmp}, {n});\n",
-            ));
+            // Create the object: route to the arena when the struct is
+            // classified non-escaping, otherwise heap-allocate.
+            let obj_ctor = match self.arena_for(span) {
+                Some(arena) => {
+                    format!("zz_object_new_arena(\"{name}\", {names_arr_tmp}, {n}, &{arena})")
+                }
+                None => format!("zz_object_new(\"{name}\", {names_arr_tmp}, {n})"),
+            };
+            out.push_str(&format!("    zz_value {obj_tmp} = {obj_ctor};\n"));
             // Set each field from the StructInit's fields list
             for (fname, fexpr) in fields {
                 // An unboxed struct value stored in a boxed parent must be
@@ -6949,12 +7277,13 @@ impl Lowerer {
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
+        let span = value.span();
         if let Expr::StructInit { fields, .. } = value {
             let entries: Vec<(Vec<String>, &Expr)> = fields
                 .iter()
                 .map(|(fname, fexpr)| (self.literal_field_path(sname, fname), fexpr))
                 .collect();
-            return self.emit_struct_lit(sname, &entries, names, out, true);
+            return self.emit_struct_lit(sname, &entries, span, names, out, true);
         }
         let sig_fields: Vec<(String, zz_checker::Type)> = self
             .tp
@@ -6971,9 +7300,14 @@ impl Lowerer {
                 "    {names_arr_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
             ));
         }
-        out.push_str(&format!(
-            "    zz_value {obj_tmp} = zz_object_new(\"{sname}\", {names_arr_tmp}, {n});\n",
-        ));
+        // Create the object: route to the arena when classified non-escaping.
+        let obj_ctor = match self.arena_for(span) {
+            Some(arena) => {
+                format!("zz_object_new_arena(\"{sname}\", {names_arr_tmp}, {n}, &{arena})")
+            }
+            None => format!("zz_object_new(\"{sname}\", {names_arr_tmp}, {n})"),
+        };
+        out.push_str(&format!("    zz_value {obj_tmp} = {obj_ctor};\n"));
         for (fname, fty) in &sig_fields {
             let access = Expr::Field {
                 obj: Box::new(value.clone()),
@@ -7008,6 +7342,7 @@ impl Lowerer {
         &self,
         sname: &str,
         entries: &[(Vec<String>, &Expr)],
+        span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
         force_boxed: bool,
@@ -7045,7 +7380,8 @@ impl Lowerer {
                         .map(|(p, e)| (p[1..].to_vec(), *e))
                         .collect();
                     if !child.is_empty() {
-                        let child_val = self.emit_struct_lit(inner, &child, names, out, false);
+                        let child_val =
+                            self.emit_struct_lit(inner, &child, span, names, out, false);
                         field_inits.push(format!(".{fname} = {child_val}"));
                     }
                     // Otherwise missing (rejected by the checker) — C
@@ -7064,9 +7400,14 @@ impl Lowerer {
                     "    {names_arr_tmp}[{i}] = zz_str_static(\"{fname}\");\n",
                 ));
             }
-            out.push_str(&format!(
-                "    zz_value {obj_tmp} = zz_object_new(\"{sname}\", {names_arr_tmp}, {n});\n",
-            ));
+            // Create the object: route to the arena when classified non-escaping.
+            let obj_ctor = match self.arena_for(span) {
+                Some(arena) => {
+                    format!("zz_object_new_arena(\"{sname}\", {names_arr_tmp}, {n}, &{arena})")
+                }
+                None => format!("zz_object_new(\"{sname}\", {names_arr_tmp}, {n})"),
+            };
+            out.push_str(&format!("    zz_value {obj_tmp} = {obj_ctor};\n",));
             for (fname, fty) in &sig_fields {
                 if let Some((_, fexpr)) =
                     entries.iter().find(|(p, _)| p.len() == 1 && &p[0] == fname)
@@ -7096,7 +7437,7 @@ impl Lowerer {
                         .map(|(p, e)| (p[1..].to_vec(), *e))
                         .collect();
                     if !child.is_empty() {
-                        let child_val = self.emit_struct_lit(inner, &child, names, out, true);
+                        let child_val = self.emit_struct_lit(inner, &child, span, names, out, true);
                         out.push_str(&format!(
                             "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {child_val});\n",
                         ));
@@ -8232,12 +8573,43 @@ impl Lowerer {
         }
     }
 
-    pub(crate) fn emit_str_literal(&self, s: &str) -> String {
-        // NUL-containing literals cannot use `zz_str_static`: it measures
-        // with `strlen`, truncating at the first NUL (so `"\x00"` became
-        // `""` and `str.contains(x, "\x00")` was always true). Emit a
-        // length-aware `zz_str_new` instead, with 3-digit octal escapes
-        // (unambiguous in C no matter what follows) and the true length.
+    /// Emit a C expression for a string literal. For SSO-sized literals
+    /// classified non-escaping, emits a stack-resident zz_str header
+    /// (released in O(1) at frame exit) instead of `zz_str_static` /
+    /// `zz_str_new`. Emits any needed declaration into `out` and returns
+    /// the `zz_value` expression referencing it.
+    pub(crate) fn emit_str_literal(
+        &self,
+        s: &str,
+        span: zz_frontend::span::Span,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        // Stack-resident zz_str header for non-escaping SSO literals:
+        // header + inline data both live on the C stack, released when the
+        // frame exits. Only safe for SSO-sized strings (<= 23 bytes,
+        // matching ZZ_SSO_MAX) with no NUL (heap data would leak on stack
+        // exit).
+        let is_sso = s.len() <= 23 && !s.contains('\0');
+        if is_sso && self.arena_for(span).is_some() {
+            let s_var = names.fresh("_sstr");
+            let v_var = names.fresh("_sv");
+            let escaped = Self::c_escape(s);
+            let len = s.len();
+            out.push_str(&format!(
+                "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
+            ));
+            out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
+            return v_var;
+        }
+        Self::emit_str_literal_plain(s)
+    }
+
+    /// Plain string-literal emission without stack promotion: `zz_str_static`
+    /// for normal literals, `zz_str_new` for NUL-containing ones. Used by
+    /// call sites that don't have span/names/out available (pattern
+    /// literals, format-string text parts).
+    pub(crate) fn emit_str_literal_plain(s: &str) -> String {
         if s.contains('\0') {
             let mut o = String::from("\"");
             for c in s.chars() {
@@ -8264,10 +8636,6 @@ impl Lowerer {
                 '\r' => o.push_str("\\r"),
                 '\t' => o.push_str("\\t"),
                 c if (c as u32) < 32 => {
-                    // C `\x` escapes consume ALL following hex digits, so
-                    // `\x1f` + `1` would compile as `\x1f1` (out of range).
-                    // Close + reopen the literal when a hex digit follows;
-                    // adjacent literals concatenate in C.
                     o.push_str(&format!("\\x{:02x}", c as u32));
                     if matches!(it.peek(), Some(n) if n.is_ascii_hexdigit()) {
                         o.push_str("\" \"");
@@ -9147,7 +9515,7 @@ impl Lowerer {
                     zz_frontend::ast::Lit::Bool(v) => {
                         format!("zz_bool({})", if *v { "true" } else { "false" })
                     }
-                    zz_frontend::ast::Lit::Str(v) => self.emit_str_literal(v),
+                    zz_frontend::ast::Lit::Str(v) => Self::emit_str_literal_plain(v),
                 };
                 conds.push(format!("zz_truthy(zz_binop(ZZOP_EQ, {scrut}, {lit_c}))"));
                 true
@@ -9656,7 +10024,7 @@ impl Lowerer {
                         zz_frontend::ast::Lit::Bool(v) => {
                             format!("zz_bool({})", if *v { "true" } else { "false" })
                         }
-                        zz_frontend::ast::Lit::Str(v) => self.emit_str_literal(v),
+                        zz_frontend::ast::Lit::Str(v) => Self::emit_str_literal_plain(v),
                     };
                     let cond = format!("zz_truthy(zz_binop(ZZOP_EQ, {scrut_tmp}, {lit_c}))");
                     let full_cond = if let Some(guard_expr) = &arm.guard {
@@ -9737,5 +10105,347 @@ impl Lowerer {
         // unsound — downstream reads re-evaluate at runtime.
         names.clear_array_lens();
         result_tmp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use zz_frontend::ast::{BinOp, UnOp};
+    use zz_frontend::span::Span;
+
+    fn int_expr(v: i64) -> Expr {
+        Expr::Int {
+            value: v,
+            span: Span::new(0, 0),
+        }
+    }
+    fn bool_expr(v: bool) -> Expr {
+        Expr::Bool {
+            value: v,
+            span: Span::new(0, 0),
+        }
+    }
+    fn str_lit(s: &str) -> Expr {
+        Expr::Str {
+            value: s.to_string(),
+            span: Span::new(0, 0),
+        }
+    }
+
+    #[test]
+    fn fold_int_arith_wraps() {
+        assert_eq!(
+            fold_bin(BinOp::Add, &ConstValue::Int(2), &ConstValue::Int(3)),
+            Some(ConstValue::Int(5))
+        );
+        assert_eq!(
+            fold_bin(BinOp::Mul, &ConstValue::Int(2), &ConstValue::Int(3)),
+            Some(ConstValue::Int(6))
+        );
+        // Wrapping arithmetic: i64::MAX + 1 = i64::MIN
+        assert_eq!(
+            fold_bin(BinOp::Add, &ConstValue::Int(i64::MAX), &ConstValue::Int(1)),
+            Some(ConstValue::Int(i64::MIN))
+        );
+    }
+
+    #[test]
+    fn fold_int_div_rem_trap_not_folded() {
+        assert_eq!(
+            fold_bin(BinOp::Div, &ConstValue::Int(1), &ConstValue::Int(0)),
+            None
+        );
+        assert_eq!(
+            fold_bin(BinOp::Div, &ConstValue::Int(i64::MIN), &ConstValue::Int(-1)),
+            None
+        );
+        assert_eq!(
+            fold_bin(BinOp::Rem, &ConstValue::Int(1), &ConstValue::Int(0)),
+            None
+        );
+        // Negative int exponent is a runtime error.
+        assert_eq!(
+            fold_bin(BinOp::Pow, &ConstValue::Int(2), &ConstValue::Int(-1)),
+            None
+        );
+        // Negative shift count is a runtime error.
+        assert_eq!(
+            fold_bin(BinOp::Shl, &ConstValue::Int(1), &ConstValue::Int(-1)),
+            None
+        );
+    }
+
+    #[test]
+    fn fold_float_ieee_div_by_zero_folds_to_inf() {
+        assert_eq!(
+            fold_bin(BinOp::Div, &ConstValue::Float(1.0), &ConstValue::Float(0.0)),
+            Some(ConstValue::Float(f64::INFINITY))
+        );
+        assert_eq!(
+            fold_bin(BinOp::Add, &ConstValue::Float(1.5), &ConstValue::Float(2.5)),
+            Some(ConstValue::Float(4.0))
+        );
+    }
+
+    #[test]
+    fn fold_mixed_int_float_promotes() {
+        assert_eq!(
+            fold_bin(BinOp::Add, &ConstValue::Int(2), &ConstValue::Float(3.5)),
+            Some(ConstValue::Float(5.5))
+        );
+    }
+
+    #[test]
+    fn fold_str_concat_and_compare() {
+        assert_eq!(
+            fold_bin(
+                BinOp::Add,
+                &ConstValue::Str("hi".into()),
+                &ConstValue::Str(" there".into())
+            ),
+            Some(ConstValue::Str("hi there".into()))
+        );
+        assert_eq!(
+            fold_bin(
+                BinOp::Eq,
+                &ConstValue::Str("a".into()),
+                &ConstValue::Str("b".into())
+            ),
+            Some(ConstValue::Bool(false))
+        );
+        // String subtract is a runtime error → not folded.
+        assert_eq!(
+            fold_bin(
+                BinOp::Sub,
+                &ConstValue::Str("a".into()),
+                &ConstValue::Str("b".into())
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn fold_bool_comparison_and_logical() {
+        // VM `eval_binary` raises on bool ordering → not folded.
+        assert_eq!(
+            fold_bin(BinOp::Lt, &ConstValue::Bool(false), &ConstValue::Bool(true)),
+            None
+        );
+        assert_eq!(
+            fold_bin(BinOp::Gt, &ConstValue::Bool(true), &ConstValue::Bool(false)),
+            None
+        );
+        assert_eq!(
+            fold_bin(BinOp::Le, &ConstValue::Bool(false), &ConstValue::Bool(true)),
+            None
+        );
+        assert_eq!(
+            fold_bin(BinOp::Ge, &ConstValue::Bool(true), &ConstValue::Bool(false)),
+            None
+        );
+        assert_eq!(
+            fold_bin(
+                BinOp::And,
+                &ConstValue::Bool(true),
+                &ConstValue::Bool(false)
+            ),
+            Some(ConstValue::Bool(false))
+        );
+        assert_eq!(
+            fold_bin(
+                BinOp::Or,
+                &ConstValue::Bool(false),
+                &ConstValue::Bool(false)
+            ),
+            Some(ConstValue::Bool(false))
+        );
+    }
+
+    #[test]
+    fn fold_unary_neg_not_bitnot() {
+        assert_eq!(
+            fold_unary(UnOp::Neg, &ConstValue::Int(5)),
+            Some(ConstValue::Int(-5))
+        );
+        assert_eq!(
+            fold_unary(UnOp::Neg, &ConstValue::Float(5.5)),
+            Some(ConstValue::Float(-5.5))
+        );
+        assert_eq!(
+            fold_unary(UnOp::Not, &ConstValue::Bool(true)),
+            Some(ConstValue::Bool(false))
+        );
+        assert_eq!(
+            fold_unary(UnOp::BitNot, &ConstValue::Int(0xFF)),
+            Some(ConstValue::Int(!0xFF))
+        );
+        // Type mismatches are runtime errors → not folded.
+        assert_eq!(fold_unary(UnOp::Not, &ConstValue::Int(5)), None);
+        assert_eq!(fold_unary(UnOp::BitNot, &ConstValue::Bool(true)), None);
+    }
+
+    #[test]
+    fn fold_constant_expr_literals() {
+        let names = NameCtx::new();
+        assert_eq!(
+            fold_constant_expr(BinOp::Add, &int_expr(2), &int_expr(3), &names),
+            Some("zz_int(5)".to_string())
+        );
+        assert_eq!(
+            fold_constant_expr(BinOp::Mul, &int_expr(3), &int_expr(4), &names),
+            Some("zz_int(12)".to_string())
+        );
+    }
+
+    #[test]
+    fn fold_constant_expr_div_zero_not_folded() {
+        let names = NameCtx::new();
+        assert_eq!(
+            fold_constant_expr(BinOp::Div, &int_expr(1), &int_expr(0), &names),
+            None
+        );
+    }
+
+    #[test]
+    fn fold_constant_expr_nested() {
+        let names = NameCtx::new();
+        // 2 + 3 * 4 → 2 + 12 → 14
+        let inner = Expr::Binary {
+            op: BinOp::Mul,
+            left: Box::new(int_expr(3)),
+            right: Box::new(int_expr(4)),
+            span: Span::new(0, 0),
+        };
+        assert_eq!(
+            fold_constant_expr(BinOp::Add, &int_expr(2), &inner, &names),
+            Some("zz_int(14)".to_string())
+        );
+        // "hello" + " world" → "hello world"
+        assert_eq!(
+            fold_constant_expr(BinOp::Add, &str_lit("hello"), &str_lit(" world"), &names,),
+            Some(r#"zz_str_static("hello world")"#.to_string())
+        );
+    }
+
+    #[test]
+    fn unary_folding() {
+        let names = NameCtx::new();
+        assert_eq!(
+            fold_constant_unary(UnOp::Neg, &int_expr(5), &names),
+            Some("zz_int(-5)".to_string())
+        );
+        assert_eq!(
+            fold_constant_unary(UnOp::Not, &bool_expr(true), &names),
+            Some("zz_bool(false)".to_string())
+        );
+        assert_eq!(
+            fold_constant_unary(UnOp::BitNot, &int_expr(0xFF), &names),
+            Some("zz_int(-256)".to_string())
+        );
+    }
+
+    #[test]
+    fn const_propagation_through_variable() {
+        let mut names = NameCtx::new();
+        names.set_const_val(
+            "x",
+            ConstVal {
+                value: ConstValue::Int(5),
+            },
+        );
+        // y := x + 1 folds x to 5 → 6
+        assert_eq!(
+            fold_constant_expr(
+                BinOp::Add,
+                &Expr::Ident {
+                    name: "x".to_string(),
+                    span: Span::new(0, 0)
+                },
+                &int_expr(1),
+                &names,
+            ),
+            Some("zz_int(6)".to_string())
+        );
+    }
+
+    #[test]
+    fn emit_const_forms() {
+        assert_eq!(emit_const(&ConstValue::Int(14)), "zz_int(14)");
+        assert_eq!(emit_const(&ConstValue::Bool(true)), "zz_bool(true)");
+        assert_eq!(
+            emit_const(&ConstValue::Str("ab".into())),
+            r#"zz_str_static("ab")"#
+        );
+        assert_eq!(emit_const(&ConstValue::Float(1.5)), "zz_float(1.5)");
+        // Non-finite floats have no standard C identifier; emit the same
+        // expressions the C runtime uses (matching math_const_c_literal).
+        assert_eq!(
+            emit_const(&ConstValue::Float(f64::NAN)),
+            "zz_float(0.0/0.0)"
+        );
+        assert_eq!(
+            emit_const(&ConstValue::Float(f64::INFINITY)),
+            "zz_float(1.0/0.0)"
+        );
+        assert_eq!(
+            emit_const(&ConstValue::Float(f64::NEG_INFINITY)),
+            "zz_float(-1.0/0.0)"
+        );
+    }
+
+    #[test]
+    fn lowering_folds_2_plus_3_times_4_to_14() {
+        let c = lower_src("func main() { println(2 + 3 * 4) }");
+        assert!(
+            c.contains("zz_int(14)"),
+            "expected folded zz_int(14) in lowered C:\n{c}"
+        );
+        // The user `main` body must fold the constant expression to
+        // `zz_int(14)` rather than emitting `zz_binop(...)`. The embedded
+        // runtime legitimately uses zz_binop, so scope the check to main's
+        // body (from its signature to the end of the source).
+        let main_body = c[c.find("zz_fn_main_").unwrap()..].to_string();
+        assert!(
+            !main_body.contains("zz_binop("),
+            "unexpected zz_binop in main body:\n{main_body}"
+        );
+    }
+
+    /// Lower `src` to C via the full HIR→C pipeline (mirrors zz_codegen's
+    /// `lower_c` test helper).
+    fn lower_src(src: &str) -> String {
+        let parsed = zz_frontend::parse(src);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
+        let funcs = zz_stdlib::stdlib_funcs();
+        let res = zz_hir::build_program(
+            &parsed.program,
+            HashMap::new(),
+            funcs,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        assert!(
+            res.diagnostics.is_empty(),
+            "check errors: {:?}",
+            res.diagnostics
+        );
+        let tp = res.program;
+        let (pruned, reach) = zz_hir::dce(&tp, "main");
+        let lowerer = Lowerer::new(
+            reach.funcs.clone(),
+            reach.natives.clone(),
+            "main".into(),
+            pruned.clone(),
+        );
+        lowerer.lower().source
     }
 }

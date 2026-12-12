@@ -87,6 +87,27 @@ pub fn sanitize_flags() -> Vec<String> {
     ]
 }
 
+/// True when the `ZZ_ALLOC_STATS` environment variable requests the
+/// runtime allocation counters (`ZZ_ALLOC_STATS=1`). The flag is passed to
+/// both the program and the cached runtime archive (and hashed into the
+/// archive cache key), so toggling it never reuses the other build's
+/// objects.
+pub fn alloc_stats_enabled() -> bool {
+    std::env::var("ZZ_ALLOC_STATS")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+/// Extra C flags implied by [`alloc_stats_enabled`]: compile the runtime
+/// counters in instead of out.
+pub fn alloc_stats_flags() -> Vec<String> {
+    if alloc_stats_enabled() {
+        vec!["-DZZ_ALLOC_STATS=1".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Probe whether fully-static linking works with `clang` (static
 /// `libcurl`/`libsqlite3` present). Only the libraries the program
 /// actually needs are probed: with conditional linking, programs that
@@ -720,6 +741,9 @@ pub fn clang_flags_with(
     // halt. Appended late so `-fno-omit-frame-pointer` wins over the
     // release `-fomit-frame-pointer` above.
     flags.extend(sanitize_flags());
+    // Allocation counters (`ZZ_ALLOC_STATS=1`): keeps the program TU and
+    // the runtime archive in agreement about the counter symbols.
+    flags.extend(alloc_stats_flags());
     if let Some(t) = target {
         if driver_target {
             flags.push(format!("--target={t}"));
@@ -1202,6 +1226,10 @@ pub fn build_options_fingerprint_with(
     for s in sanitize_list() {
         s.hash(&mut h);
     }
+    // Allocation counters change which runtime code is compiled in
+    // (`ZZ_ALLOC_STATS`), so a stats build must not reuse a plain
+    // binary (identical stdout, silent zero counters).
+    alloc_stats_enabled().hash(&mut h);
     h.finish()
 }
 

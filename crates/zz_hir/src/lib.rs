@@ -32,7 +32,9 @@ pub use capture::{
 
 pub mod escape;
 pub use callgraph::{dce, prune_program, reachable, reachable_from, CallGraph, ReachableSet, TOP};
-pub use escape::{analyze as escape_analyze, AllocClass, EscapeResult};
+pub use escape::{
+    analyze as escape_analyze, analyze_with as escape_analyze_with, AllocClass, EscapeResult,
+};
 
 /// The typed program: the original AST plus resolved types per span.
 ///

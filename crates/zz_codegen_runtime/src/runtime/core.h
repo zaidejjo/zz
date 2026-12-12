@@ -83,6 +83,37 @@
 extern "C" {
 #endif
 
+// ---- optional allocation statistics -----------------------------------
+//
+// Compiled in only when the build passes `-DZZ_ALLOC_STATS=1` (the `zz`
+// binary sets that from the `ZZ_ALLOC_STATS` environment variable). The
+// counters are relaxed atomics so worker threads cannot lose increments;
+// a destructor prints one summary line to stderr at exit. Normal builds
+// compile every increment out, so the hot paths are unchanged.
+//
+// `arena_allocs` counts logical bump allocations (one per zz_arena_alloc
+// call) rather than underlying mallocs, because the arena amortizes them;
+// `heap_*` count real malloc/calloc/realloc calls, which is what a
+// benchmark can compare against zero.
+#if defined(ZZ_ALLOC_STATS) && ZZ_ALLOC_STATS
+typedef struct zz_alloc_stats_t {
+    unsigned long long arena_allocs;
+    unsigned long long heap_headers;
+    unsigned long long heap_buffers;
+    unsigned long long stack_promotions;
+} zz_alloc_stats_t;
+extern zz_alloc_stats_t zz_alloc_stats;
+void zz_alloc_stats_dump(void);
+#define ZZ_STAT_INC(field) \
+    __atomic_add_fetch(&zz_alloc_stats.field, 1ULL, __ATOMIC_RELAXED)
+#define ZZ_STAT_ADD(field, n)                                      \
+    __atomic_add_fetch(&zz_alloc_stats.field, (unsigned long long)(n), \
+                       __ATOMIC_RELAXED)
+#else
+#define ZZ_STAT_INC(field) ((void)0)
+#define ZZ_STAT_ADD(field, n) ((void)0)
+#endif
+
 typedef enum {
     ZZ_UNIT = 0,
     ZZ_INT,
@@ -464,6 +495,24 @@ struct zz_array {
 // zz_dict_set must NOT call realloc on these — the buffer is fixed-capacity
 // and dies at arena reset. Release is a no-op.
 #define ZZ_DICT_ARENA_MAGIC ((size_t)0xA1A2A3A4A5A6A7A8ULL)
+
+// Sentinel for dicts whose header and entries buffer both live on the C
+// stack (stack-promoted literals). The buffer has the exact literal
+// capacity, element stores write in place, and release is a no-op: the
+// whole dict dies when the enclosing frame exits.
+#define ZZ_DICT_STACK_MAGIC ((size_t)0xC1C2C3C4C5C6C7C8ULL)
+
+// Sentinel for objects whose header is bump-allocated on the arena.
+// zz_release_object releases field values but skips `free(o)` since the
+// arena reclaims the header. Field values that are heap-allocated must
+// already have been healed/copied to outlive the arena (see zz_heal_for_move).
+#define ZZ_OBJECT_ARENA_MAGIC ((size_t)0xD1D2D3D4D5D6D7D8ULL)
+
+// Sentinel for strings whose header lives on the C stack (stack-promoted
+// literals). Only safe for SSO-sized strings (<= ZZ_SSO_MAX bytes) whose
+// data is inline in the header; longer strings keep a separate heap buffer
+// that would leak on stack exit and must fall back to heap/arena.
+#define ZZ_STR_STACK_MAGIC ((size_t)0xE1E2E3E4E5E6E7E8ULL)
 
 // Sentinel for arena-allocated arrays with pre-sized items buffer.
 // Items are bump-allocated on the arena. If zz_vec_append needs to grow
@@ -916,6 +965,7 @@ static inline zz_value zz_state_load_checked(zz_value *slot, int *init_flag,
 // Allocate a box owning one reference to `inner`; returns the payload
 // pointer to store in the wrapper (NULL if the allocation failed).
 static inline zz_value *zz_vbox_new(zz_value inner) {
+    ZZ_STAT_INC(heap_headers);
     zz_vbox *b = (zz_vbox *)malloc(sizeof(zz_vbox));
     if (!b) {
         return NULL;
@@ -1010,8 +1060,10 @@ static inline void zz_release(zz_value *v) {
         // header/buffer. They must be freed exactly like immutable strings;
         // omitting this tag leaked every unfrozen loop accumulator.
         if (v->s && !v->s->interned) {
-            // Arena-allocated strings have refs==0 sentinel — skip free.
-            if (v->s->refs == 0) {
+            // Arena-allocated strings have refs==0 sentinel; stack strings
+            // have ZZ_STR_STACK_MAGIC. Both are reclaimed by their
+            // enclosing frame/arena, so skip free.
+            if (v->s->refs == 0 || v->s->refs == ZZ_STR_STACK_MAGIC) {
                 return;
             }
             int last = zz_arc_relaxed_enabled()

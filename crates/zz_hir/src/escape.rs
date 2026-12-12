@@ -20,9 +20,17 @@ use crate::TypedProgram;
 /// Classification of an allocation site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AllocClass {
-    /// Object lives only within the current function scope. Can be
-    /// bump-allocated on the arena and freed in O(1) at scope exit.
+    /// Object lives only within the current loop iteration (or the current
+    /// function when no loop is active). Can be bump-allocated on the
+    /// innermost loop arena / the function arena and freed in O(1).
     NonEscaping,
+    /// Object outlives the enclosing block but not the function: it is
+    /// assigned to a binding declared in an outer, non-loop scope. It must
+    /// survive any loop reset, so it belongs in the function arena (never
+    /// a loop arena), and only when no loop is active around the assignment
+    /// (inside a loop we cannot let each iteration's value accumulate, so
+    /// those assignments stay `Escaping`).
+    NonEscapingOuter,
     /// Object outlives every frame but is immutable/read-only. Placed in
     /// a static data section (`_static_arena`) that lives for the process
     /// lifetime — no ARC refcount overhead on access.
@@ -48,6 +56,14 @@ pub struct EscapeResult {
 
 /// Run escape analysis on a typed program.
 pub fn analyze(tp: &TypedProgram) -> EscapeResult {
+    analyze_with(tp, &HashMap::new())
+}
+
+/// Run escape analysis with per-callee read-only parameter masks
+/// (`name -> one bool per parameter`, true = the callee never retains it).
+/// Produced by the lowerer's per-parameter analysis; names are the same
+/// qualified function names used by [`TypedProgram::funcs`].
+pub fn analyze_with(tp: &TypedProgram, call_masks: &HashMap<String, Vec<bool>>) -> EscapeResult {
     let mut result = EscapeResult::default();
 
     // Collect top-level binding names that are globally visible.
@@ -78,8 +94,11 @@ pub fn analyze(tp: &TypedProgram) -> EscapeResult {
                     param_names,
                     func_name: &fname,
                     escaped_names: captured,
+                    scopes: vec![Vec::new()],
+                    loop_depth: 0,
+                    call_masks,
                 };
-                analyze_block_impl(body, tp, &mut ctx, &mut result);
+                analyze_block(body, tp, &mut ctx, &mut result);
                 // Propagate escaping to initializer expressions of escaped variables.
                 propagate_escaped(body, &ctx.escaped_names, tp, ctx.func_name, &mut result);
             }
@@ -89,6 +108,9 @@ pub fn analyze(tp: &TypedProgram) -> EscapeResult {
                     param_names: HashSet::new(),
                     func_name: TOP,
                     escaped_names: HashSet::new(),
+                    scopes: vec![Vec::new()],
+                    loop_depth: 0,
+                    call_masks,
                 };
                 analyze_stmt(other, tp, &mut ctx, &mut result);
             }
@@ -114,6 +136,24 @@ fn propagate_escaped(
             Stmt::Decl { name, value, .. } => {
                 if escaped_names.contains(&name.name) {
                     mark_escaping_recursive(value, tp, scope, result);
+                }
+            }
+            // Re-assignments matter as much as the declaration: `x := lit;
+            // for … { x = lit2 }; return x` classified the loop assignment
+            // before the return revealed that `x` escapes. Re-walk every
+            // store to an escaped binding now that the set is final.
+            Stmt::Assign { target, value, .. } => {
+                if let Some(root) = assignment_root_name(target) {
+                    if escaped_names.contains(root) {
+                        mark_escaping_recursive(value, tp, scope, result);
+                    }
+                }
+            }
+            Stmt::CompoundAssign { target, value, .. } => {
+                if let Some(root) = assignment_root_name(target) {
+                    if escaped_names.contains(root) {
+                        mark_escaping_recursive(value, tp, scope, result);
+                    }
                 }
             }
             Stmt::For { body, .. } => {
@@ -166,6 +206,78 @@ fn propagate_escaped_expr(
     }
 }
 
+/// Resolved callee name for mask/signature lookup: a bare identifier or a
+/// dotted path. Method-style receivers (`obj.method`) are fields, not paths,
+/// and deliberately resolve to `None` (unknown call).
+fn callee_key(callee: &Expr) -> Option<String> {
+    match callee {
+        Expr::Ident { name, .. } => Some(name.clone()),
+        Expr::Path { parts, .. } => Some(parts.join(".")),
+        _ => None,
+    }
+}
+
+/// The root binding name of an assignment target: the identifier itself,
+/// or the first component of a path (`s.f` / `a[i]`). Used to decide
+/// whether a stored value must be treated as escaping.
+fn assignment_root_name(target: &Expr) -> Option<&str> {
+    match target {
+        Expr::Ident { name, .. } => Some(name),
+        Expr::Path { parts, .. } => parts.first().map(String::as_str),
+        _ => None,
+    }
+}
+
+/// Declare every binding a destructuring pattern introduces.
+fn declare_pattern(p: &zz_frontend::ast::Pattern, ctx: &mut FuncCtx<'_>) {
+    use zz_frontend::ast::Pattern;
+    match p {
+        Pattern::Binding { name } => ctx.declare(&name.name),
+        Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
+            for p in pats {
+                declare_pattern(p, ctx);
+            }
+        }
+        Pattern::Variant { arg, .. } => {
+            if let Some(arg) = arg {
+                declare_pattern(arg, ctx);
+            }
+        }
+        Pattern::Wildcard { .. } | Pattern::Literal { .. } => {}
+    }
+}
+
+/// Classify the value stored into a bare local binding, given the loop
+/// depth at which that binding was declared.
+///
+/// A store to a loop-local binding dies with the iteration, so it can stay
+/// in the loop arena. A store to an outer binding would accumulate in the
+/// function arena once per iteration — unbounded growth — so inside a loop
+/// it stays `Escaping` (heap, released by `zz_assign` each iteration).
+/// Outside any loop an outer store is function-lifetime and safe on the
+/// function arena.
+fn classify_store_to_local(
+    name: &str,
+    value: &Expr,
+    tp: &TypedProgram,
+    ctx: &FuncCtx<'_>,
+) -> AllocClass {
+    let cls = classify_expr(value, tp, ctx);
+    if cls == AllocClass::Escaping || cls == AllocClass::Static {
+        return cls;
+    }
+    match ctx.binding_loop_depth(name) {
+        Some(depth) if ctx.loop_depth > 0 && depth == ctx.loop_depth => AllocClass::NonEscaping,
+        Some(_) if ctx.loop_depth == 0 => AllocClass::NonEscapingOuter,
+        // Outer binding written from inside a loop: heap, so each
+        // iteration's value is freed when it is replaced.
+        Some(_) => AllocClass::Escaping,
+        // Not a local we know about: globals/params were handled by the
+        // caller; anything else is conservative.
+        None => AllocClass::Escaping,
+    }
+}
+
 /// Per-function analysis context.
 struct FuncCtx<'a> {
     global_names: &'a HashSet<String>,
@@ -174,6 +286,44 @@ struct FuncCtx<'a> {
     func_name: &'a str,
     /// Variable names that escape this function scope.
     escaped_names: HashSet<String>,
+    /// Lexical scopes, innermost last. Each binding records the loop
+    /// nesting depth it was declared at, so an assignment can tell a
+    /// loop-local destination (safe in the loop arena) from one that
+    /// outlives the iteration (must not land in a reset arena).
+    scopes: Vec<Vec<(String, usize)>>,
+    /// Number of enclosing `for`/`while` loops at the current point.
+    loop_depth: usize,
+    /// Per-callee read-only parameter masks (see [`analyze_with`]).
+    call_masks: &'a HashMap<String, Vec<bool>>,
+}
+
+impl FuncCtx<'_> {
+    fn push_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    /// Record a binding declared at the current loop depth.
+    fn declare(&mut self, name: &str) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push((name.to_string(), self.loop_depth));
+        }
+    }
+
+    /// Loop depth at which `name` was declared, innermost binding first.
+    fn binding_loop_depth(&self, name: &str) -> Option<usize> {
+        for scope in self.scopes.iter().rev() {
+            for (n, depth) in scope.iter().rev() {
+                if n == name {
+                    return Some(*depth);
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Analyze a block's statements. Named functions have no tail value (a
@@ -196,7 +346,9 @@ fn analyze_block(
     ctx: &mut FuncCtx<'_>,
     result: &mut EscapeResult,
 ) {
+    ctx.push_scope();
     analyze_block_impl(block, tp, ctx, result);
+    ctx.pop_scope();
 }
 
 fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &mut EscapeResult) {
@@ -232,26 +384,44 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
                 // Also classify sub-expressions within the initializer.
                 analyze_expr(value, tp, ctx, result);
             }
+            // The binding is visible to later statements at this loop depth.
+            ctx.declare(&name.name);
         }
         Stmt::Assign { target, value, .. } => {
             // Assignment to a global name = escaping.
             if let Expr::Ident { name, .. } = target {
-                if ctx.global_names.contains(name) || ctx.param_names.contains(name) {
-                    // Assigning to a param or global: the RHS escapes.
-                    mark_escaping_recursive(value, tp, ctx.func_name, result);
-                } else if ctx.escaped_names.contains(name) {
-                    // Assigning to a variable that escapes this scope (e.g.
-                    // read after the loop, returned, or passed to a callee):
-                    // the RHS outlives the loop iteration and must not be
-                    // arena-allocated (it would dangle at arena reset).
+                if ctx.global_names.contains(name)
+                    || ctx.param_names.contains(name)
+                    || ctx.escaped_names.contains(name)
+                {
+                    // Assigning to a param, global, or a variable that
+                    // escapes this scope (read after the loop, returned,
+                    // passed to a callee): the RHS outlives the iteration
+                    // and must not be arena-allocated.
                     mark_escaping_recursive(value, tp, ctx.func_name, result);
                 } else {
-                    let cls = classify_expr(value, tp, ctx);
+                    let cls = classify_store_to_local(name, value, tp, ctx);
+                    result.classes.insert(value.span(), cls);
+                    analyze_expr(value, tp, ctx, result);
+                }
+            } else if let Some(root) = assignment_root_name(target) {
+                // A1/A3: storing into a field/index of a binding whose root
+                // lifetime we know (a local binding, not escaped). The
+                // stored value shares the root's lifetime, so classify it by
+                // the root rather than forcing the heap.
+                if ctx.escaped_names.contains(root)
+                    || ctx.global_names.contains(root)
+                    || ctx.param_names.contains(root)
+                {
+                    mark_escaping_recursive(value, tp, ctx.func_name, result);
+                } else {
+                    let cls = classify_store_to_local(root, value, tp, ctx);
                     result.classes.insert(value.span(), cls);
                     analyze_expr(value, tp, ctx, result);
                 }
             } else {
-                // Assignment to a path (struct field, etc.) — conservative.
+                // Assignment to a path whose root we can't resolve —
+                // conservative: the RHS escapes.
                 mark_escaping_recursive(value, tp, ctx.func_name, result);
             }
         }
@@ -259,16 +429,39 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
             // Same escape behavior as `=`: the target is also read, which
             // never escapes anything the plain assignment wouldn't.
             if let Expr::Ident { name, .. } = target {
-                if ctx.global_names.contains(name) || ctx.param_names.contains(name) {
+                if ctx.global_names.contains(name)
+                    || ctx.param_names.contains(name)
+                    || ctx.escaped_names.contains(name)
+                {
                     mark_escaping_recursive(value, tp, ctx.func_name, result);
                 } else {
-                    let cls = classify_expr(value, tp, ctx);
+                    let cls = classify_store_to_local(name, value, tp, ctx);
+                    result.classes.insert(value.span(), cls);
+                    analyze_expr(value, tp, ctx, result);
+                }
+            } else if let Some(root) = assignment_root_name(target) {
+                if ctx.escaped_names.contains(root)
+                    || ctx.global_names.contains(root)
+                    || ctx.param_names.contains(root)
+                {
+                    mark_escaping_recursive(value, tp, ctx.func_name, result);
+                } else {
+                    let cls = classify_store_to_local(root, value, tp, ctx);
                     result.classes.insert(value.span(), cls);
                     analyze_expr(value, tp, ctx, result);
                 }
             } else {
                 mark_escaping_recursive(value, tp, ctx.func_name, result);
             }
+        }
+        Stmt::Destructure { pat, value, .. } => {
+            // Destructuring binds several names at once; unlike a single
+            // `Decl` we cannot attribute the initializer to one binding
+            // (any of them may escape independently). Analyze its
+            // sub-expressions and track the bindings, but leave the value
+            // itself on the conservative heap path.
+            analyze_expr(value, tp, ctx, result);
+            declare_pattern(pat, ctx);
         }
         Stmt::Expr(e) => {
             analyze_expr(e, tp, ctx, result);
@@ -291,7 +484,10 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
         }
         Stmt::Return { value: None, .. } => {}
         Stmt::For {
-            iter, body, span, ..
+            vars,
+            iter,
+            body,
+            span,
         } => {
             // Iter expression escapes (evaluated once).
             let cls = classify_expr(iter, tp, ctx);
@@ -303,7 +499,18 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
             // The per-iteration arena reset (injected by codegen when
             // loop_spans contains this span) safely frees all arena-
             // allocated objects at the end of each iteration.
+            //
+            // The loop variables live at the loop's own depth: a store to
+            // them dies with the iteration, a store to an outer binding
+            // does not.
+            ctx.loop_depth += 1;
+            ctx.push_scope();
+            for v in vars {
+                ctx.declare(&v.name);
+            }
             analyze_block(body, tp, ctx, result);
+            ctx.pop_scope();
+            ctx.loop_depth -= 1;
             // If the loop body has any non-scalar allocation, record the
             // loop span so codegen can inject a per-iteration arena reset.
             if has_non_scalar_alloc(body, tp, ctx.func_name) {
@@ -329,7 +536,9 @@ fn analyze_expr(e: &Expr, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &mut
             // per-iteration arena reset (injected by codegen when
             // loop_spans contains this span) frees all arena-allocated
             // objects at the end of each iteration.
+            ctx.loop_depth += 1;
             analyze_block(body, tp, ctx, result);
+            ctx.loop_depth -= 1;
             // If the loop body has any non-scalar allocation, record the
             // loop span so codegen can inject a per-iteration arena reset.
             if has_non_scalar_alloc(body, tp, ctx.func_name) {
@@ -345,20 +554,29 @@ fn analyze_expr(e: &Expr, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &mut
                 analyze_expr(el, tp, ctx, result);
             }
         }
-        Expr::Call { callee, args, .. } => {
+        Expr::Call {
+            callee,
+            args,
+            named,
+            ..
+        } => {
             // A `readonly` function (via `#[readonly]` decorator) never
             // retains its arguments — arguments don't escape through the
             // callee, so they can stay arena-allocated instead of being
             // forced to ARC heap. Also hardcodes read-only builtins not
             // yet in `tp.funcs`.
-            let callee_readonly = match callee.as_ref() {
-                Expr::Ident { name, .. } => tp.funcs.get(name).map(|f| f.readonly).unwrap_or(false),
-                Expr::Path { parts, .. } => {
-                    let joined = parts.join(".");
-                    tp.funcs.get(&joined).map(|f| f.readonly).unwrap_or(false)
-                }
-                _ => false,
-            };
+            //
+            // Beyond the decorator, the lowerer's per-parameter analysis
+            // proves individual parameters are never retained (a callee may
+            // be read-only at position 0 and storing at position 1). When a
+            // mask is available and the call is purely positional, use it
+            // per argument; otherwise fall back to the whole-call verdict.
+            let callee_name = callee_key(callee);
+            let callee_readonly = callee_name
+                .as_ref()
+                .and_then(|k| tp.funcs.get(k))
+                .map(|f| f.readonly)
+                .unwrap_or(false);
             let is_read_only_builtin = callee_readonly
                 || matches!(
                     callee.as_ref(),
@@ -368,9 +586,28 @@ fn analyze_expr(e: &Expr, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &mut
                             "len" | "std.len" | "vec.len" | "std.vec.len" | "range" | "std.range"
                         )
                 );
+            let param_mask = if named.is_empty() {
+                callee_name
+                    .as_ref()
+                    .and_then(|k| ctx.call_masks.get(k))
+                    .filter(|mask| mask.len() == args.len())
+            } else {
+                None
+            };
             if is_read_only_builtin {
                 for a in args {
                     analyze_expr(a, tp, ctx, result);
+                }
+            } else if let Some(mask) = param_mask {
+                for (i, a) in args.iter().enumerate() {
+                    if mask[i] {
+                        analyze_expr(a, tp, ctx, result);
+                    } else {
+                        mark_escaping_recursive(a, tp, ctx.func_name, result);
+                        if let Expr::Ident { name, .. } = a {
+                            ctx.escaped_names.insert(name.clone());
+                        }
+                    }
                 }
             } else {
                 for a in args {
@@ -475,12 +712,17 @@ fn classify_expr(e: &Expr, tp: &TypedProgram, ctx: &FuncCtx<'_>) -> AllocClass {
         Expr::Paren { expr, .. } => classify_expr(expr, tp, ctx),
         Expr::Unary { expr, .. } => classify_expr(expr, tp, ctx),
 
-        // Binary: inherit from children.
+        // Binary: inherit from children. A non-scalar binary (string
+        // concatenation) outlives the longer-lived operand, so propagate
+        // NonEscapingOuter — a concat feeding an outer binding must not be
+        // placed in a resettable loop arena.
         Expr::Binary { left, right, .. } => {
             let l = classify_expr(left, tp, ctx);
             let r = classify_expr(right, tp, ctx);
             if l == AllocClass::Escaping || r == AllocClass::Escaping {
                 AllocClass::Escaping
+            } else if l == AllocClass::NonEscapingOuter || r == AllocClass::NonEscapingOuter {
+                AllocClass::NonEscapingOuter
             } else {
                 AllocClass::NonEscaping
             }
@@ -821,6 +1063,356 @@ func main() {
         assert!(
             has_non_escaping,
             "loop body string should be NonEscaping (arena-reset per iter), classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn outer_assignment_outside_loop_is_function_lifetime() {
+        // `x` is declared in the function scope; the store happens in a
+        // nested (non-loop) block. The value outlives that block but not
+        // the function: NonEscapingOuter (function arena), never a loop
+        // arena that could reset under it.
+        let src = r#"
+func main() {
+    x := [0, 0]
+    if true {
+        x = [1, 2]
+    }
+    println(len(x))
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        assert!(
+            result
+                .classes
+                .values()
+                .any(|c| *c == AllocClass::NonEscapingOuter),
+            "outer-block assignment should be NonEscapingOuter, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn outer_assignment_in_loop_escapes() {
+        // Writing an outer binding once per iteration cannot accumulate in
+        // the function arena (unbounded growth) and must not land in the
+        // loop arena (used after the reset), so it stays heap-allocated.
+        let src = r#"
+func main() {
+    x := [0, 0]
+    for i in 0..3 {
+        x = [i, i + 1]
+    }
+    println(len(x))
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        assert!(
+            !result
+                .classes
+                .values()
+                .any(|c| *c == AllocClass::NonEscapingOuter),
+            "outer assignment inside a loop must not be NonEscapingOuter: {:?}",
+            result.classes
+        );
+        assert!(
+            result.classes.values().any(|c| *c == AllocClass::Escaping),
+            "outer assignment inside a loop must be Escaping: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn loop_local_assignment_stays_non_escaping() {
+        // Both the declaration and the store are loop-local: each dies with
+        // the iteration, so both stay in the loop arena.
+        let src = r#"
+func main() {
+    for i in 0..3 {
+        x := [0, 0]
+        x = [i, i + 1]
+        println(len(x))
+    }
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        assert!(
+            !result
+                .classes
+                .values()
+                .any(|c| *c == AllocClass::NonEscapingOuter),
+            "loop-local stores must not be NonEscapingOuter: {:?}",
+            result.classes
+        );
+        let non_escaping = result
+            .classes
+            .values()
+            .filter(|c| **c == AllocClass::NonEscaping)
+            .count();
+        assert!(
+            non_escaping >= 2,
+            "both loop-local literals should be NonEscaping, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn reassigned_then_returned_escapes_every_store() {
+        // The return appears after the loop, so the loop store was analyzed
+        // before the escape was known. `propagate_escaped` must re-walk the
+        // assignment and mark that store escaping too.
+        let src = r#"
+func make() -> [int] {
+    x := [0, 0]
+    for i in 0..3 {
+        x = [i, i + 1]
+    }
+    return x
+}
+func main() {
+    a := make()
+    println(len(a))
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        assert!(
+            result.classes.values().all(|c| *c == AllocClass::Escaping),
+            "every store feeding a returned binding must be Escaping: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn readonly_param_mask_keeps_outer_store_on_arena() {
+        // `take` is not decorated `#[readonly]`, but the per-parameter
+        // analysis proved it never retains argument 0. The store to `x`
+        // must then stay function-lifetime instead of being re-marked
+        // escaping by the call.
+        let src = r#"
+func take(x: [int]) -> int {
+    return len(x)
+}
+func main() {
+    x := [0]
+    x = [1]
+    n := take(x)
+    println(n)
+}
+"#;
+        let tp = build_tp(src);
+        let mut masks = HashMap::new();
+        masks.insert("take".to_string(), vec![true]);
+        let result = analyze_with(&tp, &masks);
+        let store_at = src.find("[1]").expect("[1] literal") as u32;
+        let store_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == store_at).then_some(*cls));
+        assert_eq!(
+            store_class,
+            Some(AllocClass::NonEscapingOuter),
+            "read-only param mask should keep the outer store function-lifetime, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn string_concat_loop_local_is_non_escaping() {
+        // String concat of loop-local literals is NonEscaping: the result
+        // dies with the iteration and can be arena-allocated.
+        let src = r#"
+func main() {
+    for i in 0..3 {
+        s := "a" + "b"
+    }
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let concat_at = src.find("\"a\" + \"b\"").expect("concat literal") as u32;
+        let concat_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == concat_at).then_some(*cls));
+        assert_eq!(
+            concat_class,
+            Some(AllocClass::NonEscaping),
+            "loop-local string concat should be NonEscaping, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn string_concat_outer_is_function_lifetime() {
+        // Concat stored to a binding declared outside any loop: the stored
+        // value is NonEscapingOuter (function-lifetime, _func_arena), never a
+        // resettable loop arena.
+        let src = r#"
+func main() {
+    s := "a"
+    s = s + "x"
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let concat_at = src.find("s + \"x\"").expect("concat") as u32;
+        let concat_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == concat_at).then_some(*cls));
+        assert_eq!(
+            concat_class,
+            Some(AllocClass::NonEscapingOuter),
+            "outer string concat stored to outer binding should be NonEscapingOuter, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn string_concat_with_escaped_operand_escapes() {
+        // If either operand escapes, the concat escapes.
+        let src = r#"
+func main() {
+    s := "a"
+    t := s + "x"
+    return t
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let concat_at = src.find("s + \"x\"").expect("concat") as u32;
+        let concat_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == concat_at).then_some(*cls));
+        assert_eq!(
+            concat_class,
+            Some(AllocClass::Escaping),
+            "concat feeding a return must be Escaping, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn storing_param_mask_still_escapes() {
+        // Same program, but the analysis says the callee may retain the
+        // argument: the store that feeds it must go back to the heap.
+        let src = r#"
+func take(x: [int]) -> int {
+    return len(x)
+}
+func main() {
+    x := [0]
+    x = [1]
+    n := take(x)
+    println(n)
+}
+"#;
+        let tp = build_tp(src);
+        let mut masks = HashMap::new();
+        masks.insert("take".to_string(), vec![false]);
+        let result = analyze_with(&tp, &masks);
+        let store_at = src.find("[1]").expect("[1] literal") as u32;
+        let store_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == store_at).then_some(*cls));
+        assert_eq!(
+            store_class,
+            Some(AllocClass::Escaping),
+            "a retaining parameter must force the feeding store to the heap, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn field_store_into_outer_binding_is_function_lifetime() {
+        // `s` is declared in function scope; storing `s.f` outlives the
+        // enclosing block but not the function: NonEscapingOuter (function
+        // arena), not a resettable loop arena.
+        let src = r#"
+func main() {
+    s := {f: [0, 0]}
+    if true {
+        s.f = [1, 2]
+    }
+    println(len(s.f))
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        assert!(
+            result
+                .classes
+                .values()
+                .any(|c| *c == AllocClass::NonEscapingOuter),
+            "struct field store to outer binding should be NonEscapingOuter, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn field_store_into_loop_local_stays_non_escaping() {
+        // `s` and its field store are both loop-local: die with the
+        // iteration, stay in the loop arena.
+        let src = r#"
+func main() {
+    for i in 0..3 {
+        s := {f: [0, 0]}
+        s.f = [i, i + 1]
+        println(len(s.f))
+    }
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let non_escaping = result
+            .classes
+            .values()
+            .filter(|c| **c == AllocClass::NonEscaping)
+            .count();
+        assert!(
+            non_escaping >= 2,
+            "loop-local struct literals/field stores should be NonEscaping, classes: {:?}",
+            result.classes
+        );
+        assert!(
+            !result
+                .classes
+                .values()
+                .any(|c| *c == AllocClass::NonEscapingOuter),
+            "loop-local field stores must not be NonEscapingOuter, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn field_store_into_escaped_binding_escapes() {
+        // `s` escapes (returned), so storing into `s.f` must be Escaping,
+        // even though the store was analyzed before the return was seen.
+        let src = r#"
+func make() -> dict {
+    s := {f: [0, 0]}
+    s.f = [1, 2]
+    return s
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let store_at = src.find("[1, 2]").expect("[1, 2] literal") as u32;
+        let store_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == store_at).then_some(*cls));
+        assert_eq!(
+            store_class,
+            Some(AllocClass::Escaping),
+            "store to an escaped binding's field must be Escaping, classes: {:?}",
             result.classes
         );
     }

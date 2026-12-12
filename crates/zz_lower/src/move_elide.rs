@@ -27,7 +27,7 @@
 
 use zz_frontend::ast::Expr;
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_insert, unqualify_expr, MoveKind,
+    classify_self_assign, classify_self_concat, classify_self_insert, unqualify_expr, MoveKind,
 };
 
 use super::{box_scalar_operand, mangle, Lowerer, NameCtx};
@@ -60,7 +60,9 @@ impl Lowerer {
         let nv = unqualify_expr(value, &is_global);
         let t2 = nt.as_ref().unwrap_or(target);
         let v2 = nv.as_ref().unwrap_or(value);
-        let Some(kind) = classify_self_assign(t2, v2).or_else(|| classify_self_insert(t2, v2))
+        let Some(kind) = classify_self_assign(t2, v2)
+            .or_else(|| classify_self_insert(t2, v2))
+            .or_else(|| classify_self_concat(t2, v2))
         else {
             return false;
         };
@@ -80,6 +82,11 @@ impl Lowerer {
                 self.emit_field_push_take(&obj, &field, value, names, out)
             }
             MoveKind::ThreadCall(var) => self.emit_thread_call_take(&var, value, names, out),
+            // String self-concat: the AOT backend's `zz_binop_cat` already
+            // appends in place when `refs == 1`. The receiver is loaded
+            // uniquely into the call, so no extra take is needed here —
+            // fall through to the generic store.
+            MoveKind::StrConcat(_) => false,
         }
     }
 

@@ -481,6 +481,11 @@ e2e_success_test!(e2e_syntax_flat_matrix, "syntax", "flat_matrix.zz");
 e2e_success_test!(e2e_syntax_dicts, "syntax", "dicts.zz");
 e2e_success_test!(e2e_syntax_dict_eq_order, "syntax", "dict_eq_order.zz");
 e2e_success_test!(e2e_syntax_dicts_nonstr, "syntax", "dicts_nonstr.zz");
+e2e_success_test!(e2e_syntax_nested_store, "syntax", "nested_store.zz");
+e2e_success_test!(e2e_syntax_str_concat_loop, "syntax", "str_concat_loop.zz");
+e2e_success_test!(e2e_syntax_field_store, "syntax", "field_store.zz");
+e2e_success_test!(e2e_syntax_path_store, "syntax", "path_store.zz");
+e2e_success_test!(e2e_syntax_call_inline, "syntax", "call_inline.zz");
 e2e_success_test!(
     e2e_syntax_destructure_method_test,
     "syntax",

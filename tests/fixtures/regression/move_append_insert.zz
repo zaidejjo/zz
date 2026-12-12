@@ -2,6 +2,8 @@
 // `vec.insert` take fusion: `x = vec.insert(x, i, v)` takes the array out of
 // its slot, inserts in place when uniquely owned, stores back — zero clones
 // on the steady path. VM and native must agree.
+import std.vec
+
 d := []
 for i in 0..5 {
     d = vec.insert(d, len(d), i)

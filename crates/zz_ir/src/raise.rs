@@ -368,6 +368,13 @@ impl<'a> Raiser<'a> {
                 home: self.raise_home(home_slot, home_var)?,
                 span: VmSpan::default(),
             }),
+            Op::StrConcatTake {
+                home_slot,
+                home_var,
+            } => Ok(VmOp::StrConcatTake {
+                home: self.raise_home(home_slot, home_var)?,
+                span: VmSpan::default(),
+            }),
             Op::CompoundIndexTake {
                 home_slot,
                 home_var,

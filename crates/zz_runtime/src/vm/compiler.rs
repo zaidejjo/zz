@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_insert, count_refs, has_call, has_closure_or_spawn,
-    has_early_exit, is_insert_callee, is_insert_method_on, unqualify_expr, MoveKind,
+    classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
+    has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_callee,
+    is_insert_method_on, unqualify_expr, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -566,9 +567,11 @@ impl Compiler {
     /// Post-processing pass: inline zero-argument calls to known small
     /// functions. Scans the chunk for `MakeFunc` definitions, then replaces
     /// `CallPath { parts: [...], argc: 0, ... }` ops with the callee's body.
-    /// Only inlines when the callee body is ≤ 5 ops and contains no `Return`
-    /// (so no jump-target patching is needed). Behavior-preserving: if the
-    /// callee is too complex, the `CallPath` is left untouched.
+    /// Only inlines when the callee body is ≤ 5 ops and contains no `Return`.
+    /// Because splicing changes the chunk length, absolute jump targets after
+    /// the splice point are shifted via [`patch_jump_targets`] so control
+    /// flow still lands on the right op. Behavior-preserving: if the callee
+    /// is too complex, the `CallPath` is left untouched.
     fn inline_zero_arg_calls(&mut self) {
         // Collect MakeFunc definitions: name → chunk.
         let mut funcs: std::collections::HashMap<String, &Arc<Chunk>> =
@@ -631,7 +634,88 @@ impl Compiler {
                     }
                 })
                 .collect();
+            // We replaced exactly one op (the `CallPath`), so `net` is the
+            // change in chunk length. Every absolute jump/branch target
+            // sitting after the splice point must shift by `net`, or it will
+            // land on the wrong op after the splice.
+            let net = body_ops.len() as isize - 1;
             self.chunk.code.splice(i..i + 1, body_ops);
+            if net != 0 {
+                Self::patch_jump_targets(&mut self.chunk.code, i, net);
+            }
+        }
+    }
+
+    /// Shift every absolute jump/branch target sitting after `splice_index`
+    /// by `net` ops, so targets still land on the same instruction after a
+    /// `splice(i..i+1, replacement)` changed the chunk length at `i`.
+    /// Targets at or before `splice_index` are unaffected (a target equal to
+    /// `i` now lands on the first replacement op, which is correct).
+    fn patch_jump_targets(code: &mut [Op], splice_index: usize, net: isize) {
+        if net == 0 {
+            return;
+        }
+        for op in code.iter_mut() {
+            match op {
+                Op::Jump(t) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalse(t) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfTrue(t) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalseBool(t, _) => {
+                    if *t > splice_index {
+                        *t = ((*t as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalseSlotCmpIntImm { target, .. } => {
+                    if *target > splice_index {
+                        *target = ((*target as isize) + net) as usize;
+                    }
+                }
+                Op::JumpIfFalseSlotCmpIntSlot { target, .. } => {
+                    if *target > splice_index {
+                        *target = ((*target as isize) + net) as usize;
+                    }
+                }
+                Op::ForSetup { exit, header, .. } => {
+                    if *exit > splice_index {
+                        *exit = ((*exit as isize) + net) as usize;
+                    }
+                    if *header > splice_index {
+                        *header = ((*header as isize) + net) as usize;
+                    }
+                }
+                Op::ForNext { exit, body, .. } => {
+                    if *exit > splice_index {
+                        *exit = ((*exit as isize) + net) as usize;
+                    }
+                    if *body > splice_index {
+                        *body = ((*body as isize) + net) as usize;
+                    }
+                }
+                Op::WhileSetup { exit, header, .. } => {
+                    if *exit > splice_index {
+                        *exit = ((*exit as isize) + net) as usize;
+                    }
+                    if *header > splice_index {
+                        *header = ((*header as isize) + net) as usize;
+                    }
+                }
+                Op::WhileCond { exit, .. } if *exit > splice_index => {
+                    *exit = ((*exit as isize) + net) as usize;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -793,7 +877,9 @@ impl Compiler {
             Op::LoadVar(..) | Op::LoadPath(..) | Op::LoadSlot(_) => 1,
             Op::TakeSlot(_) | Op::TakeVar(..) => 1,
             Op::DefineVar(_) => 0,
-            Op::StoreVar(..) | Op::StorePath(..) | Op::StoreSlot(_) => -1,
+            Op::StoreVar(..) | Op::StorePath(..) | Op::StorePathTake { .. } | Op::StoreSlot(_) => {
+                -1
+            }
             Op::VecPush { .. }
             | Op::VecInsert { .. }
             | Op::VecPushField { .. }
@@ -801,6 +887,7 @@ impl Compiler {
             Op::SetFieldTake { .. } | Op::FieldBinopTake { .. } => -1,
             Op::SetFieldIndexTake { .. } => -2,
             Op::StoreIndexTake { .. } => -2,
+            Op::StrConcatTake { .. } => -1,
             Op::CompoundIndexTake { .. } => -2,
             Op::GetFieldIndex { .. } => 0,
             Op::GetFieldSlotIdx { .. } => 0,
@@ -1684,7 +1771,7 @@ impl Compiler {
     /// with the home taken). Calls are allowed: siblings evaluate
     /// pre-take with the home intact, matching `VecPushField` order.
     fn move_window_clean(&self, e: &Expr, home: &str) -> bool {
-        !has_closure_or_spawn(e) && !has_early_exit(e) && count_refs(e, home) == 0
+        !has_closure_or_spawn(e) && !has_early_exit(e) && !has_assignment_to(e, home)
     }
 
     /// True when `e` is exactly the field path `(obj, field)` (either
@@ -1849,6 +1936,54 @@ impl Compiler {
             Some(op) => self.emit(Op::CompoundIndexTake { home, op, span }),
             None => self.emit(Op::StoreIndexTake { home, span }),
         }
+        true
+    }
+
+    /// Emit a take-restore index store for a chained-index writeback
+    /// (`m[i] = row` where `m` is a direct home).
+    ///
+    /// Stack on entry: `[row]` — the modified inner value already computed.
+    /// Stashes `row`, compiles `index`, then `StoreIndexTake` takes `home`
+    /// from its binding, sets `home[index] = row` in place (no clone), and
+    /// restores the home. Stack on exit: `[]`. The caller must not recurse
+    /// into `compile_write_back(obj)` — the home is already restored.
+    fn emit_take_index_writeback(&mut self, home: TakeHome, index: &Expr, span: Span) {
+        self.emit(Op::EnterScope);
+        self.emit(Op::DefineVar(Self::WRITEBACK_TMP.to_string()));
+        self.emit(Op::Pop);
+        self.compile_expr(index);
+        self.emit(Op::LoadVar(Self::WRITEBACK_TMP.to_string(), span));
+        self.emit(Op::StoreIndexTake { home, span });
+        self.emit(Op::ExitScope);
+    }
+
+    /// `s = s + rhs` take: compile `rhs`, then `StrConcatTake` takes `s`
+    /// from its home, appends `rhs` in place (clones if shared), restores.
+    /// Stack on entry: []. Stack on exit: [].
+    fn try_emit_str_concat_take(&mut self, name: &str, value: &Expr, span: Span) -> bool {
+        let Some(MoveKind::StrConcat(var)) = classify_self_concat(
+            &Expr::Ident {
+                name: name.to_string(),
+                span: Span::default(),
+            },
+            value,
+        ) else {
+            return false;
+        };
+        assert_eq!(name, var);
+        let Expr::Binary { right: rhs, .. } = value else {
+            return false;
+        };
+        let home = match self.move_home_of(name) {
+            Some(h) => h,
+            None => return false,
+        };
+        // Env homes reject calls in rhs (mirrors try_emit_set_index_take).
+        if !matches!(home, TakeHome::Slot(_)) && has_call(rhs) {
+            return false;
+        }
+        self.compile_expr(rhs);
+        self.emit(Op::StrConcatTake { home, span });
         true
     }
 
@@ -2808,6 +2943,9 @@ impl Compiler {
         // (deepest first) before the root goes back to the registry. Without
         // the loop below, `cfg.inner.v = ...` stored the *inner* struct into
         // the `cfg` slot, so later `cfg.x` read an `Inner` and failed.
+        //
+        // State bindings are not in `TakeHome` (they live in the registry),
+        // so this path keeps the clone-based walk-back-up.
         if parts.len() > 1 && self.state_names.contains(&parts[0]) {
             self.emit(Op::LoadState(parts[0].clone(), span));
             for part in &parts[1..parts.len() - 1] {
@@ -2824,28 +2962,40 @@ impl Compiler {
             self.emit(Op::StoreState(parts[0].clone(), span));
             return;
         }
+        // Root is a direct home (slot or env): take the root once, navigate
+        // the field chain by reference (no intermediate clones), set the
+        // deepest field, and restore the root. Replaces the O(depth)
+        // clone-based LoadSlot + GetField + SetField + walk-back-up with a
+        // single StorePathTake.
+        if parts.len() > 1 {
+            if let Resolved::Slot(slot) = self.resolve(&parts[0]) {
+                self.emit(Op::StorePathTake {
+                    home: TakeHome::Slot(slot as u16),
+                    parts: parts.to_vec(),
+                    span,
+                });
+                return;
+            }
+            if let Resolved::Env = self.resolve(&parts[0]) {
+                self.emit(Op::StorePathTake {
+                    home: TakeHome::Env(parts[0].clone()),
+                    parts: parts.to_vec(),
+                    span,
+                });
+                return;
+            }
+        }
         // Top-level slot promoted under the full dotted name -> direct store.
+        // Covers single-part names (`a = v`) and promoted dotted names
+        // (`a.b.c` as a slot).
         if let Resolved::Slot(slot) = self.resolve(&full) {
             self.emit(Op::StoreSlot(slot as u16));
             return;
         }
-        if let Resolved::Slot(slot) = self.resolve(&parts[0]) {
-            self.emit(Op::LoadSlot(slot as u16));
-            for part in &parts[1..parts.len() - 1] {
-                self.emit(Op::GetField(part.clone(), span));
-            }
-            self.emit(Op::SetField(parts.last().unwrap().clone(), span));
-            for i in (1..parts.len() - 1).rev() {
-                self.emit(Op::LoadSlot(slot as u16));
-                for part in &parts[1..i] {
-                    self.emit(Op::GetField(part.clone(), span));
-                }
-                self.emit(Op::SetField(parts[i].clone(), span));
-            }
-            self.emit(Op::StoreSlot(slot as u16));
-        } else {
-            self.emit(Op::StorePath(parts.to_vec(), span));
-        }
+        // Fallback: `StorePath` walks the path via `assign_path`, which
+        // clones intermediate levels. Used for roots that are not direct
+        // homes (e.g. field-rooted paths like `s.f.g = v`).
+        self.emit(Op::StorePath(parts.to_vec(), span));
     }
 
     fn scope_declares_captured(&self, block: &Block) -> bool {
@@ -3025,6 +3175,20 @@ impl Compiler {
             },
             Expr::Path { parts, span } => self.compile_path_store(parts, *span),
             Expr::Field { obj, name, span } => {
+                // Take path: when `obj` is a direct home (Ident resolving to
+                // a slot/env), the new value is already on the stack (obj
+                // with the field set by the caller). Store it directly to
+                // obj's home via `compile_write_back(obj)` — no `compile_expr`
+                // clone of the container, no re-setting the field. Avoids the
+                // O(n) deep copy of the container on every field write in
+                // chained stores like `a.b.f = v`.
+                if let Expr::Ident { name: obj_name, .. } = obj.as_ref() {
+                    if self.move_home_of(obj_name).is_some() {
+                        self.compile_write_back(obj);
+                        return;
+                    }
+                }
+                // Fallback: clone-based path (existing behavior).
                 self.compile_expr(obj);
                 // Type-driven fast path for set.
                 if let Some(zz_checker::Type::Struct(struct_name, _)) = self.type_of(obj.span()) {
@@ -3045,8 +3209,53 @@ impl Compiler {
                 // base/index evaluate BEFORE the value (spec §7
                 // left-to-right), then store it back into its own home
                 // and recurse so the write reaches the root binding.
-                // Re-evaluates index/obj (same double-evaluation contract
-                // as before — receivers with side effects evaluate twice).
+                //
+                // Take path: when the outer `obj` is a direct home (Ident
+                // resolving to a slot/env) and the index is clean (no
+                // assignment to `obj` inside it), take the home, store into
+                // it in place (no clone), and restore — avoiding the O(n)
+                // deep copy of the outer container on every inner write.
+                // The take/restore window holds no user code (index is
+                // compiled before the take), so it is sound for both slot
+                // and env homes; env homes additionally reject calls in the
+                // index, mirroring `try_emit_set_index_take`.
+                let take_path = if let Expr::Ident { name, .. } = obj.as_ref() {
+                    match self.move_home_of(name) {
+                        Some(home) => {
+                            let ok = self.move_window_clean(index, name)
+                                && (matches!(home, TakeHome::Slot(_)) || !has_call(index));
+                            if ok {
+                                self.emit_take_index_writeback(home, index, *span);
+                            }
+                            ok
+                        }
+                        None => false,
+                    }
+                } else if let Expr::Path { parts, .. } = obj.as_ref() {
+                    if parts.len() == 2 {
+                        let key = format!("{}.{}", parts[0], parts[1]);
+                        match self.move_home_of(&key) {
+                            Some(home) => {
+                                let ok = self.move_window_clean(index, &key)
+                                    && (matches!(home, TakeHome::Slot(_)) || !has_call(index));
+                                if ok {
+                                    self.emit_take_index_writeback(home, index, *span);
+                                }
+                                ok
+                            }
+                            None => false,
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if take_path {
+                    return;
+                }
+                // Clone-based fallback: re-evaluate obj (may clone), store
+                // into the clone, then write the clone back to the home.
                 self.emit(Op::EnterScope);
                 self.emit(Op::DefineVar(Self::WRITEBACK_TMP.to_string()));
                 self.emit(Op::Pop);
@@ -3466,6 +3675,7 @@ impl Compiler {
                         self.stmt_unit(value_discarded)
                     } else if self.try_emit_move_push_ident(name, *span, value)
                         || self.try_emit_move_insert(name, name, *span, value)
+                        || self.try_emit_str_concat_take(name, value, *span)
                     {
                         self.stmt_unit(value_discarded)
                     } else if let Resolved::Slot(dst_slot) = self.resolve(name) {
@@ -3506,21 +3716,29 @@ impl Compiler {
                         self.emit(Op::StoreSlot(dst_slot as u16));
                         self.stmt_unit(value_discarded)
                     } else {
-                        // Move-take for `x = f(x, ...)`: the flag makes the
-                        // single `x` load take; cleared after the RHS either
-                        // way (unfired means some exotic path skipped the
-                        // load — the generic clone stands in).
-                        if let Some(home) = self.thread_take_home(name, value) {
-                            self.move_take = Some((name.clone(), home));
+                        // `s = s + rhs` take: take `s` from its home, append
+                        // `rhs` in place, restore. Works for both Slot and
+                        // Env homes (Slot case handled above; this is the
+                        // Env/State fallback).
+                        if self.try_emit_str_concat_take(name, value, *span) {
+                            self.stmt_unit(value_discarded)
+                        } else {
+                            // Move-take for `x = f(x, ...)`: the flag makes the
+                            // single `x` load take; cleared after the RHS either
+                            // way (unfired means some exotic path skipped the
+                            // load — the generic clone stands in).
+                            if let Some(home) = self.thread_take_home(name, value) {
+                                self.move_take = Some((name.clone(), home));
+                            }
+                            self.compile_expr(value);
+                            self.move_take = None;
+                            match self.resolve(name) {
+                                Resolved::Slot(slot) => self.emit(Op::StoreSlot(slot as u16)),
+                                Resolved::Env => self.emit(Op::StoreVar(name.clone(), *span)),
+                                Resolved::State => self.emit(Op::StoreState(name.clone(), *span)),
+                            }
+                            self.stmt_unit(value_discarded)
                         }
-                        self.compile_expr(value);
-                        self.move_take = None;
-                        match self.resolve(name) {
-                            Resolved::Slot(slot) => self.emit(Op::StoreSlot(slot as u16)),
-                            Resolved::Env => self.emit(Op::StoreVar(name.clone(), *span)),
-                            Resolved::State => self.emit(Op::StoreState(name.clone(), *span)),
-                        }
-                        self.stmt_unit(value_discarded)
                     }
                 }
                 Expr::Path { parts, span } => {
@@ -4483,6 +4701,7 @@ impl Compiler {
             sub.emit(Op::ExitScope);
         }
         sub.emit_const(Value::Unit);
+        sub.inline_zero_arg_calls();
         Arc::new(sub.chunk)
     }
 

@@ -43,6 +43,17 @@ pub enum Op {
     /// Pop a value and assign it to a dotted path (direct binding or
     /// struct-field walk with write-back).
     StorePath(Vec<String>, Span),
+    /// Pop a value and assign it to a dotted path with take/restore:
+    /// takes the root from its home (slot/env), navigates the field chain
+    /// by reference (no intermediate clones), sets the deepest field, and
+    /// restores the root. Fused `a.b.c.d = v`: O(1) clones instead of
+    /// O(depth). The root must be a direct home; non-direct shapes fall
+    /// back to `StorePath`.
+    StorePathTake {
+        home: TakeHome,
+        parts: Vec<String>,
+        span: Span,
+    },
     /// Push the value of a compile-time-resolved local slot.
     LoadSlot(u16),
     /// Pop a value and write it to a compile-time-resolved local slot.
@@ -116,6 +127,14 @@ pub enum Op {
     /// Restores the home — mutated or not — on error, like the other
     /// take ops.
     StoreIndexTake { home: TakeHome, span: Span },
+    /// Pop a string rhs; take the home string, append rhs in place via
+    /// `Arc::get_mut` when uniquely owned (clone otherwise), restore the
+    /// home. Fused `s = s + rhs`: O(1) amortized append instead of
+    /// allocating + copying the whole prefix per iteration (O(n²)).
+    /// The rhs is evaluated before the take (source order), so the
+    /// take/restore window holds no user code. `s = s + s` is rejected
+    /// at compile time (rhs references `s`), so aliasing is impossible.
+    StrConcatTake { home: TakeHome, span: Span },
     /// Pop an index and a right-hand side; take the home container out, read
     /// `home[index]`, apply `op` against the rhs, write the result back, and
     /// store the container home. Fused `a[i] += v` with the same guarantees
@@ -737,6 +756,7 @@ impl Op {
             Op::DefineVar(..) => "DefineVar",
             Op::StoreVar(..) => "StoreVar",
             Op::StorePath(..) => "StorePath",
+            Op::StorePathTake { .. } => "StorePathTake",
             Op::LoadSlot(..) => "LoadSlot",
             Op::StoreSlot(..) => "StoreSlot",
             Op::TakeSlot(..) => "TakeSlot",
@@ -748,6 +768,7 @@ impl Op {
             Op::SetFieldTake { .. } => "SetFieldTake",
             Op::SetFieldIndexTake { .. } => "SetFieldIndexTake",
             Op::StoreIndexTake { .. } => "StoreIndexTake",
+            Op::StrConcatTake { .. } => "StrConcatTake",
             Op::CompoundIndexTake { .. } => "CompoundIndexTake",
             Op::FieldBinopTake { .. } => "FieldBinopTake",
             Op::GetFieldIndex { .. } => "GetFieldIndex",
@@ -858,6 +879,8 @@ impl Op {
             | Op::SetFieldTake { .. }
             | Op::SetFieldIndexTake { .. }
             | Op::StoreIndexTake { .. }
+            | Op::StrConcatTake { .. }
+            | Op::StorePathTake { .. }
             | Op::CompoundIndexTake { .. }
             | Op::FieldBinopTake { .. }
             | Op::GetFieldIndex { .. }
