@@ -121,7 +121,17 @@ pub fn native_rt_features(natives: &HashSet<String>) -> Vec<String> {
             out.insert("tls".to_string());
             continue;
         }
-        match n.as_str() {
+        // `ffi_impl` accepts both spellings (`term.flush` | `std.term.flush`);
+        // canonicalize to `std.` here so short-form reachables (the spelling
+        // `reach.natives` may store after import resolution) enable the same
+        // Cargo feature group as their canonical names, matching the
+        // `ffi_impl` contract.
+        let canonical: String = if n.starts_with("std.") {
+            n.to_string()
+        } else {
+            format!("std.{n}")
+        };
+        match canonical.as_str() {
             "std.regexp.compile"
             | "std.regexp.find"
             | "std.regexp.is_match"
