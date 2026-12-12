@@ -6,6 +6,7 @@ error: Z0058: state reads in one statement are separated by a call and may obser
 |
 11 | x := pick(a, f(0), b) <path> reads `a` and `b` in two regions, separated by call f()
 | ^^^^^^^^^^^^^^^^^^^^^
+
 warning: unused private function `state_z0019_split_states.bad`, consider prefixing with `_state_z0019_split_states.bad` or removing it
 
 = function is never called or referenced

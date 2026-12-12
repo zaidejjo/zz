@@ -1981,7 +1981,7 @@ fn e2e_check_directory_dedupes_shared_module_warnings() {
     }
 
     let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "."]);
-    let notice = "warning: unused variable `unused_var`";
+    let notice = "unused variable `unused_var`";
     assert_eq!(
         stderr.matches(notice).count(),
         1,

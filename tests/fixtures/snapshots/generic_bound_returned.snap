@@ -6,16 +6,18 @@ error: Z0002: type mismatch: expected `T`, found `str`
 |
 5 | return "nope"
 | ^^^^^^
+
 error: cannot infer type for generic parameter `T`; it requires bound(s) Num
 
 --> <path>
 |
 7 | x := make_bad()
 | ^^^^^^^^^^
+
 error: Z0002: cannot infer the type of `generic_bound_returned.x`; add a type annotation
 
 --> <path>
 |
 7 | x := make_bad()
-| ^
+| ^^^^^^^^^^^^^^^
 zz: 1 file(s) failed type-check

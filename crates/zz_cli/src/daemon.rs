@@ -144,11 +144,9 @@ fn snapshot_zz(root: &Path) -> Result<HashMap<PathBuf, FileSig>, String> {
                     }
                 }
                 stack.push(path);
-            } else if ft.is_file() {
-                if path.extension().and_then(|e| e.to_str()) == Some("zz") {
-                    if let Some(sig) = sig_of(&path) {
-                        snap.insert(path, sig);
-                    }
+            } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("zz") {
+                if let Some(sig) = sig_of(&path) {
+                    snap.insert(path, sig);
                 }
             }
         }
@@ -506,7 +504,7 @@ pub(crate) fn daemon_build(entry: &Path) -> Result<PathBuf, String> {
         Some(true) => resp
             .get("binary")
             .and_then(|b| b.as_str())
-            .map(|s| PathBuf::from(s))
+            .map(PathBuf::from)
             .ok_or_else(|| "daemon build succeeded but reported no binary".to_string()),
         _ => Err(resp
             .get("error")

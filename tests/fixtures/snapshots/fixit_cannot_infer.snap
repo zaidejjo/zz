@@ -1,0 +1,17 @@
+first module that broke: <path> <path>
+
+error: Z0002: cannot infer the type of `fixit_cannot_infer.f`; add a type annotation
+
+--> <path>
+|
+2 | f := |x| x
+| ^^^^^^^^^^
+
+warning: Z0037: unused variable `f` is never read, consider prefixing with `_f`
+
+--> <path>
+|
+2 | f := |x| x
+| ^ help: rename to ``_f``
+
+zz: 1 file(s) failed type-check

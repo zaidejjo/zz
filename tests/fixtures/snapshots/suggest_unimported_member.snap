@@ -6,6 +6,7 @@ error: Z0001: undefined variable `fs`
 |
 4 | fs.remove("x")
 | ^^^^^^^^^
+
 error: Z0001: undefined variable `fs.remove`
 
 --> <path>

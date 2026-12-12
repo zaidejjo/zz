@@ -1,0 +1,16 @@
+first module that broke: <path> <path>
+
+error: Z0055: check-then-act on `state` `n`:
+read at statement 0 can reach write at statement 1
+hint: wrap both in `atomic { }`
+
+--> <path>
+|
+5 | n = 1
+| ^^^^^
+= wrap the read at statement 0 and write at statement 1 in `atomic { }`
+
+warning: unused private function `fixit_wrap_atomic.f`, consider prefixing with `_fixit_wrap_atomic.f` or removing it
+
+= function is never called or referenced
+zz: 1 file(s) failed type-check

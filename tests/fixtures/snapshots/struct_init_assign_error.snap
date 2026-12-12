@@ -6,10 +6,18 @@ error: expected `:` in struct initialization, found `=` — did you mean `:`?
 |
 5 | u := User{name = "Alice", age = 30}
 | ^
+
 error: expected `:` in struct initialization, found `=` — did you mean `:`?
 
 --> <path>
 |
 5 | u := User{name = "Alice", age = 30}
 | ^
+warning: unused struct field `struct_init_assign_error.User.age`, consider prefixing with `_age` or removing it
+
+= field is never read
+
+warning: unused struct `struct_init_assign_error.User`, consider prefixing with `_struct_init_assign_error.User` or removing it
+
+= struct is never used
 zz: 1 file(s) failed type-check

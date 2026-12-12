@@ -1,16 +1,9 @@
 first module that broke: <path> <path>
 
-error: Z0007: integer division by zero (divisor is literal `0`)
+error: Z0009: integer division by zero (divisor is literal `0`)
 
 --> <path>
 |
 3 | x := 1 <path> 0
 | ^
-warning: unused variable `x` is never read, consider prefixing with `_x`
-
---> <path>
-|
-3 | x := 1 <path> 0
-| ^ help: rename to
-
 zz: 1 file(s) failed type-check

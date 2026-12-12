@@ -6,6 +6,7 @@ error: closure must declare `-> Result<T, E>` to use `try`
 |
 7 | f := |x| try fetch()
 | ^^^^^^^^^^^
+
 error: Z0002: type mismatch: expected `int`, found `Result<int, str>`
 
 --> <path>

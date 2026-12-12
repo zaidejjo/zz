@@ -122,9 +122,8 @@ fn check_stmt_decl(
     let value_span = value.span();
     if checker.errors.len() > errors_before
         || checker.errors.iter().any(|e| {
-            e.span.map_or(false, |s| {
-                s.start <= value_span.end && s.end >= value_span.start
-            })
+            e.span
+                .is_some_and(|s| s.start <= value_span.end && s.end >= value_span.start)
         })
     {
         checker.poisoned_decls.insert(name.name.clone());

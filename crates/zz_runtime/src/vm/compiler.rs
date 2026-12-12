@@ -1971,6 +1971,13 @@ impl Compiler {
             return false;
         };
         assert_eq!(name, var);
+        // String self-concat take only applies when the `Add` is string-typed
+        // (both operands are `str`). `Int + Int`, `Float + Float`, etc. must
+        // use the generic `+` operator; otherwise `StrConcatTake` would apply
+        // string concatenation to non-string operands at runtime.
+        if !matches!(self.type_of(value.span()), Some(zz_checker::Type::Str)) {
+            return false;
+        }
         let Expr::Binary { right: rhs, .. } = value else {
             return false;
         };
@@ -2962,6 +2969,16 @@ impl Compiler {
             self.emit(Op::StoreState(parts[0].clone(), span));
             return;
         }
+        // A top-level variable is compiled under its full dotted name
+        // (`t3.found`) and promoted to a frame slot under that name. The
+        // module root `t3` is not an env binding, so `resolve("t3")` yields
+        // `Resolved::Env` only as the unknown-name default — it must not be
+        // treated as an env home. Resolve the full dotted name first so the
+        // store lands in the promoted slot directly.
+        if let Resolved::Slot(slot) = self.resolve(&full) {
+            self.emit(Op::StoreSlot(slot as u16));
+            return;
+        }
         // Root is a direct home (slot or env): take the root once, navigate
         // the field chain by reference (no intermediate clones), set the
         // deepest field, and restore the root. Replaces the O(depth)
@@ -2977,20 +2994,25 @@ impl Compiler {
                 return;
             }
             if let Resolved::Env = self.resolve(&parts[0]) {
-                self.emit(Op::StorePathTake {
-                    home: TakeHome::Env(parts[0].clone()),
-                    parts: parts.to_vec(),
-                    span,
-                });
-                return;
+                // Only treat parts[0] as an env home when it is a confirmed
+                // env binding (a captured/local variable). An unknown name —
+                // such as the module root of a module-qualified top-level var
+                // (`t6.plain`) — resolves to Env by default but is not an env
+                // binding, so StorePathTake { Env(...) } would fail at
+                // runtime with `undefined variable <module>`. Fall through to
+                // StorePath -> assign_path instead, which resolves
+                // `module.var` through the environment.
+                let parts0_is_env_binding =
+                    self.locals.iter().any(|l| l.name == parts[0] && l.in_env);
+                if parts0_is_env_binding {
+                    self.emit(Op::StorePathTake {
+                        home: TakeHome::Env(parts[0].clone()),
+                        parts: parts.to_vec(),
+                        span,
+                    });
+                    return;
+                }
             }
-        }
-        // Top-level slot promoted under the full dotted name -> direct store.
-        // Covers single-part names (`a = v`) and promoted dotted names
-        // (`a.b.c` as a slot).
-        if let Resolved::Slot(slot) = self.resolve(&full) {
-            self.emit(Op::StoreSlot(slot as u16));
-            return;
         }
         // Fallback: `StorePath` walks the path via `assign_path`, which
         // clones intermediate levels. Used for roots that are not direct
