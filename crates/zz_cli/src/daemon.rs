@@ -35,7 +35,6 @@ const SOCK_NAME: &str = "daemon.sock";
 /// Per-project in-memory state.
 #[derive(Default)]
 struct DaemonProject {
-    entry_ns: String,
     main_key: String,
     user_float: bool,
     pruned: Option<TypedProgram>,
@@ -215,7 +214,6 @@ fn cmd_check(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
     state.projects.insert(
         root.to_path_buf(),
         DaemonProject {
-            entry_ns,
             main_key,
             user_float,
             pruned: Some(pruned),
@@ -292,7 +290,6 @@ fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
             state.projects.insert(
                 root.to_path_buf(),
                 DaemonProject {
-                    entry_ns,
                     main_key,
                     user_float,
                     pruned: Some(pruned),
