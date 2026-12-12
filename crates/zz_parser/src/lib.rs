@@ -191,9 +191,8 @@ impl<'a> Parser<'a> {
                         let at = Span::new(close_span.start, close_span.start);
                         error_at(
                             format!(
-                                "unclosed `{}` (opened here) — add `{want}` before `{}`",
+                                "unclosed `{}` (opened here) — add `{want}` after it",
                                 entry.open.describe(),
-                                close.describe()
                             ),
                             entry.span,
                         )

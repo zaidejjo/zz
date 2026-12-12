@@ -77,8 +77,16 @@ impl<'a> Parser<'a> {
     /// Missing-closer error with an insert fix at the current token
     /// ("expected `)` to close call — add it here"). The message stays
     /// byte-identical to the plain form; only the fix is added.
-    pub(crate) fn error_missing_close(&mut self, close: &str, msg: impl Into<String>) -> Span {
-        let span = self.peek().span;
+    ///
+    /// If `open_span` is provided, the diagnostic points at the opening
+    /// delimiter (e.g. `foo(` in `foo(1, 2`) instead of the recovery token.
+    pub(crate) fn error_missing_close(
+        &mut self,
+        close: &str,
+        msg: impl Into<String>,
+        open_span: Option<Span>,
+    ) -> Span {
+        let span = open_span.unwrap_or_else(|| self.peek().span);
         let at = Span::new(span.start, span.start);
         self.push_error(error_at(msg, span).with_fixit(FixIt::safe(
             at,

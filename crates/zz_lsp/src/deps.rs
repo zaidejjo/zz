@@ -526,6 +526,7 @@ fn check_rounds(
                 acc_structs.clone(),
                 acc_aliases.clone(),
                 acc_enums.clone(),
+                &[],
             );
             // Unhealthy files contribute nothing: phantom types are worse
             // than missing completions.
@@ -823,6 +824,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         // NOTE: full import seeding (tiny.* ns) is NOT in funcs here —
         // import_seed handles std only today; this asserts the dep sigs.

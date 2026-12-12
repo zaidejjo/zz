@@ -149,6 +149,7 @@ pub fn build_program(
         initial_enums,
         initial_traits,
         initial_trait_impls,
+        &[],
     );
     // Move (never clone) the result maps: each is freshly built per compile
     // (notably `funcs`, one entry per function) and used exactly once here.

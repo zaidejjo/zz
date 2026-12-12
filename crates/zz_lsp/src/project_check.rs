@@ -109,7 +109,7 @@ fn check_one(
 ) -> Option<Vec<Diagnostic>> {
     let program = program?;
     let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&program, Some(path));
-    let checked = check_program(&program, ib, ifunc, is, ia, ie);
+    let checked = check_program(&program, ib, ifunc, is, ia, ie, &[]);
     let mut raw = parse_errors;
     raw.extend(crate::import_seed::unknown_import_diags(&program));
     raw.extend(checked.errors);

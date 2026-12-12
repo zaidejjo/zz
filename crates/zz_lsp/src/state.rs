@@ -579,6 +579,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         let defs = FileDefs::from_check_result(&cr);
         assert!(defs.bindings.contains(&"x".to_string()));
@@ -645,6 +646,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         state.absorb_result(&uri, &cr);
 
@@ -669,6 +671,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         state.absorb_result(&uri, &cr);
 
@@ -693,6 +696,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         state.absorb_result(&uri, &cr);
 
@@ -719,6 +723,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         state.absorb_result(&uri, &cr);
         assert!(state.bindings.read().unwrap().contains_key("x"));
@@ -747,6 +752,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         state.absorb_result(&uri, &cr);
         assert!(state.bindings.read().unwrap().contains_key("w"));
@@ -861,6 +867,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         state.absorb_result(&uri, &cr);
         assert_eq!(state.seed_version(), 1);

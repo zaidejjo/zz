@@ -1,9 +1,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use std::collections::HashMap;
 use zz_checker::{check_program, CheckResult};
 use zz_frontend::parse;
-use std::collections::HashMap;
 
 fuzz_target!(|data: &[u8]| {
     let src = match std::str::from_utf8(data) {
@@ -21,5 +21,6 @@ fuzz_target!(|data: &[u8]| {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
 });

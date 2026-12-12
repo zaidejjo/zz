@@ -65,6 +65,7 @@ extern "C" {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
 
     let has_errors = checked

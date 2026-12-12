@@ -240,7 +240,7 @@ fn lsp_side(entry: &Path) -> Vec<String> {
         diags.extend(zz_lsp::import_seed::unknown_import_diags(&program));
         let doc_path = uri.to_file_path().ok();
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&program, doc_path.as_deref());
-        let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie);
+        let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie, &[]);
         state.absorb_result(&uri, &cr);
         diags.extend(cr.errors.clone());
     }

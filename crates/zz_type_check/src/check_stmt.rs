@@ -114,7 +114,21 @@ fn check_stmt_decl(
             checker.local_consts.insert(name.name.clone());
         }
     }
+    let errors_before = checker.errors.len();
     let vt = checker.check_expr(value);
+    // If the initializer had a parse/lex error, mark the declaration as
+    // poisoned so unused-variable and discarded-tail warnings are suppressed
+    // for it — the declaration itself is already broken.
+    let value_span = value.span();
+    if checker.errors.len() > errors_before
+        || checker.errors.iter().any(|e| {
+            e.span.map_or(false, |s| {
+                s.start <= value_span.end && s.end >= value_span.start
+            })
+        })
+    {
+        checker.poisoned_decls.insert(name.name.clone());
+    }
     // Z0013: read of `state` inside its own initializer.
     if is_state && expr_refers_to_name(checker, value, &name.name) {
         checker.errors.push(

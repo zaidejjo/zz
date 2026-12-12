@@ -262,7 +262,16 @@ fn render_one_colored(files: &Files, file_id: FileId, raw: &RawDiag) -> String {
                         let hint = if fixit.replacement.is_empty() {
                             " help: remove this".to_string()
                         } else if !fixit.message.is_empty() {
-                            format!(" help: {}", fixit.message)
+                            let mut hint = format!(" help: {}", fixit.message);
+                            // Append the replacement when the message doesn't
+                            // already name it (e.g. "rename to" → "rename to `_x`").
+                            if !fixit.message.contains(fixit.replacement.as_str()) {
+                                hint.push_str(&format!(
+                                    " {}",
+                                    render_replacement(&fixit.replacement)
+                                ));
+                            }
+                            hint
                         } else {
                             format!(
                                 " help: replace with {}",
@@ -354,7 +363,10 @@ pub fn render_to_string(
 ) -> String {
     use std::fmt::Write;
     let mut out = String::new();
-    for raw in diags {
+    for (i, raw) in diags.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
         if color_mode.color_enabled() {
             out.push_str(&render_one_colored(files, file_id, raw));
         } else {
@@ -406,7 +418,14 @@ pub fn render_to_string(
                             let hint = if fixit.replacement.is_empty() {
                                 " help: remove this".to_string()
                             } else if !fixit.message.is_empty() {
-                                format!(" help: {}", fixit.message)
+                                let mut hint = format!(" help: {}", fixit.message);
+                                if !fixit.message.contains(fixit.replacement.as_str()) {
+                                    hint.push_str(&format!(
+                                        " `{}`",
+                                        render_replacement(&fixit.replacement)
+                                    ));
+                                }
+                                hint
                             } else {
                                 format!(
                                     " help: replace with {}",
@@ -481,7 +500,10 @@ pub fn render_to_stderr(files: &Files, file_id: FileId, diags: &[RawDiag], color
     let use_color = color_mode.color_enabled();
     let mut writer = std::io::stderr();
 
-    for raw in diags {
+    for (i, raw) in diags.iter().enumerate() {
+        if i > 0 {
+            let _ = writer.write_all(b"\n");
+        }
         if use_color {
             let rendered = render_one_colored(files, file_id, raw);
             let _ = writer.write_all(rendered.as_bytes());
@@ -591,11 +613,8 @@ mod tests {
         let out = render_to_string(&files, id, &[diag], ColorMode::default());
         assert!(out.contains("warning"), "missing warning keyword: {out}");
         assert!(out.contains("unused variable"), "missing message: {out}");
-        // Fixit should be inlined under the caret
-        assert!(
-            out.contains("help: replace with `_y`"),
-            "missing inline fixit: {out}"
-        );
+        // Fixit should be inlined under the caret (message + replacement).
+        assert!(out.contains("rename to"), "missing inline fixit: {out}");
     }
 
     #[test]

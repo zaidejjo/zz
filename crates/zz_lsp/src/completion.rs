@@ -2010,6 +2010,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         (parsed.program, Some(cr))
     }
@@ -2034,6 +2035,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         (parsed.program, Some(cr))
     }
@@ -2387,7 +2389,7 @@ mod audit_tests {
         let state = test_state();
         let parsed = parse(source);
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for(&parsed.program);
-        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie);
+        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie, &[]);
         (parsed.program, Some(cr))
     }
 
@@ -2675,7 +2677,7 @@ mod workspace_audit_tests {
         let src = std::fs::read_to_string(file).unwrap();
         let parsed = parse(&src);
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&parsed.program, Some(file));
-        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie);
+        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie, &[]);
         cr.errors.into_iter().map(|e| e.message).collect()
     }
 
@@ -2695,7 +2697,7 @@ mod workspace_audit_tests {
     ) -> (Program, CheckResult, CompletionEnv) {
         let parsed = parse(src);
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&parsed.program, Some(file));
-        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie);
+        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie, &[]);
         let env = CompletionEnv {
             doc_dir: file.parent().map(|d| d.to_path_buf()),
             seed_bindings: ib,
@@ -3233,7 +3235,7 @@ mod paren_free_tests {
         let parsed = parse(src);
         let state = crate::state::GlobalState::new();
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for(&parsed.program);
-        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie);
+        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie, &[]);
         let cenv = CompletionEnv::default();
         match completions_for_position(&parsed.program, src, offset, Some(&cr), Some(&cenv))
             .expect("some")
@@ -3325,7 +3327,7 @@ mod struct_literal_audit_tests {
         let state = crate::state::GlobalState::new();
         let parsed = parse(src);
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for(&parsed.program);
-        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie);
+        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie, &[]);
         let env = CompletionEnv {
             doc_dir: None,
             seed_bindings: ib,
@@ -3433,7 +3435,7 @@ mod struct_literal_dep_tests {
         let src = "import math_utils.lib\nfunc main() {\n    p := lib.Point{";
         let parsed = parse(src);
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&parsed.program, Some(&main));
-        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie);
+        let cr = check_program(&parsed.program, ib.clone(), ifunc, is, ia, ie, &[]);
         assert!(
             cr.funcs.keys().any(|k| k == "lib.Point")
                 || cr.structs.keys().any(|k| k == "lib.Point"),
@@ -3500,7 +3502,7 @@ mod struct_literal_dep_tests {
         }
         let state = crate::state::GlobalState::new();
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for(&parsed.program);
-        let cr = zz_checker::check_program(&parsed.program, ib, ifunc, is, ia, ie);
+        let cr = zz_checker::check_program(&parsed.program, ib, ifunc, is, ia, ie, &[]);
         let items = match completions_for_position(
             &parsed.program,
             src,

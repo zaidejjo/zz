@@ -42,7 +42,12 @@ impl<'a> Parser<'a> {
             let pos_before = self.pos;
             let stmt = self.parse_stmt();
             if self.errors.len() > errors_before {
-                self.skip_to_stmt_end();
+                // parse_stmt already reported the error. Do not skip to stmt
+                // end here: skip_to_stmt_end can eat enclosing close brackets
+                // (e.g. a match's `}`) and terminate the enclosing block early,
+                // which hides the root error and cascades into unrelated
+                // statements. The next loop iteration parses from the current
+                // position; the pos_before guard below prevents infinite loops.
             } else if self.pos == pos_before {
                 // No progress and no error: force forward to avoid a loop.
                 self.advance();
@@ -57,7 +62,11 @@ impl<'a> Parser<'a> {
                         "expected end of statement, found {}",
                         self.peek_kind().describe()
                     ));
-                    self.skip_to_stmt_end();
+                    // Do NOT skip to stmt end here: inside `{ }` newlines are
+                    // trivia, so skip_to_stmt_end would swallow everything up
+                    // to the closing `}`, hiding the root error. The
+                    // pos_before guard above advances past the offending
+                    // token to avoid an infinite loop.
                 }
             }
             stmts.push(stmt);
@@ -624,7 +633,7 @@ impl<'a> Parser<'a> {
                 String::new()
             };
             if !self.eat(TokenKind::RParen) {
-                self.error_missing_close(")", "expected `)` to close `@link(...)`");
+                self.error_missing_close(")", "expected `)` to close `@link(...)`", None);
             }
             let _ = lib_tok;
             lib
@@ -720,7 +729,7 @@ impl<'a> Parser<'a> {
             }
             let params = self.parse_param_list();
             if !self.eat(TokenKind::RParen) {
-                self.error_missing_close(")", "expected `)` after extern parameters");
+                self.error_missing_close(")", "expected `)` after extern parameters", None);
             } else {
                 self.pop_delim(TokenKind::RParen, self.previous().span);
             }
@@ -768,7 +777,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBrace) {
             self.previous().span
         } else {
-            self.error_missing_close("}", "expected `}` to close extern block");
+            self.error_missing_close("}", "expected `}` to close extern block", None);
             self.peek().span
         };
         let span = extern_tok.span.join(end);
@@ -853,7 +862,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBrace) {
             self.previous().span
         } else {
-            self.error_missing_close("}", "expected `}` to close struct body");
+            self.error_missing_close("}", "expected `}` to close struct body", None);
             self.peek().span
         };
         let span = struct_tok.span.join(end);
@@ -974,7 +983,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBrace) {
             self.previous().span
         } else {
-            self.error_missing_close("}", "expected `}` to close impl body");
+            self.error_missing_close("}", "expected `}` to close impl body", None);
             self.peek().span
         };
         let span = impl_tok.span.join(end);
@@ -1034,7 +1043,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBrace) {
             self.previous().span
         } else {
-            self.error_missing_close("}", "expected `}` to close trait body");
+            self.error_missing_close("}", "expected `}` to close trait body", None);
             self.peek().span
         };
         let span = trait_tok.span.join(end);
@@ -1062,7 +1071,7 @@ impl<'a> Parser<'a> {
         }
         let params = self.parse_param_list();
         if !self.eat(TokenKind::RParen) {
-            self.error_missing_close(")", "expected `)` after parameters");
+            self.error_missing_close(")", "expected `)` after parameters", None);
         } else {
             self.pop_delim(TokenKind::RParen, self.previous().span);
         }
@@ -1347,7 +1356,7 @@ impl<'a> Parser<'a> {
         let rparen = if self.eat(TokenKind::RParen) {
             self.previous().span
         } else {
-            self.error_missing_close(")", "expected `)` to close destructuring pattern");
+            self.error_missing_close(")", "expected `)` to close destructuring pattern", None);
             self.peek().span
         };
         // Parse `:=`
@@ -1579,7 +1588,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBrace) {
             self.previous().span
         } else {
-            self.error_missing_close("}", "expected `}` to close enum body");
+            self.error_missing_close("}", "expected `}` to close enum body", None);
             self.peek().span
         };
         let span = enum_tok.span.join(end);
@@ -1736,7 +1745,7 @@ impl<'a> Parser<'a> {
         }
         let params = self.parse_param_list();
         if !self.eat(TokenKind::RParen) {
-            self.error_missing_close(")", "expected `)` after parameters");
+            self.error_missing_close(")", "expected `)` after parameters", None);
         } else {
             self.pop_delim(TokenKind::RParen, self.previous().span);
         }
@@ -1841,7 +1850,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBracket) {
             self.previous().span
         } else {
-            self.error_missing_close("]", "expected `]` to close generic parameters");
+            self.error_missing_close("]", "expected `]` to close generic parameters", None);
             self.peek().span
         };
         let bracket_span = open.span.join(end);
@@ -1910,7 +1919,7 @@ impl<'a> Parser<'a> {
         let end = if self.eat(TokenKind::RBracket) {
             self.previous().span
         } else {
-            self.error_missing_close("]", "expected `]` to close generic parameters");
+            self.error_missing_close("]", "expected `]` to close generic parameters", None);
             self.peek().span
         };
         let bracket_span = open.span.join(end);
@@ -1999,7 +2008,7 @@ impl<'a> Parser<'a> {
                 let end = if self.eat_close(TokenKind::RParen) {
                     self.previous().span
                 } else {
-                    self.error_missing_close(")", "expected `)` to close decorator arguments");
+                    self.error_missing_close(")", "expected `)` to close decorator arguments", None);
                     self.peek().span
                 };
                 (args, named, end)

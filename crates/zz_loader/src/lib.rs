@@ -164,6 +164,10 @@ struct Loader {
     visiting: HashSet<PathBuf>,
     done: HashSet<PathBuf>,
     errors: Vec<LoadError>,
+    /// Parse/lex errors per file, keyed by canonical path. Used to seed
+    /// `checker.errors` so that declarations with broken initializers don't
+    /// produce spurious unused-variable warnings.
+    parse_errors_by_file: HashMap<PathBuf, Vec<zz_diag_core::RawDiag>>,
     /// Cross-module seed: only `pub` items from previously loaded modules.
     funcs: HashMap<String, FuncSig>,
     bindings: HashMap<String, Type>,
@@ -475,6 +479,7 @@ fn load_program_impl(
         seed_struct_keys: HashSet::new(),
         seed_alias_keys: HashSet::new(),
         seed_enum_keys: HashSet::new(),
+        parse_errors_by_file: HashMap::new(),
         contributed_seeds: false,
         use_cache,
         pkg_cache: HashMap::new(),
@@ -1493,26 +1498,18 @@ impl Loader {
                 // semicolon) are reported to the user but must not silently
                 // drop the module — otherwise `atomic { x = 1; x = 2 }`
                 // would run with no lock and lose updates under contention.
-                let has_errors = parsed
-                    .errors
-                    .iter()
-                    .any(|d| d.severity == zz_frontend::diag::Severity::Error);
-                if has_errors {
-                    self.errors.push(LoadError {
-                        name: path.display().to_string(),
-                        source,
-                        diags: parsed.errors,
-                    });
-                    return Ok(());
-                }
-                // Report warnings (without aborting) so the user still sees
-                // them even though the module loads and runs.
+                // Report all parse diagnostics (errors and warnings) without
+                // aborting: type checking still runs on the recovered AST, so
+                // a parse error in one function must not suppress type errors
+                // in another function of the same file (#2 cascading).
                 if !parsed.errors.is_empty() {
                     self.errors.push(LoadError {
                         name: path.display().to_string(),
                         source: source.clone(),
                         diags: parsed.errors.clone(),
                     });
+                    self.parse_errors_by_file
+                        .insert(canon.clone(), parsed.errors.clone());
                 }
 
                 // Expand explicit decorators before import scanning and namespacing
@@ -3503,6 +3500,10 @@ impl Loader {
                                 std::mem::take(&mut self.traits),
                                 std::mem::take(&mut self.trait_impls),
                                 &module_ns,
+                                self.parse_errors_by_file
+                                    .get(path)
+                                    .map(|v| v.as_slice())
+                                    .unwrap_or(&[]),
                             );
                             (checked, Some(key), Some(st))
                         }
@@ -3521,6 +3522,10 @@ impl Loader {
                             std::mem::take(&mut self.traits),
                             std::mem::take(&mut self.trait_impls),
                             &module_ns,
+                            self.parse_errors_by_file
+                                .get(path)
+                                .map(|v| v.as_slice())
+                                .unwrap_or(&[]),
                         );
                         (checked, None, Some(st))
                     }
@@ -3537,6 +3542,10 @@ impl Loader {
                     std::mem::take(&mut self.traits),
                     std::mem::take(&mut self.trait_impls),
                     &module_ns,
+                    self.parse_errors_by_file
+                        .get(path)
+                        .map(|v| v.as_slice())
+                        .unwrap_or(&[]),
                 );
                 (checked, None, Some(st))
             };

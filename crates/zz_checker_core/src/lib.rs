@@ -490,6 +490,10 @@ pub struct Checker {
     /// Names defined in the current scope with their spans — for unused
     /// variable warnings. Each scope level has its own map.
     pub defined_names: Vec<HashMap<String, DefinedBinding>>,
+    /// Names of declarations whose initializer had a parse/lex error.
+    /// Unused-variable and discarded-tail warnings are suppressed for these,
+    /// since the declaration itself is already broken.
+    pub poisoned_decls: std::collections::HashSet<String>,
     /// Tracks whether the most recent `lookup()` produced an "undefined
     /// variable" error.  Used by `check_call` to suppress the secondary
     /// "cannot call a value of type unit" cascading error.
@@ -673,6 +677,7 @@ impl Checker {
             shadow_probes: Vec::new(),
             deferred_type_errors: Vec::new(),
             pub_names: std::collections::HashSet::new(),
+            poisoned_decls: std::collections::HashSet::new(),
             local_funcs: std::collections::HashSet::new(),
             local_structs: std::collections::BTreeSet::new(),
             local_enums: std::collections::BTreeSet::new(),

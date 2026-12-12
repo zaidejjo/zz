@@ -4173,6 +4173,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "zz_checker",
+ "zz_diag_core",
  "zz_frontend",
  "zz_ir",
  "zz_plugin",

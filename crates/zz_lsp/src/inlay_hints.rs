@@ -346,6 +346,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         inlay_hints(&parsed.program, source, Some(&cr), None)
     }
@@ -463,6 +464,7 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         let range = Range {
             start: Position {

@@ -244,15 +244,15 @@ pub(crate) fn check_filled_slots(
                     _ => at,
                 };
                 if let Err(mut e) = checker.unifier.unify(&at, &expected) {
-                    // Int→Float coercion: allow passing Int literal/value
-                    // to a *concrete* Float param; codegen inserts a
-                    // `(double)` cast at monomorphized call sites. Do NOT
-                    // coerce when the expected type is an inference
-                    // variable/generic `T` — `add(2.1, 3)` for
-                    // `func add<T: Num>(x: T, y: T)` must reject, because
-                    // `T` cannot be both Float and Int. For named params,
-                    // keep context info before falling through.
-                    let allow_coerce = matches!(ps[i], Type::Float)
+                    // Int→Float coercion: allow passing an Int literal/value
+                    // to a Float param; codegen inserts a `(double)` cast at
+                    // monomorphized call sites. `expected` is already
+                    // resolved (see above), so this also covers a generic
+                    // `T` that has been unified to `Float` by an earlier
+                    // argument — e.g. `add(2.1, 3)` for
+                    // `func add<T: Num>(x: T, y: T)` coerces `3` to `3.0`
+                    // with `T = Float`. Do NOT coerce Float→Int.
+                    let allow_coerce = matches!(expected, Type::Float)
                         && matches!((&at, &expected), (Type::Int, Type::Float));
                     if allow_coerce {
                         // treated as matched; skip error reporting

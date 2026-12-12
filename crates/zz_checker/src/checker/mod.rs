@@ -31,6 +31,7 @@ pub fn check_program(
     initial_structs: HashMap<String, StructSig>,
     initial_aliases: HashMap<String, AliasSig>,
     initial_enums: HashMap<String, EnumSig>,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckResult {
     check_program_impl(
         program,
@@ -43,6 +44,7 @@ pub fn check_program(
         HashMap::new(),
         HashMap::new(),
         "",
+        parse_errors,
     )
     .result
 }
@@ -57,6 +59,7 @@ pub fn check_program_with_consts(
     initial_aliases: HashMap<String, AliasSig>,
     initial_enums: HashMap<String, EnumSig>,
     initial_consts: HashMap<String, Span>,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckResult {
     check_program_impl(
         program,
@@ -69,6 +72,7 @@ pub fn check_program_with_consts(
         HashMap::new(),
         initial_consts,
         "",
+        parse_errors,
     )
     .result
 }
@@ -89,6 +93,7 @@ pub fn check_program_typed(
     initial_enums: HashMap<String, EnumSig>,
     initial_traits: HashMap<String, TraitSig>,
     initial_trait_impls: HashMap<String, Vec<String>>,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> (CheckResult, std::collections::HashMap<SpanKey, Type>) {
     let out = check_program_impl(
         program,
@@ -101,6 +106,7 @@ pub fn check_program_typed(
         initial_trait_impls,
         HashMap::new(),
         "",
+        parse_errors,
     );
     (out.result, out.span_types)
 }
@@ -118,6 +124,7 @@ pub fn check_program_with_module_ns(
     initial_aliases: HashMap<String, AliasSig>,
     initial_enums: HashMap<String, EnumSig>,
     module_ns: &str,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckResult {
     check_program_impl(
         program,
@@ -130,6 +137,7 @@ pub fn check_program_with_module_ns(
         HashMap::new(),
         HashMap::new(),
         module_ns,
+        parse_errors,
     )
     .result
 }
@@ -149,6 +157,7 @@ pub fn check_program_with_module_ns_typed(
     initial_traits: HashMap<String, TraitSig>,
     initial_trait_impls: HashMap<String, Vec<String>>,
     module_ns: &str,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> (CheckResult, HashMap<SpanKey, Type>) {
     let outcome = check_program_impl(
         program,
@@ -161,6 +170,7 @@ pub fn check_program_with_module_ns_typed(
         initial_trait_impls,
         HashMap::new(),
         module_ns,
+        parse_errors,
     );
     (outcome.result, outcome.span_types)
 }
@@ -181,6 +191,7 @@ fn check_program_impl(
     initial_trait_impls: HashMap<String, Vec<String>>,
     initial_consts: HashMap<String, Span>,
     module_ns: &str,
+    parse_errors: &[zz_diag_core::RawDiag],
 ) -> CheckerOutcome {
     // Resolve explicit decorators first: `@dec func f` becomes `f__inner` +
     // a same-signature wrapper, so all downstream passes see ordinary
@@ -209,6 +220,10 @@ fn check_program_impl(
         initial_trait_impls,
         initial_consts,
     );
+    // Seed parse/lex errors so the checker can suppress spurious follow-on
+    // warnings (e.g. unused variable on a declaration whose initializer had
+    // a lex error like `f := 3.`).
+    checker.errors.extend(parse_errors.iter().cloned());
     // Offset fresh-var ids above any `Var(id)` carried in seed signatures
     // from already-checked modules. Those ids were allocated by a previous
     // checker's unifier; reusing them here would unify unrelated types
@@ -260,29 +275,118 @@ fn check_program_impl(
     // option, or other indirection) stays an error, reported when the
     // real signature lands in Pass 1/1b. The placeholders are always
     // overwritten below; a duplicate definition still errors there.
-    for stmt in &program.stmts {
-        match stmt {
-            Stmt::Struct { name, generics, .. } => {
-                checker.structs.entry(name.join(".")).or_insert(StructSig {
-                    generics: generics.iter().map(|g| g.name.clone()).collect(),
-                    fields: Vec::new(),
-                });
+    //
+    // Recursively walks into function and impl-method bodies so that
+    // structs/enums defined inside a function body are registered before
+    // any use site (e.g. `struct Point { ... }` then `Point{...}` in the
+    // same function).
+    fn collect_structs_enums(checker: &mut Checker, stmts: &[Stmt]) {
+        // Sub-pass A: register every struct/enum name as a placeholder first,
+        // so fields and payloads may reference their own type or each other
+        // in *either* declaration order. Recurses into func/impl bodies so
+        // locally-defined names are registered before any use site.
+        for stmt in stmts {
+            match stmt {
+                Stmt::Struct { name, generics, .. } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    checker
+                        .structs
+                        .entry(full_name.clone())
+                        .or_insert_with(|| StructSig {
+                            generics: gen_names.clone(),
+                            fields: Vec::new(),
+                        });
+                }
+                Stmt::Enum {
+                    name,
+                    generics,
+                    variable,
+                    ..
+                } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    checker
+                        .enums
+                        .entry(full_name.clone())
+                        .or_insert_with(|| EnumSig {
+                            generics: gen_names.clone(),
+                            variants: Vec::new(),
+                            variable: *variable,
+                        });
+                }
+                Stmt::Func { body, .. } => {
+                    collect_structs_enums(checker, &body.stmts);
+                }
+                Stmt::Impl { methods, .. } => {
+                    for method in methods {
+                        if let Stmt::Func { body, .. } = method {
+                            collect_structs_enums(checker, &body.stmts);
+                        }
+                    }
+                }
+                _ => {}
             }
-            Stmt::Enum {
-                name,
-                generics,
-                variable,
-                ..
-            } => {
-                checker.enums.entry(name.join(".")).or_insert(EnumSig {
-                    generics: generics.iter().map(|g| g.name.clone()).collect(),
-                    variants: Vec::new(),
-                    variable: *variable,
-                });
+        }
+        // Sub-pass B: now that every name is registered, resolve field and
+        // payload types. Recurses into func/impl bodies so locally-defined
+        // structs/enums also get their fields resolved.
+        for stmt in stmts {
+            match stmt {
+                Stmt::Struct {
+                    name,
+                    generics,
+                    fields,
+                    ..
+                } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    let sig_fields = fields
+                        .iter()
+                        .map(|(fname, fty)| {
+                            (fname.name.clone(), checker.ast_to_type(fty, &gen_names))
+                        })
+                        .collect();
+                    if let Some(sig) = checker.structs.get_mut(&full_name) {
+                        sig.fields = sig_fields;
+                        sig.generics = gen_names;
+                    }
+                }
+                Stmt::Enum {
+                    name,
+                    generics,
+                    variants,
+                    variable,
+                    ..
+                } => {
+                    let full_name = name.join(".");
+                    let gen_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
+                    let mut resolved = Vec::new();
+                    for (vname, payload) in variants {
+                        let pty = payload.as_ref().map(|t| checker.ast_to_type(t, &gen_names));
+                        resolved.push((vname.name.clone(), pty));
+                    }
+                    if let Some(sig) = checker.enums.get_mut(&full_name) {
+                        sig.variants = resolved;
+                        sig.generics = gen_names;
+                        sig.variable = *variable;
+                    }
+                }
+                Stmt::Func { body, .. } => {
+                    collect_structs_enums(checker, &body.stmts);
+                }
+                Stmt::Impl { methods, .. } => {
+                    for method in methods {
+                        if let Stmt::Func { body, .. } = method {
+                            collect_structs_enums(checker, &body.stmts);
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
+    collect_structs_enums(&mut checker, &program.stmts);
 
     // Pass 1a: register type aliases. Raw targets are recorded first so
     // aliases may reference structs regardless of order; conversion to
@@ -1788,6 +1892,7 @@ mod span_scope_tests {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         assert!(res.errors.is_empty(), "check: {:?}", res.errors);
         assert!(types.values().any(|t| matches!(t, Type::Int)));

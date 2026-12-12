@@ -811,10 +811,13 @@ impl TypeCheckOps for Checker {
         let last = block.stmts.len().saturating_sub(1);
         for (i, stmt) in block.stmts.iter().enumerate() {
             if let Some(how) = diverged {
-                self.errors.push(warning_at(
-                    format!("unreachable code after diverging {how}"),
-                    stmt.span(),
-                ));
+                self.errors.push(
+                    warning_at(
+                        format!("unreachable code after diverging {how}"),
+                        stmt.span(),
+                    )
+                    .with_code(ErrorCode(40)),
+                );
             }
             // The tail expression is the block's value — unless the
             // block itself is discarded (loop bodies) or top-level code.
@@ -893,6 +896,7 @@ impl TypeCheckOps for Checker {
             Type::Result(_, _) => {
                 self.errors.push(
                     warning_at("unused `Result` — errors are silently discarded", e.span())
+                        .with_code(ErrorCode(61))
                         .with_note(
                             "use `?` to propagate, `match` to handle, or `_ :=` to ignore it explicitly",
                         ),
@@ -904,6 +908,7 @@ impl TypeCheckOps for Checker {
                         "unused `Option` — a missing value is silently discarded",
                         e.span(),
                     )
+                    .with_code(ErrorCode(61))
                     .with_note(
                         "use `?` to propagate, `match` to handle, or `_ :=` to ignore it explicitly",
                     ),
@@ -2098,7 +2103,7 @@ impl TypeCheckOps for Checker {
                                 format!("integer {what} by zero (divisor is literal `0`)"),
                                 right.span(),
                             )
-                            .with_code(ErrorCode(7)),
+                            .with_code(ErrorCode(9)),
                         );
                         return Type::Error;
                     }
@@ -4170,7 +4175,17 @@ impl TypeCheckOps for Checker {
         // Implicit return type (no `->` annotation): warn when the body's
         // tail expression has a non-unit type, since it is silently
         // discarded and the function effectively returns `unit`.
-        if matches!(resolved_ret, Type::Var(_))
+        // Skip if any declaration in the body had a parse/lex error
+        // (poisoned declaration) — that declaration is already broken.
+        let body_has_poisoned = body.stmts.iter().any(|s| {
+            if let Stmt::Decl { name, .. } = s {
+                self.poisoned_decls.contains(&name.name)
+            } else {
+                false
+            }
+        });
+        if !body_has_poisoned
+            && matches!(resolved_ret, Type::Var(_))
             && !matches!(
                 resolved_body,
                 Type::Unit | Type::Void | Type::Never | Type::Error
@@ -4185,6 +4200,7 @@ impl TypeCheckOps for Checker {
                 ),
                 span,
             )
+            .with_code(ErrorCode(76))
             .with_note(
                 "add an explicit `->` return type, or end the body with `return` / `()` to silence this warning",
             );
