@@ -7,7 +7,8 @@ error: Z0001: undefined variable `math.PI`
 5 | println(math.PI)
 | ^^^^^^^
 = add `import std.math` at the top of the file to use `math.PI`
-warning: unused import `PI`
+
+warning: Z0038: unused import `PI`
 
 --> <path>
 |

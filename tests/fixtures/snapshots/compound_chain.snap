@@ -7,4 +7,17 @@ hint: split into separate statements
 |
 5 | x += y += 1
 | ^^
+
+error: expected expression, found `+=`
+
+--> <path>
+|
+5 | x += y += 1
+| ^^
+error: Z0011: cannot assign to this expression
+
+--> <path>
+|
+5 | x += y += 1
+| ^^
 zz: 1 file(s) failed type-check

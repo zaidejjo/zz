@@ -6,12 +6,14 @@ error: duplicate definition of method `str.shout`
 |
 10 | func shout(self) -> str {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 error: previous definition here
 
 --> <path>
 |
 4 | func shout(self) -> str {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 warning: unused impl method `str.shout`, consider prefixing with `_shout` or removing it
 
 = method is never called

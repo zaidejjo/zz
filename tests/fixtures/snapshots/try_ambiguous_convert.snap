@@ -6,29 +6,35 @@ error: ambiguous conversion from `try_ambiguous_convert.ErrA`: already converts 
 |
 10 | func convert_to_ErrB2(self) -> ErrB {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 error: previous conversion here
 
 --> <path>
 |
 7 | func convert_to_ErrB(self) -> ErrB {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 error: Z0006: function returns `try_ambiguous_convert.ErrB` but its body can fall through; add `return `
 
 --> <path>
 |
 11 | ErrB{msg: self.msg}
-| ^^^^^^^^^^^^^^^^^^^ help: add `return`
+| ^^^^^^^^^^^^^^^^^^^ help: add `return` ``return ``
 
 = named functions return a value only through `return`; the last expression is discarded
+
 warning: unused struct field `try_ambiguous_convert.ErrB.msg`, consider prefixing with `_msg` or removing it
 
 = field is never read
+
 warning: unused struct `try_ambiguous_convert.ErrA`, consider prefixing with `_try_ambiguous_convert.ErrA` or removing it
 
 = struct is never used
+
 warning: unused impl method `try_ambiguous_convert.ErrA.convert_to_ErrB`, consider prefixing with `_convert_to_ErrB` or removing it
 
 = method is never called
+
 warning: unused impl method `try_ambiguous_convert.ErrA.convert_to_ErrB2`, consider prefixing with `_convert_to_ErrB2` or removing it
 
 = method is never called

@@ -7,4 +7,10 @@ error: `=` in condition does assignment; use `==` to compare
 5 | if countr = 5 {
 | ^ help: replace with `==`
 
+error: Z0015: expected `bool`, found `int`
+
+--> <path>
+|
+5 | if countr = 5 {
+| ^^^^^^
 zz: 1 file(s) failed type-check

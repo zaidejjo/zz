@@ -6,11 +6,12 @@ error: unknown type `strng`
 |
 3 | x:strng = "hello"
 | ^^^^^
-warning: unused variable `x` is never read, consider prefixing with `_x`
+
+warning: Z0037: unused variable `x` is never read, consider prefixing with `_x`
 
 --> <path>
 |
 3 | x:strng = "hello"
-| ^ help: rename to
+| ^ help: rename to ``_x``
 
 zz: 1 file(s) failed type-check

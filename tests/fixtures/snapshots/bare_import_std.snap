@@ -7,7 +7,7 @@ hint: import a concrete module, e.g. `import std.str`
 |
 1 | <path> features: error-case, imports
 | ^
-warning: unused import `std`
+warning: Z0038: unused import `std`
 
 --> <path>
 |

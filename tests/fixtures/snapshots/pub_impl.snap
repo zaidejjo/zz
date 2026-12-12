@@ -7,4 +7,15 @@ hint: impl methods are always public, remove the `pub` keyword
 |
 5 | pub impl Point {
 | ^^^^
+warning: unused struct field `pub_impl.Point.y`, consider prefixing with `_y` or removing it
+
+= field is never read
+
+warning: unused struct `pub_impl.Point`, consider prefixing with `_pub_impl.Point` or removing it
+
+= struct is never used
+
+warning: unused impl method `pub_impl.Point.dist`, consider prefixing with `_dist` or removing it
+
+= method is never called
 zz: 1 file(s) failed type-check

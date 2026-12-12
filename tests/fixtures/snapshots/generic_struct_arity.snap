@@ -6,6 +6,7 @@ error: struct `generic_struct_arity.Box` takes 1 type argument (e.g. `generic_st
 |
 4 | b: Box = Box{ v: 1 }
 | ^^^
+
 error: type argument arity mismatch
 
 --> <path>
@@ -18,12 +19,14 @@ error: type argument arity mismatch
 | ----------- found `generic_struct_arity.Box` here
 
 = to fix: change the annotation to `generic_struct_arity.Box<int>` or convert the value
-warning: unused variable `b` is never read, consider prefixing with `_b`
+
+warning: Z0037: unused variable `b` is never read, consider prefixing with `_b`
 
 --> <path>
 |
 4 | b: Box = Box{ v: 1 }
-| ^ help: rename to
+| ^ help: rename to ``_b``
+
 
 warning: unused struct field `generic_struct_arity.Box.v`, consider prefixing with `_v` or removing it
 

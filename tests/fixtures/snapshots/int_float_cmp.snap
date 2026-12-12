@@ -6,5 +6,14 @@ error: Z0035: cannot compare `int` with `float`. Use `float(x)` to cast
 |
 5 | if x == y {
 | ^^^^^^
+--> <path>
+
+5 | if x == y {
+| - left operand: `{from}` here
+--> <path>
+
+5 | if x == y {
+| - right operand: `{to}` here
+
 = cast `int` to `float` with `float(...)` on the mismatched side
 zz: 1 file(s) failed type-check

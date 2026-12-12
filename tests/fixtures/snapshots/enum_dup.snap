@@ -6,15 +6,18 @@ error: duplicate definition of enum `enum_dup.Token`
 |
 7 | enum Token {
 | ^^^^^^^^^^^^^^^^^^^^^^^
+
 error: previous definition here
 
 --> <path>
 |
 3 | enum Token {
 | ^^^^^^^^^^^^^^^^^^^^^^^
+
 warning: unused enum variant `enum_dup.Token.Eof`, consider prefixing with `_Eof` or removing it
 
 = variant is never constructed or pattern-matched
+
 warning: unused enum `enum_dup.Token`, consider prefixing with `_enum_dup.Token` or removing it
 
 = enum is never used

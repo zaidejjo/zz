@@ -6,6 +6,7 @@ error: Z0001: undefined variable `math`
 |
 3 | println(math.sin(0.0))
 | ^^^^^^^^
+
 error: Z0001: undefined variable `math.sin`
 
 --> <path>

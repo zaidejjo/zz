@@ -8,5 +8,5 @@ error: Z0001: undefined variable `sin`
 | ^^^
 = to use `sin`, add `import std.math` at the top of the file
 = `std.math.sin` — sine of an angle in radians
-= or `import std.math` and call `math.sin(...)`
+= or `import std.math(sin)` and call `sin(...)`
 zz: 1 file(s) failed type-check

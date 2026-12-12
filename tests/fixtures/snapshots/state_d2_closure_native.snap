@@ -7,7 +7,8 @@ hint: wrap the statement in `atomic { }` (reads of state are allowed without `at
 |
 8 | data = std.vec.sort_by(data, |a, b| a - b)
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-error: closure literal cannot appear in a statement that touches `state`
+
+error: Z0053: closure literal cannot appear in a statement that touches `state`
 hint: wrap the statement in `atomic { }`
 
 --> <path>

@@ -1,0 +1,29 @@
+first module that broke: <path> <path>
+
+error: Z0002: value of type `int` discarded: `if` without `else` used as a statement must end in `unit`
+
+--> <path>
+|
+4 | 1
+| ^
+= assign the value or end the branch with a statement of type `unit`
+
+error: Z0002: type mismatch: expected `int`, found `unit`
+
+--> <path>
+|
+3 | if true {
+| ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: Z0006: function returns `int` but its body can fall through; add `return `
+
+--> <path>
+|
+3 | if true {
+| ^^^^^^^^^^^^^^^^^^^^^^^^^
+= named functions return a value only through `return`; the last expression is discarded
+
+warning: unused private function `fixit_missing_return.f`, consider prefixing with `_fixit_missing_return.f` or removing it
+
+= function is never called or referenced
+zz: 1 file(s) failed type-check

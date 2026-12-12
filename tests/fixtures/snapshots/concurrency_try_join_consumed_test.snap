@@ -1,0 +1,9 @@
+first module that broke: <path> <path>
+
+warning: Z0061: unused `Option` — a missing value is silently discarded
+
+--> <path>
+|
+8 | task.try_join(h)
+| ^^^^^^^^^^^^^^^^
+= use `?` to propagate, `match` to handle, or `_ :=` to ignore it explicitly

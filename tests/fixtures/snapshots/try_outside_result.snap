@@ -7,6 +7,7 @@ error: `?` on `Result` cannot propagate through a function returning `int`
 8 | x := try fetch()
 | ^^^^^^^^^^^
 = to use `?` here, change the return type to `Result<int, str>`
+
 warning: unused private function `try_outside_result.bad`, consider prefixing with `_try_outside_result.bad` or removing it
 
 = function is never called or referenced
