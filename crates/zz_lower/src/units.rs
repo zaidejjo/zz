@@ -1930,7 +1930,7 @@ mod tests {
         let units = lower_merged(no_conc);
         for u in &units.units {
             assert!(
-                !u.code.contains("zz_state_lock"),
+                !u.code.contains("zz_state_write_lock"),
                 "unit {}: lock should be elided without concurrency:\n{}",
                 u.ns,
                 u.code
@@ -1944,7 +1944,7 @@ mod tests {
         let found = units2
             .units
             .iter()
-            .any(|u| u.code.contains("zz_state_lock"));
+            .any(|u| u.code.contains("zz_state_write_lock"));
         assert!(
             found,
             "lock should be present with concurrency in any unit:\n{}",
