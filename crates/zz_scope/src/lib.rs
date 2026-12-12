@@ -711,15 +711,15 @@ impl ScopeOps for Checker {
                         }
                         if providers.len() == 1 {
                             let m = &providers[0];
-                            // Primary fixit: full-module import so `m.name(...)` works.
+                            // Primary fixit: selective import so bare `name` works as typed.
                             diag = diag.with_fixit(FixIt::safe(
                                 Span::new(0, 0),
-                                format!("import std.{m}\n"),
-                                "add import",
+                                format!("import std.{m}({name})\n"),
+                                "add selective import",
                             ));
-                            // Secondary note: alternative selective import so bare `name` works as typed.
+                            // Secondary note: alternative full-module import.
                             diag = diag.with_note(format!(
-                                "or `import std.{m}({name})` and call `{name}(...)`",
+                                "or `import std.{m}` and call `{m}.{name}(...)`",
                                 m = m,
                                 name = name
                             ));
