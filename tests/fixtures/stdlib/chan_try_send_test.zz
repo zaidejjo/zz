@@ -1,0 +1,7 @@
+// features: closures, imports, locals, print, std-chan, std-task
+// E2E: chan.try_send — non-blocking send succeeds without blocking.
+import std.chan
+
+c := std.chan()
+std.chan.try_send(c, 42)
+println("try_send_ok")

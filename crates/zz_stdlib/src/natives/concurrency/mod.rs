@@ -33,8 +33,8 @@ use zz_runtime::value::{ChanInner, ChanState};
 /// `chan()` — create a new unbounded channel.
 /// Hard cap on channel spill queue depth. Prevents a fast producer +
 /// slow/no consumer from causing unbounded memory growth (OOM).
-/// Each spill entry is one `Value` (16 bytes), so 100_000 ≈ 1.6 MiB.
-pub(crate) const CHAN_SPILL_CAP: usize = 100_000;
+/// Each spill entry is one `Value` (16 bytes), so 1_000_000 ≈ 16 MiB.
+pub(crate) const CHAN_SPILL_CAP: usize = 1_000_000;
 
 pub(crate) fn chan_new(
     _interp: &mut Interp,
@@ -50,24 +50,30 @@ pub(crate) fn chan_new(
         spill_cap: AtomicUsize::new(CHAN_SPILL_CAP),
         green_parked: AtomicBool::new(false),
         cvar_waiters: AtomicUsize::new(0),
+        send_parked: AtomicBool::new(false),
         inner: Mutex::new(ChanInner {
             queue: VecDeque::new(),
             green_waiters: Vec::new(),
+            send_waiters: Vec::new(),
         }),
         cvar: Condvar::new(),
     });
     Ok(Value::Chan(state))
 }
 
-/// `chan.send(ch, v)` — push a value into the channel.
+/// `chan.send(ch, v)` — push a value into the channel (blocking default).
 ///
 /// MPS fast path: the value is enqueued lock-free into the ring. If no
 /// waiter can exist (`green_parked` clear and `cvar_waiters` zero) the
 /// mutex is skipped entirely — one uncontended lock (~25ns) saved per
-/// send. If a waiter may be racing or the ring is full, the slow path
-/// takes the mutex to preserve the no-lost-wakeup guarantee.
-pub(crate) fn chan_send(
-    _interp: &mut Interp,
+/// send. If the ring is full, the value spills to the bounded spill queue
+/// under the mutex. Once `spill >= spill_cap`, the sender parks: on an
+/// executor thread at interp depth 0 it yields (`ChanSendWait`) and the
+/// executor requeues it to retry; on the main thread / nested frames it
+/// blocks on the condvar until a receive drains the spill below the cap.
+/// Returns `Unit` on success (may park/yield first).
+pub(crate) fn chan_send_blocking(
+    interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
@@ -88,6 +94,7 @@ pub(crate) fn chan_send(
                 Ok(()) => {
                     if !state.green_parked.load(Ordering::Acquire)
                         && state.cvar_waiters.load(Ordering::Acquire) == 0
+                        && !state.send_parked.load(Ordering::Acquire)
                     {
                         // No waiter can be racing: the value sits in the
                         // ring and the next recv pops it lock-free.
@@ -104,19 +111,12 @@ pub(crate) fn chan_send(
                 }
                 Err(back) => {
                     // Ring full — spill under the mutex. The spill queue is
-                    // bounded by `spill_cap`; once it fills, return an error
-                    // instead of growing RSS without bound (OOM on fast
-                    // producer / slow-or-no consumer).
+                    // bounded by `spill_cap`; once it fills, park the sender
+                    // instead of growing RSS without bound.
                     if state.spill.load(Ordering::Acquire)
                         >= state.spill_cap.load(Ordering::Acquire)
                     {
-                        return Err(EvalError::new(
-                            format!(
-                                "chan.send: channel spill queue full (cap {})",
-                                state.spill_cap.load(Ordering::Acquire)
-                            ),
-                            span,
-                        ));
+                        return park_or_block_send(interp, &state, back, span);
                     }
                     let mut guard = state.inner.lock().map_err(|e| {
                         EvalError::new(format!("chan.send: lock poisoned: {e}"), span)
@@ -135,6 +135,117 @@ pub(crate) fn chan_send(
     }
 }
 
+/// `chan.try_send(ch, v)` — non-blocking send. Returns `Unit` when the
+/// value was enqueued (ring or spill), or an `EvalError` when the spill
+/// queue is full. Never parks or yields: the explicit opt-in for callers
+/// that must not block.
+pub(crate) fn chan_try_send(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let ch = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument `ch` for chan.try_send", span))?;
+    let v = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument `v` for chan.try_send", span))?;
+
+    match ch {
+        Value::Chan(state) => {
+            use std::sync::atomic::Ordering;
+            match state.ring.try_enqueue(v) {
+                Ok(()) => {
+                    if !state.green_parked.load(Ordering::Acquire)
+                        && state.cvar_waiters.load(Ordering::Acquire) == 0
+                        && !state.send_parked.load(Ordering::Acquire)
+                    {
+                        return Ok(Value::Unit);
+                    }
+                    let guard = state.inner.lock().map_err(|e| {
+                        EvalError::new(format!("chan.try_send: lock poisoned: {e}"), span)
+                    })?;
+                    service_chan_waiters(&state, guard, span);
+                    Ok(Value::Unit)
+                }
+                Err(back) => {
+                    if state.spill.load(Ordering::Acquire)
+                        >= state.spill_cap.load(Ordering::Acquire)
+                    {
+                        return Err(EvalError::new(
+                            format!(
+                                "chan.try_send: channel spill queue full (cap {})",
+                                state.spill_cap.load(Ordering::Acquire)
+                            ),
+                            span,
+                        ));
+                    }
+                    let mut guard = state.inner.lock().map_err(|e| {
+                        EvalError::new(format!("chan.try_send: lock poisoned: {e}"), span)
+                    })?;
+                    guard.queue.push_back(back);
+                    state.spill.fetch_add(1, Ordering::Release);
+                    service_chan_waiters(&state, guard, span);
+                    Ok(Value::Unit)
+                }
+            }
+        }
+        other => Err(EvalError::new(
+            format!("chan.try_send: expected a channel, found `{other}`"),
+            span,
+        )),
+    }
+}
+
+/// Park (green thread) or block (main thread / nested) a sender whose
+/// spill queue is full. On the executor at depth 0, yield `ChanSendWait`
+/// so the executor parks the task and requeues it to retry; elsewhere
+/// block on the condvar until `spill < spill_cap`, then spill `back` and
+/// return `Unit`.
+fn park_or_block_send(
+    _interp: &mut Interp,
+    state: &Arc<ChanState>,
+    back: Value,
+    span: Span,
+) -> Result<Value, EvalError> {
+    use zz_runtime::value::{interp_depth, on_executor, request_yield, YieldReason};
+    use std::sync::atomic::Ordering;
+
+    if on_executor() && interp_depth() == 0 {
+        // Green task: yield; the executor parks via park_chan_send and
+        // requeues on wake, which re-runs chan_send_blocking → retries.
+        request_yield(YieldReason::ChanSendWait {
+            chan: Arc::clone(state),
+        });
+        return Ok(Value::Unit);
+    }
+    // Main thread or nested interpreter: block on the condvar under the
+    // lock until a recv drains the spill below the cap.
+    let mut guard = state
+        .inner
+        .lock()
+        .map_err(|e| EvalError::new(format!("chan.send: lock poisoned: {e}"), span))?;
+    loop {
+        if state.spill.load(Ordering::Acquire) < state.spill_cap.load(Ordering::Acquire) {
+            guard.queue.push_back(back);
+            state.spill.fetch_add(1, Ordering::Release);
+            service_chan_waiters(&state, guard, span);
+            return Ok(Value::Unit);
+        }
+        // Announce then wait: sends that drain signal only when sleepers
+        // are counted, so no wakeup is lost.
+        state.cvar_waiters.fetch_add(1, Ordering::AcqRel);
+        let waited = state.cvar.wait_while(guard, |_inner| {
+            state.spill.load(Ordering::Acquire) >= state.spill_cap.load(Ordering::Acquire)
+        });
+        state.cvar_waiters.fetch_sub(1, Ordering::AcqRel);
+        guard = waited.map_err(|e| {
+            EvalError::new(format!("chan.send: condvar wait failed: {e}"), span)
+        })?;
+    }
+}
 /// `chan.send_batch(ch, arr)` — push every element of `arr` into the
 /// channel in one operation. One mutex at most (only when the ring fills
 /// or a waiter exists), amortizing the lock over N sends for fan-in.
@@ -345,6 +456,22 @@ pub(crate) fn chan_recv(
             loop {
                 if let Some(v) = guard.queue.pop_front() {
                     state.spill.fetch_sub(1, Ordering::Release);
+                    // A drained spill entry made room below the cap: wake one
+                    // parked sender so it can retry its (blocked) send.
+                    if state.spill.load(Ordering::Acquire) < state.spill_cap.load(Ordering::Acquire)
+                        && state.send_parked.load(Ordering::Acquire)
+                    {
+                        let wid = guard.send_waiters.remove(0);
+                        if guard.send_waiters.is_empty() {
+                            state.send_parked.store(false, Ordering::Release);
+                        }
+                        drop(guard);
+                        Executor::wake_chan_sender(&state, wid);
+                    if state.cvar_waiters.load(Ordering::Acquire) > 0 {
+                        state.cvar.notify_one();
+                    }
+                    return Ok(v);
+                    }
                     return Ok(v);
                 }
                 if let Some(v) = state.ring.try_dequeue() {

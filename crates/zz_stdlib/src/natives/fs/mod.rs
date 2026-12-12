@@ -179,9 +179,11 @@ fn fresh_chan() -> Arc<zz_runtime::value::ChanState> {
         spill_cap: AtomicUsize::new(super::concurrency::CHAN_SPILL_CAP),
         green_parked: AtomicBool::new(false),
         cvar_waiters: AtomicUsize::new(0),
+        send_parked: AtomicBool::new(false),
         inner: Mutex::new(zz_runtime::value::ChanInner {
             queue: std::collections::VecDeque::new(),
             green_waiters: Vec::new(),
+            send_waiters: Vec::new(),
         }),
         cvar: Condvar::new(),
     })

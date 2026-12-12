@@ -1885,7 +1885,14 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         "std.chan.send".into(),
         NativeEntry {
             arity: 2,
-            f: concurrency::chan_send,
+            f: concurrency::chan_send_blocking,
+        },
+    );
+    m.insert(
+        "std.chan.try_send".into(),
+        NativeEntry {
+            arity: 2,
+            f: concurrency::chan_try_send,
         },
     );
     m.insert(
@@ -2447,7 +2454,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        435,
+        436,
         "natives registry count drifted; update this assertion"
     );
 

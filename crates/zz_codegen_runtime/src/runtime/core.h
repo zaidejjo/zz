@@ -571,6 +571,10 @@ struct zz_func {
 // atomic), so waiter-free traffic pays no futex wake at all.
 #define ZZ_RING_CAP 1024
 #define ZZ_RING_MASK (ZZ_RING_CAP - 1)
+/// Hard cap on channel spill queue depth. Prevents a fast producer +
+/// slow/no consumer from causing unbounded memory growth (OOM).
+/// Each spill entry is one zz_value (16 bytes), so 1_000_000 ≈ 16 MiB.
+#define ZZ_CHAN_SPILL_CAP 1000000
 
 // One ring slot: sequence number + payload, padded to a full cache line
 // so adjacent slots never share a line between producer and consumer
@@ -606,6 +610,16 @@ struct zz_chan {
     // count means every queued value sits in the ring in FIFO order, so
     // a lock-free ring pop is exactly ordered — no lock needed.
     size_t          spill_count; // __atomic
+    /// Hard cap on spill queue depth. Set at channel creation; immutable
+    /// thereafter. Once `spill_count >= spill_cap`, sends park instead of
+    /// growing RSS without bound (OOM on fast producer / slow-or-no consumer).
+    size_t          spill_cap; // immutable after creation
+    // Sender waiters (B3): green tasks parked in `zz_chan_send` on a full
+    // channel, woken (requeued to retry) by `zz_chan_recv` when the spill
+    // drains below the cap. Same node pool as green_waiters.
+    struct zz_green_waiter *swait_head;
+    struct zz_green_waiter *swait_tail;
+    size_t          swait_count; // __atomic
     // Green waiters (B3): suspended tasks/threads queued for direct
     // handoff on send (no condvar round-trip for task waiters). Sends
     // check the atomic count first and divert to the handoff path while
@@ -683,6 +697,9 @@ void zz_green_resumed(void);
 // never dispatch on a stale id (the handoff that requeues it is ordered
 // after the write by that lock).
 zz_value zz_chan_recv_green(zz_value chan, zz_task_frame *fr, int resume_id, int *err);
+zz_value zz_chan_send_green(zz_value chan, zz_value val, zz_task_frame *fr,
+                            int resume_id, int *err);
+zz_value zz_chan_try_send(zz_value chan, zz_value val, int *err);
 zz_value zz_task_join_recv_green(zz_value join, zz_task_frame *fr, int resume_id, int *err);
 
 // Task join handle for spawned threads.

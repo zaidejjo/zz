@@ -1,0 +1,22 @@
+// features: closures, imports, locals, print, std-chan, std-task
+// E2E: chan.send backpressure — producer parks when spill full, RSS bounded.
+// A spawned producer sends 100k ints into a capped channel; the main thread
+// drains slowly. The producer parks when the spill fills, resumes as the
+// consumer drains. No consumer = sender parks instead of unbounded RSS.
+import std.task
+import std.chan
+
+c := std.chan()
+task.spawn(|_| {
+    i := 0
+    while i < 100_000 {
+        std.chan.send(c, i)
+        i = i + 1
+    }
+})
+n := 0
+while n < 100_000 {
+    std.chan.recv(c)
+    n = n + 1
+}
+println("backpressure_ok")

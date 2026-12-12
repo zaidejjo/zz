@@ -611,6 +611,14 @@ impl Executor {
             }
         }
     }
+    /// Wake one sender parked by `chan.send` on a full channel: requeue it
+    /// so it re-runs `chan_send_blocking` and retries the ring/spill enqueue.
+    /// No value is delivered — the sender retries from the top of the send op.
+    pub(crate) fn wake_chan_sender(_chan: &Arc<ChanState>, wid: TaskId) {
+        // The parked sender's task is already stored in its registry entry
+        // (by `park_chan_send`). Just requeue it to retry `chan_send_blocking`.
+        Self::enqueue(wid);
+    }
 
     /// Run one task slice: take it, deliver any pending value, execute to
     /// completion or the next yield, then complete or park it.
@@ -707,6 +715,9 @@ impl Executor {
         match reason {
             YieldReason::ChanWait { chan } => {
                 Self::park_chan(&chan, &entry, task);
+            }
+            YieldReason::ChanSendWait { chan } => {
+                Self::park_chan_send(&chan, &entry, task);
             }
             YieldReason::JoinWait { handle } => {
                 Self::park_join(&handle, &entry, task);
@@ -831,6 +842,51 @@ impl Executor {
         inner.green_waiters.retain(|&w| w != id);
         if inner.green_waiters.is_empty() {
             chan.green_parked.store(false, Ordering::Release);
+        }
+    }
+    /// Park a sender on a full channel: spin briefly for ring space or
+    /// spill room, else register as a send waiter and put back (sleep).
+    /// The sender's value stays on the stack — on resume the whole
+    /// `chan_send_blocking` op re-executes from the top and retries
+    /// enqueue, so no deliver slot is needed.
+    fn park_chan_send(chan: &Arc<ChanState>, entry: &Arc<TaskEntry>, task: GreenTask) {
+        let id = task.id;
+        // Lock-free spin: spill room means the send can proceed immediately.
+        let start = std::time::Instant::now();
+        let mut room = false;
+        while start.elapsed() < SPIN_QUANTUM {
+            if chan.spill.load(Ordering::Acquire) < chan.spill_cap.load(Ordering::Acquire) {
+                room = true;
+                break;
+            }
+            std::hint::spin_loop();
+        }
+        if !room {
+            let mut inner = chan.inner.lock().unwrap();
+            // Announce-then-verify: register FIRST, then re-check the
+            // tiers under the same lock hold.
+            inner.send_waiters.push(id);
+            chan.send_parked.store(true, Ordering::Release);
+            if chan.spill.load(Ordering::Acquire) < chan.spill_cap.load(Ordering::Acquire) {
+                inner.send_waiters.retain(|&w| w != id);
+                if inner.send_waiters.is_empty() {
+                    chan.send_parked.store(false, Ordering::Release);
+                }
+                room = true;
+            }
+        }
+        match room {
+            true => {
+                // Room opened: requeue without parking; the task re-runs
+                // chan_send_blocking and retries enqueue.
+                entry.inner.lock().unwrap().task = Some(task);
+                Self::enqueue(id);
+            }
+            false => {
+                // Park: task stays in the registry entry; wake_chan_sender
+                // requeues it when a recv drains the spill below the cap.
+                entry.inner.lock().unwrap().task = Some(task);
+            }
         }
     }
 

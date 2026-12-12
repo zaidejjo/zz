@@ -218,6 +218,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     // the AOT runtime, so they are batch-eligible on every platform.
     ("stdlib", "concurrency_spawn_test.zz", false),
     ("stdlib", "channel_test.zz", false),
+    ("stdlib", "chan_try_send_test.zz", false),
     ("stdlib", "concurrency_batch_test.zz", true),
     ("stdlib", "concurrency_tasks_test.zz", true),
     ("stdlib", "concurrency_stress_test.zz", true),
