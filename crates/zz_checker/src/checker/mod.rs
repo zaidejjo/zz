@@ -330,6 +330,7 @@ fn check_program_impl(
                 _ => {}
             }
         }
+
         // Sub-pass B: now that every name is registered, resolve field and
         // payload types. Recurses into func/impl bodies so locally-defined
         // structs/enums also get their fields resolved.
@@ -388,14 +389,12 @@ fn check_program_impl(
             }
         }
     }
-    collect_structs_enums(&mut checker, &program.stmts);
-
     // Pass 1a: register type aliases. Raw targets are recorded first so
     // aliases may reference structs regardless of order; conversion to
     // resolved types happens after (nested aliases expand recursively
     // with cycle detection in `convert_alias`). Registered before struct
-    // collection so struct fields can reference aliases (e.g. `run: F`
-    // where `type F = func(int) -> int`).
+    // field resolution so struct fields can reference aliases
+    // (e.g. `run: F` where `type F = func(int) -> int`).
     let mut seen_aliases = HashMap::new();
     for stmt in &program.stmts {
         if let Stmt::TypeAlias {
@@ -449,6 +448,7 @@ fn check_program_impl(
             }
         }
     }
+    collect_structs_enums(&mut checker, &program.stmts);
 
     // Pass 1: register struct definitions (fields are resolved against the
     // struct registry, so structs may reference earlier structs). Structs
