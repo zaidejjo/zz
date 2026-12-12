@@ -1971,6 +1971,13 @@ impl Compiler {
             return false;
         };
         assert_eq!(name, var);
+        // String self-concat take only applies when the `Add` is string-typed
+        // (both operands are `str`). `Int + Int`, `Float + Float`, etc. must
+        // use the generic `+` operator; otherwise `StrConcatTake` would apply
+        // string concatenation to non-string operands at runtime.
+        if !matches!(self.type_of(value.span()), Some(zz_checker::Type::Str)) {
+            return false;
+        }
         let Expr::Binary { right: rhs, .. } = value else {
             return false;
         };
@@ -2987,12 +2994,24 @@ impl Compiler {
                 return;
             }
             if let Resolved::Env = self.resolve(&parts[0]) {
-                self.emit(Op::StorePathTake {
-                    home: TakeHome::Env(parts[0].clone()),
-                    parts: parts.to_vec(),
-                    span,
-                });
-                return;
+                // Only treat parts[0] as an env home when it is a confirmed
+                // env binding (a captured/local variable). An unknown name —
+                // such as the module root of a module-qualified top-level var
+                // (`t6.plain`) — resolves to Env by default but is not an env
+                // binding, so StorePathTake { Env(...) } would fail at
+                // runtime with `undefined variable <module>`. Fall through to
+                // StorePath -> assign_path instead, which resolves
+                // `module.var` through the environment.
+                let parts0_is_env_binding =
+                    self.locals.iter().any(|l| l.name == parts[0] && l.in_env);
+                if parts0_is_env_binding {
+                    self.emit(Op::StorePathTake {
+                        home: TakeHome::Env(parts[0].clone()),
+                        parts: parts.to_vec(),
+                        span,
+                    });
+                    return;
+                }
             }
         }
         // Fallback: `StorePath` walks the path via `assign_path`, which
