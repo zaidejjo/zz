@@ -460,9 +460,19 @@ fn diamond_import_is_fine() {
 
 #[test]
 fn missing_module_errors() {
+    // A missing imported module is a Z0045 check diagnostic accumulated in
+    // LoadResult.errors (not a hard loader failure): load_program returns Ok
+    // and callers fail the build on Error-severity diagnostics.
     let dir = temp_project(&[("main.zz", "import nope.missing\n1")]);
-    let result = load_program(&dir.join("main.zz")).unwrap_err();
-    assert!(result.contains("cannot read"), "{result}");
+    let result = load_program(&dir.join("main.zz")).unwrap();
+    assert!(
+        result.errors.iter().any(|e| {
+            e.diags
+                .iter()
+                .any(|d| d.message.contains("module not found"))
+        }),
+        "expected a 'module not found' loader error, got: {result:?}"
+    );
 }
 
 #[test]
