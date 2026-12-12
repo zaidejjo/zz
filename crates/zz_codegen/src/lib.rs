@@ -286,6 +286,18 @@ pub fn build_native_units_with_sink(
     }
     let mut opts = opts;
     lowered.apply_link_needs(&mut opts);
+    // Derive native-rt Cargo features from reachable natives (pg/tls/regex/crypto/…)
+    // and force float-fmt whenever float Display/JSON stringify is linked.
+    // build_staticlib builds zz_native_rt with --no-default-features, so omitting
+    // any of these leaves libzz_native_rt.a without the zz_*_raw symbols the link
+    // force-extracts (-u zz_float_format_raw, -u zz_pg_*_raw).
+    let mut features = crate::ffi::native_rt_features(&reach.natives);
+    if opts.float_link && !features.contains(&"float-fmt".to_string()) {
+        features.push("float-fmt".to_string());
+    }
+    features.sort();
+    features.dedup();
+    opts.native_rt_features = features;
     if !opts.embed_assets.is_empty() {
         let tables = compile::embed_c(&opts.embed_assets);
         match lowered.units.iter_mut().find(|u| u.ns == lowered.entry_ns) {
@@ -445,6 +457,18 @@ pub fn build_native_with_sink(
     }
     let mut opts = opts;
     lowered.apply_link_needs(&mut opts);
+    // Derive native-rt Cargo features from reachable natives (pg/tls/regex/crypto/…)
+    // and force float-fmt whenever float Display/JSON stringify is linked.
+    // build_staticlib builds zz_native_rt with --no-default-features, so omitting
+    // any of these leaves libzz_native_rt.a without the zz_*_raw symbols the link
+    // force-extracts (-u zz_float_format_raw, -u zz_pg_*_raw).
+    let mut features = crate::ffi::native_rt_features(&reach.natives);
+    if opts.float_link && !features.contains(&"float-fmt".to_string()) {
+        features.push("float-fmt".to_string());
+    }
+    features.sort();
+    features.dedup();
+    opts.native_rt_features = features;
     sink.generated(1);
     sink.compiling(1, 0);
     let t_cc = std::time::Instant::now();
