@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use zz_build::{BuildTarget, StepDetail, STEP_LABELS};
+use zz_build::{StepDetail, STEP_LABELS};
 
 use crate::ui::{self, Palette, Phase};
 
@@ -79,19 +79,6 @@ impl BuildProgress {
             files_cached: AtomicUsize::new(0),
             files_done: AtomicUsize::new(0),
             cached_hit: AtomicBool::new(false),
-        }
-    }
-
-    /// Print the `building <target> (<mode>)` header line.
-    pub fn header(&self, target: &BuildTarget, mode: &str) {
-        let indent = self.style.indent();
-        let name = self.palette.bold(&target.label());
-        match target.detail() {
-            Some(entry) => eprintln!(
-                "{indent}building {name} ({mode}) {}",
-                self.palette.dim(&format!("· {entry}"))
-            ),
-            None => eprintln!("{indent}building {name} ({mode})"),
         }
     }
 

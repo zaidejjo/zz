@@ -2617,7 +2617,6 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
         println!("built {}", dest.display());
         return Ok(());
     }
-    let dest = zz_build::build_release(p, mode, &rel)?;
     let rel = zz_build::ReleaseOptions {
         observer: zz_build::ObserverSlot::new(progress.clone()),
         ..rel
