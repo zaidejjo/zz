@@ -120,6 +120,14 @@ pub struct ChanState {
     /// Set while `send_waiters` may be non-empty; the send fast path skips
     /// waiter servicing when clear, mirroring `green_parked`.
     pub send_parked: AtomicBool,
+    /// Logical sender count: starts at 1 (the creator), decremented on
+    /// `chan.close()`. Teardown trigger: when it hits 0 and the queue is
+    /// drained, the channel is freeable.
+    pub senders: AtomicUsize,
+    /// Set by `chan.close()`. Receivers distinguish "closed & drained"
+    /// (→ `.none`) from "empty but open" (→ park).
+    pub closed: AtomicBool,
+
     pub inner: Mutex<ChanInner>,
     pub cvar: Condvar,
 }
@@ -154,6 +162,9 @@ pub struct TaskJoinInner {
     pub result: Option<Result<Value, String>>,
     pub completed: bool,
     pub green_waiters: Vec<u64>,
+    /// Set once the result has been consumed by a taking `task.join`.
+    /// `task.try_join` after this errors loudly instead of returning `.none`.
+    pub released: bool,
 }
 
 /// A green-thread task identifier. Allocated from a process-wide counter by

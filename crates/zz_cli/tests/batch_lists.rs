@@ -225,6 +225,8 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "channel_test.zz", false),
     ("stdlib", "chan_try_send_test.zz", false),
     ("stdlib", "concurrency_batch_test.zz", true),
+    ("stdlib", "chan_close_test.zz", false),
+    ("stdlib", "concurrency_reclaim_test.zz", false),
     ("stdlib", "concurrency_tasks_test.zz", true),
     ("stdlib", "concurrency_stress_test.zz", true),
     ("stdlib", "concurrency_timeslice_loop_test.zz", true),

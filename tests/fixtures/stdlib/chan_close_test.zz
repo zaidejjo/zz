@@ -1,0 +1,32 @@
+// features: closures, for-loop, if-else, option-result, imports, int-arith, locals, print, std-chan, string-literal
+// E2E: std.chan.close marks channel closed; receivers get .none once drained;
+// close is idempotent.
+import std.task
+import std.chan
+
+func main() {
+    c := std.chan()
+    std.chan.send(c, 7)
+    std.chan.send(c, 8)
+    std.chan.close(c)
+
+    v1 := std.chan.recv(c)
+    v2 := std.chan.recv(c)
+    v3 := std.chan.recv(c)   // closed + drained → .none
+
+    if v1 != 7 || v2 != 8 {
+        println("chanclose_bad_vals:{v1}:{v2}")
+        return
+    }
+    if let .none = v3 {
+        println("chanclose_none_ok")
+    } else {
+        println("chanclose_bad_none")
+        return
+    }
+
+    // Second close is idempotent.
+    std.chan.close(c)
+
+    println("chanclose_ok")
+}

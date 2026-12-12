@@ -330,6 +330,7 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.chan.recv" => Some("zz_chan_recv"),
         "std.chan.recv_batch" => Some("zz_chan_recv_batch"),
         "std.chan.try_recv" => Some("zz_chan_try_recv"),
+        "std.chan.close" => Some("zz_chan_close"),
         "std.chan.try_send" => Some("zz_chan_try_send"),
         // spawn / task join
         // spawn / task join — canonical spellings only.

@@ -1415,6 +1415,13 @@ e2e_success_test!(
     "concurrency_try_join_test.zz"
 );
 e2e_success_test!(
+    e2e_stdlib_concurrency_reclaim_test,
+    "stdlib",
+    "concurrency_reclaim_test.zz"
+);
+e2e_success_test!(e2e_stdlib_chan_close_test, "stdlib", "chan_close_test.zz");
+
+e2e_success_test!(
     e2e_stdlib_concurrency_shared_fn_test,
     "stdlib",
     "concurrency_shared_fn_test.zz"
@@ -1576,6 +1583,8 @@ macro_rules! e2e_error_test {
         }
     };
 }
+e2e_error_test!(e2e_err_concurrency_try_join_consumed, "concurrency_try_join_consumed_test.zz");
+
 
 e2e_error_test!(e2e_err_type_mismatch, "type_mismatch.zz");
 e2e_error_test!(e2e_err_alias_cycle, "alias_cycle.zz");
