@@ -56,8 +56,11 @@ pub(crate) fn chan_new(
             green_waiters: Vec::new(),
             send_waiters: Vec::new(),
         }),
+        senders: AtomicUsize::new(1),
+        closed: AtomicBool::new(false),
         cvar: Condvar::new(),
     });
+
     Ok(Value::Chan(state))
 }
 
@@ -89,6 +92,10 @@ pub(crate) fn chan_send_blocking(
     match ch {
         Value::Chan(state) => {
             use std::sync::atomic::Ordering;
+            // A closed channel accepts no new sends.
+            if state.closed.load(Ordering::Acquire) {
+                return Err(EvalError::new("chan.send: channel closed", span));
+            }
             // Fast path: lock-free enqueue, skip mutex when no waiters.
             match state.ring.try_enqueue(v) {
                 Ok(()) => {
@@ -156,6 +163,10 @@ pub(crate) fn chan_try_send(
     match ch {
         Value::Chan(state) => {
             use std::sync::atomic::Ordering;
+            // A closed channel accepts no new sends.
+            if state.closed.load(Ordering::Acquire) {
+                return Err(EvalError::new("chan.try_send: channel closed", span));
+            }
             match state.ring.try_enqueue(v) {
                 Ok(()) => {
                     if !state.green_parked.load(Ordering::Acquire)
@@ -198,6 +209,68 @@ pub(crate) fn chan_try_send(
         )),
     }
 }
+/// `chan.close(ch)` — mark the channel closed and drop the logical sender.
+/// Idempotent: a second `close` is a no-op. When the sender count hits 0
+/// and the queue/ring drain, parked receivers are woken so they observe
+/// `.none`. Returns `Unit`.
+pub(crate) fn chan_close(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let ch = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument `ch` for chan.close", span))?;
+
+    match ch {
+        Value::Chan(state) => {
+            use std::sync::atomic::Ordering;
+            // Idempotent: only the first close decrements the sender count.
+            let was_closed = state.closed.swap(true, Ordering::AcqRel);
+            if was_closed {
+                return Ok(Value::Unit);
+            }
+            // Decrement sender count; guard against underflow.
+            let prev = state.senders.fetch_sub(1, Ordering::Release);
+            if prev == 0 {
+                // Underflow — restore, no-op.
+                state.senders.fetch_add(1, Ordering::Release);
+                return Ok(Value::Unit);
+            }
+            let now = prev - 1;
+            if now == 0 {
+                let queue_empty = {
+                    let guard = state.inner.lock().map_err(|e| {
+                        EvalError::new(format!("chan.close: lock poisoned: {e}"), span)
+                    })?;
+                    guard.queue.is_empty()
+                };
+                let ring_empty = state.ring.len_estimate() == 0;
+                if queue_empty && ring_empty {
+                    // Wake all waiters so parked receivers observe closed+empty.
+                    let mut guard = state.inner.lock().map_err(|e| {
+                        EvalError::new(format!("chan.close: lock poisoned: {e}"), span)
+                    })?;
+                    let waiters = std::mem::take(&mut guard.green_waiters);
+                    state.green_parked.store(false, Ordering::Release);
+                    drop(guard);
+                    for wid in waiters {
+                        Executor::wake_chan_waiter(&state, wid);
+                    }
+                    if state.cvar_waiters.load(Ordering::Acquire) > 0 {
+                        state.cvar.notify_all();
+                    }
+                }
+            }
+            Ok(Value::Unit)
+        }
+        other => Err(EvalError::new(
+            format!("chan.close: expected a channel, found `{other}`"),
+            span,
+        )),
+    }
+}
 
 /// Park (green thread) or block (main thread / nested) a sender whose
 /// spill queue is full. On the executor at depth 0, yield `ChanSendWait`
@@ -210,8 +283,8 @@ fn park_or_block_send(
     back: Value,
     span: Span,
 ) -> Result<Value, EvalError> {
-    use zz_runtime::value::{interp_depth, on_executor, request_yield, YieldReason};
     use std::sync::atomic::Ordering;
+    use zz_runtime::value::{interp_depth, on_executor, request_yield, YieldReason};
 
     if on_executor() && interp_depth() == 0 {
         // Green task: yield; the executor parks via park_chan_send and
@@ -241,9 +314,8 @@ fn park_or_block_send(
             state.spill.load(Ordering::Acquire) >= state.spill_cap.load(Ordering::Acquire)
         });
         state.cvar_waiters.fetch_sub(1, Ordering::AcqRel);
-        guard = waited.map_err(|e| {
-            EvalError::new(format!("chan.send: condvar wait failed: {e}"), span)
-        })?;
+        guard = waited
+            .map_err(|e| EvalError::new(format!("chan.send: condvar wait failed: {e}"), span))?;
     }
 }
 /// `chan.send_batch(ch, arr)` — push every element of `arr` into the
@@ -431,6 +503,13 @@ pub(crate) fn chan_recv(
     match ch {
         Value::Chan(state) => {
             use std::sync::atomic::Ordering;
+            // Closed and drained: receivers get `.none` instead of parking.
+            if state.closed.load(Ordering::Acquire)
+                && state.ring.len_estimate() == 0
+                && state.spill.load(Ordering::Acquire) == 0
+            {
+                return Ok(Value::Option(None));
+            }
             // Fast path: no waiter can exist and the spill is empty — pop
             // straight from the ring, zero locks. Sound because waiters
             // only register on empty (under the mutex), and every enqueue
@@ -467,10 +546,10 @@ pub(crate) fn chan_recv(
                         }
                         drop(guard);
                         Executor::wake_chan_sender(&state, wid);
-                    if state.cvar_waiters.load(Ordering::Acquire) > 0 {
-                        state.cvar.notify_one();
-                    }
-                    return Ok(v);
+                        if state.cvar_waiters.load(Ordering::Acquire) > 0 {
+                            state.cvar.notify_one();
+                        }
+                        return Ok(v);
                     }
                     return Ok(v);
                 }
@@ -513,12 +592,23 @@ pub(crate) fn chan_recv(
                 // racing consumers just loop).
                 state.cvar_waiters.fetch_add(1, Ordering::AcqRel);
                 let waited = state.cvar.wait_while(guard, |inner| {
-                    inner.queue.is_empty() && state.ring.len_estimate() == 0
+                    inner.queue.is_empty()
+                        && state.ring.len_estimate() == 0
+                        && !state.closed.load(Ordering::Acquire)
                 });
                 state.cvar_waiters.fetch_sub(1, Ordering::AcqRel);
                 guard = waited.map_err(|e| {
                     EvalError::new(format!("chan.recv: condvar wait failed: {e}"), span)
                 })?;
+                // Woken on close: if the channel is closed and drained,
+                // receivers observe `.none` instead of re-parking.
+                if state.closed.load(Ordering::Acquire)
+                    && state.ring.len_estimate() == 0
+                    && state.spill.load(Ordering::Acquire) == 0
+                    && guard.queue.is_empty()
+                {
+                    return Ok(Value::Option(None));
+                }
             }
         }
         other => Err(EvalError::new(
@@ -546,6 +636,14 @@ pub(crate) fn chan_try_recv(
                 .inner
                 .lock()
                 .map_err(|e| EvalError::new(format!("chan.try_recv: lock poisoned: {e}"), span))?;
+            // Closed and drained: receivers observe `.none`.
+            if state.closed.load(Ordering::Acquire)
+                && state.ring.len_estimate() == 0
+                && state.spill.load(Ordering::Acquire) == 0
+                && guard.queue.is_empty()
+            {
+                return Ok(Value::Option(None));
+            }
             // Spill first (older), then the ring — same order as recv.
             if let Some(v) = guard.queue.pop_front() {
                 state.spill.fetch_sub(1, Ordering::Release);
@@ -836,6 +934,7 @@ pub(crate) fn task_join(
                 .lock()
                 .map_err(|e| EvalError::new(format!("task.join: lock poisoned: {e}"), span))?;
             if let Some(outcome) = guard.result.take() {
+                guard.released = true;
                 return Ok(executor::outcome_to_value(outcome));
             }
             if on_executor() && interp_depth() == 0 {
@@ -862,10 +961,16 @@ pub(crate) fn task_join(
                 EvalError::new(format!("task.join: condvar wait failed: {e}"), span)
             })?;
             match guard.result.take() {
-                Some(Ok(v)) => Ok(v),
-                Some(Err(msg)) => Ok(Value::Result(Box::new(Err(Value::Str(
-                    std::sync::Arc::new(msg),
-                ))))),
+                Some(Ok(v)) => {
+                    guard.released = true;
+                    Ok(v)
+                }
+                Some(Err(msg)) => {
+                    guard.released = true;
+                    Ok(Value::Result(Box::new(Err(Value::Str(
+                        std::sync::Arc::new(msg),
+                    )))))
+                }
                 None => Err(EvalError::new(
                     "task.join: result already consumed (try_join took it)",
                     span,
@@ -899,6 +1004,12 @@ pub(crate) fn task_try_join(
                 .result
                 .lock()
                 .map_err(|e| EvalError::new(format!("task.try_join: lock poisoned: {e}"), span))?;
+            if guard.released {
+                return Err(EvalError::new(
+                    "task.try_join: handle already consumed (use task.join once)",
+                    span,
+                ));
+            }
             match guard.result.clone() {
                 Some(Ok(v)) => Ok(Value::Option(Some(Box::new(Value::Result(Box::new(Ok(
                     v,

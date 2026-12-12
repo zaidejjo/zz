@@ -1,0 +1,10 @@
+// features: closures, if-else, option-result, imports, print, std-task, string-literal
+// E2E: task.join consumes; task.try_join after consume errors loudly.
+import std.task
+
+func main() {
+    h := task.spawn(|_| { 41 })
+    _ = task.join(h)
+    task.try_join(h)
+    println("unreachable")
+}

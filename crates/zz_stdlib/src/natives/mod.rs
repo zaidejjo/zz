@@ -1923,6 +1923,13 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: concurrency::chan_recv_batch,
         },
     );
+    m.insert(
+        "std.chan.close".into(),
+        NativeEntry {
+            arity: 1,
+            f: concurrency::chan_close,
+        },
+    );
 
     // std.task — spawn and join
     m.insert(
@@ -2454,7 +2461,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        436,
+        437,
         "natives registry count drifted; update this assertion"
     );
 

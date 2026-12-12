@@ -1,0 +1,17 @@
+// features: closures, for-loop, imports, int-arith, locals, print, std-task, string-literal
+// E2E: task.join consumes and frees its join handle; reclaim loop must not leak RSS.
+import std.task
+
+func main() {
+    n := 1000
+    for i in 0..n {
+        h := task.spawn(|_| { i })
+        r: int = task.join(h)
+        if r != i {
+            println("reclaim_bad:{r}")
+            return
+        }
+        // h is consumed by join; its last reference drops here → freed.
+    }
+    println("reclaim_ok")
+}

@@ -1708,8 +1708,27 @@ parity_strict!(
     "concurrency_spawn_test.zz"
 );
 parity_strict!(parity_stdlib_channel_test, "stdlib", "channel_test.zz");
-parity_strict!(parity_stdlib_chan_send_backpressure, "stdlib", "chan_send_backpressure_test.zz");
-parity_strict!(parity_stdlib_chan_try_send, "stdlib", "chan_try_send_test.zz");
+parity_strict!(
+    parity_stdlib_concurrency_reclaim_test,
+    "stdlib",
+    "concurrency_reclaim_test.zz"
+);
+parity_strict!(
+    parity_stdlib_chan_close_test,
+    "stdlib",
+    "chan_close_test.zz"
+);
+
+parity_strict!(
+    parity_stdlib_chan_send_backpressure,
+    "stdlib",
+    "chan_send_backpressure_test.zz"
+);
+parity_strict!(
+    parity_stdlib_chan_try_send,
+    "stdlib",
+    "chan_try_send_test.zz"
+);
 parity_strict!(
     parity_stdlib_concurrency_batch_test,
     "stdlib",
@@ -1843,6 +1862,10 @@ parity_strict_error!(
 parity_strict_error!(
     parity_err_generic_bound_struct_field,
     "generic_bound_struct_field.zz"
+);
+parity_strict_error!(
+    parity_err_concurrency_try_join_consumed,
+    "concurrency_try_join_consumed_test.zz"
 );
 
 // ===========================================================================

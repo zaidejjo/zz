@@ -614,6 +614,14 @@ struct zz_chan {
     /// thereafter. Once `spill_count >= spill_cap`, sends park instead of
     /// growing RSS without bound (OOM on fast producer / slow-or-no consumer).
     size_t          spill_cap; // immutable after creation
+    /// Logical sender count: starts at 1 (the creator), decremented on
+    /// `zz_chan_close`. Guarded by `lock`. Teardown trigger: when it hits
+    /// 0 and the queue drains, the channel is freeable.
+    size_t          senders;   // guarded by `lock`
+    /// Set by `zz_chan_close`. Receivers distinguish "closed & drained"
+    /// (→ `.none`) from "empty but open" (→ park). Guarded by `lock`.
+    int             closed;    // guarded by `lock`
+
     // Sender waiters (B3): green tasks parked in `zz_chan_send` on a full
     // channel, woken (requeued to retry) by `zz_chan_recv` when the spill
     // drains below the cap. Same node pool as green_waiters.
@@ -708,6 +716,7 @@ struct zz_task_join {
     zz_value        result;
     int             completed;
     int             consumed;   // set once `task.try_join` takes the result
+    int             released;   // set once `task.join` consumes the result; frees handle when no waiters
     zz_mtx_t lock;
     zz_cnd_t cond;
     // Green waiters (B3): tasks/threads suspended in `task.join` that
@@ -1564,6 +1573,8 @@ zz_value zz_chan_send(zz_value chan, zz_value val, int *err);
 zz_value zz_chan_send_batch(zz_value chan, zz_value arr, int *err);
 zz_value zz_chan_recv(zz_value chan, int *err);
 zz_value zz_chan_recv_batch(zz_value chan, zz_value n, int *err);
+zz_value zz_chan_close(zz_value chan, int *err);
+
 zz_value zz_chan_try_recv(zz_value chan, int *err);
 zz_value zz_spawn(zz_value fn, int *err);
 // Spawn fast path for closure literals: builds the worker-owned rep

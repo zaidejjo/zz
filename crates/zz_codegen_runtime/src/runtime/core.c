@@ -1947,6 +1947,9 @@ zz_value zz_chan_new(zz_value unused, int *err) {
     ch->gwait_pool = NULL;
     ch->gwait_pool_n = 0;
     __atomic_store_n(&ch->green_waiters, 0, __ATOMIC_RELAXED);
+    ch->senders = 1;
+    ch->closed = 0;
+
     __atomic_store_n(&ch->gparked, 0, __ATOMIC_RELAXED);
     zz_value v;
     v.tag = ZZ_CHAN;
@@ -2056,6 +2059,16 @@ zz_value zz_chan_send(zz_value chan, zz_value val, int *err) {
     // the same trade Go's channels make; receives keep their fully
     // lock-free fast path.
     zz_mtx_lock(&ch->lock);
+        // Closed channel: reject new sends (sender has called close).
+        if (ch->closed) {
+            zz_release(&owned);
+            zz_mtx_unlock(&ch->lock);
+            // AOT `zz_call_native1` ignores *err, so abort directly instead of
+            // silently returning unit (which would diverge from VM).
+            fprintf(stderr, "zz: error: chan.send: channel closed\n");
+            exit(1);
+        }
+
     {
         zz_task_t wt;
         int wis_task = 0;
@@ -2137,6 +2150,14 @@ zz_value zz_chan_recv(zz_value chan, int *err) {
     (void)err;
     if (chan.tag != ZZ_CHAN) { *err = 1; return zz_unit(); }
     zz_chan *ch = chan.chan;
+    // Closed and drained: receivers observe `.none` instead of parking.
+    if (ch->closed
+        && __atomic_load_n(&ch->spill_count, __ATOMIC_ACQUIRE) == 0
+        && zz_ring_len_estimate(ch) == 0) {
+        *err = 0;
+        return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
+    }
+
     // Fast path: lock-free ring pop, zero locks. Valid only while the
     // spill is empty — spilled values are older than anything that
     // arrived while the ring was full. Also gated on zero queued green
@@ -2235,14 +2256,52 @@ zz_value zz_chan_recv(zz_value chan, int *err) {
             zz_mtx_unlock(&ch->lock);
             continue;
         }
-        __atomic_add_fetch(&ch->sleepers, 1, __ATOMIC_ACQ_REL);
-        while (ch->len == 0 && zz_ring_len_estimate(ch) == 0) {
-            zz_cnd_wait(&ch->cond, &ch->lock);
-        }
         __atomic_sub_fetch(&ch->sleepers, 1, __ATOMIC_ACQ_REL);
+        if (ch->closed && ch->len == 0 && zz_ring_len_estimate(ch) == 0) {
+            zz_mtx_unlock(&ch->lock);
+            *err = 0;
+            return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
+        }
         zz_mtx_unlock(&ch->lock);
     }
 }
+zz_value zz_chan_close(zz_value chan, int *err) {
+    if (chan.tag != ZZ_CHAN) { *err = 1; return zz_unit(); }
+    zz_chan *ch = chan.chan;
+    zz_mtx_lock(&ch->lock);
+    // Idempotent: a second close is a no-op.
+    if (ch->closed) {
+        zz_mtx_unlock(&ch->lock);
+        *err = 0;
+        return zz_unit();
+    }
+    ch->closed = 1;
+    if (ch->senders > 0) ch->senders--;
+    int teardown = (ch->senders == 0 && ch->len == 0
+        && zz_ring_len_estimate(ch) == 0
+        && __atomic_load_n(&ch->green_waiters, __ATOMIC_ACQUIRE) == 0
+        && __atomic_load_n(&ch->sleepers, __ATOMIC_ACQUIRE) == 0
+        && __atomic_load_n(&ch->gparked, __ATOMIC_ACQUIRE) == 0);
+    if (teardown) {
+        // Wake parked receivers so they observe closed+drained → .none.
+        zz_cnd_broadcast(&ch->cond);
+        zz_mtx_unlock(&ch->lock);
+        zz_mtx_destroy(&ch->lock);
+        zz_cnd_destroy(&ch->cond);
+        free(ch->ring);
+        free(ch->queue);
+        free(ch);
+    } else {
+        // Wake parked receivers so they re-check closed+drained.
+        if (__atomic_load_n(&ch->sleepers, __ATOMIC_ACQUIRE) > 0) {
+            zz_cnd_broadcast(&ch->cond);
+        }
+        zz_mtx_unlock(&ch->lock);
+    }
+    *err = 0;
+    return zz_unit();
+}
+
 
 zz_value zz_chan_send_batch(zz_value chan, zz_value arr, int *err) {
     if (chan.tag != ZZ_CHAN) { *err = 1; return zz_unit(); }
@@ -3553,6 +3612,7 @@ zz_value zz_spawn(zz_value fn, int *err) {
     join->result = zz_unit();
     join->completed = 0;
     join->consumed = 0;
+    join->released = 0;
     join->gwait_head = NULL;
     join->gwait_tail = NULL;
     join->gwait_pool = NULL;
@@ -3613,6 +3673,7 @@ zz_value zz_spawn_ex(zz_dispatch_fn fn, void **cells,
     join->result = zz_unit();
     join->completed = 0;
     join->consumed = 0;
+    join->released = 0;
     join->gwait_head = NULL;
     join->gwait_tail = NULL;
     join->gwait_pool = NULL;
@@ -3643,6 +3704,7 @@ zz_value zz_task_join_recv_green(zz_value join_val, zz_task_frame *fr, int resum
     zz_task_join *join = join_val.task;
     zz_mtx_lock(&join->lock);
     if (join->completed) {
+        join->released = 1;
         zz_value result = join->result;
         zz_mtx_unlock(&join->lock);
         *err = 0;
@@ -3704,6 +3766,7 @@ zz_value zz_task_join_recv_green(zz_value join_val, zz_task_frame *fr, int resum
         break;
     }
     fr->has_value = 0;
+    join->released = 1;
     zz_value result = fr->value;
     zz_mtx_unlock(&join->lock);
     *err = 0;
@@ -3750,9 +3813,14 @@ zz_value zz_task_join_recv(zz_value join_val, int *err) {
         break;
     }
     zz_value result = join->result;
+    join->released = 1;
     zz_mtx_unlock(&join->lock);
-    // Note: join handle is intentionally not freed here to allow multiple recv.
-    // The handle is leaked at process exit (acceptable for now).
+    // NOTE: AOT `zz_task_join` is a raw malloc'd struct with no refcount,
+    // and ZZ values may alias it (multi-recv). Freeing here would UAF any
+    // remaining handle copy that later calls task.join. Per Step 8's
+    // contingency, the struct is not freed in AOT (leaked at process exit
+    // as today); `released` still makes try_join error loudly and marks the
+    // handle consumed. VM frees via Arc drop on last handle ref.
     *err = 0;
     return result;
 }
@@ -3763,9 +3831,17 @@ zz_value zz_task_try_join(zz_value join_val, int *err) {
     }
     zz_task_join *join = join_val.task;
     zz_mtx_lock(&join->lock);
-    if (!join->completed || join->consumed) {
+    if (!join->completed) {
         zz_mtx_unlock(&join->lock);
         return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
+    }
+    if (join->released) {
+        zz_mtx_unlock(&join->lock);
+        // Errors loudly to match VM: `task.try_join` after consume throws.
+        // AOT `zz_call_native1` ignores *err, so abort directly instead of
+        // silently returning unit (which would diverge from VM).
+        fprintf(stderr, "zz: error: task.try_join: handle already consumed (use task.join once)\n");
+        exit(1);
     }
     join->consumed = 1;
     zz_value result = zz_clone(join->result);

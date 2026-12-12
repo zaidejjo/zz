@@ -185,6 +185,9 @@ fn fresh_chan() -> Arc<zz_runtime::value::ChanState> {
             green_waiters: Vec::new(),
             send_waiters: Vec::new(),
         }),
+        senders: AtomicUsize::new(1),
+        closed: AtomicBool::new(false),
+
         cvar: Condvar::new(),
     })
 }
