@@ -713,6 +713,20 @@ impl Lowerer {
                 let val_is_unboxed = raw_scalar.is_some();
                 let raw_ctype = raw_scalar.as_ref().map(|(_, t)| *t);
                 let effective_ctype = raw_ctype.unwrap_or(ctype.as_str());
+                // Struct-typed decl from a boxed RHS (e.g. `c := b.inc(41)`):
+                // unbox the zz_value into a raw struct variable. Without this
+                // we'd emit `zz_struct_Box c = <zz_value>` — a C type error.
+                // The Assign path handles this at stmt.rs:1075; Decl needs it too.
+                if effective_ctype.starts_with("zz_struct_") && !val_is_unboxed {
+                    if let Some(sname) = self.unmangled_struct_name(effective_ctype) {
+                        let cid = names.enter_with_type(&name.name, effective_ctype);
+                        out.push_str(&format!("    {effective_ctype} {cid};\n"));
+                        let tmp = names.fresh("_unbox");
+                        out.push_str(&format!("    zz_value {tmp} = {val};\n"));
+                        self.emit_unbox_struct(&sname, &tmp, &cid, names, out);
+                        return;
+                    }
+                }
                 let final_val = match effective_ctype {
                     "int64_t" => {
                         if val_is_unboxed {
@@ -1024,12 +1038,12 @@ impl Lowerer {
                 // .i/.f/.b — just assign directly. Otherwise the boxed
                 // form `(...).i` is invalid C.
                 //
-                // `expr_emits_raw_scalar` only inspects the AST, so it can
+                // `expr_emits_raw_scalar` inspects the AST and the name
                 // disagree with the actual emitted form (e.g. when the
                 // fast-path is bypassed and `zz_binop` is emitted instead
                 // of raw arithmetic). Cross-check against the emitted
                 // string to avoid assigning a zz_value to an int64_t.
-                let ast_says_scalar = expr_emits_raw_scalar(value);
+                let ast_says_scalar = expr_emits_raw_scalar(value, names);
                 let ident = match value {
                     Expr::Ident { name, .. } => Some(name.as_str()),
                     _ => None,

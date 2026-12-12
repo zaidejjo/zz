@@ -1135,13 +1135,32 @@ impl Lowerer {
 /// Returns true if `emit_expr` produces a raw C scalar (int64_t/double/bool)
 /// rather than a zz_value.  Used by assignment to decide whether to extract
 /// `.i`/`.f`/`.b` or assign directly.
-fn expr_emits_raw_scalar(e: &Expr) -> bool {
+fn expr_emits_raw_scalar(e: &Expr, names: &NameCtx) -> bool {
     match e {
         // Literals always emit zz_int()/zz_float()/zz_bool() → zz_value.
         Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } => false,
-        Expr::Ident { .. } | Expr::Path { .. } => true,
-        Expr::Paren { expr, .. } => expr_emits_raw_scalar(expr),
-        Expr::Unary { expr, .. } => expr_emits_raw_scalar(expr),
+        // A variable is a raw scalar only when its C type is a scalar.
+        // Boxed locals (`zz_value`, structs, strings, …) must go through
+        // the boxed path; treating them as raw scalars produces C type
+        // errors when their `zz_value` is assigned to an `int64_t` field.
+        Expr::Ident { name, .. } => matches!(
+            names.lookup_type(name),
+            Some("int64_t") | Some("double") | Some("bool")
+        ),
+        Expr::Path { parts, .. } => {
+            // A single-part path is a variable reference — check its type.
+            // Multi-part paths (e.g. `c.files` on an unboxed struct) are raw
+            // C field accesses handled by the emission itself.
+            if parts.len() == 1 {
+                return matches!(
+                    names.lookup_type(&parts[0]),
+                    Some("int64_t") | Some("double") | Some("bool")
+                );
+            }
+            true
+        }
+        Expr::Paren { expr, .. } => expr_emits_raw_scalar(expr, names),
+        Expr::Unary { expr, .. } => expr_emits_raw_scalar(expr, names),
         Expr::Binary {
             left, right, op, ..
         } => {
@@ -1154,8 +1173,8 @@ fn expr_emits_raw_scalar(e: &Expr) -> bool {
                     | zz_frontend::ast::BinOp::Mul
                     | zz_frontend::ast::BinOp::Div
                     | zz_frontend::ast::BinOp::Rem
-            ) && expr_emits_raw_scalar(left)
-                && expr_emits_raw_scalar(right)
+            ) && expr_emits_raw_scalar(left, names)
+                && expr_emits_raw_scalar(right, names)
         }
         _ => false,
     }

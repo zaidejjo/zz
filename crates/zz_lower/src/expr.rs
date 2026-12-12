@@ -8472,7 +8472,7 @@ impl Lowerer {
         names: &mut NameCtx,
         out: &mut String,
     ) -> (String, bool) {
-        let ast_says_scalar = super::expr_emits_raw_scalar(value);
+        let ast_says_scalar = super::expr_emits_raw_scalar(value, names);
         let ident = match value {
             Expr::Ident { name, .. } => Some(name.as_str()),
             _ => None,
