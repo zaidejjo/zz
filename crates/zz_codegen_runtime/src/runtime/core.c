@@ -1897,6 +1897,7 @@ static int zz_handoff_run_inline(zz_task_t task);
 // Green handoff helper (defined in the B3 block below, used by send).
 static int zz_chan_handoff_locked(
     zz_chan *ch, zz_value v, zz_task_t *task_out, int *is_task_out);
+static void zz_chan_wake_sender(zz_chan *ch);
 
 zz_value zz_chan_new(zz_value unused, int *err) {
     (void)unused;
@@ -1937,7 +1938,11 @@ zz_value zz_chan_new(zz_value unused, int *err) {
     }
     __atomic_store_n(&ch->sleepers, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&ch->spill_count, 0, __ATOMIC_RELAXED);
+    ch->spill_cap = ZZ_CHAN_SPILL_CAP;
     ch->gwait_head = NULL;
+    ch->swait_head = NULL;
+    ch->swait_tail = NULL;
+    __atomic_store_n(&ch->swait_count, 0, __ATOMIC_RELAXED);
     ch->gwait_tail = NULL;
     ch->gwait_pool = NULL;
     ch->gwait_pool_n = 0;
@@ -2088,28 +2093,27 @@ zz_value zz_chan_send(zz_value chan, zz_value val, int *err) {
         *err = 0;
         return zz_unit();
     }
-    if (ch->len == ch->cap) {
-        if (ch->cap > SIZE_MAX / 2) {
-            fprintf(stderr, "zz error: channel capacity overflow\n");
+    // Spill queue bounded: once full, park the sender instead of growing
+    // RSS without bound (OOM on fast producer / slow-or-no consumer).
+    if (__atomic_load_n(&ch->spill_count, __ATOMIC_ACQUIRE)
+        >= ch->spill_cap) {
+        // Green task (suspendable frame): suspend — the trampoline parks
+        // the task; a recv drain requeues it to re-run zz_chan_send_green.
+        zz_task_frame *fr = zz_green_frame();
+        if (fr) {
             zz_mtx_unlock(&ch->lock);
-            *err = 1;
+            *err = 0;
+            zz_suspend_verdict = 1;
             return zz_unit();
         }
-        size_t new_cap = ch->cap * 2;
-        zz_value *new_queue = (zz_value *)malloc(sizeof(zz_value) * new_cap);
-        if (!new_queue) {
-            zz_mtx_unlock(&ch->lock);
-            *err = 1;
-            return zz_unit();
+        // Sync frame / worker without green context: block on the condvar
+        // until a recv drains the spill below the cap.
+        __atomic_add_fetch(&ch->sleepers, 1, __ATOMIC_ACQ_REL);
+        while (__atomic_load_n(&ch->spill_count, __ATOMIC_ACQUIRE)
+               >= ch->spill_cap) {
+            zz_cnd_wait(&ch->cond, &ch->lock);
         }
-        for (size_t i = 0; i < ch->len; i++) {
-            new_queue[i] = ch->queue[(ch->head + i) % ch->cap];
-        }
-        free(ch->queue);
-        ch->queue = new_queue;
-        ch->cap = new_cap;
-        ch->head = 0;
-        ch->tail = ch->len;
+        __atomic_sub_fetch(&ch->sleepers, 1, __ATOMIC_ACQ_REL);
     }
     ch->queue[ch->tail] = owned;
     ch->tail = (ch->tail + 1) % ch->cap;
@@ -2199,6 +2203,13 @@ zz_value zz_chan_recv(zz_value chan, int *err) {
             ch->head = (ch->head + 1) % ch->cap;
             ch->len--;
             __atomic_sub_fetch(&ch->spill_count, 1, __ATOMIC_RELEASE);
+            // Wake one parked sender now that the spill is below the cap.
+            if (__atomic_load_n(&ch->spill_count, __ATOMIC_ACQUIRE) < ch->spill_cap
+                && __atomic_load_n(&ch->swait_count, __ATOMIC_ACQUIRE) > 0) {
+                zz_mtx_unlock(&ch->lock);
+                zz_chan_wake_sender(ch);
+                zz_mtx_lock(&ch->lock);
+            }
             zz_mtx_unlock(&ch->lock);
             return v;
         }
@@ -2642,6 +2653,191 @@ zz_value zz_chan_recv_green(zz_value chan, zz_task_frame *fr, int resume_id, int
     zz_mtx_unlock(&ch->lock);
     *err = 0;
     return v;
+}
+// Wake one green sender parked on a full channel: dequeue it from the
+// send-waiter list and enqueue the task to retry `zz_chan_send_green`.
+// Caller holds NO lock on entry; takes `ch->lock` internally.
+static void zz_chan_wake_sender(zz_chan *ch) {
+    zz_mtx_lock(&ch->lock);
+    zz_green_waiter *w = ch->swait_head;
+    if (!w) {
+        zz_mtx_unlock(&ch->lock);
+        return;
+    }
+    ch->swait_head = w->next;
+    if (!ch->swait_head) ch->swait_tail = NULL;
+    __atomic_sub_fetch(&ch->swait_count, 1, __ATOMIC_RELEASE);
+    zz_mtx_unlock(&ch->lock);
+    if (w->is_task) {
+        zz_task_t t = { .fn = w->fn, .join = w->join, .frame = w->frame };
+        zz_gwait_recycle(ch, w);
+        zz_enqueue_task(t);
+    } else {
+        zz_gwait_recycle(ch, w);
+        // Sync-frame sender: it is parked on cond, not in this list.
+        // Wake via condvar.
+        zz_mtx_lock(&ch->lock);
+        zz_cnd_signal(&ch->cond);
+        zz_mtx_unlock(&ch->lock);
+    }
+}
+
+// `zz_chan_send_green` — green send entry point used by lowered
+// `std.chan.send` when a suspendable frame exists. Same logic as
+// `zz_chan_send` but on spill-full → suspend via sender registration,
+// trampoline parks task; a recv drain requeues → re-executes → retries.
+zz_value zz_chan_send_green(zz_value chan, zz_value val, zz_task_frame *fr,
+                            int resume_id, int *err) {
+    if (chan.tag != ZZ_CHAN) { *err = 1; return zz_unit(); }
+    zz_chan *ch = chan.chan;
+    zz_value owned;
+    if (val.tag == ZZ_INT || val.tag == ZZ_FLOAT || val.tag == ZZ_BOOL
+        || val.tag == ZZ_UNIT) {
+        owned = val;
+    } else {
+        owned = zz_value_dup(val);
+    }
+    zz_mtx_lock(&ch->lock);
+    {
+        zz_task_t wt;
+        int wis_task = 0;
+        if (zz_chan_handoff_locked(ch, owned, &wt, &wis_task)) {
+            int gparked =
+                __atomic_load_n(&ch->gparked, __ATOMIC_ACQUIRE) > 0;
+            zz_mtx_unlock(&ch->lock);
+            if (wis_task && !zz_handoff_run_inline(wt)) zz_enqueue_task(wt);
+            if (gparked) {
+                zz_mtx_lock(&ch->lock);
+                zz_cnd_broadcast(&ch->cond);
+                zz_mtx_unlock(&ch->lock);
+            }
+            *err = 0;
+            return zz_unit();
+        }
+    }
+    if (zz_ring_try_enqueue(ch, owned)) {
+        int wake = __atomic_load_n(&ch->sleepers, __ATOMIC_ACQUIRE) > 0;
+        zz_mtx_unlock(&ch->lock);
+        if (wake) {
+            zz_mtx_lock(&ch->lock);
+            zz_cnd_signal(&ch->cond);
+            zz_mtx_unlock(&ch->lock);
+        }
+        *err = 0;
+        return zz_unit();
+    }
+    // Spill queue bounded: once full, suspend the green sender.
+    if (__atomic_load_n(&ch->spill_count, __ATOMIC_ACQUIRE)
+        >= ch->spill_cap) {
+        // Register as a send waiter, then re-check (a concurrent recv may
+        // have drained). Register-then-recheck closes the lost-wakeup hole.
+        zz_green_waiter *w = zz_gwait_checkout(ch);
+        w->next = NULL;
+        w->frame = fr;
+        w->join = NULL;
+        w->is_task = fr->is_task && zz_current_task;
+        if (w->is_task) {
+            w->fn = zz_current_task->fn;
+            w->join = zz_current_task->join;
+        }
+        if (ch->swait_tail) {
+            ch->swait_tail->next = w;
+        } else {
+            ch->swait_head = w;
+        }
+        ch->swait_tail = w;
+        __atomic_add_fetch(&ch->swait_count, 1, __ATOMIC_ACQ_REL);
+        // Re-check: a recv between our spill-full read and registration.
+        if (__atomic_load_n(&ch->spill_count, __ATOMIC_ACQUIRE) < ch->spill_cap) {
+            // Room opened: dequeue ourselves, spill, no suspend.
+            ch->swait_head = w->next;
+            if (!ch->swait_head) ch->swait_tail = NULL;
+            __atomic_sub_fetch(&ch->swait_count, 1, __ATOMIC_RELEASE);
+            zz_gwait_recycle(ch, w);
+            ch->queue[ch->tail] = owned;
+            ch->tail = (ch->tail + 1) % ch->cap;
+            ch->len++;
+            __atomic_add_fetch(&ch->spill_count, 1, __ATOMIC_RELEASE);
+            zz_mtx_unlock(&ch->lock);
+            *err = 0;
+            zz_suspend_verdict = 0;
+            return zz_unit();
+        }
+        fr->resume = resume_id;
+        zz_mtx_unlock(&ch->lock);
+        *err = 0;
+        zz_suspend_verdict = 1;
+        return zz_unit();
+    }
+    ch->queue[ch->tail] = owned;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->len++;
+    __atomic_add_fetch(&ch->spill_count, 1, __ATOMIC_RELEASE);
+    int wspill = __atomic_load_n(&ch->sleepers, __ATOMIC_ACQUIRE) > 0
+        || __atomic_load_n(&ch->gparked, __ATOMIC_ACQUIRE) > 0;
+    if (wspill) zz_cnd_signal(&ch->cond);
+    zz_mtx_unlock(&ch->lock);
+    *err = 0;
+    return zz_unit();
+}
+// `zz_chan_try_send` — non-blocking send. Enqueues to ring or spill;
+// errors when spill is full. Never parks or suspends.
+zz_value zz_chan_try_send(zz_value chan, zz_value val, int *err) {
+    if (chan.tag != ZZ_CHAN) { *err = 1; return zz_unit(); }
+    zz_chan *ch = chan.chan;
+    zz_value owned;
+    if (val.tag == ZZ_INT || val.tag == ZZ_FLOAT || val.tag == ZZ_BOOL
+        || val.tag == ZZ_UNIT) {
+        owned = val;
+    } else {
+        owned = zz_value_dup(val);
+    }
+    zz_mtx_lock(&ch->lock);
+    {
+        zz_task_t wt;
+        int wis_task = 0;
+        if (zz_chan_handoff_locked(ch, owned, &wt, &wis_task)) {
+            int gparked =
+                __atomic_load_n(&ch->gparked, __ATOMIC_ACQUIRE) > 0;
+            zz_mtx_unlock(&ch->lock);
+            if (wis_task && !zz_handoff_run_inline(wt)) zz_enqueue_task(wt);
+            if (gparked) {
+                zz_mtx_lock(&ch->lock);
+                zz_cnd_broadcast(&ch->cond);
+                zz_mtx_unlock(&ch->lock);
+            }
+            *err = 0;
+            return zz_unit();
+        }
+    }
+    if (zz_ring_try_enqueue(ch, owned)) {
+        int wake = __atomic_load_n(&ch->sleepers, __ATOMIC_ACQUIRE) > 0;
+        zz_mtx_unlock(&ch->lock);
+        if (wake) {
+            zz_mtx_lock(&ch->lock);
+            zz_cnd_signal(&ch->cond);
+            zz_mtx_unlock(&ch->lock);
+        }
+        *err = 0;
+        return zz_unit();
+    }
+    // Spill queue bounded: error when full (non-blocking opt-in).
+    if (__atomic_load_n(&ch->spill_count, __ATOMIC_ACQUIRE)
+        >= ch->spill_cap) {
+        zz_mtx_unlock(&ch->lock);
+        *err = 1;
+        return zz_unit();
+    }
+    ch->queue[ch->tail] = owned;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->len++;
+    __atomic_add_fetch(&ch->spill_count, 1, __ATOMIC_RELEASE);
+    int wspill = __atomic_load_n(&ch->sleepers, __ATOMIC_ACQUIRE) > 0
+        || __atomic_load_n(&ch->gparked, __ATOMIC_ACQUIRE) > 0;
+    if (wspill) zz_cnd_signal(&ch->cond);
+    zz_mtx_unlock(&ch->lock);
+    *err = 0;
+    return zz_unit();
 }
 
 // =====================================================================

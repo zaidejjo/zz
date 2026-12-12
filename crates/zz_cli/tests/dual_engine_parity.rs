@@ -1708,6 +1708,8 @@ parity_strict!(
     "concurrency_spawn_test.zz"
 );
 parity_strict!(parity_stdlib_channel_test, "stdlib", "channel_test.zz");
+parity_strict!(parity_stdlib_chan_send_backpressure, "stdlib", "chan_send_backpressure_test.zz");
+parity_strict!(parity_stdlib_chan_try_send, "stdlib", "chan_try_send_test.zz");
 parity_strict!(
     parity_stdlib_concurrency_batch_test,
     "stdlib",

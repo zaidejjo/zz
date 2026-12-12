@@ -3639,6 +3639,10 @@ pub fn build() -> HashMap<String, FuncSig> {
         sig_t(vec![("ch", Type::Chan)], Type::Option(Box::new(t.clone()))),
     );
     m.insert(
+        "std.chan.try_send".into(),
+        sig_t(vec![("ch", Type::Chan), ("v", t.clone())], Type::Unit),
+    );
+    m.insert(
         "std.chan.send_batch".into(),
         sig_t(
             vec![

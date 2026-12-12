@@ -83,6 +83,12 @@ pub struct ChanInner {
     /// condvar as before; both sets are served under the same mutex, so no
     /// wakeup can slip between the empty-check and the park.
     pub green_waiters: Vec<u64>,
+    /// Green-thread waiters parked in `chan.send` on a full channel, woken
+    /// (requeued to retry the send) by `chan.recv` when the spill drains
+    /// below the cap. Main-thread blockers use the condvar as before; both
+    /// sets are served under the same mutex, so no wakeup can slip between
+    /// registration and service.
+    pub send_waiters: Vec<u64>,
 }
 
 /// Channel pair: lock-free ring + spill counter + waiter flags (all
@@ -111,6 +117,9 @@ pub struct ChanState {
     /// only when this is non-zero (otherwise the futex wake is pure
     /// overhead on the fast path).
     pub cvar_waiters: AtomicUsize,
+    /// Set while `send_waiters` may be non-empty; the send fast path skips
+    /// waiter servicing when clear, mirroring `green_parked`.
+    pub send_parked: AtomicBool,
     pub inner: Mutex<ChanInner>,
     pub cvar: Condvar,
 }
@@ -159,6 +168,9 @@ pub type TaskId = u64;
 pub enum YieldReason {
     /// Parked in `chan.recv` on an empty channel.
     ChanWait { chan: Arc<ChanState> },
+    /// Parked in `chan.send` on a full channel; re-executes the send op
+    /// on resume to retry the ring/spill enqueue.
+    ChanSendWait { chan: Arc<ChanState> },
     /// Parked in `task.join` on an incomplete task.
     JoinWait { handle: Arc<TaskJoinState> },
     /// Cooperative quantum expiry at a loop safepoint (`Op::Safepoint`):
