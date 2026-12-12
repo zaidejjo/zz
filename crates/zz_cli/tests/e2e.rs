@@ -1583,8 +1583,10 @@ macro_rules! e2e_error_test {
         }
     };
 }
-e2e_error_test!(e2e_err_concurrency_try_join_consumed, "concurrency_try_join_consumed_test.zz");
-
+e2e_error_test!(
+    e2e_err_concurrency_try_join_consumed,
+    "concurrency_try_join_consumed_test.zz"
+);
 
 e2e_error_test!(e2e_err_type_mismatch, "type_mismatch.zz");
 e2e_error_test!(e2e_err_alias_cycle, "alias_cycle.zz");
