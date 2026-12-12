@@ -2962,6 +2962,16 @@ impl Compiler {
             self.emit(Op::StoreState(parts[0].clone(), span));
             return;
         }
+        // A top-level variable is compiled under its full dotted name
+        // (`t3.found`) and promoted to a frame slot under that name. The
+        // module root `t3` is not an env binding, so `resolve("t3")` yields
+        // `Resolved::Env` only as the unknown-name default — it must not be
+        // treated as an env home. Resolve the full dotted name first so the
+        // store lands in the promoted slot directly.
+        if let Resolved::Slot(slot) = self.resolve(&full) {
+            self.emit(Op::StoreSlot(slot as u16));
+            return;
+        }
         // Root is a direct home (slot or env): take the root once, navigate
         // the field chain by reference (no intermediate clones), set the
         // deepest field, and restore the root. Replaces the O(depth)
@@ -2984,13 +2994,6 @@ impl Compiler {
                 });
                 return;
             }
-        }
-        // Top-level slot promoted under the full dotted name -> direct store.
-        // Covers single-part names (`a = v`) and promoted dotted names
-        // (`a.b.c` as a slot).
-        if let Resolved::Slot(slot) = self.resolve(&full) {
-            self.emit(Op::StoreSlot(slot as u16));
-            return;
         }
         // Fallback: `StorePath` walks the path via `assign_path`, which
         // clones intermediate levels. Used for roots that are not direct
