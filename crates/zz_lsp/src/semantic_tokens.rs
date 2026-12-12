@@ -874,7 +874,7 @@ mod call_classification_tests {
         let parsed = parse(src);
         let state = crate::state::GlobalState::new();
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for(&parsed.program);
-        let cr = check_program(&parsed.program, ib, ifunc, is, ia, ie);
+        let cr = check_program(&parsed.program, ib, ifunc, is, ia, ie, &[]);
         (parsed.program, Some(cr))
     }
 

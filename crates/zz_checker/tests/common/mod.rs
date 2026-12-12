@@ -18,6 +18,7 @@ pub fn check_src(src: &str) -> CheckResult {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     )
 }
 
@@ -38,6 +39,7 @@ pub fn check_src_with_module_ns(src: &str, module_ns: &str) -> CheckResult {
         HashMap::new(),
         HashMap::new(),
         module_ns,
+        &[],
     )
 }
 
@@ -88,6 +90,7 @@ pub fn check_src_with_funcs_and_module_ns(
         HashMap::new(),
         HashMap::new(),
         module_ns,
+        &[],
     )
 }
 
@@ -106,6 +109,7 @@ pub fn check_src_with_funcs(src: &str, funcs: HashMap<String, FuncSig>) -> Check
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     )
 }
 
@@ -129,5 +133,6 @@ pub fn check_src_with_funcs_and_structs(
         structs,
         HashMap::new(),
         HashMap::new(),
+        &[],
     )
 }

@@ -2235,6 +2235,7 @@ fn typo_suggestion_variable() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     let msgs: Vec<_> = r.errors.iter().map(|e| e.message.as_str()).collect();
@@ -2322,6 +2323,7 @@ fn print_bare_function_is_call_hint() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let msgs: Vec<_> = r.errors.iter().map(|e| e.message.as_str()).collect();
     assert!(
@@ -2375,6 +2377,7 @@ fn print_qualified_function_is_call_hint() {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         // Argument name is the text between `println(` and the closing `)`.
         let name = src.trim_start_matches("println(").trim_end_matches(')');
@@ -2407,6 +2410,7 @@ fn typo_suggestion_dotted_path() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
@@ -2448,6 +2452,7 @@ fn import_suggestion_includes_description() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
@@ -2493,6 +2498,7 @@ fn typo_suggestion_ambiguous_alternatives() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
     assert!(
@@ -2554,6 +2560,7 @@ fn typo_suggestion_signature_fit_breaks_spelling_tie() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
@@ -2596,6 +2603,7 @@ fn std_math_pow_is_not_deprecated() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
     assert!(
@@ -2642,6 +2650,7 @@ fn std_math_pow_call_is_not_deprecated() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
     assert!(
@@ -2681,6 +2690,7 @@ fn typo_suggestion_user_defined_function() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
@@ -2719,6 +2729,7 @@ fn unknown_function_did_you_mean_hint() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
@@ -2757,6 +2768,7 @@ fn primitive_method_did_you_mean_hint() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
     assert!(
@@ -4591,6 +4603,7 @@ fn bare_variant_constructor_keeps_outer_type_in_span_map() {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         span_types.into_values().collect()
     }
@@ -4636,6 +4649,7 @@ fn span_types_of(src: &str) -> Vec<Type> {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
     span_types.into_values().collect()
 }
@@ -6200,6 +6214,7 @@ fn partial_results_on_broken_code() {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
 
     // Type error should be reported.

@@ -42,7 +42,7 @@ pub(crate) async fn handle_completion(
                 .state
                 .checker_seed_for_path(&program, doc_path.as_deref());
             owned_bindings = Some(ib.clone());
-            owned_result = zz_checker::check_program(&program, ib, ifunc, is, ia, ie);
+            owned_result = zz_checker::check_program(&program, ib, ifunc, is, ia, ie, &[]);
             Some(&owned_result)
         }
     };

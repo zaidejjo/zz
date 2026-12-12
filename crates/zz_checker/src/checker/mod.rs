@@ -1864,8 +1864,6 @@ mod span_scope_tests {
             HashMap::new(),
             HashMap::new(),
             &[],
-            &[],
-            &[],
         );
         assert!(res.errors.is_empty(), "check: {:?}", res.errors);
         assert!(types.values().any(|t| matches!(t, Type::Int)));

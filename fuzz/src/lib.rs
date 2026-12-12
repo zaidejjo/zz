@@ -26,6 +26,7 @@ pub fn fuzz_target(data: &[u8]) {
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
+        &[],
     );
 }
 

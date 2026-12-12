@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn run_missing_binary_errors() {
-        let e = run("zz-definitely-not-a-binary");
+        let e = run("zz-definitely-not-a-binary", &[], &[]);
         assert!(e.is_err(), "missing binary must err, not panic");
     }
 

@@ -89,6 +89,7 @@ proptest! {
                     HashMap::new(),
                     HashMap::new(),
                     HashMap::new(),
+                    &[],
                 )
             });
             assert!(

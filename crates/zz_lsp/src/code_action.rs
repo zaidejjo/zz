@@ -603,7 +603,7 @@ mod tests {
         let state = GlobalState::new();
         let program = zz_frontend::parse(src).program;
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for(&program);
-        let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie);
+        let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie, &[]);
         let raw = cr
             .errors
             .iter()

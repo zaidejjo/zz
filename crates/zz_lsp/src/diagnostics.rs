@@ -91,6 +91,7 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
             init_enums,
             HashMap::new(),
             HashMap::new(),
+            &[],
         );
         Some((checked, span_types))
     })

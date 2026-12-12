@@ -23,7 +23,7 @@ fn open_and_check(state: &GlobalState, uri: &Url, source: &str) {
     if let Some(mut doc) = state.documents.get_mut(uri) {
         doc.seed_bindings = Some(ib.clone());
     }
-    let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie);
+    let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie, &[]);
     if let Some(mut doc) = state.documents.get_mut(uri) {
         doc.check_result = Some(cr.clone());
     }
@@ -1810,7 +1810,7 @@ fn check_errors_for(state: &GlobalState, uri: &Url) -> Vec<String> {
     let doc = state.documents.get(uri).expect("doc should exist");
     let program = doc.program.as_ref().expect("program should exist").clone();
     let (ib, ifunc, is, ia, ie) = state.checker_seed_for(&program);
-    let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie);
+    let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie, &[]);
     cr.errors.into_iter().map(|e| e.message).collect()
 }
 
