@@ -2008,7 +2008,11 @@ impl<'a> Parser<'a> {
                 let end = if self.eat_close(TokenKind::RParen) {
                     self.previous().span
                 } else {
-                    self.error_missing_close(")", "expected `)` to close decorator arguments", None);
+                    self.error_missing_close(
+                        ")",
+                        "expected `)` to close decorator arguments",
+                        None,
+                    );
                     self.peek().span
                 };
                 (args, named, end)
