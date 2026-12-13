@@ -1775,6 +1775,11 @@ impl Lowerer {
                 // condition; in-body re-establishment (fresh literals)
                 // still folds within the iteration.
                 names.clear_array_lens();
+                // Stale pre-loop constants (e.g. `x := 1` above this loop)
+                // must not be folded into this re-evaluated guard (#350
+                // analog for const propagation): `while x < 10 { x = x + 1 }`
+                // would otherwise bake `true` and loop forever.
+                names.clear_const_vals();
                 // Track while-loop bound for bounds-check elimination:
                 // `while j < n { ... }` means j < n inside the body, so
                 // `arr[j]` with arr.len == n is provably in bounds. Recorded
@@ -8591,16 +8596,28 @@ impl Lowerer {
         // matching ZZ_SSO_MAX) with no NUL (heap data would leak on stack
         // exit).
         let is_sso = s.len() <= 23 && !s.contains('\0');
-        if is_sso && self.arena_for(span).is_some() {
-            let s_var = names.fresh("_sstr");
-            let v_var = names.fresh("_sv");
-            let escaped = Self::c_escape(s);
-            let len = s.len();
-            out.push_str(&format!(
-                "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
-            ));
-            out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
-            return v_var;
+        // Stack-resident zz_str header for non-escaping SSO literals: header
+        // + inline data both live on the C stack, released when the frame
+        // exits. Only safe when the zz_value cannot outlive the stack frame
+        // — i.e. loop arenas (reset per iteration). `_static_arena` and
+        // `_func_arena` strings must not use stack promotion because the
+        // zz_value may be stored in a global (`zz_global_*`) that outlives
+        // the init/function frame, leaving a dangling pointer (#421 analog
+        // for string literals assigned to module globals).
+        if is_sso {
+            if let Some(arena) = self.arena_for(span) {
+                if arena.starts_with("_loop_") {
+                    let s_var = names.fresh("_sstr");
+                    let v_var = names.fresh("_sv");
+                    let escaped = Self::c_escape(s);
+                    let len = s.len();
+                    out.push_str(&format!(
+                        "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
+                    ));
+                    out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
+                    return v_var;
+                }
+            }
         }
         Self::emit_str_literal_plain(s)
     }

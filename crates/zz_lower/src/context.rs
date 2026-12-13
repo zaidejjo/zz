@@ -665,6 +665,16 @@ impl NameCtx {
         self.last_promoted_array = None;
     }
 
+    /// Drop all compile-time constant bindings. Called before re-evaluated
+    /// loop guards so `const_of` never folds a stale pre-loop binding (e.g.
+    /// `x := 1; while x < 10 { x = x + 1 }` would otherwise bake `true` into
+    /// the guard and loop forever). Scope bookkeeping (`const_val_scopes`)
+    /// is untouched: `pop_scope` retains removals of absent keys harmlessly,
+    /// and `set_const_val` re-attributes fresh bindings to the current scope.
+    pub(crate) fn clear_const_vals(&mut self) {
+        self.const_vals.clear();
+    }
+
     /// Record that `name` currently holds a compile-time constant scalar
     /// value (`ctype`/`text`). Returns the previously recorded value, if any.
     /// Callers should invalidate on any write/call that could mutate `name`.
