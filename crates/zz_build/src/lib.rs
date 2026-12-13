@@ -1885,8 +1885,9 @@ pub fn build_release(
     // archive must be built with, from reachable natives. Derived here
     // (before clang resolution) so the no-clang fallback script below
     // gets the same feature set as the main build path.
-    let native_rt_needed = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
-    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
+    let native_rt_needed =
+        opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives, &reach.funcs);
+    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives, &reach.funcs);
     if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
@@ -2293,8 +2294,9 @@ pub fn build_release_prechecked(
     // archive must be built with, from reachable natives. Derived here
     // (before clang resolution) so the no-clang fallback script below
     // gets the same feature set as the main build path.
-    let native_rt_needed = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
-    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
+    let native_rt_needed =
+        opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives, &reach.funcs);
+    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives, &reach.funcs);
     if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }

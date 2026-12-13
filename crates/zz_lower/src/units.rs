@@ -587,7 +587,8 @@ impl Lowerer {
         } else {
             format!("\n// ---- native-runtime FFI ----\n{ffi_pre}\n")
         };
-        let needs_native_rt = zz_codegen_ffi::needs_native_rt(&expanded_natives);
+        let needs_native_rt =
+            zz_codegen_ffi::needs_native_rt(&expanded_natives, &self.reachable_funcs);
         let runtime_c = if self.precompiled {
             String::new()
         } else {
