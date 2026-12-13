@@ -70,6 +70,19 @@ fn op_text(module: &Module, op: &Op) -> String {
             let p: Vec<String> = parts.iter().map(|x| str_text(module, *x)).collect();
             format!("storepath {}", p.join("."))
         }
+        Op::StorePathTake {
+            home_slot,
+            home_var,
+            parts,
+        } => {
+            let p: Vec<String> = parts.iter().map(|x| str_text(module, *x)).collect();
+            let home = match (home_slot, home_var) {
+                (Some(s), _) => format!("slot({s})"),
+                (None, Some(v)) => format!("var({})", str_text(module, *v)),
+                _ => "home(?)".to_string(),
+            };
+            format!("storepathtake {home} {}", p.join("."))
+        }
         Op::LoadSlot(s) => format!("loadslot {s}"),
         Op::StoreSlot(s) => format!("storeslot {s}"),
         Op::TakeVar(id) => format!("take {}", str_text(module, *id)),
