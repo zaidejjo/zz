@@ -225,8 +225,8 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "channel_test.zz", false),
     ("stdlib", "chan_try_send_test.zz", false),
     ("stdlib", "concurrency_batch_test.zz", true),
-    ("stdlib", "chan_close_test.zz", false),
-    ("stdlib", "concurrency_reclaim_test.zz", false),
+    ("stdlib", "chan_close_test.zz", true),
+    ("stdlib", "concurrency_reclaim_test.zz", true),
     ("stdlib", "concurrency_tasks_test.zz", true),
     ("stdlib", "concurrency_stress_test.zz", true),
     ("stdlib", "concurrency_timeslice_loop_test.zz", true),
@@ -246,6 +246,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "c_runtime_b6_array_arena_migrate.zz", true),
     ("stdlib", "c_runtime_b7_iter_filter.zz", true),
     ("stdlib", "c_runtime_b13_str_append.zz", true),
+    ("stdlib", "chan_send_backpressure_test.zz", false),
 ];
 
 /// (category/file, reason). Everything strict outside regression/errors
