@@ -1690,12 +1690,23 @@ impl Lowerer {
                         // qualified) enum name, which matches the tp.enums key.
                         // `head` may be short (`Shape`) while `enum_name` is
                         // qualified (`vm_test.Shape`), so don't compare them.
+                        // Guard: `head` must actually be an enum name. A
+                        // function call like `ordcall_make(5)` returns `OrdR`
+                        // (an enum) but `ordcall_make` is a function, not a
+                        // variant — `head = "enum_call_order"` is not an enum,
+                        // so `ty_at` returning Enum must not trigger construction.
                         if let Some(zz_checker::Type::Enum(enum_name, _)) =
                             self.ty_at(names, *span).cloned()
                         {
-                            return self.emit_enum_construction(
-                                &enum_name, variant, args, named, names, out,
-                            );
+                            if self.tp.enums.keys().any(|k| {
+                                let k_last = k.rsplit('.').next().unwrap_or(k);
+                                let h_last = head.rsplit('.').next().unwrap_or(&head);
+                                k_last == h_last
+                            }) {
+                                return self.emit_enum_construction(
+                                    &enum_name, variant, args, named, names, out,
+                                );
+                            }
                         }
                         // Name-table fallback for typeless positions. Search
                         // enum keys for a last-segment match on `head`.
