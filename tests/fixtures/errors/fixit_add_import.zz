@@ -1,2 +1,3 @@
 // Z0030: unimported std module root → add-import fixit
+// features: error-case, imports, std-str
 std.str.len("hello")

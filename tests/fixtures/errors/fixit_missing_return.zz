@@ -1,4 +1,5 @@
 // Z0006: missing return → add-return fixit
+// features: error-case, func-return, if-else, return
 func f() -> int {
     if true {
         1
