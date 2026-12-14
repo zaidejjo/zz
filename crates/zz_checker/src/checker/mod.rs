@@ -669,7 +669,9 @@ fn check_program_impl(
                     } else {
                         match &p.ty {
                             Some(t) => checker.ast_to_type(t, &[]),
-                            None => checker.unifier.fresh_var(),
+                            None => checker
+                                .unifier
+                                .fresh_var_at(p.name.span, "impl method param"),
                         }
                     };
                     (p.name.name.clone(), ty)
@@ -888,7 +890,9 @@ fn check_program_impl(
                             } else {
                                 match &p.ty {
                                     Some(t) => checker.ast_to_type(t, &gen_names),
-                                    None => checker.unifier.fresh_var(),
+                                    None => {
+                                        checker.unifier.fresh_var_at(p.name.span, "function param")
+                                    }
                                 }
                             };
                             (p.name.name.clone(), ty)
@@ -896,9 +900,12 @@ fn check_program_impl(
                         .collect();
                     let has_default: Vec<bool> =
                         params.iter().map(|p| p.default.is_some()).collect();
-                    let sig_ret = match ret {
+                    let sig_ret = match ret.as_ref() {
                         Some(t) => checker.ast_to_type(t, &gen_names),
-                        None => checker.unifier.fresh_var(),
+                        None => checker.unifier.fresh_var_at(
+                            ret.as_ref().map(|t| t.span).unwrap_or_default(),
+                            "function return",
+                        ),
                     };
                     let sig = crate::checker::FuncSig {
                         generics: gen_names,
@@ -1779,7 +1786,9 @@ fn check_trait_impl(
                 } else {
                     match &p.ty {
                         Some(t) => checker.ast_to_type(t, &[]),
-                        None => checker.unifier.fresh_var(),
+                        None => checker
+                            .unifier
+                            .fresh_var_at(p.name.span, "trait method param"),
                     }
                 };
                 sig_params.push((p.name.name.clone(), ty));
