@@ -32,7 +32,7 @@ warning: Z0037: unused variable `b` is never read, consider prefixing with `_b`
 | ^ help: rename to ``_b``
 
 
-warning: unused struct field `generic_struct_arity.Box.v`, consider prefixing with `_v` or removing it
+warning: unused struct field `generic_struct_arity.Box.v`
 
 = field is never read
 zz: 1 file(s) failed type-check

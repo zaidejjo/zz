@@ -7,7 +7,7 @@ error: Z0077: type `z0077_deferred_bound_violated.Stone` does not satisfy bound 
 13 | println(need(xs[0]))
 | ^^^^^^^^^^^
 
-warning: unused struct `z0077_deferred_bound_violated.Stone`, consider prefixing with `_z0077_deferred_bound_violated.Stone` or removing it
+warning: unused struct `z0077_deferred_bound_violated.Stone`
 
 = struct is never used
 zz: 1 file(s) failed type-check

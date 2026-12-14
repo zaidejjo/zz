@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0002: type mismatch: expected `[int]` for `variable `array_literal_type_mismatch.age``, found `[int | str]`
+error: Z0002: type mismatch: expected `int` for `variable `array_literal_type_mismatch.age``, found `int | str`
 
 --> <path>
 |
@@ -9,12 +9,11 @@ error: Z0002: type mismatch: expected `[int]` for `variable `array_literal_type_
 --> <path>
 
 3 | age: [int] = [1, 2, 3, 4, "ZAID"]
-| -------------------- found `[int | str]` here
+| -------------------- found `int | str` here
 --> <path>
 
 3 | age: [int] = [1, 2, 3, 4, "ZAID"]
-| ----- expected `[int]` here
+| ----- expected `int` here
 
-= array element `str` does not fit expected element type `int`
 = to fix: change the annotation to `[int | str]` or convert the value
 zz: 1 file(s) failed type-check

@@ -11,7 +11,7 @@ warning: unused enum variant `enum_generic_mismatch.Box.V`, consider prefixing w
 
 = variant is never constructed or pattern-matched
 
-warning: unused enum `enum_generic_mismatch.Box`, consider prefixing with `_enum_generic_mismatch.Box` or removing it
+warning: unused enum `enum_generic_mismatch.Box`
 
 = enum is never used
 zz: 1 file(s) failed type-check

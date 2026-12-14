@@ -25,7 +25,7 @@ warning: Z0037: unused variable `s` is never read, consider prefixing with `_s`
 | ^ help: rename to ``_s``
 
 
-warning: unused struct field `generic_struct_mismatch.Box.v`, consider prefixing with `_v` or removing it
+warning: unused struct field `generic_struct_mismatch.Box.v`
 
 = field is never read
 zz: 1 file(s) failed type-check

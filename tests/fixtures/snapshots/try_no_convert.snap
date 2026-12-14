@@ -12,11 +12,11 @@ warning: unused private function `try_no_convert.load`, consider prefixing with 
 
 = function is never called or referenced
 
-warning: unused struct field `try_no_convert.ErrA.msg`, consider prefixing with `_msg` or removing it
+warning: unused struct field `try_no_convert.ErrA.msg`
 
 = field is never read
 
-warning: unused struct field `try_no_convert.ErrB.msg`, consider prefixing with `_msg` or removing it
+warning: unused struct field `try_no_convert.ErrB.msg`
 
 = field is never read
 zz: 1 file(s) failed type-check
