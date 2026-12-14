@@ -15,7 +15,7 @@ use zz_diag_core::{error_at, ErrorCode, RawDiag, SecondaryLabel};
 use zz_span_ast::ast::{Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
-use zz_unify::{Unifier, UnifyError};
+use zz_unify::{Snapshot, Unifier, UnifyError, VarOrigin};
 
 pub mod meta;
 
@@ -51,6 +51,44 @@ pub enum UsageUsage {
     String,
     /// Unified with a concrete type
     UnifiedWith(Type),
+}
+
+/// One inference variable with its origin and current binding.
+#[derive(Debug, Clone)]
+pub struct VarData {
+    /// Where the variable was introduced (span + static reason).
+    pub origin: VarOrigin,
+    /// Current resolved binding, if any.
+    pub value: Type,
+    /// Default type to use if still unresolved at body end (e.g. `int` for `{integer}`).
+    pub default: Option<Type>,
+}
+
+/// A generic-bound obligation deferred until after all bodies are checked.
+#[derive(Debug, Clone)]
+pub struct Obligation {
+    /// The type being checked against the bound.
+    pub ty: Type,
+    /// The bound that must be satisfied (e.g. `Draw`).
+    pub bound: zz_span_ast::ast::TraitBound,
+    /// Span to report the error at.
+    pub span: Span,
+    /// Human-readable cause (e.g. "call argument `x` for parameter `p`").
+    pub cause: String,
+}
+
+/// Per-body inference context. All inference variables created while
+/// checking one body live here, along with pending obligations that are
+/// solved once every body in the module has been checked.
+#[derive(Debug, Clone, Default)]
+pub struct InferCtxt {
+    /// Inference variables, indexed by var id.
+    pub vars: Vec<VarData>,
+    /// Pending bound obligations, solved after all bodies are checked.
+    pub obligations: Vec<Obligation>,
+    /// Snapshot stack for speculative checking (method probing, union
+    /// member trials, candidate ranking). Innermost last.
+    pub snapshot_stack: Vec<Snapshot>,
 }
 
 /// Pseudo-scope owning all top-level (non-function) statements. Mirrors
@@ -476,6 +514,11 @@ pub struct Checker {
     /// business, not a second mismatch; vars from anywhere else (a generic
     /// call's return, say) are real holes an assignment must unify.
     pub empty_container_vars: HashSet<u32>,
+    /// Per-body inference context: variables, obligations, snapshot stack.
+    /// Reset at the start of each function/closure body so inference state
+    /// does not leak across bodies (closes G1 class of cross-module var-id
+    /// collisions).
+    pub infer_ctxt: InferCtxt,
     /// Top-level names marked `pub` — should not emit unused warnings.
     pub pub_names: std::collections::HashSet<String>,
     /// Functions annotated with `@test`, `@bench`, `@setup`, or `@teardown`.
@@ -721,6 +764,7 @@ impl Checker {
             deferred_type_errors: Vec::new(),
             deferred_bounds: Vec::new(),
             empty_container_vars: HashSet::new(),
+            infer_ctxt: InferCtxt::default(),
             pub_names: std::collections::HashSet::new(),
             poisoned_decls: std::collections::HashSet::new(),
             local_funcs: std::collections::HashSet::new(),
