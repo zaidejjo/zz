@@ -1004,23 +1004,7 @@ impl TypeCheckOps for Checker {
 
     fn check_expr_impl(&mut self, e: &Expr) -> Type {
         match e {
-            Expr::Int { value: _, span } => {
-                // Integer literals are inference variables with default `int`;
-                // they unify with the expected type (e.g. `float` param) and
-                // default to `int` only if still unresolved at body end.
-                let Type::Var(id) = self.unifier.fresh_var_at(*span, "integer literal") else {
-                    unreachable!("fresh_var_at always returns Type::Var")
-                };
-                self.infer_ctxt.vars.push(VarData {
-                    origin: VarOrigin {
-                        span: *span,
-                        reason: "integer literal",
-                    },
-                    value: Type::Var(id),
-                    default: Some(Type::Int),
-                });
-                Type::Var(id)
-            }
+            Expr::Int { .. } => Type::Int,
             Expr::Float { .. } => Type::Float,
             Expr::Str { .. } => Type::Str,
             Expr::Bool { .. } => Type::Bool,
