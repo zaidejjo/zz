@@ -115,7 +115,6 @@ fn check_stmt_decl(
         }
     }
     let errors_before = checker.errors.len();
-    let vt = checker.check_expr(value);
     // If the initializer had a parse/lex error, mark the declaration as
     // poisoned so unused-variable and discarded-tail warnings are suppressed
     // for it — the declaration itself is already broken.
@@ -142,6 +141,7 @@ fn check_stmt_decl(
             .with_code(ErrorCode(52)),
         );
     }
+    let mut vt = Type::Error;
     // D1: `state` is module-level only in v1. At top level the env stack
     // has exactly one entry (the module scope). Inside any function/block
     // it's deeper.
@@ -183,64 +183,53 @@ fn check_stmt_decl(
     if let Some(ann) = ty {
         let gens = checker.current_generics.clone();
         let at = checker.ast_to_type(ann, &gens);
-        if let Err(mut e) = checker.unifier.unify(&vt, &at) {
-            // Sherlock: point at the fix direction. Skip the
-            // note while the value type is still uninferred
-            // (`?0` helps nobody).
+        let vt = checker.check_expr_expect(
+            value,
+            &crate::Expectation::HasType(at.clone()),
+            Some(ann.span),
+        );
+        // Re-resolve after expectation unification may have bound vt.
+        let vt = checker.unifier.resolve(&vt);
+        // Expectation already checked by check_expr_expect; reject any
+        // inferred union member that does not fit the concrete annotation
+        // (e.g. `[int] = [1, 2, "x"]` infers `[int | str]`: `int` matches
+        // `int` and `str` is never compared).
+        if let Some((member, expected)) = find_union_violation(checker, &vt, &at) {
+            let vt_r = checker.unifier.resolve_deep(&vt);
+            let at_r = checker.unifier.resolve_deep(&at);
+            let binding_ty = at_r.clone();
             let mut notes = Vec::new();
-            let vt_r = checker.unifier.resolve(&vt);
-            if !matches!(vt_r, Type::Var(_)) {
-                notes.push(format!(
-                    "to fix: change the annotation to `{vt_r}` or convert the value"
-                ));
-            }
-            e.context = Some(format!("variable `{}`", name.name));
-            // Secondary labels: point at the value ("found int here") and at
-            // the declared annotation ("expected `float` here"), so both ends
-            // of the mismatch are visible.
-            e.left_span = Some(value.span());
-            e.right_span = Some(ann.span);
+            notes.push(format!(
+                "array element `{member}` does not fit expected element type `{expected}`"
+            ));
+            notes.push(format!(
+                "to fix: change the annotation to `{vt_r}` or convert the value"
+            ));
+            let e = UnifyError {
+                message: "type mismatch".into(),
+                left: vt_r.to_string(),
+                right: at_r.to_string(),
+                context: Some(format!("variable `{}`", name.name)),
+                left_span: Some(value.span()),
+                right_span: Some(ann.span),
+                left_ty: Box::new(vt_r),
+                right_ty: Box::new(at_r),
+            };
             checker.report_mismatch_with_notes(e, ann.span, notes);
-        } else {
-            // Unification succeeded, but a heterogeneous literal may have
-            // produced a union whose members don't all fit the concrete
-            // annotation (e.g. `[int] = [1, 2, "x"]` infers `[int | str]`:
-            // `int` matches `int` and `str` is never compared). Reject any
-            // inferred union member that does not fit the expected type.
-            if let Some((member, expected)) = find_union_violation(checker, &vt, &at) {
-                let vt_r = checker.unifier.resolve_deep(&vt);
-                let at_r = checker.unifier.resolve_deep(&at);
-                let binding_ty = at_r.clone();
-                let mut notes = Vec::new();
-                notes.push(format!(
-                    "array element `{member}` does not fit expected element type `{expected}`"
-                ));
-                notes.push(format!(
-                    "to fix: change the annotation to `{vt_r}` or convert the value"
-                ));
-                let e = UnifyError {
-                    message: "type mismatch".into(),
-                    left: vt_r.to_string(),
-                    right: at_r.to_string(),
-                    context: Some(format!("variable `{}`", name.name)),
-                    left_span: Some(value.span()),
-                    right_span: Some(ann.span),
-                    left_ty: Box::new(vt_r),
-                    right_ty: Box::new(at_r),
-                };
-                checker.report_mismatch_with_notes(e, ann.span, notes);
-                // Bind to the expected annotation type so downstream uses are
-                // consistent with the declaration, then return early instead of
-                // binding the inferred union type that doesn't fit.
-                checker.define_var_at(&name.name, binding_ty.clone(), name.span, is_const);
-                if checker.env.len() == 1 {
-                    checker
-                        .new_bindings
-                        .insert(name.name.clone(), binding_ty.clone());
-                }
-                return binding_ty;
+            // Bind to the expected annotation type so downstream uses are
+            // consistent with the declaration, then return early instead of
+            // binding the inferred union type that doesn't fit.
+            checker.define_var_at(&name.name, binding_ty.clone(), name.span, is_const);
+            if checker.env.len() == 1 {
+                checker
+                    .new_bindings
+                    .insert(name.name.clone(), binding_ty.clone());
             }
+            return binding_ty;
         }
+    } else {
+        // Unannotated declaration: infer freely without an expectation.
+        vt = checker.check_expr(value);
     }
     let rt = checker.unifier.resolve_deep(&vt); // Variant types (Option/Result/Enum) may carry unconstrained payload vars
                                                 // that get resolved by later usage (e.g. `.unwrap_or(7)` on `.none`).
@@ -472,7 +461,11 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
     };
     match value {
         Some(v) => {
-            let vt = checker.check_expr_expect(v, &crate::Expectation::HasType(ret.clone()));
+            let vt = checker.check_expr_expect(
+                v,
+                &crate::Expectation::HasType(ret.clone()),
+                checker.current_ret_span,
+            );
             // Re-resolve after expectation unification may have bound vt.
             let vt = checker.unifier.resolve(&vt);
             // Expectation already checked by check_expr_expect; reject any

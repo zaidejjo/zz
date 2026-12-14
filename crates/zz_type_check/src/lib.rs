@@ -274,7 +274,14 @@ pub trait TypeCheckOps {
     /// Check an expression with a downward type expectation. The inferred
     /// type is unified with the expectation when one is present, producing
     /// a precise mismatch diagnostic at both ends.
-    fn check_expr_expect(&mut self, e: &Expr, exp: &Expectation) -> Type;
+    /// `expected_span` is where the expected type was declared (e.g. the
+    /// annotation span for `x: int = ...`), used for the secondary label.
+    fn check_expr_expect(
+        &mut self,
+        e: &Expr,
+        exp: &Expectation,
+        expected_span: Option<Span>,
+    ) -> Type;
 
     fn check_unary(&mut self, op: UnOp, expr: &Expr, span: Span) -> Type;
 
@@ -969,11 +976,19 @@ impl TypeCheckOps for Checker {
         ty
     }
 
-    fn check_expr_expect(&mut self, e: &Expr, exp: &Expectation) -> Type {
+    fn check_expr_expect(
+        &mut self,
+        e: &Expr,
+        exp: &Expectation,
+        expected_span: Option<Span>,
+    ) -> Type {
         let ty = self.check_expr_impl(e);
         match exp {
             Expectation::HasType(expected) => {
-                if let Err(err) = self.unifier.unify(&ty, expected) {
+                if let Err(mut err) = self.unifier.unify(&ty, expected) {
+                    if let Some(s) = expected_span {
+                        err.right_span = Some(s);
+                    }
                     self.report_mismatch(err, e.span());
                 }
             }
