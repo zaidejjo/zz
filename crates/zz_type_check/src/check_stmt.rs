@@ -472,40 +472,32 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
     };
     match value {
         Some(v) => {
-            let vt = checker.check_expr(v);
-            if let Err(mut e) = checker.unifier.unify(&vt, &ret) {
-                if !checker.report_result_return_hint(&vt, &ret, v.span()) {
-                    // Point at the declared return type as a secondary label;
-                    // the primary caret already covers the value.
-                    e.right_span = checker.current_ret_span;
-                    checker.report_mismatch(e, v.span());
-                }
-            } else {
-                // Unification succeeded, but a heterogeneous literal may have
-                // produced a union whose members don't all fit the return type.
-                // Reject any inferred union member that does not fit.
-                if let Some((member, expected)) = find_union_violation(checker, &vt, &ret) {
-                    let vt_r = checker.unifier.resolve_deep(&vt);
-                    let ret_r = checker.unifier.resolve_deep(&ret);
-                    let mut notes = Vec::new();
-                    notes.push(format!(
-                        "returned element `{member}` does not fit expected type `{expected}`"
-                    ));
-                    notes.push(format!(
-                        "to fix: convert `{member}` to `{expected}`, or change the return type to `{vt_r}`"
-                    ));
-                    let e = UnifyError {
-                        message: "type mismatch".into(),
-                        left: vt_r.to_string(),
-                        right: ret_r.to_string(),
-                        context: None,
-                        left_span: None,
-                        right_span: checker.current_ret_span,
-                        left_ty: Box::new(vt_r),
-                        right_ty: Box::new(ret_r),
-                    };
-                    checker.report_mismatch_with_notes(e, v.span(), notes);
-                }
+            let vt = checker.check_expr_expect(v, &crate::Expectation::HasType(ret.clone()));
+            // Re-resolve after expectation unification may have bound vt.
+            let vt = checker.unifier.resolve(&vt);
+            // Expectation already checked by check_expr_expect; reject any
+            // inferred union member that does not fit the return type.
+            if let Some((member, expected)) = find_union_violation(checker, &vt, &ret) {
+                let vt_r = checker.unifier.resolve_deep(&vt);
+                let ret_r = checker.unifier.resolve_deep(&ret);
+                let mut notes = Vec::new();
+                notes.push(format!(
+                    "returned element `{member}` does not fit expected type `{expected}`"
+                ));
+                notes.push(format!(
+                    "to fix: convert `{member}` to `{expected}`, or change the return type to `{vt_r}`"
+                ));
+                let e = UnifyError {
+                    message: "type mismatch".into(),
+                    left: vt_r.to_string(),
+                    right: ret_r.to_string(),
+                    context: None,
+                    left_span: None,
+                    right_span: checker.current_ret_span,
+                    left_ty: Box::new(vt_r),
+                    right_ty: Box::new(ret_r),
+                };
+                checker.report_mismatch_with_notes(e, v.span(), notes);
             }
             // A `return` diverges: it never yields a value to the
             // enclosing block. Its statement type is `Never`

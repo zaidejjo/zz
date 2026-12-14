@@ -11,6 +11,19 @@ use zz_structs::StructOps;
 use zz_suggest::suggest_top3;
 use zz_types::Type;
 
+/// Expected type for an expression, used to propagate type information
+/// downward during checking (expectation propagation).
+#[derive(Debug, Clone)]
+pub enum Expectation {
+    /// No expectation — infer freely.
+    None,
+    /// The expression is expected to have exactly this type.
+    HasType(Type),
+    /// A hint about what kind of type is expected (e.g. "numeric",
+    /// "comparable"), used for defaulting and suggestions.
+    HasTypeLike(String),
+}
+
 mod check_call;
 mod check_call_args;
 mod check_stmt;
@@ -257,6 +270,11 @@ pub trait TypeCheckOps {
     fn check_expr(&mut self, e: &Expr) -> Type;
 
     fn check_expr_impl(&mut self, e: &Expr) -> Type;
+
+    /// Check an expression with a downward type expectation. The inferred
+    /// type is unified with the expectation when one is present, producing
+    /// a precise mismatch diagnostic at both ends.
+    fn check_expr_expect(&mut self, e: &Expr, exp: &Expectation) -> Type;
 
     fn check_unary(&mut self, op: UnOp, expr: &Expr, span: Span) -> Type;
 
@@ -948,6 +966,23 @@ impl TypeCheckOps for Checker {
         // deep-resolved at the end (see `check_program_typed`).
         let key = self.scope_key(e.span());
         self.span_types.insert(key, ty.clone());
+        ty
+    }
+
+    fn check_expr_expect(&mut self, e: &Expr, exp: &Expectation) -> Type {
+        let ty = self.check_expr_impl(e);
+        match exp {
+            Expectation::HasType(expected) => {
+                if let Err(err) = self.unifier.unify(&ty, expected) {
+                    self.report_mismatch(err, e.span());
+                }
+            }
+            Expectation::HasTypeLike(_hint) => {
+                // TODO: hint-based defaulting (e.g. "numeric" -> int)
+                // for integer literals as {integer}.
+            }
+            Expectation::None => {}
+        }
         ty
     }
 
