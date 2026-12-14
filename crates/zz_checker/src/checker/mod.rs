@@ -1267,6 +1267,12 @@ fn check_program_impl(
         }
     }
 
+    // Step 7: solve generic-bound obligations recorded at call sites. A
+    // generic argument is often still an inference variable when the call is
+    // checked (`need(xs[0])` before `xs` is pinned), so bounds are validated
+    // against the final unifier state instead of eagerly.
+    checker.solve_deferred_bounds();
+
     // Finalize: bindings that still contain inference variables were already
     // reported inline (see check_stmt `Let`); skip them so the session never
     // seeds an unresolved type.

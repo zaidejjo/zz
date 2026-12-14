@@ -19,4 +19,9 @@ error: Z0002: type mismatch: expected `int`, found `str`
 |
 10 | return x
 | ^
+--> <path>
+
+4 | func f(c: bool) -> int {
+| --- expected `int` here
+
 zz: 1 file(s) failed type-check

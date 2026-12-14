@@ -471,8 +471,11 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
     match value {
         Some(v) => {
             let vt = checker.check_expr(v);
-            if let Err(e) = checker.unifier.unify(&vt, &ret) {
+            if let Err(mut e) = checker.unifier.unify(&vt, &ret) {
                 if !checker.report_result_return_hint(&vt, &ret, v.span()) {
+                    // Point at the declared return type as a secondary label;
+                    // the primary caret already covers the value.
+                    e.right_span = checker.current_ret_span;
                     checker.report_mismatch(e, v.span());
                 }
             } else {
@@ -495,7 +498,7 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
                         right: ret_r.to_string(),
                         context: None,
                         left_span: None,
-                        right_span: None,
+                        right_span: checker.current_ret_span,
                         left_ty: Box::new(vt_r),
                         right_ty: Box::new(ret_r),
                     };
@@ -512,7 +515,8 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
             Type::Never
         }
         None => {
-            if let Err(e) = checker.unifier.unify(&Type::Unit, &ret) {
+            if let Err(mut e) = checker.unifier.unify(&Type::Unit, &ret) {
+                e.right_span = checker.current_ret_span;
                 checker.report_mismatch(e, span);
             }
             Type::Unit
@@ -644,20 +648,32 @@ fn check_stmt_assign(checker: &mut Checker, target: &Expr, value: &Expr, span: S
         _ => {}
     }
     if checker.errors.len() == errors_before {
-        // When the target is an unresolved container (`n := []` →
-        // `Array(Var)`, `m := {}` → `Dict(Var, Var)`) the real problem is
-        // that `n`/`m`'s type is unknown — not that `n + 1` is an `int`.
-        // Unifying `Array(Var)` with `Int` here would emit a spurious Z0002
-        // alongside the Z0071 usage hint reported at module end (double
-        // report, same class as finding #5). Skip it: Z0071 is the
-        // actionable diagnostic.
-        let target_is_unresolved_container = matches!(&tt, Type::Array(inner)
-            if matches!(inner.as_ref(), Type::Var(_)))
-            || matches!(&tt, Type::Dict(k, v)
-                if matches!((k.as_ref(), v.as_ref()), (Type::Var(_), Type::Var(_))));
+        // A target built from an empty literal (`n := []` → `Array(Var)`,
+        // `m := {}` → `Dict(Var, Var)`) has a placeholder element var whose
+        // real type is the subject of the Z0071 usage hint, not of an
+        // assignment check: unifying `Array(Var)` with `Int` here would emit a
+        // spurious Z0002 alongside it. Only those placeholder vars qualify —
+        // a var that came from a generic call (`xs := empty()`) is a genuine
+        // inference hole that the assignment must unify, so that later uses
+        // like `xs = [Circle { r: 1 }]` pin the element type.
+        let target_is_unresolved_container = {
+            let tt_r = checker.unifier.resolve_deep(&tt);
+            let is_empty_literal_var =
+                |t: &Type| matches!(t, Type::Var(id) if checker.empty_container_vars.contains(id));
+            match &tt_r {
+                Type::Array(inner) => is_empty_literal_var(inner),
+                Type::Dict(k, v) => is_empty_literal_var(k) && is_empty_literal_var(v),
+                _ => false,
+            }
+        };
         if !target_is_unresolved_container {
-            if let Err(e) = checker.unifier.unify(&vt, &tt) {
-                checker.report_mismatch(e, span);
+            if let Err(mut e) = checker.unifier.unify(&vt, &tt) {
+                // Point the caret at the assigned value (not the whole
+                // statement) and name the target, so `p.x = "s"` reads
+                // "expected `int` for `field `x``, found `str`".
+                e.context = assignment_context(target);
+                e.right_span = Some(target.span());
+                checker.report_mismatch(e, value.span());
             } else {
                 // Unification succeeded, but a heterogeneous literal may have
                 // produced a union whose members don't all fit the target type.
@@ -673,13 +689,13 @@ fn check_stmt_assign(checker: &mut Checker, target: &Expr, value: &Expr, span: S
                         message: "type mismatch".into(),
                         left: vt_r.to_string(),
                         right: tt_r.to_string(),
-                        context: None,
+                        context: assignment_context(target),
                         left_span: None,
-                        right_span: None,
+                        right_span: Some(target.span()),
                         left_ty: Box::new(vt_r),
                         right_ty: Box::new(tt_r),
                     };
-                    checker.report_mismatch_with_notes(e, span, notes);
+                    checker.report_mismatch_with_notes(e, value.span(), notes);
                 }
             } // closes `else`
         } // closes `if !target_is_unresolved_container`
@@ -704,6 +720,57 @@ fn check_stmt_assign(checker: &mut Checker, target: &Expr, value: &Expr, span: S
         // Read-only state access: nothing to enforce here.
     }
     Type::Unit
+}
+
+/// Report a struct-literal field whose inferred type is a union with a member
+/// that does not fit the field's declared type. Unification's union rule is
+/// "any member fits", so `Box { v: xs[1] }` where `xs: [int | str]` unifies
+/// happily and then traps at runtime; reject the escaping member here. Does
+/// nothing when the value fits.
+pub(crate) fn report_field_union_violation(
+    checker: &mut Checker,
+    struct_name: &str,
+    field: &str,
+    value: &Type,
+    expected: &Type,
+    span: Span,
+) {
+    let Some((member, expected_member)) = find_union_violation(checker, value, expected) else {
+        return;
+    };
+    let vt_r = checker.unifier.resolve_deep(value);
+    let exp_r = checker.unifier.resolve_deep(expected);
+    let e = UnifyError {
+        message: "type mismatch".into(),
+        left: vt_r.to_string(),
+        right: exp_r.to_string(),
+        context: Some(format!("field `{field}` of `{struct_name}`")),
+        left_span: None,
+        right_span: None,
+        left_ty: Box::new(vt_r),
+        right_ty: Box::new(exp_r),
+    };
+    checker.report_mismatch_with_notes(
+        e,
+        span,
+        vec![format!(
+            "field value `{member}` does not fit expected type `{expected_member}`"
+        )],
+    );
+}
+
+/// Human-readable name for an assignment target, used as the `context` of a
+/// mismatch message (`expected `int` for `variable `x``, found `str``).
+fn assignment_context(target: &Expr) -> Option<String> {
+    match target {
+        Expr::Ident { name, .. } => Some(format!("variable `{name}`")),
+        Expr::Path { parts, .. } if !parts.is_empty() => {
+            Some(format!("variable `{}`", parts.join(".")))
+        }
+        Expr::Field { name, .. } => Some(format!("field `{name}`")),
+        Expr::Index { .. } => Some("array element".to_string()),
+        _ => None,
+    }
 }
 
 /// After `unify(inferred, expected)` has succeeded, walk both types and reject

@@ -31,16 +31,21 @@ pub trait InferOps {
         span: Span,
     );
 
-    /// Validate that every generic parameter with a bound was instantiated
-    /// with a concrete type satisfying that bound. Called at call sites after
-    /// argument unification. Unresolved generics (never pinned by the call)
-    /// are skipped — the body's operator checks already validated them.
-    fn validate_bounds(
+    /// Record a trait-bound obligation to validate once checking has
+    /// finished. A generic argument is often still an inference variable at
+    /// the call site (e.g. `xs[0]` before `xs = [Circle { r: 1 }]` pins the
+    /// element type), so validating eagerly rejects well-typed programs.
+    fn defer_bounds(
         &mut self,
         sig: &zz_checker_core::FuncSig,
         subs: &std::collections::HashMap<String, Type>,
         span: Span,
     );
+
+    /// Validate every recorded bound obligation against the final unifier
+    /// state, emitting "does not satisfy bound" / "cannot infer" diagnostics.
+    /// Called once per module after all bodies have been checked.
+    fn solve_deferred_bounds(&mut self);
 
     fn instantiate(
         &mut self,
@@ -99,7 +104,15 @@ impl InferOps for Checker {
     /// itself `Never`.
     fn merge_types(&mut self, types: Vec<Type>) -> Type {
         if types.is_empty() {
-            return self.unifier.fresh_var();
+            // Empty literal (`[]`, `{}`): the element type is a placeholder
+            // that later usage may pin. Remember the var so an assignment to
+            // this container isn't treated as a type error (Z0071 reports the
+            // missing element type instead).
+            let v = self.unifier.fresh_var();
+            if let Type::Var(id) = &v {
+                self.empty_container_vars.insert(*id);
+            }
+            return v;
         }
         // Filter divergent elements first (resolve to see through vars).
         let mut live: Vec<Type> = Vec::with_capacity(types.len());
@@ -232,58 +245,62 @@ impl InferOps for Checker {
         }
     }
 
-    /// Validate that every generic parameter with a bound was instantiated
-    /// with a concrete type satisfying that bound. Called at call sites after
-    /// argument unification. A bound-carrying generic that is never pinned to
-    /// a concrete type (missing from `subs`, or still an inference `Var`) is
-    /// reported as an unconstrained-generic error rather than silently
-    /// producing an opaque type whose bound can never be verified — a deferred
-    /// obligation checked once unification has finished.
-    fn validate_bounds(
+    /// Record a bound obligation for the call at `span`. The signature is
+    /// cloned because the substitutions may contain inference variables that
+    /// only resolve after later statements are checked.
+    fn defer_bounds(
         &mut self,
         sig: &zz_checker_core::FuncSig,
         subs: &std::collections::HashMap<String, Type>,
         span: Span,
     ) {
-        for (gen, bounds) in &sig.bounds {
-            // Unbounded generics (`func f<T>`) carry no obligations; only
-            // bound-carrying generics (`func f<T: Num>`) are checked.
-            if bounds.is_empty() {
-                continue;
-            }
-            let bound_list = bounds
-                .iter()
-                .map(|b| b.name())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let Some(sub) = subs.get(gen) else {
-                self.errors.push(error_at(
-                    format!(
-                        "cannot infer type for generic parameter `{gen}`; it requires bound(s) {bound_list}",
-                    ),
-                    span,
-                ));
-                continue;
-            };
-            let rt = self.unifier.resolve(sub);
-            if matches!(rt, Type::Var(_)) {
-                self.errors.push(error_at(
-                    format!(
-                        "cannot infer type for generic parameter `{gen}`; it requires bound(s) {bound_list}",
-                    ),
-                    span,
-                ));
-                continue;
-            }
-            for b in bounds {
-                if !self.satisfies_bound(&rt, b) {
+        if sig.bounds.iter().any(|(_, b)| !b.is_empty()) {
+            self.deferred_bounds.push((sig.clone(), subs.clone(), span));
+        }
+    }
+
+    fn solve_deferred_bounds(&mut self) {
+        for (sig, subs, span) in std::mem::take(&mut self.deferred_bounds) {
+            for (gen, bounds) in &sig.bounds {
+                // Unbounded generics (`func f<T>`) carry no obligations; only
+                // bound-carrying generics (`func f<T: Num>`) are checked.
+                if bounds.is_empty() {
+                    continue;
+                }
+                let bound_list = bounds
+                    .iter()
+                    .map(|b| b.name())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let Some(sub) = subs.get(gen) else {
                     self.errors.push(error_at(
                         format!(
-                            "type `{rt}` does not satisfy bound `{}` for generic parameter `{gen}`",
-                            b.name()
+                            "cannot infer type for generic parameter `{gen}`; it requires bound(s) {bound_list}",
                         ),
                         span,
                     ));
+                    continue;
+                };
+                let rt = self.unifier.resolve(sub);
+                if matches!(rt, Type::Var(_)) {
+                    self.errors.push(error_at(
+                        format!(
+                            "cannot infer type for generic parameter `{gen}`; it requires bound(s) {bound_list}",
+                        ),
+                        span,
+                    ));
+                    continue;
+                }
+                for b in bounds {
+                    if !self.satisfies_bound(&rt, b) {
+                        self.errors.push(error_at(
+                            format!(
+                                "type `{rt}` does not satisfy bound `{}` for generic parameter `{gen}`",
+                                b.name()
+                            ),
+                            span,
+                        ));
+                    }
                 }
             }
         }

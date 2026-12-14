@@ -1263,6 +1263,28 @@ impl ScopeOps for Checker {
                                 suggestion.to_string(),
                                 "replace method name",
                             ));
+                        } else if !members.is_empty() {
+                            // No close spelling: list what does exist, most
+                            // likely first (longest shared prefix with the
+                            // typo: `lenght` → `len`), so the reader is not
+                            // left guessing.
+                            let mut names = members.clone();
+                            names.sort();
+                            names.dedup();
+                            names.sort_by_key(|m| {
+                                std::cmp::Reverse(zz_suggest::common_prefix_len_ci(field, m))
+                            });
+                            let shown: Vec<&str> =
+                                names.iter().take(8).map(String::as_str).collect();
+                            let more = if names.len() > shown.len() {
+                                ", …"
+                            } else {
+                                ""
+                            };
+                            diag = diag.with_note(format!(
+                                "available methods: {}{more}",
+                                shown.join(", ")
+                            ));
                         }
                     }
                     // Unimported-but-known std module root (`sqlz.open`

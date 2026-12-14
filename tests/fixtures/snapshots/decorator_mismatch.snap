@@ -22,6 +22,11 @@ error: Z0002: type mismatch: expected `str`, found `int`
 |
 7 | @bad
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+--> <path>
+
+8 | func hello(name: str) -> str {
+| --- expected `str` here
+
 
 warning: unused private function `decorator_mismatch.hello`, consider prefixing with `_decorator_mismatch.hello` or removing it
 

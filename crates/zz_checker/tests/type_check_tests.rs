@@ -6335,3 +6335,185 @@ fn arity_missing_named_arg_note_mixed() {
         "missing note must not name positionally-supplied `a`, got: {missing_note:?}"
     );
 }
+
+// --- Mismatch diagnostics: spans, context, suggestions -------------------
+
+#[test]
+fn return_mismatch_labels_declared_return_type() {
+    let r = check_src("func f() -> int {\n    return \"x\"\n}\n");
+    let e = r
+        .errors
+        .iter()
+        .find(|e| e.message.contains("expected `int`, found `str`"))
+        .expect("return mismatch reported");
+    assert!(
+        e.secondary
+            .iter()
+            .any(|s| s.message.contains("expected `int` here")),
+        "return mismatch should label the declared return type, got: {:?}",
+        e.secondary
+    );
+}
+
+#[test]
+fn field_assignment_mismatch_points_at_value() {
+    let src = "struct P { x: int }\np := P { x: 1 }\np.x = \"s\"\n";
+    let r = check_src(src);
+    let e = r
+        .errors
+        .iter()
+        .find(|e| e.message.contains("found `str`"))
+        .expect("assignment mismatch reported");
+    assert!(
+        e.message.contains("for `variable `p.x``"),
+        "assignment mismatch should name the target, got: {}",
+        e.message
+    );
+    let span = e.span.expect("primary span");
+    assert_eq!(
+        &src[span.start as usize..span.end as usize],
+        "\"s\"",
+        "caret should cover the assigned value, not the whole statement"
+    );
+    assert!(
+        e.secondary
+            .iter()
+            .any(|s| s.message.contains("expected `int` here")),
+        "assignment mismatch should label the target type, got: {:?}",
+        e.secondary
+    );
+}
+
+#[test]
+fn struct_literal_field_mismatch_names_field() {
+    let r = check_src("struct Box { v: float }\nb := Box { v: \"s\" }\n");
+    assert!(
+        r.errors.iter().any(|e| e
+            .message
+            .contains("expected `float` for `field `v` of `Box`")),
+        "struct field mismatch should name the field and struct, got: {:?}",
+        r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn unknown_struct_field_suggests_close_name() {
+    let r = check_src("struct Box { value: int }\nb := Box { valu: 1 }\n");
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("has no field `valu`")
+                && e.notes.iter().any(|n| n.contains("did you mean `value`?"))),
+        "unknown field should suggest the closest real field, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn unknown_method_lists_available_methods() {
+    // `check_src` sees an empty signature table, so seed the one method the
+    // receiver namespace should advertise (`vec.len`).
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "vec.len".to_string(),
+        FuncSig {
+            generics: vec![],
+            bounds: vec![],
+            params: vec![("xs".to_string(), Type::Array(Box::new(Type::Int)))],
+            has_default: vec![false],
+            ret: Type::Int,
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+        },
+    );
+    let r = check_src_with_funcs("xs := [1, 2]\nxs.lenght()\n", funcs);
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("cannot access field `lenght`")
+                && e.notes
+                    .iter()
+                    .any(|n| n.contains("available methods") && n.contains("len"))),
+        "method typo without a close match should list available methods, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn struct_literal_field_rejects_escaping_union_member() {
+    // Unification's union rule is "any member fits", so `int | str` slips
+    // into an `int` field on its `int` member and the runtime traps. The
+    // struct-literal path must reject the escaping member like the
+    // declaration / return / assignment paths do.
+    let r = check_src("struct Box { v: int }\nxs := [1, \"s\"]\nb := Box { v: xs[1] }\n");
+    assert!(
+        r.errors.iter().any(|e| e.message.contains("expected `int`")
+            && e.notes.iter().any(|n| n.contains("does not fit"))),
+        "struct literal must reject an escaping union member, got: {:?}",
+        r.errors
+    );
+}
+
+// --- Generic bounds as deferred obligations ------------------------------
+
+#[test]
+fn bound_check_waits_for_later_assignment_to_pin_generic() {
+    // `need(xs[0])` sees only a placeholder for `empty()`'s `T`. The later
+    // assignment pins the element type, so the bound obligation must be
+    // solved once checking has finished, not at the call site.
+    let src = "\
+trait Draw { func draw(self) -> str }
+struct Circle { r: int }
+impl Draw for Circle {
+    func draw(self) -> str { return \"circle\" }
+}
+func empty<T>() -> [T] { return [] }
+func need<T: Draw>(x: T) -> str { return x.draw() }
+func main() {
+    xs := empty()
+    println(need(xs[0]))
+    xs = [Circle { r: 1 }]
+}
+";
+    let r = check_src(src);
+    assert!(
+        !r.errors.iter().any(|e| e
+            .message
+            .contains("cannot infer type for generic parameter")),
+        "a later assignment pins the generic argument; got: {:?}",
+        r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn bound_violation_still_rejected_with_concrete_argument() {
+    let src = "\
+trait Draw { func draw(self) -> str }
+struct Stone { w: int }
+func need<T: Draw>(x: T) -> str { return x.draw() }
+func main() {
+    println(need(Stone { w: 1 }))
+}
+";
+    let r = check_src(src);
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("does not satisfy bound")),
+        "concrete argument outside the bound must still be rejected, got: {:?}",
+        r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn assignment_to_empty_literal_container_is_not_a_mismatch() {
+    // `n := []` leaves the element type to Z0071; assigning a scalar must
+    // not add a second, contradictory mismatch.
+    let r = check_src("n := []\nn = 5\n");
+    assert!(
+        !r.errors.iter().any(|e| e.message.contains("type mismatch")),
+        "empty-literal container assignment should defer to Z0071, got: {:?}",
+        r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+}
