@@ -10,6 +10,10 @@ error: Z0002: type mismatch: expected `int` for `variable `type_mismatch.x``, fo
 
 3 | x:int = "hello"
 | ------- found `str` here
+--> <path>
+
+3 | x:int = "hello"
+| --- expected `int` here
 
 = to fix: change the annotation to `str` or convert the value
 

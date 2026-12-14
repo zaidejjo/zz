@@ -6537,3 +6537,66 @@ fn cannot_infer_labels_the_uninferred_closure_parameter() {
         e.secondary
     );
 }
+
+// --- Item B: annotated decl labels the annotation ------------------------
+
+#[test]
+fn annotated_decl_mismatch_labels_annotation() {
+    // `x: int = 1.5` mismatches on the annotation; both the value and the
+    // declared type should be labeled as secondary spans.
+    let r = check_src("x: int = 1.5\n");
+    let e = r
+        .errors
+        .iter()
+        .find(|e| e.message.contains("type mismatch"))
+        .expect("decl mismatch reported");
+    assert!(
+        e.secondary
+            .iter()
+            .any(|s| s.message.contains("expected `int` here")),
+        "decl mismatch should label the annotation, got: {:?}",
+        e.secondary
+    );
+    assert!(
+        e.secondary
+            .iter()
+            .any(|s| s.message.contains("found `float` here")),
+        "decl mismatch should label the value, got: {:?}",
+        e.secondary
+    );
+}
+
+// --- Item G: Int→Float call-arg coercion is recorded ---------------------
+
+#[test]
+fn int_arg_to_float_param_records_coercion() {
+    // Passing an `int` to a `float` param is a coercion, not an error.
+    // It must be recorded in CheckResult.coercions for downstream passes.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "f".to_string(),
+        FuncSig {
+            generics: vec![],
+            bounds: vec![],
+            params: vec![("x".to_string(), Type::Float)],
+            has_default: vec![false],
+            ret: Type::Unit,
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+        },
+    );
+    let r = check_src_with_funcs("f(1)\n", funcs);
+    assert!(
+        r.errors.is_empty(),
+        "int→float arg should not error, got: {:?}",
+        r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+    assert!(
+        r.coercions.iter().any(
+            |c| matches!(c, zz_checker_core::Coercion::IntToFloat { param, .. } if param == "x")
+        ),
+        "expected an IntToFloat coercion for param `x`, got: {:?}",
+        r.coercions
+    );
+}

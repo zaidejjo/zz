@@ -257,6 +257,19 @@ pub struct ShadowProbe {
     pub referenced: bool,
 }
 
+/// A primitive coercion recorded while checking call arguments.
+#[derive(Debug, Clone)]
+pub enum Coercion {
+    /// An `int` argument was accepted for a `float` parameter; codegen
+    /// inserts a cast at the call site.
+    IntToFloat {
+        /// Span of the argument expression that was coerced.
+        arg_span: Span,
+        /// Name of the parameter it was bound to.
+        param: String,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct CheckResult {
     pub errors: Vec<RawDiag>,
@@ -302,6 +315,10 @@ pub struct CheckResult {
     /// (HIR, runtime) to resolve a func name to its interned `Symbol` for
     /// [`SpanKey`] construction.
     pub symbol_map: HashMap<String, u32>,
+    /// Primitive coercions recorded while checking call arguments
+    /// (currently only Int→Float). Consumed by downstream passes (HIR,
+    /// native codegen) to insert casts without re-deriving them.
+    pub coercions: Vec<Coercion>,
 }
 
 /// One binding recorded for unused-variable warnings.
@@ -414,6 +431,11 @@ pub struct Checker {
     /// checked (`None` for unannotated functions and closures). Lets a
     /// `return` mismatch label the annotation as well as the value.
     pub current_ret_span: Option<Span>,
+    /// Primitive coercions recorded while checking call arguments
+    /// (currently only Int→Float). Consumed by `CheckResult.coercions` so
+    /// downstream passes (HIR, native codegen) can insert casts without
+    /// re-deriving them.
+    pub coercions: Vec<Coercion>,
     pub current_generics: Vec<String>,
     /// Trait bounds for the generic parameters currently in scope (set while
     /// checking a generic function body).
@@ -684,6 +706,7 @@ impl Checker {
             new_bindings: HashMap::new(),
             current_ret: None,
             current_ret_span: None,
+            coercions: Vec::new(),
             current_generics: Vec::new(),
             current_bounds: HashMap::new(),
             loop_depth: 0,

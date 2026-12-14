@@ -195,9 +195,11 @@ fn check_stmt_decl(
                 ));
             }
             e.context = Some(format!("variable `{}`", name.name));
-            // Secondary label: point at the value expression ("found int here")
-            // so the user sees where the wrong type comes from.
+            // Secondary labels: point at the value ("found int here") and at
+            // the declared annotation ("expected `float` here"), so both ends
+            // of the mismatch are visible.
             e.left_span = Some(value.span());
+            e.right_span = Some(ann.span);
             checker.report_mismatch_with_notes(e, ann.span, notes);
         } else {
             // Unification succeeded, but a heterogeneous literal may have
@@ -222,7 +224,7 @@ fn check_stmt_decl(
                     right: at_r.to_string(),
                     context: Some(format!("variable `{}`", name.name)),
                     left_span: Some(value.span()),
-                    right_span: None,
+                    right_span: Some(ann.span),
                     left_ty: Box::new(vt_r),
                     right_ty: Box::new(at_r),
                 };

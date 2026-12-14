@@ -1717,6 +1717,7 @@ fn check_program_impl(
             traits,
             trait_impls,
             symbol_map: checker.symbol_map.clone(),
+            coercions: std::mem::take(&mut checker.coercions),
         },
         span_types,
     }

@@ -17,6 +17,10 @@ error: Z0002: type mismatch: expected `int` for `variable `p``, found `str`
 
 6 | p: Pair<int, str> = (1, "a")
 | -------- found `str` here
+--> <path>
+
+6 | p: Pair<int, str> = (1, "a")
+| ---- expected `int` here
 
 = to fix: change the annotation to `(int, str)` or convert the value
 zz: 1 file(s) failed type-check

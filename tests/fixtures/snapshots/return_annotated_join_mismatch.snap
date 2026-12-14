@@ -10,6 +10,10 @@ error: Z0002: type mismatch: expected `int` for `variable `x``, found `str`
 
 5 | x:int = if c {
 | ------------------------------------------------------- found `str` here
+--> <path>
+
+5 | x:int = if c {
+| --- expected `int` here
 
 = to fix: change the annotation to `str` or convert the value
 
