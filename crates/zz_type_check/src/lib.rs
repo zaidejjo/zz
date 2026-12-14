@@ -3837,6 +3837,33 @@ impl TypeCheckOps for Checker {
                 span,
             ));
         }
+
+        // Phase 0 item 0.2: redundant-arm detection. A later arm whose
+        // constructor tag was already covered by an earlier unguarded arm
+        // can never fire.
+        let mut seen_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for a in arms {
+            if a.guard.is_some() {
+                continue;
+            }
+            let mut arm_tags: Vec<String> = Vec::new();
+            pat_tags(&a.pat, &mut arm_tags);
+            if !arm_tags.is_empty() && arm_tags.iter().all(|t| seen_tags.contains(t)) {
+                self.errors.push(
+                    error_at(
+                        format!(
+                            "unreachable pattern: `{}` already covered",
+                            arm_tags.join(" | ")
+                        ),
+                        a.pat.span(),
+                    )
+                    .with_code(ErrorCode(5)),
+                );
+            }
+            for tag in &arm_tags {
+                seen_tags.insert(tag.clone());
+            }
+        }
     }
 
     /// True if `pat` matches every value of its type: a wildcard, a binding,
