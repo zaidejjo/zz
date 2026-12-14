@@ -9942,6 +9942,13 @@ impl Lowerer {
                         let cid = names.enter(&name.name);
                         out.push_str(&format!("        zz_value {cid} = {scrut_expr};\n"));
                     }
+                    // Register the binding's logical ZZ type so guard
+                    // expressions can unbox it (e.g. `v if v > 0` where
+                    // v: int must emit `(({v0}).i) > 0`, not
+                    // `zz_clone(v0) > 0` which is a C type error).
+                    if let Some(pty) = self.ty_at(names, scrutinee.span()).cloned() {
+                        names.checker_types.insert(name.name.clone(), pty);
+                    }
 
                     if let Some(guard_expr) = &arm.guard {
                         let guard_c = emit_guard_expr(guard_expr, names, &scrut_raw, scrut_type);
