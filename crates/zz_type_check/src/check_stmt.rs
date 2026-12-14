@@ -108,7 +108,7 @@ fn check_stmt_decl(
     }
     // Pre-bind closures so recursive references resolve.
     if matches!(value, Expr::Closure { .. }) {
-        let fv = checker.unifier.fresh_var();
+        let fv = checker.unifier.fresh_var_at(name.span, "closure return");
         checker.define_var_at(&name.name, fv, name.span, is_const);
         if is_const && checker.env.len() == 1 {
             checker.local_consts.insert(name.name.clone());
@@ -998,8 +998,8 @@ fn check_for_pair(
                     // Element type not yet inferred
                     // (e.g. generic): fresh vars; body
                     // usage constrains them later.
-                    let k_var = checker.unifier.fresh_var();
-                    let v_var = checker.unifier.fresh_var();
+                    let k_var = checker.unifier.fresh_var_at(vars[0].span, "dict key");
+                    let v_var = checker.unifier.fresh_var_at(vars[1].span, "dict value");
                     checker.push_scope();
                     checker.define_binding_at(&vars[0].name, k_var, vars[0].span, false);
                     checker.define_binding_at(&vars[1].name, v_var, vars[1].span, false);

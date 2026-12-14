@@ -77,7 +77,7 @@ pub(crate) fn check_expr_impl(checker: &mut Checker, e: &Expr) -> Type {
             end,
             span,
         } => check_expr_slice(checker, obj, start, end, *span),
-        Expr::Array { elems, span: _ } => check_expr_array(checker, elems),
+        Expr::Array { elems, span } => check_expr_array(checker, elems, *span),
         Expr::Tuple { items, .. } => check_expr_tuple(checker, items),
         Expr::Dict { entries, span: _ } => check_expr_dict(checker, entries),
         Expr::ListComp {
@@ -164,7 +164,7 @@ fn check_expr_field(checker: &mut Checker, obj: &Expr, name: &str, span: Span) -
         Type::Var(_id) => {
             // Inference variable — not yet resolved (e.g. untyped closure param).
             // Return a fresh var; unification will catch real mismatches later.
-            checker.unifier.fresh_var()
+            checker.unifier.fresh_var_at(span, "field access")
         }
         Type::Error => Type::Error,
         other => {
@@ -259,7 +259,12 @@ fn check_expr_range(checker: &mut Checker, start: &Expr, end: &Expr) -> Type {
     }
     match (&st, &en) {
         (Type::Int, Type::Int) => Type::Range(Box::new(Type::Int)),
-        (Type::Var(_), Type::Var(_)) => Type::Range(Box::new(checker.unifier.fresh_var())),
+        (Type::Var(_), Type::Var(_)) => {
+            Type::Range(Box::new(checker.unifier.fresh_var_at(
+                start.span(),
+                "range element",
+            )))
+        }
         (Type::Var(_), concrete) => {
             checker.unifier.bind_var(&st, concrete.clone());
             Type::Range(Box::new(concrete.clone()))
@@ -415,7 +420,7 @@ fn check_expr_fmt(checker: &mut Checker, parts: &[FmtPart]) -> Type {
     Type::Str
 }
 
-fn check_expr_array(checker: &mut Checker, elems: &[Expr]) -> Type {
+fn check_expr_array(checker: &mut Checker, elems: &[Expr], span: Span) -> Type {
     let mut elem_types = Vec::new();
     for elem in elems {
         let et = checker.check_expr(elem);
@@ -428,7 +433,7 @@ fn check_expr_array(checker: &mut Checker, elems: &[Expr]) -> Type {
         // `n := []; n = n + 1`) can pin down — see the Z0071 deferred hint
         // in check_program_impl / check_stmt. Do NOT collapse to `Unit`,
         // which would make the type concrete and kill the inference hint.
-        checker.unifier.fresh_var()
+        checker.unifier.fresh_var_at(span, "empty array element")
     } else {
         checker.merge_types(elem_types)
     };
@@ -541,19 +546,31 @@ fn check_expr_variant(
 ) -> Type {
     let arg_t = arg.as_ref().map(|a| checker.check_expr(a));
     match (name, arg_t) {
-        ("ok", Some(t)) => Type::Result(Box::new(t), Box::new(checker.unifier.fresh_var())),
+        ("ok", Some(t)) => Type::Result(
+            Box::new(t),
+            Box::new(checker.unifier.fresh_var_at(span, ".ok error")),
+        ),
         ("ok", None) => {
             checker
                 .errors
                 .push(error_at("`.ok` requires an argument", span).with_code(ErrorCode(22)));
-            Type::Result(Box::new(Type::Unit), Box::new(checker.unifier.fresh_var()))
+            Type::Result(
+                Box::new(Type::Unit),
+                Box::new(checker.unifier.fresh_var_at(span, ".ok error")),
+            )
         }
-        ("err", Some(e)) => Type::Result(Box::new(checker.unifier.fresh_var()), Box::new(e)),
+        ("err", Some(e)) => Type::Result(
+            Box::new(checker.unifier.fresh_var_at(span, ".err ok")),
+            Box::new(e),
+        ),
         ("err", None) => {
             checker
                 .errors
                 .push(error_at("`.err` requires an argument", span).with_code(ErrorCode(22)));
-            Type::Result(Box::new(checker.unifier.fresh_var()), Box::new(Type::Unit))
+            Type::Result(
+                Box::new(checker.unifier.fresh_var_at(span, ".err ok")),
+                Box::new(Type::Unit),
+            )
         }
         ("some", Some(t)) => Type::Option(Box::new(t)),
         ("some", None) => {
@@ -562,7 +579,9 @@ fn check_expr_variant(
                 .push(error_at("`.some` requires an argument", span).with_code(ErrorCode(22)));
             Type::Option(Box::new(Type::Unit))
         }
-        ("none", None) => Type::Option(Box::new(checker.unifier.fresh_var())),
+        ("none", None) => {
+            Type::Option(Box::new(checker.unifier.fresh_var_at(span, ".none")))
+        }
         ("none", Some(_)) => {
             checker
                 .errors
