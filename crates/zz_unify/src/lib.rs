@@ -4,16 +4,49 @@
 //! its resolved type, which may itself contain vars. `resolve` follows the
 //! chain; `unify` binds vars and reports the offending pair on conflict.
 //! An occurs check prevents infinite types (`let f = |x| f(x)` style).
+//!
+//! Every variable also records *where it came from* ([`VarOrigin`]), so an
+//! unresolved variable can be reported at the expression that introduced it
+//! instead of being silently dropped. Speculative checks (method probing,
+//! union member trials, candidate ranking) bracket themselves with
+//! [`Unifier::snapshot`] / [`Unifier::rollback`], which restores bindings,
+//! variable ids, and origins exactly.
 
 use std::collections::HashMap;
 
 use zz_span_ast::span::Span;
 use zz_types::Type;
 
+/// Where an inference variable came from: the source span that introduced it
+/// and a short static reason (`"closure param"`, `"generic T"`, `"empty []"`,
+/// …). Reasons are static so allocating a variable stays allocation-free.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VarOrigin {
+    pub span: Span,
+    pub reason: &'static str,
+}
+
+/// A point in unification history that [`Unifier::rollback`] can return to.
+///
+/// Snapshots are LIFO: roll back the most recent one first (nesting is
+/// allowed as long as it is unwound in order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Snapshot {
+    mark: usize,
+    next_var: u32,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Unifier {
     vars: HashMap<u32, Type>,
+    /// Origin of every allocated variable, keyed by id.
+    origins: HashMap<u32, VarOrigin>,
     next_var: u32,
+    /// Bindings recorded while at least one snapshot is live, so a rollback
+    /// can undo them. Cleared as soon as the last snapshot is committed.
+    journal: Vec<(u32, Option<Type>)>,
+    /// Journal length at each live snapshot, innermost last.
+    snapshot_marks: Vec<usize>,
 }
 
 /// A unification error between two types, with optional source spans for each
@@ -44,11 +77,114 @@ impl Unifier {
         Unifier::default()
     }
 
-    /// Allocate a fresh inference variable.
-    pub fn fresh_var(&mut self) -> Type {
+    /// Allocate a fresh inference variable with a recorded origin.
+    ///
+    /// Call this (not [`Unifier::fresh_var`]) wherever the span is known: an
+    /// unresolved variable then produces a diagnostic at the expression that
+    /// introduced it rather than vanishing.
+    pub fn fresh_var_at(&mut self, span: Span, reason: &'static str) -> Type {
         let id = self.next_var;
         self.next_var += 1;
+        self.origins.insert(id, VarOrigin { span, reason });
         Type::Var(id)
+    }
+
+    /// Allocate a fresh inference variable with no known origin.
+    ///
+    /// Kept as the default entry point so call sites can be migrated to
+    /// [`Unifier::fresh_var_at`] one category at a time.
+    pub fn fresh_var(&mut self) -> Type {
+        self.fresh_var_at(Span::new(0, 0), "inference")
+    }
+
+    /// Origin recorded when the variable was allocated, if it carries one.
+    pub fn origin_of(&self, id: u32) -> Option<&VarOrigin> {
+        self.origins.get(&id)
+    }
+
+    /// Mark the current unification state so it can be rolled back.
+    ///
+    /// While any snapshot is live, bindings are journalled; when the last one
+    /// is committed the journal is dropped, so non-speculative checking pays
+    /// nothing beyond one `Vec::push` per binding.
+    pub fn snapshot(&mut self) -> Snapshot {
+        let snap = Snapshot {
+            mark: self.journal.len(),
+            next_var: self.next_var,
+        };
+        self.snapshot_marks.push(snap.mark);
+        snap
+    }
+
+    /// Undo every binding made since `snap` and free the variables allocated
+    /// after it, restoring the exact state at snapshot time.
+    pub fn rollback(&mut self, snap: Snapshot) {
+        if let Some(pos) = self.snapshot_marks.iter().rposition(|&m| m == snap.mark) {
+            self.snapshot_marks.truncate(pos);
+        }
+        self.undo_to(snap.mark);
+        // Variables allocated after the snapshot are free again; drop their
+        // origins so a reused id never inherits a stale span.
+        if self.next_var > snap.next_var {
+            self.origins.retain(|id, _| *id < snap.next_var);
+        }
+        self.next_var = snap.next_var;
+        if self.snapshot_marks.is_empty() {
+            self.journal.clear();
+        }
+    }
+
+    /// Keep the bindings made since `snap` and stop recording them.
+    pub fn commit(&mut self, snap: Snapshot) {
+        if let Some(pos) = self.snapshot_marks.iter().rposition(|&m| m == snap.mark) {
+            self.snapshot_marks.truncate(pos);
+        }
+        if self.snapshot_marks.is_empty() {
+            self.journal.clear();
+        }
+    }
+
+    /// Ids of every variable in `t` that is still unbound after resolution.
+    ///
+    /// Deduplicated and in ascending order so diagnostics are stable.
+    pub fn unresolved_ids(&self, t: &Type) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.collect_unresolved(t, &mut out);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn collect_unresolved(&self, t: &Type, out: &mut Vec<u32>) {
+        match t {
+            Type::Var(id) => match self.vars.get(id) {
+                Some(inner) => self.collect_unresolved(inner, out),
+                None => out.push(*id),
+            },
+            Type::Tuple(ts) | Type::Union(ts) => {
+                for x in ts {
+                    self.collect_unresolved(x, out);
+                }
+            }
+            Type::Option(x) | Type::Array(x) | Type::Range(x) => self.collect_unresolved(x, out),
+            Type::Result(a, b) | Type::Dict(a, b) => {
+                self.collect_unresolved(a, out);
+                self.collect_unresolved(b, out);
+            }
+            Type::Func(params, ret) => {
+                for p in params {
+                    self.collect_unresolved(p, out);
+                }
+                self.collect_unresolved(ret, out);
+            }
+            Type::Ptr { inner, .. } => self.collect_unresolved(inner, out),
+            Type::Struct(_, args) | Type::Enum(_, args) => {
+                for a in args {
+                    self.collect_unresolved(a, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Ensure future `fresh_var` ids never collide with variables imported
@@ -66,13 +202,18 @@ impl Unifier {
     /// Directly bind a variable to a type (no occurs check — use when the
     /// type cannot contain the variable).
     pub fn bind(&mut self, id: u32, ty: Type) {
-        self.vars.insert(id, ty);
+        if self.snapshot_marks.is_empty() {
+            self.vars.insert(id, ty);
+        } else {
+            self.journal.push((id, self.vars.get(&id).cloned()));
+            self.vars.insert(id, ty);
+        }
     }
 
     /// Bind a type (which must resolve to a variable) to another type.
     pub fn bind_var(&mut self, t: &Type, ty: Type) {
         if let Type::Var(id) = self.resolve(t) {
-            self.vars.insert(id, ty);
+            self.bind(id, ty);
         }
     }
 
@@ -280,10 +421,21 @@ impl Unifier {
         self.vars.insert(id, ty);
     }
 
-    /// Roll back all bindings made since `mark`.
-    fn rollback(&mut self, journal: &mut Vec<(u32, Option<Type>)>, mark: usize) {
+    /// Roll back all bindings recorded in `journal` since `mark`.
+    fn undo_journal(&mut self, journal: &mut Vec<(u32, Option<Type>)>, mark: usize) {
         while journal.len() > mark {
             let (id, old) = journal.pop().unwrap();
+            match old {
+                Some(ty) => self.vars.insert(id, ty),
+                None => self.vars.remove(&id),
+            };
+        }
+    }
+
+    /// Roll back all bindings recorded in the internal journal since `mark`.
+    fn undo_to(&mut self, mark: usize) {
+        while self.journal.len() > mark {
+            let (id, old) = self.journal.pop().unwrap();
             match old {
                 Some(ty) => self.vars.insert(id, ty),
                 None => self.vars.remove(&id),
@@ -562,15 +714,31 @@ impl Unifier {
     }
 
     /// Unify `a` and `b`, returning an error if they cannot be unified.
-    /// Uses a throwaway journal — bindings are not journaled for rollback.
+    ///
+    /// Bindings made before a failure are kept (the caller reports the error
+    /// and continues). While a [`Unifier::snapshot`] is live, the bindings are
+    /// journalled so the caller can [`Unifier::rollback`] the attempt.
     #[allow(clippy::result_large_err)]
     pub fn unify(&mut self, a: &Type, b: &Type) -> Result<(), UnifyError> {
-        let mut journal: Vec<(u32, Option<Type>)> = Vec::new();
-        self.unify_inner(a, b, &mut journal)
+        if self.snapshot_marks.is_empty() {
+            // Non-speculative path: journal into a scratch buffer and drop it,
+            // so checking a large body does not retain every binding.
+            let mut journal = Vec::new();
+            self.unify_inner(a, b, &mut journal)
+        } else {
+            let mut journal = std::mem::take(&mut self.journal);
+            let out = self.unify_inner(a, b, &mut journal);
+            self.journal = journal;
+            out
+        }
     }
 
     /// Unify `a` and `b`, recording bindings in `journal` so they can be
     /// rolled back if a later unification fails.
+    ///
+    /// Only for callers running their own scratch transaction; a live
+    /// [`Unifier::snapshot`] cannot see these bindings, so the two must not be
+    /// mixed.
     #[allow(clippy::result_large_err)]
     pub fn unify_with_journal(
         &mut self,
@@ -578,6 +746,10 @@ impl Unifier {
         b: &Type,
         journal: &mut Vec<(u32, Option<Type>)>,
     ) -> Result<(), UnifyError> {
+        debug_assert!(
+            self.snapshot_marks.is_empty(),
+            "unify_with_journal bypasses the snapshot journal"
+        );
         self.unify_inner(a, b, journal)
     }
 
@@ -597,7 +769,7 @@ impl Unifier {
             match self.unify_inner(m, t, journal) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
-                    self.rollback(journal, mark);
+                    self.undo_journal(journal, mark);
                     last_err = Some(e);
                 }
             }
@@ -616,5 +788,146 @@ impl Unifier {
             left_ty: Box::new(t.clone()),
             right_ty: Box::new(Type::Union(members.to_vec())),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn sp(start: u32, end: u32) -> Span {
+        Span::new(start, end)
+    }
+
+    #[test]
+    fn fresh_var_records_origin() {
+        let mut u = Unifier::new();
+        let t = u.fresh_var_at(sp(10, 14), "closure param");
+        let Type::Var(id) = t else {
+            panic!("fresh_var_at must return a variable");
+        };
+        let origin = u.origin_of(id).expect("origin recorded");
+        assert_eq!(origin.span, sp(10, 14));
+        assert_eq!(origin.reason, "closure param");
+    }
+
+    #[test]
+    fn snapshot_rollback_restores_bindings_and_next_var() {
+        let mut u = Unifier::new();
+        let a = u.fresh_var();
+        let b = u.fresh_var();
+        u.unify(&a, &Type::Int).expect("a := int");
+
+        let snap = u.snapshot();
+        let c = u.fresh_var();
+        u.unify(&c, &Type::Str).expect("c := str");
+        u.unify(&b, &Type::Str).expect("b := str");
+        assert_eq!(u.resolve(&b), Type::Str);
+
+        u.rollback(snap);
+        assert_eq!(u.resolve(&a), Type::Int, "pre-snapshot binding survives");
+        assert_eq!(u.resolve(&b), b, "post-snapshot binding is undone");
+
+        // The id allocated after the snapshot is free again.
+        let d = u.fresh_var();
+        assert_eq!(d, c, "rolled-back variable id is reused");
+    }
+
+    #[test]
+    fn rollback_drops_origins_above_mark() {
+        let mut u = Unifier::new();
+        let a = u.fresh_var_at(sp(1, 2), "first");
+        let snap = u.snapshot();
+        let b = u.fresh_var_at(sp(3, 4), "second");
+        u.rollback(snap);
+
+        let Type::Var(aid) = a else { panic!() };
+        let Type::Var(bid) = b else { panic!() };
+        assert!(
+            u.origin_of(bid).is_none(),
+            "rolled-back variable must not keep an origin"
+        );
+        assert_eq!(u.origin_of(aid).map(|o| o.reason), Some("first"));
+    }
+
+    #[test]
+    fn commit_keeps_bindings() {
+        let mut u = Unifier::new();
+        let a = u.fresh_var();
+        let snap = u.snapshot();
+        u.unify(&a, &Type::Int).expect("a := int");
+        u.commit(snap);
+        assert_eq!(u.resolve(&a), Type::Int);
+        assert!(u.snapshot_marks.is_empty());
+        assert!(u.journal.is_empty(), "journal dropped after last commit");
+    }
+
+    #[test]
+    fn unify_outside_snapshot_does_not_retain_journal() {
+        let mut u = Unifier::new();
+        let a = u.fresh_var();
+        u.unify(&a, &Type::Int).expect("a := int");
+        assert!(u.journal.is_empty());
+    }
+
+    #[test]
+    fn unresolved_ids_lists_free_vars_only() {
+        let mut u = Unifier::new();
+        let a = u.fresh_var();
+        let b = u.fresh_var();
+        u.unify(&a, &Type::Int).expect("a := int");
+        let t = Type::Tuple(vec![Type::Int, b.clone(), Type::Array(Box::new(a))]);
+
+        let Type::Var(bid) = b else { panic!() };
+        assert_eq!(u.unresolved_ids(&t), vec![bid]);
+    }
+
+    fn ty_strategy() -> impl Strategy<Value = Type> {
+        let leaf = prop_oneof![
+            Just(Type::Int),
+            Just(Type::Float),
+            Just(Type::Bool),
+            Just(Type::Str),
+            Just(Type::Unit),
+        ];
+        leaf.prop_recursive(3, 24, 4, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|t| Type::Array(Box::new(t))),
+                inner.clone().prop_map(|t| Type::Option(Box::new(t))),
+                (inner.clone(), inner.clone())
+                    .prop_map(|(a, b)| Type::Result(Box::new(a), Box::new(b))),
+                prop::collection::vec(inner.clone(), 0..3).prop_map(Type::Tuple),
+                prop::collection::vec(inner.clone(), 2..3).prop_map(Type::Union),
+                (prop::collection::vec(inner.clone(), 0..3), inner)
+                    .prop_map(|(ps, r)| Type::Func(ps, Box::new(r))),
+            ]
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn resolve_is_idempotent(t in ty_strategy()) {
+            let u = Unifier::new();
+            let r = u.resolve_deep(&t);
+            prop_assert_eq!(u.resolve_deep(&r), r);
+        }
+
+        #[test]
+        fn unify_is_reflexive(t in ty_strategy()) {
+            let mut u = Unifier::new();
+            prop_assert!(u.unify(&t, &t).is_ok());
+        }
+
+        #[test]
+        fn rollback_is_exact(t in ty_strategy()) {
+            let mut u = Unifier::new();
+            let v = u.fresh_var_at(sp(1, 2), "test");
+            let before = u.resolve_deep(&v);
+            let snap = u.snapshot();
+            let _ = u.unify(&v, &t);
+            u.rollback(snap);
+            prop_assert_eq!(u.resolve_deep(&v), before);
+        }
     }
 }
