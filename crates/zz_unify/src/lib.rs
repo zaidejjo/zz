@@ -207,6 +207,21 @@ impl Unifier {
         }
     }
 
+    /// Check whether a variable is still unresolved (not bound in vars).
+    pub fn is_unresolved(&self, id: u32) -> bool {
+        self.vars.get(&id).is_none()
+    }
+
+    /// Bind a variable to `default` only if it is still unresolved.
+    pub fn bind_if_unresolved(&mut self, id: u32, default: Type) -> bool {
+        if self.vars.get(&id).is_none() {
+            self.vars.insert(id, default);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Bind a type (which must resolve to a variable) to another type.
     pub fn bind_var(&mut self, t: &Type, ty: Type) {
         if let Type::Var(id) = self.resolve(t) {
