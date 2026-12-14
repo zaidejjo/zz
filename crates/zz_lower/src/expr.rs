@@ -59,40 +59,20 @@ fn is_floatish_param(param_ty: Option<&zz_checker::Type>, ret_ty: &zz_checker::T
 /// `_T_`) are not emitted in user programs and would be undefined symbols at
 /// link time (they resolve from `libzz_stdlib.a` instead). Used to skip
 /// specialized lowering of stdlib calls in user code.
-fn is_stdlib_cname(cname: &str) -> bool {
-    matches!(
-        cname.split('.').next(),
-        Some(
-            "math"
-                | "str"
-                | "path"
-                | "vec"
-                | "json"
-                | "regexp"
-                | "time"
-                | "args"
-                | "colors"
-                | "http"
-                | "map"
-                | "set"
-                | "dec"
-                | "bytes"
-                | "csv"
-                | "property"
-                | "cell"
-                | "env"
-                | "fs"
-                | "encoding"
-                | "net"
-                | "sqlz"
-                | "chan"
-                | "task"
-                | "option"
-                | "result"
-                | "dict"
-                | "test"
-        )
-    )
+pub(crate) fn is_stdlib_cname(cname: &str) -> bool {
+    // Match any dotted segment against the stdlib module list so both
+    // qualified (`std.math.round`, `math.round`) and bare (`round`,
+    // `sum`) spellings are recognized. Stdlib `_u` scalar variants are
+    // not defined in user programs — they resolve from libzz_stdlib.a —
+    // so specialized lowering of these would emit undefined symbols.
+    const STDLIB_MODULES: &[&str] = &[
+        "math", "str", "path", "vec", "json", "regexp", "time", "args",
+        "colors", "http", "map", "set", "dec", "bytes", "csv", "property",
+        "cell", "env", "fs", "encoding", "net", "sqlz", "chan", "task",
+        "option", "result", "dict", "test",
+    ];
+    let seg = cname.strip_prefix("std.").unwrap_or(cname);
+    seg.split('.').any(|part| STDLIB_MODULES.contains(&part))
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

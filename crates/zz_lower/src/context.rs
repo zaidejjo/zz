@@ -6,7 +6,7 @@
 //! classification helpers shared by the expression and statement
 //! lowerers.
 
-use super::expr::intern_tag;
+use super::expr::{intern_tag, is_stdlib_cname};
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -1547,6 +1547,12 @@ impl Lowerer {
         let mut names: Vec<&String> = self.reachable_funcs.iter().collect();
         names.sort();
         for fname in names {
+            // Stdlib functions keep the boxed path — their `_u` scalar
+            // variants are not defined in user programs (resolve from
+            // libzz_stdlib.a instead) and would be undefined symbols.
+            if is_stdlib_cname(fname) {
+                continue;
+            }
             let Some(sig) = self.tp.funcs.get(fname) else {
                 continue;
             };
