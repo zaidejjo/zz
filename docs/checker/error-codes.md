@@ -56,6 +56,7 @@ Codes appear in:
 | Z0056 | plain global reachable from a task |
 | Z0057 | yield/block while atomic depth > 0 |
 | Z0058 | state reads in one statement separated by a call |
+| Z0077 | deferred generic bound not satisfied |
 
 The authoritative list (with descriptions and before/after examples) is
 `ALL_ERROR_CODES` in `crates/zz_diag_core/src/lib.rs`; `zz explain` reads
