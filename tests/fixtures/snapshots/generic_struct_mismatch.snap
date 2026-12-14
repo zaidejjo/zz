@@ -10,6 +10,10 @@ error: Z0002: type mismatch: expected `str` for `variable `generic_struct_mismat
 
 4 | s: Box<str> = Box{ v: 1 }
 | ----------- found `int` here
+--> <path>
+
+4 | s: Box<str> = Box{ v: 1 }
+| --- expected `str` here
 
 = to fix: change the annotation to `generic_struct_mismatch.Box<int>` or convert the value
 

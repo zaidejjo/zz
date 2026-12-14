@@ -470,7 +470,7 @@ pub(crate) fn check_call_sqlz(
             checker.verify_sql_params(sql_arg, span);
         }
     }
-    checker.validate_bounds(&sig, &subs, span);
+    checker.defer_bounds(&sig, &subs, span);
     Some(ret)
 }
 
@@ -544,7 +544,7 @@ pub(crate) fn check_call_input_range(
             }
         }
     }
-    checker.validate_bounds(sig, subs, span);
+    checker.defer_bounds(sig, subs, span);
     Some(ret)
 }
 
@@ -925,7 +925,7 @@ fn check_call_path_local_var(
                             named,
                             span,
                         );
-                        checker.validate_bounds(&sig, &subs, span);
+                        checker.defer_bounds(&sig, &subs, span);
                         return Some(ret);
                     }
                 }
@@ -1034,7 +1034,7 @@ fn check_call_path_type_dispatch(
         named,
         span,
     );
-    checker.validate_bounds(&sig, &subs, span);
+    checker.defer_bounds(&sig, &subs, span);
     Some(ret)
 }
 
@@ -1228,7 +1228,7 @@ fn check_call_path_sqlz_method(
             checker.verify_sql_params(&args[0], span);
         }
     }
-    checker.validate_bounds(sig, &subs, span);
+    checker.defer_bounds(sig, &subs, span);
     Some(ret)
 }
 
@@ -1267,7 +1267,7 @@ pub(crate) fn check_call_callee_type(
                         named,
                         span,
                     );
-                    checker.validate_bounds(&sig, &subs, span);
+                    checker.defer_bounds(&sig, &subs, span);
                     return ret.clone();
                 }
                 // Fall back to natives: accept any arity, return Unit
@@ -1300,7 +1300,7 @@ pub(crate) fn check_call_callee_type(
                         named,
                         span,
                     );
-                    checker.validate_bounds(&sig, &subs, span);
+                    checker.defer_bounds(&sig, &subs, span);
                     checker.used_names.insert(canonical.clone());
                     return ret.clone();
                 }
@@ -1331,7 +1331,7 @@ pub(crate) fn check_call_callee_type(
                     named,
                     span,
                 );
-                checker.validate_bounds(&sig, &subs, span);
+                checker.defer_bounds(&sig, &subs, span);
                 ret
             }
             None => {
@@ -1570,7 +1570,7 @@ pub(crate) fn check_call_direct_name(
                     named,
                     span,
                 );
-                checker.validate_bounds(&sig, &subs, span);
+                checker.defer_bounds(&sig, &subs, span);
                 return Some(ret);
             }
         }

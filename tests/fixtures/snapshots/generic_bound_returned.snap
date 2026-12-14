@@ -6,13 +6,11 @@ error: Z0002: type mismatch: expected `T`, found `str`
 |
 5 | return "nope"
 | ^^^^^^
-
-error: cannot infer type for generic parameter `T`; it requires bound(s) Num
-
 --> <path>
-|
-7 | x := make_bad()
-| ^^^^^^^^^^
+
+4 | func make_bad<T: Num>() -> T {
+| - expected `T` here
+
 
 error: Z0002: cannot infer the type of `generic_bound_returned.x`; add a type annotation
 
@@ -20,4 +18,11 @@ error: Z0002: cannot infer the type of `generic_bound_returned.x`; add a type an
 |
 7 | x := make_bad()
 | ^^^^^^^^^^^^^^^
+
+error: Z0077: cannot infer type for generic parameter `T`; it requires bound(s) Num
+
+--> <path>
+|
+7 | x := make_bad()
+| ^^^^^^^^^^
 zz: 1 file(s) failed type-check

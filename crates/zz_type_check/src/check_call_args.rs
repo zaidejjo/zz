@@ -1,7 +1,7 @@
 //! Call-argument checking helpers extracted from `check_args_against`.
 //! Free functions following the `definite_assignment.rs` pattern.
 
-use zz_checker_core::Checker;
+use zz_checker_core::{Checker, Coercion};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Expr, Ident};
@@ -255,7 +255,16 @@ pub(crate) fn check_filled_slots(
                     let allow_coerce = matches!(expected, Type::Float)
                         && matches!((&at, &expected), (Type::Int, Type::Float));
                     if allow_coerce {
-                        // treated as matched; skip error reporting
+                        // Int→Float coercion: codegen inserts a `(double)` cast
+                        // at the call site. Record it so downstream passes can
+                        // emit the cast without re-deriving it.
+                        checker.coercions.push(Coercion::IntToFloat {
+                            arg_span: arg.span(),
+                            param: param_names
+                                .get(i)
+                                .cloned()
+                                .unwrap_or_else(|| format!("arg[{i}]")),
+                        });
                     } else if let Some(name) = param_names.get(i) {
                         e.context = Some(name.clone());
                         checker.report_mismatch_with_notes(

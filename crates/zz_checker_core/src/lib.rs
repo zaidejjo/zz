@@ -257,6 +257,19 @@ pub struct ShadowProbe {
     pub referenced: bool,
 }
 
+/// A primitive coercion recorded while checking call arguments.
+#[derive(Debug, Clone)]
+pub enum Coercion {
+    /// An `int` argument was accepted for a `float` parameter; codegen
+    /// inserts a cast at the call site.
+    IntToFloat {
+        /// Span of the argument expression that was coerced.
+        arg_span: Span,
+        /// Name of the parameter it was bound to.
+        param: String,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct CheckResult {
     pub errors: Vec<RawDiag>,
@@ -302,6 +315,10 @@ pub struct CheckResult {
     /// (HIR, runtime) to resolve a func name to its interned `Symbol` for
     /// [`SpanKey`] construction.
     pub symbol_map: HashMap<String, u32>,
+    /// Primitive coercions recorded while checking call arguments
+    /// (currently only Int→Float). Consumed by downstream passes (HIR,
+    /// native codegen) to insert casts without re-deriving them.
+    pub coercions: Vec<Coercion>,
 }
 
 /// One binding recorded for unused-variable warnings.
@@ -410,6 +427,15 @@ pub struct Checker {
     /// Top-level let bindings discovered this run: name → type.
     pub new_bindings: HashMap<String, Type>,
     pub current_ret: Option<Type>,
+    /// Span of the declared return type of the function currently being
+    /// checked (`None` for unannotated functions and closures). Lets a
+    /// `return` mismatch label the annotation as well as the value.
+    pub current_ret_span: Option<Span>,
+    /// Primitive coercions recorded while checking call arguments
+    /// (currently only Int→Float). Consumed by `CheckResult.coercions` so
+    /// downstream passes (HIR, native codegen) can insert casts without
+    /// re-deriving them.
+    pub coercions: Vec<Coercion>,
     pub current_generics: Vec<String>,
     /// Trait bounds for the generic parameters currently in scope (set while
     /// checking a generic function body).
@@ -440,6 +466,16 @@ pub struct Checker {
     /// (e.g. `"[]"`) is used to build the fixit replacement when emitting
     /// the Z0071 usage-based inference hint.
     pub deferred_type_errors: Vec<(String, Span, String)>,
+    /// Bound obligations recorded at call sites and solved once every body in
+    /// the module has been checked (`solve_deferred_bounds`). Deferring lets a
+    /// later unification pin a generic argument that was still a variable at
+    /// the call site.
+    pub deferred_bounds: Vec<(FuncSig, HashMap<String, Type>, Span)>,
+    /// Inference variables created for empty container literals (`[]`, `{}`).
+    /// Assigning a non-container to such a binding is the Z0071 usage hint's
+    /// business, not a second mismatch; vars from anywhere else (a generic
+    /// call's return, say) are real holes an assignment must unify.
+    pub empty_container_vars: HashSet<u32>,
     /// Top-level names marked `pub` — should not emit unused warnings.
     pub pub_names: std::collections::HashSet<String>,
     /// Functions annotated with `@test`, `@bench`, `@setup`, or `@teardown`.
@@ -669,6 +705,8 @@ impl Checker {
             const_env: vec![initial_consts],
             new_bindings: HashMap::new(),
             current_ret: None,
+            current_ret_span: None,
+            coercions: Vec::new(),
             current_generics: Vec::new(),
             current_bounds: HashMap::new(),
             loop_depth: 0,
@@ -676,6 +714,8 @@ impl Checker {
             used_bindings: std::collections::HashSet::new(),
             shadow_probes: Vec::new(),
             deferred_type_errors: Vec::new(),
+            deferred_bounds: Vec::new(),
+            empty_container_vars: HashSet::new(),
             pub_names: std::collections::HashSet::new(),
             poisoned_decls: std::collections::HashSet::new(),
             local_funcs: std::collections::HashSet::new(),

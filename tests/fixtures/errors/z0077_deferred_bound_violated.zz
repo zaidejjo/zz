@@ -1,0 +1,16 @@
+// features: func-call, generics, locals, print, structs, string-literal
+// Z0077: a deferred generic bound obligation that is violated. `need(xs[0])`
+// sees only `T` from `empty()`'s `[]`; the later assignment pins `T = Stone`,
+// which does NOT implement `Draw`, so the deferred obligation fails.
+
+trait Draw { func draw(self) -> str }
+struct Stone { w: int }
+func empty<T>() -> [T] { return [] }
+func need<T: Draw>(x: T) -> str { return x.draw() }
+func main() {
+    xs := empty()
+    s := Stone { w: 1 }
+    println(need(xs[0]))
+    xs = [s]
+    println(s.w)
+}

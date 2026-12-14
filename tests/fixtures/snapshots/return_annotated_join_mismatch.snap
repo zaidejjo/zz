@@ -10,6 +10,10 @@ error: Z0002: type mismatch: expected `int` for `variable `x``, found `str`
 
 5 | x:int = if c {
 | ------------------------------------------------------- found `str` here
+--> <path>
+
+5 | x:int = if c {
+| --- expected `int` here
 
 = to fix: change the annotation to `str` or convert the value
 
@@ -19,4 +23,9 @@ error: Z0002: type mismatch: expected `int`, found `str`
 |
 10 | return x
 | ^
+--> <path>
+
+4 | func f(c: bool) -> int {
+| --- expected `int` here
+
 zz: 1 file(s) failed type-check

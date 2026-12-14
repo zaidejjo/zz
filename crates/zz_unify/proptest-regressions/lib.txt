@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 097f7ccaf89aa1f0b22d92f2917f0f2b14c1ceecfdbb5ad157888f3ed975433f # shrinks to a = Union([Unit, Str]), b = Union([Str, Str])
+cc 930c02e19896001854888142913d3a41efe2fceee1f44c476a4e86852ff9b506 # shrinks to a = [Union([Str, Str])], b = [Union([Str, Int])]

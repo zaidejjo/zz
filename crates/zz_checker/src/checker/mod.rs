@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
-use zz_diag_core::{ErrorCode, FixIt};
+use zz_diag_core::{ErrorCode, FixIt, SecondaryLabel};
 use zz_scope::ScopeOps;
 
 use zz_span_ast::ast::{Program, Stmt};
@@ -229,11 +229,13 @@ fn check_program_impl(
     // Offset fresh-var ids above any `Var(id)` carried in seed signatures
     // from already-checked modules. Those ids were allocated by a previous
     // checker's unifier; reusing them here would unify unrelated types
-    // across the module boundary.
+    // across the module boundary. Only *unresolved* ids matter: a var bound in
+    // the previous run is imported already resolved, and `unresolved_ids`
+    // returns ascending, deduplicated ids, so the last one is the maximum.
     {
         let mut max_seen: Option<u32> = None;
         let bump = |max_seen: &mut Option<u32>, t: &Type| {
-            if let Some(id) = zz_infer::max_var_id(t) {
+            if let Some(&id) = checker.unifier.unresolved_ids(t).last() {
                 *max_seen = Some(max_seen.map_or(id, |m| m.max(id)));
             }
         };
@@ -252,7 +254,12 @@ fn check_program_impl(
             }
         }
         if let Some(m) = max_seen {
-            checker.unifier.reserve_vars_above(m.saturating_add(1));
+            // Offset fresh-var ids above any unresolved Var(id) carried in
+            // seed signatures from already-checked modules, so the new
+            // checker never reuses ids that would collide with imported ones.
+            checker
+                .unifier
+                .ensure_next_var_at_least(m.saturating_add(1));
         }
     }
     checker.errors.append(&mut decorator_errors);
@@ -1207,13 +1214,28 @@ fn check_program_impl(
                 || matches!(rt, Type::Func(ref ps, _) if ps.iter().any(|p| matches!(p, Type::Var(_))))
                 || matches!(rt, Type::Func(_, ref ret) if matches!(ret.as_ref(), Type::Var(_)));
             if is_top_level_var {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!("cannot infer the type of `{name}`; add a type annotation"),
-                        span,
-                    )
-                    .with_code(ErrorCode(2)),
-                );
+                let mut diag = zz_diag_core::error_at(
+                    format!("cannot infer the type of `{name}`; add a type annotation"),
+                    span,
+                )
+                .with_code(ErrorCode(2));
+                // Point at the construct whose type is unknown when the
+                // variable recorded its origin (`f := |x| x` labels the
+                // parameter `x`), instead of only the whole declaration.
+                for id in checker.unifier.unresolved_ids(&rt) {
+                    if let Some(origin) = checker.unifier.origin_of(id) {
+                        if origin.span.start != origin.span.end {
+                            diag = diag.with_secondary(SecondaryLabel {
+                                span: origin.span,
+                                message: format!(
+                                    "the type of this {} is never inferred",
+                                    origin.reason
+                                ),
+                            });
+                        }
+                    }
+                }
+                checker.errors.push(diag);
             } else if is_unresolved_container(&rt) {
                 // Z0071: an unresolved container (e.g. `n := []`) whose element
                 // type was pinned by later usage. Suggest a concrete annotation.
@@ -1266,6 +1288,12 @@ fn check_program_impl(
             }
         }
     }
+
+    // Step 7: solve generic-bound obligations recorded at call sites. A
+    // generic argument is often still an inference variable when the call is
+    // checked (`need(xs[0])` before `xs` is pinned), so bounds are validated
+    // against the final unifier state instead of eagerly.
+    checker.solve_deferred_bounds();
 
     // Finalize: bindings that still contain inference variables were already
     // reported inline (see check_stmt `Let`); skip them so the session never
@@ -1694,6 +1722,7 @@ fn check_program_impl(
             traits,
             trait_impls,
             symbol_map: checker.symbol_map.clone(),
+            coercions: std::mem::take(&mut checker.coercions),
         },
         span_types,
     }

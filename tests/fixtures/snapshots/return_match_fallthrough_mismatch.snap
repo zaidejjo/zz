@@ -6,4 +6,9 @@ error: Z0002: type mismatch: expected `int`, found `str`
 |
 5 | return match x {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+--> <path>
+
+4 | func f(x: int) -> int {
+| --- expected `int` here
+
 zz: 1 file(s) failed type-check

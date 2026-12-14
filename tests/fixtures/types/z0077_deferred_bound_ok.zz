@@ -1,0 +1,24 @@
+// features: func-call, generics, locals, print, structs, string-literal
+// Z0077: a generic bound obligation is deferred when the argument type is
+// still unresolved at the call site, then solved once all bodies are
+// checked. Here `need(xs[0])` sees only `T` from `empty()`'s `[]`; the
+// later assignment `xs = [c]` pins `T = Circle`, which implements `Draw`,
+// so the obligation is satisfied.
+
+trait Draw { func draw(self) -> str }
+struct Circle { r: int }
+impl Draw for Circle {
+    func draw(self) -> str { return "circle" }
+}
+func empty<T>() -> [T] { return [] }
+func need<T: Draw>(x: T) -> str { return x.draw() }
+func main() {
+    xs := empty()
+    if len(xs) > 0 {
+        println(need(xs[0]))
+    }
+    c := Circle { r: 1 }
+    xs = [c]
+    println(c.draw())
+    println(c.r)
+}

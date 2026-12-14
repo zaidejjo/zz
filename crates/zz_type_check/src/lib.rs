@@ -1075,7 +1075,7 @@ impl TypeCheckOps for Checker {
                                         self.report_mismatch(e, *span);
                                     }
                                 }
-                                self.validate_bounds(&sig, &subs, *span);
+                                self.defer_bounds(&sig, &subs, *span);
                                 return ret;
                             }
                         }
@@ -1083,28 +1083,38 @@ impl TypeCheckOps for Checker {
                         // confident candidate; otherwise emit the plain field error.
                         let candidates: Vec<(String, zz_checker_core::FuncSig)> = {
                             let mut c: Vec<(String, zz_checker_core::FuncSig)> = Vec::new();
-                            let prefix = match &other {
-                                Type::Str => "std.str.",
-                                Type::Array(_) => "std.vec.",
-                                Type::Bytes => "std.bytes.",
-                                Type::Option(_) => "std.option.",
-                                Type::Result(_, _) => "std.result.",
-                                Type::Int => "std.int.",
-                                Type::Float => "std.float.",
-                                Type::Bool => "std.bool.",
-                                Type::Struct(sname, _) => &format!("std.{sname}."),
-                                Type::Enum(ename, _) => &format!("std.{ename}."),
-                                _ => "",
+                            let ns_prefix: String = match &other {
+                                Type::Str => "str".into(),
+                                Type::Array(_) => "vec".into(),
+                                Type::Bytes => "bytes".into(),
+                                Type::Option(_) => "option".into(),
+                                Type::Result(_, _) => "result".into(),
+                                Type::Int => "int".into(),
+                                Type::Float => "float".into(),
+                                Type::Bool => "bool".into(),
+                                Type::Struct(sname, _) => sname.clone(),
+                                Type::Enum(ename, _) => ename.clone(),
+                                _ => String::new(),
                             };
-                            if !prefix.is_empty() {
+                            if !ns_prefix.is_empty() {
+                                // Methods are registered either fully
+                                // qualified (`std.vec.len`) or under the
+                                // module namespace (`vec.len`), depending on
+                                // how they entered `funcs`; accept both.
+                                let prefixes =
+                                    [format!("std.{ns_prefix}."), format!("{ns_prefix}.")];
                                 for (k, sig) in self.funcs.iter() {
-                                    if let Some(rest) = k.strip_prefix(prefix) {
-                                        if !rest.contains('.') {
-                                            c.push((rest.to_string(), sig.clone()));
+                                    for prefix in &prefixes {
+                                        if let Some(rest) = k.strip_prefix(prefix.as_str()) {
+                                            if !rest.contains('.') {
+                                                c.push((rest.to_string(), sig.clone()));
+                                                break;
+                                            }
                                         }
                                     }
                                 }
                             }
+                            c.sort_by(|a, b| a.0.cmp(&b.0));
                             c
                         };
                         if !candidates.is_empty() {
@@ -1166,15 +1176,30 @@ impl TypeCheckOps for Checker {
                                 }
                             }
                         }
-                        self.errors.push(
-                            error_at(
-                                format!(
-                                    "cannot access field `{name}` on a value of type `{other}`"
-                                ),
-                                *span,
-                            )
-                            .with_code(ErrorCode(32)),
-                        );
+                        let mut diag = error_at(
+                            format!("cannot access field `{name}` on a value of type `{other}`"),
+                            *span,
+                        )
+                        .with_code(ErrorCode(32));
+                        // No close spelling: list what does exist so the
+                        // reader is not left guessing (`xs.lenght()` →
+                        // available `vec` methods include `len`).
+                        if !candidates.is_empty() {
+                            let mut names: Vec<&str> =
+                                candidates.iter().map(|(n, _)| n.as_str()).collect();
+                            names.sort_unstable();
+                            let shown: Vec<&str> = names.iter().take(8).copied().collect();
+                            let more = if names.len() > shown.len() {
+                                ", …"
+                            } else {
+                                ""
+                            };
+                            diag = diag.with_note(format!(
+                                "available methods: {}{more}",
+                                shown.join(", ")
+                            ));
+                        }
+                        self.errors.push(diag);
                         Type::Unit
                     }
                 }
@@ -1259,7 +1284,20 @@ impl TypeCheckOps for Checker {
                         let vt = self.resolve_fn_value(vt);
                         let exp = zz_infer::subst(ft, &gen_map);
                         if let Err(e) = self.unifier.unify(&vt, &exp) {
-                            self.report_mismatch(e, fval.span());
+                            self.report_mismatch_with_context(
+                                e,
+                                fval.span(),
+                                format!("field `{fname}` of `{name}`"),
+                            );
+                        } else {
+                            crate::check_stmt::report_field_union_violation(
+                                self,
+                                name,
+                                fname,
+                                &vt,
+                                &exp,
+                                fval.span(),
+                            );
                         }
                         given_paths.push(vec![fname.clone()]);
                     } else if let Some((prefix, pft)) =
@@ -1272,19 +1310,49 @@ impl TypeCheckOps for Checker {
                         let vt = self.check_expr(fval);
                         let vt = self.resolve_fn_value(vt);
                         if let Err(e) = self.unifier.unify(&vt, &pft) {
-                            self.report_mismatch(e, fval.span());
+                            self.report_mismatch_with_context(
+                                e,
+                                fval.span(),
+                                format!("field `{fname}` of `{name}`"),
+                            );
+                        } else {
+                            crate::check_stmt::report_field_union_violation(
+                                self,
+                                name,
+                                fname,
+                                &vt,
+                                &pft,
+                                fval.span(),
+                            );
                         }
                         let mut full = prefix;
                         full.push(fname.clone());
                         given_paths.push(full);
                     } else {
-                        self.errors.push(
-                            error_at(
-                                format!("struct `{name}` has no field `{fname}`"),
-                                fval.span(),
-                            )
-                            .with_code(ErrorCode(10)),
-                        );
+                        // Unknown field: name the fields that do exist and
+                        // suggest the closest spelling (`Box { vall: 1 }` →
+                        // "did you mean `v`?").
+                        let field_names: Vec<&str> =
+                            sig.fields.iter().map(|(n, _)| n.as_str()).collect();
+                        let top = suggest_top3(fname, &field_names);
+                        let mut diag = error_at(
+                            format!("struct `{name}` has no field `{fname}`"),
+                            fval.span(),
+                        )
+                        .with_code(ErrorCode(10));
+                        if top.len() == 1 {
+                            diag = diag.with_note(format!("did you mean `{}`?", top[0]));
+                        } else if !top.is_empty() {
+                            let names: Vec<String> = top.iter().map(|s| s.to_string()).collect();
+                            diag =
+                                diag.with_note(format!("did you mean `{}`?", names.join("`, `")));
+                        } else {
+                            diag = diag.with_note(format!(
+                                "`{name}` has fields: {}",
+                                field_names.join(", ")
+                            ));
+                        }
+                        self.errors.push(diag);
                     }
                 }
                 // An explicit embedded value and flattened leaves inside the
@@ -2609,7 +2677,7 @@ impl TypeCheckOps for Checker {
             call.named,
             call.span,
         );
-        self.validate_bounds(call.sig, &subs, call.span);
+        self.defer_bounds(call.sig, &subs, call.span);
         ret
     }
 
@@ -2780,17 +2848,18 @@ impl TypeCheckOps for Checker {
                     self.ast_to_type(t, &gens)
                 }
                 None => {
+                    // Record the parameter as the variable's origin: `f := |x| x`
+                    // then reports "cannot infer the type of `f`" alongside a
+                    // label on `x`, not just on the whole declaration.
+                    let fv = self.unifier.fresh_var_at(p.name.span, "closure parameter");
                     if let Some(ep) = expected_params.and_then(|eps| eps.get(i)) {
                         // Bind the fresh var to the expected type so the
                         // body can resolve method calls on known types.
-                        let fv = self.unifier.fresh_var();
                         if let Err(e) = self.unifier.unify(&fv, ep) {
                             self.report_mismatch(e, p.span);
                         }
-                        fv
-                    } else {
-                        self.unifier.fresh_var()
                     }
+                    fv
                 }
             };
             // Closure parameters are dictated by the callee's signature
@@ -2811,6 +2880,7 @@ impl TypeCheckOps for Checker {
         }
         let ret_var = self.unifier.fresh_var();
         let prev_ret = self.current_ret.replace(ret_var.clone());
+        let prev_ret_span = std::mem::replace(&mut self.current_ret_span, ret_ty.map(|t| t.span));
         let prev_tail = std::mem::replace(&mut self.tail_is_value, true);
         let bt = self.check_expr(body);
         // D4 R1: check-then-act on state variables within this closure body.
@@ -2821,6 +2891,7 @@ impl TypeCheckOps for Checker {
         }
         self.tail_is_value = prev_tail;
         self.current_ret = prev_ret;
+        self.current_ret_span = prev_ret_span;
         self.pop_scope();
         // Unify body type with the return var (from any `return` statements).
         if let Err(e) = self.unifier.unify(&ret_var, &bt) {
@@ -4106,10 +4177,14 @@ impl TypeCheckOps for Checker {
     }
 
     fn check_func_body(&mut self, stmt: &Stmt, sig: &FuncSig) {
-        let (name, params, body) = match stmt {
+        let (name, params, body, ret_ty) = match stmt {
             Stmt::Func {
-                name, params, body, ..
-            } => (name, params, body),
+                name,
+                params,
+                body,
+                ret,
+                ..
+            } => (name, params, body, ret.as_ref()),
             _ => {
                 self.errors.push(
                     error_at(
@@ -4139,6 +4214,7 @@ impl TypeCheckOps for Checker {
             }
         }
         let prev_ret = self.current_ret.replace(sig.ret.clone());
+        let prev_ret_span = std::mem::replace(&mut self.current_ret_span, ret_ty.map(|t| t.span));
         let prev_gen = std::mem::replace(&mut self.current_generics, sig.generics.clone());
         let prev_bounds = std::mem::replace(
             &mut self.current_bounds,
@@ -4146,6 +4222,7 @@ impl TypeCheckOps for Checker {
         );
         let body_t = self.check_named_fn_body(body);
         self.current_ret = prev_ret;
+        self.current_ret_span = prev_ret_span;
         self.current_generics = prev_gen;
         self.current_bounds = prev_bounds;
         self.pop_scope();
