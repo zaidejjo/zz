@@ -1050,7 +1050,7 @@ impl TypeCheckOps for Checker {
                     Type::Var(_id) => {
                         // Inference variable — not yet resolved (e.g. untyped closure param).
                         // Return a fresh var; unification will catch real mismatches later.
-                        self.unifier.fresh_var()
+                        self.unifier.fresh_var_at(*span, "field access")
                     }
                     Type::Error => Type::Error,
                     other => {
@@ -1270,7 +1270,7 @@ impl TypeCheckOps for Checker {
                 let gen_vars: Vec<Type> = sig
                     .generics
                     .iter()
-                    .map(|_| self.unifier.fresh_var())
+                    .map(|_| self.unifier.fresh_var_at(*span, "generic struct param"))
                     .collect();
                 let gen_map: std::collections::HashMap<String, Type> = sig
                     .generics
@@ -1819,21 +1819,29 @@ impl TypeCheckOps for Checker {
             Expr::Variant { name, arg, span } => {
                 let arg_t = arg.as_ref().map(|a| self.check_expr(a));
                 match (name.as_str(), arg_t) {
-                    ("ok", Some(t)) => {
-                        Type::Result(Box::new(t), Box::new(self.unifier.fresh_var()))
-                    }
+                    ("ok", Some(t)) => Type::Result(
+                        Box::new(t),
+                        Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
+                    ),
                     ("ok", None) => {
                         self.errors
                             .push(error_at("`.ok` requires an argument", *span));
-                        Type::Result(Box::new(Type::Unit), Box::new(self.unifier.fresh_var()))
+                        Type::Result(
+                            Box::new(Type::Unit),
+                            Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
+                        )
                     }
-                    ("err", Some(e)) => {
-                        Type::Result(Box::new(self.unifier.fresh_var()), Box::new(e))
-                    }
+                    ("err", Some(e)) => Type::Result(
+                        Box::new(self.unifier.fresh_var_at(*span, ".err ok")),
+                        Box::new(e),
+                    ),
                     ("err", None) => {
                         self.errors
                             .push(error_at("`.err` requires an argument", *span));
-                        Type::Result(Box::new(self.unifier.fresh_var()), Box::new(Type::Unit))
+                        Type::Result(
+                            Box::new(self.unifier.fresh_var_at(*span, ".err ok")),
+                            Box::new(Type::Unit),
+                        )
                     }
                     ("some", Some(t)) => Type::Option(Box::new(t)),
                     ("some", None) => {
@@ -1841,11 +1849,13 @@ impl TypeCheckOps for Checker {
                             .push(error_at("`.some` requires an argument", *span));
                         Type::Option(Box::new(Type::Unit))
                     }
-                    ("none", None) => Type::Option(Box::new(self.unifier.fresh_var())),
+                    ("none", None) => {
+                        Type::Option(Box::new(self.unifier.fresh_var_at(*span, ".none")))
+                    }
                     ("none", Some(_)) => {
                         self.errors
                             .push(error_at("`.none` takes no argument", *span));
-                        Type::Option(Box::new(self.unifier.fresh_var()))
+                        Type::Option(Box::new(self.unifier.fresh_var_at(*span, ".none")))
                     }
                     (other, _) => {
                         let candidates: Vec<&str> = vec!["ok", "err", "some", "none"];
@@ -2322,7 +2332,7 @@ impl TypeCheckOps for Checker {
         match (&ea, &eb) {
             (Type::Var(_), Type::Var(_)) => {
                 // Both sides unknown — can't pin element type yet.
-                Type::Array(Box::new(self.unifier.fresh_var()))
+                Type::Array(Box::new(self.unifier.fresh_var_at(span, "concat element")))
             }
             (Type::Var(_), concrete) => {
                 self.unifier.bind_var(a, concrete.clone());
@@ -2879,7 +2889,7 @@ impl TypeCheckOps for Checker {
                 body.span(),
             ));
         }
-        let ret_var = self.unifier.fresh_var();
+        let ret_var = self.unifier.fresh_var_at(body.span(), "closure return");
         let prev_ret = self.current_ret.replace(ret_var.clone());
         let prev_ret_span = std::mem::replace(&mut self.current_ret_span, ret_ty.map(|t| t.span));
         let prev_tail = std::mem::replace(&mut self.tail_is_value, true);
@@ -3426,7 +3436,7 @@ impl TypeCheckOps for Checker {
                     }
                     Type::Var(_) => {
                         // If type is unknown, bind all patterns to fresh vars
-                        let fv = self.unifier.fresh_var();
+                        let fv = self.unifier.fresh_var_at(*span, "tuple element");
                         for pat in pats {
                             self.bind_pattern(pat, &fv);
                         }
@@ -3462,10 +3472,12 @@ impl TypeCheckOps for Checker {
         if let Type::Var(id) = self.unifier.resolve(ty) {
             let constrained = match name {
                 "ok" | "err" => Some(Type::Result(
-                    Box::new(self.unifier.fresh_var()),
-                    Box::new(self.unifier.fresh_var()),
+                    Box::new(self.unifier.fresh_var_at(span, ".ok/.err ok")),
+                    Box::new(self.unifier.fresh_var_at(span, ".ok/.err err")),
                 )),
-                "some" | "none" => Some(Type::Option(Box::new(self.unifier.fresh_var()))),
+                "some" | "none" => Some(Type::Option(Box::new(
+                    self.unifier.fresh_var_at(span, ".some/.none"),
+                ))),
                 _ => None,
             };
             if let Some(ct) = constrained {
@@ -3515,9 +3527,12 @@ impl TypeCheckOps for Checker {
             (Type::Enum(ename, eargs), vname) => {
                 self.bind_pattern_variant_enum(ename, vname, eargs, arg, span)
             }
-            (Type::Var(_), _) => arg
-                .as_ref()
-                .map(|p| (p.as_ref().clone(), self.unifier.fresh_var())),
+            (Type::Var(_), _) => arg.as_ref().map(|p| {
+                (
+                    p.as_ref().clone(),
+                    self.unifier.fresh_var_at(span, "variant payload"),
+                )
+            }),
             (Type::Error, _) => {
                 // Poisoned scrutinee: bind names as Error silently
                 // so follow-on uses don't cascade (#246).
@@ -4112,7 +4127,7 @@ impl TypeCheckOps for Checker {
                 enum_name.to_string(),
                 sig.generics
                     .iter()
-                    .map(|_| self.unifier.fresh_var())
+                    .map(|_| self.unifier.fresh_var_at(span, "generic enum param"))
                     .collect(),
             ));
         };
