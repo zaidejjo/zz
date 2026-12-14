@@ -3839,30 +3839,30 @@ impl TypeCheckOps for Checker {
             ));
         }
 
-        // Phase 0 item 0.2: redundant-arm detection. A later arm whose
-        // constructor tag was already covered by an earlier unguarded arm
-        // can never fire.
-        let mut seen_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Phase 0 item 0.2: redundant-arm detection.
+        // A later top-level wildcard/binding arm is redundant if an earlier
+        // unguarded arm already covered everything. Payload-carrying patterns
+        // under the same variant (e.g. .some("done"|"yes") then .some(_))
+        // are NOT redundant — they may match different payloads.
+        let mut seen_top_wildcard: bool = false;
         for a in arms {
             if a.guard.is_some() {
                 continue;
             }
-            let mut arm_tags: Vec<String> = Vec::new();
-            pat_tags(&a.pat, &mut arm_tags);
-            if !arm_tags.is_empty() && arm_tags.iter().all(|t| seen_tags.contains(t)) {
-                self.errors.push(
-                    error_at(
-                        format!(
-                            "unreachable pattern: `{}` already covered",
-                            arm_tags.join(" | ")
-                        ),
-                        a.pat.span(),
-                    )
-                    .with_code(ErrorCode(5)),
-                );
-            }
-            for tag in &arm_tags {
-                seen_tags.insert(tag.clone());
+            match &a.pat {
+                Pattern::Wildcard { .. } | Pattern::Binding { .. } => {
+                    if seen_top_wildcard {
+                        self.errors.push(
+                            error_at(
+                                "unreachable pattern: already covered by an earlier arm",
+                                a.pat.span(),
+                            )
+                            .with_code(ErrorCode(5)),
+                        );
+                    }
+                    seen_top_wildcard = true;
+                }
+                _ => {}
             }
         }
     }
