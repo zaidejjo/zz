@@ -3699,7 +3699,13 @@ impl TypeCheckOps for Checker {
                 _ => false,
             }
         }
-        if arms.iter().any(|a| pat_is_wildcard(&a.pat)) {
+        // A wildcard/binding arm with a guard does not satisfy exhaustiveness:
+        // the guard may reject every value. Only unguarded wildcard/binding
+        // arms certify coverage (Phase 0 item 0.1).
+        if arms
+            .iter()
+            .any(|a| pat_is_wildcard(&a.pat) && a.guard.is_none())
+        {
             return;
         }
         // Enum exhaustiveness needs owned names (the signature table
@@ -3718,7 +3724,12 @@ impl TypeCheckOps for Checker {
             }
             let mut have: Vec<String> = Vec::new();
             for a in arms {
-                pat_tags(&a.pat, &mut have);
+                // Guards never contribute coverage: an arm with a guard may
+                // reject every value, so only unguarded arms are counted
+                // (Phase 0 item 0.1).
+                if a.guard.is_none() {
+                    pat_tags(&a.pat, &mut have);
+                }
             }
             let missing: Vec<&String> = needs.iter().filter(|n| !have.contains(n)).collect();
             if !missing.is_empty() {
@@ -3805,7 +3816,10 @@ impl TypeCheckOps for Checker {
         }
         let mut have: Vec<String> = Vec::new();
         for a in arms {
-            pat_tags(&a.pat, &mut have);
+            // Guards never contribute coverage (Phase 0 item 0.1).
+            if a.guard.is_none() {
+                pat_tags(&a.pat, &mut have);
+            }
         }
         let missing: Vec<&str> = needs
             .iter()
