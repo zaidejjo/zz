@@ -698,7 +698,7 @@ impl Unifier {
                 // exception is an unbound var on the right, which binds to
                 // the whole union (Phase 0 item 0.4).
                 if let Type::Var(id) = t {
-                    if self.vars.get(id).is_none() {
+                    if !self.vars.contains_key(id) {
                         self.journaled_insert(journal, *id, Type::Union(ms.clone()));
                         return Ok(());
                     }
@@ -720,7 +720,7 @@ impl Unifier {
                 // members. Try each member with journal rollback. An
                 // unbound var on the left binds to the whole union.
                 if let Type::Var(id) = t {
-                    if self.vars.get(id).is_none() {
+                    if !self.vars.contains_key(id) {
                         self.journaled_insert(journal, *id, Type::Union(ms.clone()));
                         return Ok(());
                     }
