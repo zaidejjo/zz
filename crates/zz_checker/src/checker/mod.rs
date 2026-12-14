@@ -1403,12 +1403,8 @@ fn check_program_impl(
                 continue;
             }
             checker.errors.push(
-                zz_diag_core::warning(
-                    format!(
-                        "unused struct field `{sname}.{fname}`, consider prefixing with `_{fname}` or removing it"
-                    ),
-                )
-                .with_note("field is never read"),
+                zz_diag_core::warning(format!("unused struct field `{sname}.{fname}`"))
+                    .with_note("field is never read"),
             );
         }
     }
@@ -1423,10 +1419,8 @@ fn check_program_impl(
             continue;
         }
         checker.errors.push(
-            zz_diag_core::warning(format!(
-                "unused struct `{sname}`, consider prefixing with `_{sname}` or removing it"
-            ))
-            .with_note("struct is never used"),
+            zz_diag_core::warning(format!("unused struct `{sname}`"))
+                .with_note("struct is never used"),
         );
     }
 
@@ -1440,10 +1434,7 @@ fn check_program_impl(
             continue;
         }
         checker.errors.push(
-            zz_diag_core::warning(format!(
-                "unused enum `{ename}`, consider prefixing with `_{ename}` or removing it"
-            ))
-            .with_note("enum is never used"),
+            zz_diag_core::warning(format!("unused enum `{ename}`")).with_note("enum is never used"),
         );
     }
 

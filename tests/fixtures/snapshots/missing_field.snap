@@ -7,15 +7,15 @@ error: Z0027: missing field `y` in struct literal `missing_field.Point`
 5 | p := Point{x: 1}
 | ^^^^^^^^^^^
 
-warning: unused struct field `missing_field.Point.x`, consider prefixing with `_x` or removing it
+warning: unused struct field `missing_field.Point.x`
 
 = field is never read
 
-warning: unused struct field `missing_field.Point.y`, consider prefixing with `_y` or removing it
+warning: unused struct field `missing_field.Point.y`
 
 = field is never read
 
-warning: unused struct `missing_field.Point`, consider prefixing with `_missing_field.Point` or removing it
+warning: unused struct `missing_field.Point`
 
 = struct is never used
 zz: 1 file(s) failed type-check

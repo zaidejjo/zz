@@ -19,15 +19,15 @@ error: Z0006: function returns `try_ambiguous_convert.ErrB` but its body can fal
 --> <path>
 |
 11 | ErrB{msg: self.msg}
-| ^^^^^^^^^^^^^^^^^^^ help: add `return` ``return ``
+| ^^^^^^^^^^^^^^^^^^^ help: add `return`
 
 = named functions return a value only through `return`; the last expression is discarded
 
-warning: unused struct field `try_ambiguous_convert.ErrB.msg`, consider prefixing with `_msg` or removing it
+warning: unused struct field `try_ambiguous_convert.ErrB.msg`
 
 = field is never read
 
-warning: unused struct `try_ambiguous_convert.ErrA`, consider prefixing with `_try_ambiguous_convert.ErrA` or removing it
+warning: unused struct `try_ambiguous_convert.ErrA`
 
 = struct is never used
 

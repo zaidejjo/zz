@@ -18,7 +18,7 @@ warning: unused enum variant `enum_dup.Token.Eof`, consider prefixing with `_Eof
 
 = variant is never constructed or pattern-matched
 
-warning: unused enum `enum_dup.Token`, consider prefixing with `_enum_dup.Token` or removing it
+warning: unused enum `enum_dup.Token`
 
 = enum is never used
 zz: 1 file(s) failed type-check

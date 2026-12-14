@@ -851,6 +851,7 @@ impl TypeCheckOps for Checker {
             .stmts
             .last()
             .map(|s| (s.span(), self.unifier.resolve(&result)));
+        self.last_block_diverges = diverged.is_some();
         self.pop_scope();
         result
     }
@@ -3699,7 +3700,13 @@ impl TypeCheckOps for Checker {
                 _ => false,
             }
         }
-        if arms.iter().any(|a| pat_is_wildcard(&a.pat)) {
+        // A wildcard/binding arm with a guard does not satisfy exhaustiveness:
+        // the guard may reject every value. Only unguarded wildcard/binding
+        // arms certify coverage (Phase 0 item 0.1).
+        if arms
+            .iter()
+            .any(|a| pat_is_wildcard(&a.pat) && a.guard.is_none())
+        {
             return;
         }
         // Enum exhaustiveness needs owned names (the signature table
@@ -3718,7 +3725,12 @@ impl TypeCheckOps for Checker {
             }
             let mut have: Vec<String> = Vec::new();
             for a in arms {
-                pat_tags(&a.pat, &mut have);
+                // Guards never contribute coverage: an arm with a guard may
+                // reject every value, so only unguarded arms are counted
+                // (Phase 0 item 0.1).
+                if a.guard.is_none() {
+                    pat_tags(&a.pat, &mut have);
+                }
             }
             let missing: Vec<&String> = needs.iter().filter(|n| !have.contains(n)).collect();
             if !missing.is_empty() {
@@ -3805,7 +3817,10 @@ impl TypeCheckOps for Checker {
         }
         let mut have: Vec<String> = Vec::new();
         for a in arms {
-            pat_tags(&a.pat, &mut have);
+            // Guards never contribute coverage (Phase 0 item 0.1).
+            if a.guard.is_none() {
+                pat_tags(&a.pat, &mut have);
+            }
         }
         let missing: Vec<&str> = needs
             .iter()
@@ -3822,6 +3837,33 @@ impl TypeCheckOps for Checker {
                 format!("non-exhaustive match: missing {missing} (or add a `_` arm)"),
                 span,
             ));
+        }
+
+        // Phase 0 item 0.2: redundant-arm detection.
+        // A later top-level wildcard/binding arm is redundant if an earlier
+        // unguarded arm already covered everything. Payload-carrying patterns
+        // under the same variant (e.g. .some("done"|"yes") then .some(_))
+        // are NOT redundant — they may match different payloads.
+        let mut seen_top_wildcard: bool = false;
+        for a in arms {
+            if a.guard.is_some() {
+                continue;
+            }
+            match &a.pat {
+                Pattern::Wildcard { .. } | Pattern::Binding { .. } => {
+                    if seen_top_wildcard {
+                        self.errors.push(
+                            error_at(
+                                "unreachable pattern: already covered by an earlier arm",
+                                a.pat.span(),
+                            )
+                            .with_code(ErrorCode(5)),
+                        );
+                    }
+                    seen_top_wildcard = true;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -4290,7 +4332,11 @@ impl TypeCheckOps for Checker {
             resolved_ret,
             Type::Unit | Type::Void | Type::Error | Type::Var(_)
         );
-        let diverges = matches!(resolved_body, Type::Never);
+        // Phase 0 item 0.3: fall-through from reachability, not tail type.
+        // `check_block` already tracks whether every path diverges
+        // (`last_block_diverges`); use that instead of inspecting the tail
+        // expression type, which can be `Unit` even after a `return`.
+        let diverges = self.last_block_diverges;
         if ret_takes_value && !diverges {
             self.report_missing_return(body, &resolved_ret);
             return;

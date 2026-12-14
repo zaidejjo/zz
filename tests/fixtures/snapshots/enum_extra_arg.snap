@@ -15,7 +15,7 @@ warning: unused enum variant `enum_extra_arg.Token.IntLit`, consider prefixing w
 
 = variant is never constructed or pattern-matched
 
-warning: unused enum `enum_extra_arg.Token`, consider prefixing with `_enum_extra_arg.Token` or removing it
+warning: unused enum `enum_extra_arg.Token`
 
 = enum is never used
 zz: 1 file(s) failed type-check

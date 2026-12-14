@@ -240,9 +240,14 @@ fn render_one_colored(files: &Files, file_id: FileId, raw: &RawDiag) -> String {
                     .saturating_sub(lstart)
                     .saturating_sub(col_offset)
                     .max(1);
-                let len = (end - start).max(1).min(first_line_len);
+                let span_len = (end - start).max(1);
+                let len = span_len.min(first_line_len);
                 let spaces = " ".repeat(col_offset);
-                let carets = "^".repeat(len);
+                let mut carets = "^".repeat(len);
+                // Span continues beyond the first line: mark truncation.
+                if span_len > first_line_len {
+                    carets.push('…');
+                }
                 let colored_carets = match raw.severity {
                     Severity::Error => carets.red().bold(),
                     Severity::Warning => carets.yellow().bold(),
@@ -265,7 +270,10 @@ fn render_one_colored(files: &Files, file_id: FileId, raw: &RawDiag) -> String {
                             let mut hint = format!(" help: {}", fixit.message);
                             // Append the replacement when the message doesn't
                             // already name it (e.g. "rename to" → "rename to `_x`").
-                            if !fixit.message.contains(fixit.replacement.as_str()) {
+                            // Compare trimmed to avoid nested backticks when the
+                            // message already quotes the replacement (e.g.
+                            // "add `return`" + replacement "return ").
+                            if !fixit.message.trim().contains(fixit.replacement.trim()) {
                                 hint.push_str(&format!(
                                     " {}",
                                     render_replacement(&fixit.replacement)
@@ -419,7 +427,7 @@ pub fn render_to_string(
                                 " help: remove this".to_string()
                             } else if !fixit.message.is_empty() {
                                 let mut hint = format!(" help: {}", fixit.message);
-                                if !fixit.message.contains(fixit.replacement.as_str()) {
+                                if !fixit.message.trim().contains(fixit.replacement.trim()) {
                                     hint.push_str(&format!(
                                         " `{}`",
                                         render_replacement(&fixit.replacement)

@@ -15,7 +15,7 @@ warning: unused enum variant `enum_unknown_variant.Token.IntLit`, consider prefi
 
 = variant is never constructed or pattern-matched
 
-warning: unused enum `enum_unknown_variant.Token`, consider prefixing with `_enum_unknown_variant.Token` or removing it
+warning: unused enum `enum_unknown_variant.Token`
 
 = enum is never used
 zz: 1 file(s) failed type-check

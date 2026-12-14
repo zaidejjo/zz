@@ -1030,15 +1030,29 @@ fn raw_strings_type_as_str() {
 
 #[test]
 fn guarded_catchall_does_not_kill_next_arm() {
-    let r = check_src("match 1 { _ if 1 > 0 => 0, 1 => 1 }");
-    assert!(!has_errors(&r), "errors: {:?}", r.errors);
+    // A guarded arm never satisfies exhaustiveness (Phase 0 item 0.1),
+    // so match true { _ if false => 0, true => 1 } is non-exhaustive. But the
+    // second arm must NOT be flagged as unreachable — the guard doesn't
+    // "cover" anything, so the next arm is still needed.
+    let r = check_src("match true { _ if false => 0, true => 1 }");
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("non-exhaustive match")),
+        "guarded catch-all must not satisfy exhaustiveness, got: {:?}",
+        r.errors
+    );
     assert!(
         !r.errors
             .iter()
-            .any(|d| d.message.contains("unreachable match arm")),
+            .any(|d| d.message.contains("unreachable pattern")),
         "guarded catch-all must not mark next arm dead, got: {:?}",
         r.errors
     );
+
+    // An unguarded wildcard satisfies exhaustiveness.
+    let r = check_src("match true { _ => 0, true => 1 }");
+    assert!(!has_errors(&r), "errors: {:?}", r.errors);
 }
 
 #[test]
@@ -1390,16 +1404,15 @@ fn array_type_mismatch_errors() {
 #[test]
 fn array_union_member_rejected() {
     // A heterogeneous literal against a concrete element annotation must
-    // error, even though unification's "any union member matches" rule would
-    // otherwise let the concrete member slip through.
+    // error, because unify(Union, concrete) now fails — not every union
+    // member fits the concrete type (Phase 0 item 0.4).
     errors_contain("v: [int] = [1, \"a\"]", "type mismatch");
     let r = check_src("v: [int] = [1, \"a\"]");
     assert!(
-        r.errors.iter().any(|e| e
-            .notes
+        r.errors
             .iter()
-            .any(|n| n.contains("does not fit expected element type `int`"))),
-        "expected element-fit note, got: {:?}",
+            .any(|e| e.message.contains("expected `int` for `variable `v``")),
+        "expected mismatch message naming the variable, got: {:?}",
         r.errors
     );
 }
@@ -1414,10 +1427,9 @@ fn array_heterogeneous_reassignment_rejected() {
     );
     assert!(
         r.errors.iter().any(|e| e
-            .notes
-            .iter()
-            .any(|n| n.contains("does not fit expected element type `int`"))),
-        "expected element-fit note, got: {:?}",
+            .message
+            .contains("expected `int` for `variable `v``, found `int | str`")),
+        "expected mismatch message naming the variable, got: {:?}",
         r.errors
     );
 }
@@ -6442,14 +6454,14 @@ fn unknown_method_lists_available_methods() {
 
 #[test]
 fn struct_literal_field_rejects_escaping_union_member() {
-    // Unification's union rule is "any member fits", so `int | str` slips
-    // into an `int` field on its `int` member and the runtime traps. The
-    // struct-literal path must reject the escaping member like the
-    // declaration / return / assignment paths do.
+    // unify(Union, concrete) now fails — not every union member fits the
+    // concrete type (Phase 0 item 0.4). The struct-literal path rejects
+    // the escaping member at unification time.
     let r = check_src("struct Box { v: int }\nxs := [1, \"s\"]\nb := Box { v: xs[1] }\n");
     assert!(
-        r.errors.iter().any(|e| e.message.contains("expected `int`")
-            && e.notes.iter().any(|n| n.contains("does not fit"))),
+        r.errors.iter().any(|e| e
+            .message
+            .contains("expected `int` for `field `v` of `Box``, found `int | str`")),
         "struct literal must reject an escaping union member, got: {:?}",
         r.errors
     );
