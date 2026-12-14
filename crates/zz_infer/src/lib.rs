@@ -1051,51 +1051,6 @@ fn hash_type_into(ty: &Type, h: &mut impl std::hash::Hasher) {
     }
 }
 
-/// Largest inference-variable id inside a type (`None` when var-free).
-/// Used to offset a fresh checker's unifier above ids imported from
-/// already-checked modules (see `Unifier::reserve_vars_above`).
-pub fn max_var_id(t: &Type) -> Option<u32> {
-    match t {
-        Type::Var(id) => Some(*id),
-        Type::Tuple(ts) => ts.iter().filter_map(max_var_id).max(),
-        Type::Option(x) => max_var_id(x),
-        Type::Result(a, b) => max_var_id(a).into_iter().chain(max_var_id(b)).max(),
-        Type::Func(ps, r) => ps.iter().filter_map(max_var_id).chain(max_var_id(r)).max(),
-        Type::Array(x) => max_var_id(x),
-        Type::Dict(k, v) => max_var_id(k).into_iter().chain(max_var_id(v)).max(),
-        Type::Struct(_, args) => args.iter().filter_map(max_var_id).max(),
-        Type::Enum(_, args) => args.iter().filter_map(max_var_id).max(),
-        Type::Union(ts) => ts.iter().filter_map(max_var_id).max(),
-        Type::Range(x) => max_var_id(x),
-        Type::Ptr { inner, .. } => max_var_id(inner),
-        // Leaf variants carry no nested `Type`, so none hold a var id.
-        // Listed exhaustively (no catch-all) so that adding a new `Type`
-        // variant forces an update here — otherwise a nested-Type variant
-        // would silently return None and cause a cross-module var-id
-        // collision (G1).
-        Type::Int
-        | Type::Float
-        | Type::Bool
-        | Type::Str
-        | Type::Unit
-        | Type::Void
-        | Type::Bytes
-        | Type::Json
-        | Type::Db
-        | Type::HttpServer
-        | Type::TcpStream
-        | Type::TcpListener
-        | Type::Response
-        | Type::HttpRequest
-        | Type::Opaque(_)
-        | Type::Chan
-        | Type::TaskJoin
-        | Type::Named(_)
-        | Type::Error
-        | Type::Never => None,
-    }
-}
-
 /// Replace unresolved type variables inside `Option`/`Result` with `unit`
 /// so `.none`/`.ok`/`.err` bindings type-check without annotations.
 pub fn default_variant_vars(t: &mut Type) {
@@ -1248,38 +1203,5 @@ mod infer_var_tests {
         }
         assert!(!contains_var(&Type::Tuple(vec![])));
         assert!(!contains_var(&Type::Union(vec![])));
-    }
-
-    #[test]
-    fn max_var_id_returns_id_in_every_container() {
-        for t in container_with_var() {
-            assert_eq!(
-                max_var_id(&t),
-                Some(7),
-                "max_var_id should find Var(7) inside {:?}",
-                t
-            );
-        }
-        assert_eq!(max_var_id(&var_type()), Some(7));
-        // Two vars: returns the max.
-        let two = Type::Tuple(vec![Type::Var(3), Type::Var(9)]);
-        assert_eq!(max_var_id(&two), Some(9));
-        // Nested: deepest wins.
-        let nested = Type::Option(Box::new(Type::Array(Box::new(Type::Var(42)))));
-        assert_eq!(max_var_id(&nested), Some(42));
-    }
-
-    #[test]
-    fn max_var_id_none_on_leaf_types() {
-        for t in leaf_types() {
-            assert_eq!(
-                max_var_id(&t),
-                None,
-                "leaf {:?} should have no max var id",
-                t
-            );
-        }
-        assert_eq!(max_var_id(&Type::Tuple(vec![])), None);
-        assert_eq!(max_var_id(&Type::Union(vec![])), None);
     }
 }

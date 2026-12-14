@@ -2848,17 +2848,18 @@ impl TypeCheckOps for Checker {
                     self.ast_to_type(t, &gens)
                 }
                 None => {
+                    // Record the parameter as the variable's origin: `f := |x| x`
+                    // then reports "cannot infer the type of `f`" alongside a
+                    // label on `x`, not just on the whole declaration.
+                    let fv = self.unifier.fresh_var_at(p.name.span, "closure parameter");
                     if let Some(ep) = expected_params.and_then(|eps| eps.get(i)) {
                         // Bind the fresh var to the expected type so the
                         // body can resolve method calls on known types.
-                        let fv = self.unifier.fresh_var();
                         if let Err(e) = self.unifier.unify(&fv, ep) {
                             self.report_mismatch(e, p.span);
                         }
-                        fv
-                    } else {
-                        self.unifier.fresh_var()
                     }
+                    fv
                 }
             };
             // Closure parameters are dictated by the callee's signature

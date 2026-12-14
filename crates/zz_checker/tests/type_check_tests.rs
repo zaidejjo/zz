@@ -6517,3 +6517,23 @@ fn assignment_to_empty_literal_container_is_not_a_mismatch() {
         r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn cannot_infer_labels_the_uninferred_closure_parameter() {
+    // The declaration error covers `f := |x| x`; the variable carries the
+    // origin of the expression whose type is unknown, so the diagnostic also
+    // points at `x` and says what it is.
+    let r = check_src("f := |x| x\n");
+    let e = r
+        .errors
+        .iter()
+        .find(|e| e.message.contains("cannot infer the type of `f`"))
+        .expect("cannot-infer diagnostic");
+    assert!(
+        e.secondary
+            .iter()
+            .any(|s| s.message.contains("closure parameter")),
+        "expected a label on the closure parameter, got: {:?}",
+        e.secondary
+    );
+}
