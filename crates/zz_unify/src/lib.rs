@@ -691,10 +691,40 @@ impl Unifier {
                 }
                 Ok(())
             }
-            (Type::Union(ms), t) | (t, Type::Union(ms)) => {
-                // A value matches a union if it matches any member. Try each
-                // member with journal rollback and commit the first success
-                // (replaces the old full-unifier clone per attempt).
+            (Type::Union(ms), t) => {
+                // Union on the left vs a concrete type on the right: fail.
+                // Not every union member may fit the concrete type, so
+                // assigning a union to a concrete type is unsafe. The only
+                // exception is an unbound var on the right, which binds to
+                // the whole union (Phase 0 item 0.4).
+                if let Type::Var(id) = t {
+                    if self.vars.get(id).is_none() {
+                        self.journaled_insert(journal, *id, Type::Union(ms.clone()));
+                        return Ok(());
+                    }
+                }
+                Err(UnifyError {
+                    left: Type::Union(ms.clone()).to_string(),
+                    right: t.to_string(),
+                    message: "type mismatch".into(),
+                    context: None,
+                    left_span: None,
+                    right_span: None,
+                    left_ty: Box::new(Type::Union(ms.clone())),
+                    right_ty: Box::new(t.clone()),
+                })
+            }
+            (t, Type::Union(ms)) => {
+                // Union on the right vs a concrete type on the left: safe
+                // narrowing — the concrete value is definitely one of the
+                // members. Try each member with journal rollback. An
+                // unbound var on the left binds to the whole union.
+                if let Type::Var(id) = t {
+                    if self.vars.get(id).is_none() {
+                        self.journaled_insert(journal, *id, Type::Union(ms.clone()));
+                        return Ok(());
+                    }
+                }
                 self.unify_against_union(t, ms, journal)
             }
             (a, b) => Err(UnifyError {
