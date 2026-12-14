@@ -1,2 +1,3 @@
+// features: error-case, func-call, imports, string-literal
 // Z0030: unimported std module root → add-import fixit
 std.str.len("hello")

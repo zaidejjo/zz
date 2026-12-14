@@ -1,2 +1,3 @@
+// features: closures, error-case, locals
 // Z0028: cannot infer type → type annotation fixit
 f := |x| x

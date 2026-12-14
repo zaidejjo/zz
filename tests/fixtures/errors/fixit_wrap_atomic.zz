@@ -1,3 +1,4 @@
+// features: atomic, error-case, state
 // Z0055: check-then-act on state → wrap-in-atomic fixit
 state n := 0
 

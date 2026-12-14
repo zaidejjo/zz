@@ -4,7 +4,7 @@ error: Z0002: value of type `int` discarded: `if` without `else` used as a state
 
 --> <path>
 |
-4 | 1
+5 | 1
 | ^
 = assign the value or end the branch with a statement of type `unit`
 
@@ -12,14 +12,14 @@ error: Z0002: type mismatch: expected `int`, found `unit`
 
 --> <path>
 |
-3 | if true {
+4 | if true {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: Z0006: function returns `int` but its body can fall through; add `return `
 
 --> <path>
 |
-3 | if true {
+4 | if true {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^
 = named functions return a value only through `return`; the last expression is discarded
 
