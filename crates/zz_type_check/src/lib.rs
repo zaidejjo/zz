@@ -851,6 +851,7 @@ impl TypeCheckOps for Checker {
             .stmts
             .last()
             .map(|s| (s.span(), self.unifier.resolve(&result)));
+        self.last_block_diverges = diverged.is_some();
         self.pop_scope();
         result
     }
@@ -4331,7 +4332,11 @@ impl TypeCheckOps for Checker {
             resolved_ret,
             Type::Unit | Type::Void | Type::Error | Type::Var(_)
         );
-        let diverges = matches!(resolved_body, Type::Never);
+        // Phase 0 item 0.3: fall-through from reachability, not tail type.
+        // `check_block` already tracks whether every path diverges
+        // (`last_block_diverges`); use that instead of inspecting the tail
+        // expression type, which can be `Unit` even after a `return`.
+        let diverges = self.last_block_diverges;
         if ret_takes_value && !diverges {
             self.report_missing_return(body, &resolved_ret);
             return;

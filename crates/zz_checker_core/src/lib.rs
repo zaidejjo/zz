@@ -547,6 +547,11 @@ pub struct Checker {
     /// tail. The missing-return diagnostic uses it to avoid an insertion
     /// fixit before a tail that yields `unit`.
     pub last_block_tail: Option<(Span, Type)>,
+    /// Whether the most recently checked block diverges on every path
+    /// (ends with `return`/`break`/`continue` or a diverging expression).
+    /// Set by `check_block`; consumed by `check_func_body` to decide
+    /// fall-through from reachability rather than tail type.
+    pub last_block_diverges: bool,
     /// Whether the statement currently being checked directly discards
     /// a `match` value (`match ...` as a bare statement/defer, not the
     /// tail). `check_match` uses this to warn on bare `Result`/`Option`
@@ -730,6 +735,7 @@ impl Checker {
             had_undefined_var: false,
             tail_is_value: false,
             last_block_tail: None,
+            last_block_diverges: false,
             direct_discard: false,
             imports: Vec::new(),
             import_suggestion_hits: std::collections::HashSet::new(),
