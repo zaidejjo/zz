@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: cannot infer type for generic parameter `T`; it requires bound(s) Num
+error: Z0077: cannot infer type for generic parameter `T`; it requires bound(s) Num
 
 --> <path>
 |

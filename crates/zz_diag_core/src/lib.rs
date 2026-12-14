@@ -696,6 +696,13 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         bad_example: "func f() { if cond { 1 } }\nfn main() { f() }",
         fixed_example: "func f() -> int { if cond { 1 } else { 0 } }\nfn main() { f() }",
     },
+    ErrorCatalogEntry {
+        code: ErrorCode(77),
+        title: "deferred generic bound not satisfied",
+        description: "A generic parameter's trait bound could not be checked at the call site because the argument type was still unresolved; after all bodies are checked, the bound still does not hold.",
+        bad_example: "func need<T: Draw>(x: T) -> str { return x.draw() }\nfunc main() { xs := []\n    println(need(xs[0]))\n    xs = [42] }",
+        fixed_example: "func need<T: Draw>(x: T) -> str { return x.draw() }\nfunc main() { xs := []\n    println(need(xs[0]))\n    xs = [Circle { r: 1 }]\n    impl Draw for Circle { func draw(self) -> str { return \"circle\" } } }",
+    },
 ];
 
 /// Look up a catalog entry by code. Returns `None` for unknown codes.

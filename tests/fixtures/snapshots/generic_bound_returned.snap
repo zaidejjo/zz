@@ -19,7 +19,7 @@ error: Z0002: cannot infer the type of `generic_bound_returned.x`; add a type an
 7 | x := make_bad()
 | ^^^^^^^^^^^^^^^
 
-error: cannot infer type for generic parameter `T`; it requires bound(s) Num
+error: Z0077: cannot infer type for generic parameter `T`; it requires bound(s) Num
 
 --> <path>
 |

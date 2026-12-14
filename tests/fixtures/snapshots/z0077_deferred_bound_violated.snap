@@ -1,0 +1,13 @@
+first module that broke: <path> <path>
+
+error: Z0077: type `z0077_deferred_bound_violated.Stone` does not satisfy bound `z0077_deferred_bound_violated.Draw` for generic parameter `T`
+
+--> <path>
+|
+13 | println(need(xs[0]))
+| ^^^^^^^^^^^
+
+warning: unused struct `z0077_deferred_bound_violated.Stone`, consider prefixing with `_z0077_deferred_bound_violated.Stone` or removing it
+
+= struct is never used
+zz: 1 file(s) failed type-check

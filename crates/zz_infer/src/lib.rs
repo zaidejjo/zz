@@ -278,7 +278,8 @@ impl InferOps for Checker {
                             "cannot infer type for generic parameter `{gen}`; it requires bound(s) {bound_list}",
                         ),
                         span,
-                    ));
+                    )
+                    .with_code(ErrorCode(77)));
                     continue;
                 };
                 let rt = self.unifier.resolve(sub);
@@ -288,7 +289,8 @@ impl InferOps for Checker {
                             "cannot infer type for generic parameter `{gen}`; it requires bound(s) {bound_list}",
                         ),
                         span,
-                    ));
+                    )
+                    .with_code(ErrorCode(77)));
                     continue;
                 }
                 for b in bounds {
@@ -299,7 +301,8 @@ impl InferOps for Checker {
                                 b.name()
                             ),
                             span,
-                        ));
+                        )
+                        .with_code(ErrorCode(77)));
                     }
                 }
             }
