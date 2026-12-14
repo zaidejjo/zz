@@ -187,18 +187,6 @@ impl Unifier {
         }
     }
 
-    /// Ensure future `fresh_var` ids never collide with variables imported
-    /// from already-checked modules. Seed signatures may carry `Var(id)`
-    /// ids allocated by a previous checker's unifier; without this offset
-    /// the new checker would reuse the same ids for unrelated locals and
-    /// unify them together (e.g. an imported `-> unit` ret var colliding
-    /// with an empty `[]` element var, mis-typing both as `str`).
-    pub fn reserve_vars_above(&mut self, next_free: u32) {
-        if self.next_var < next_free {
-            self.next_var = next_free;
-        }
-    }
-
     /// Directly bind a variable to a type (no occurs check — use when the
     /// type cannot contain the variable).
     pub fn bind(&mut self, id: u32, ty: Type) {
@@ -207,6 +195,15 @@ impl Unifier {
         } else {
             self.journal.push((id, self.vars.get(&id).cloned()));
             self.vars.insert(id, ty);
+        }
+    }
+
+    /// Ensure `next_var` is at least `min`, so fresh-var ids never collide
+    /// with variables imported from already-checked modules. Replaces the
+    /// removed `reserve_vars_above`.
+    pub fn ensure_next_var_at_least(&mut self, min: u32) {
+        if self.next_var < min {
+            self.next_var = min;
         }
     }
 

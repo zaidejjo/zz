@@ -254,7 +254,12 @@ fn check_program_impl(
             }
         }
         if let Some(m) = max_seen {
-            checker.unifier.reserve_vars_above(m.saturating_add(1));
+            // Offset fresh-var ids above any unresolved Var(id) carried in
+            // seed signatures from already-checked modules, so the new
+            // checker never reuses ids that would collide with imported ones.
+            checker
+                .unifier
+                .ensure_next_var_at_least(m.saturating_add(1));
         }
     }
     checker.errors.append(&mut decorator_errors);
