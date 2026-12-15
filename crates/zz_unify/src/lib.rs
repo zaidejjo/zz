@@ -234,6 +234,21 @@ impl Unifier {
         }
     }
 
+    /// Check whether a variable is still unresolved (not bound in vars).
+    pub fn is_unresolved(&self, id: u32) -> bool {
+        self.vars.get(&id).is_none()
+    }
+
+    /// Bind a variable to `default` only if it is still unresolved.
+    pub fn bind_if_unresolved(&mut self, id: u32, default: Type) -> bool {
+        if self.vars.get(&id).is_none() {
+            self.vars.insert(id, default);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Follow variable chains to a concrete (or outermost var) type.
     pub fn resolve(&self, t: &Type) -> Type {
         match t {

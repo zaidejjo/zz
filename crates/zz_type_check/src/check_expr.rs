@@ -1,12 +1,13 @@
 //! Expression type-checking helpers extracted from `check_expr_impl`.
 //! Free functions following the `definite_assignment.rs` pattern.
 
-use zz_checker_core::{Checker, UsageUsage};
+use zz_checker_core::{Checker, UsageUsage, VarData};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Block, Expr, FmtPart, Ident, Pattern};
 use zz_span_ast::span::Span;
 use zz_types::Type;
+use zz_unify::VarOrigin;
 
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
@@ -17,7 +18,23 @@ use zz_structs::StructOps;
 /// Type-check an expression, dispatching to per-expression-kind helpers.
 pub(crate) fn check_expr_impl(checker: &mut Checker, e: &Expr) -> Type {
     match e {
-        Expr::Int { .. } => Type::Int,
+        Expr::Int { value: _, span } => {
+            // Integer literals are inference variables with default `int`;
+            // they unify with expected types (e.g. `float` params) and default
+            // to `int` only if still unresolved at module end.
+            let Type::Var(id) = checker.unifier.fresh_var_at(*span, "integer literal") else {
+                unreachable!("fresh_var_at always returns Type::Var")
+            };
+            checker.infer_ctxt.vars.push(VarData {
+                origin: VarOrigin {
+                    span: *span,
+                    reason: "integer literal",
+                },
+                value: Type::Var(id),
+                default: Some(Type::Int),
+            });
+            Type::Var(id)
+        }
         Expr::Float { .. } => Type::Float,
         Expr::Str { .. } => Type::Str,
         Expr::Bool { .. } => Type::Bool,

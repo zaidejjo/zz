@@ -1306,6 +1306,18 @@ fn check_program_impl(
         checker.explain_inference();
     }
 
+    // Phase 1: default unresolved integer literals to `int` at module end
+    // (covers top-level code not inside any function body).
+    for vd in &checker.infer_ctxt.vars {
+        if vd.origin.reason == "integer literal" {
+            if let Type::Var(id) = &vd.value {
+                if let Some(default) = &vd.default {
+                    checker.unifier.bind_if_unresolved(*id, default.clone());
+                }
+            }
+        }
+    }
+
     // Finalize: bindings that still contain inference variables were already
     // reported inline (see check_stmt `Let`); skip them so the session never
     // seeds an unresolved type.
