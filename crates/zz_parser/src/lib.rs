@@ -126,7 +126,6 @@ fn closer_for(open: TokenKind) -> &'static str {
 pub(crate) const MAX_PAREN_DEPTH: u32 = 200;
 
 struct Parser<'a> {
-
     toks: Vec<Token<'a>>,
     pos: usize,
     errors: Vec<RawDiag>,
