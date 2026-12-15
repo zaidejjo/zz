@@ -257,13 +257,14 @@ impl Lowerer {
                     is_state,
                     ..
                 } => {
-                    // Top-level Decls share `_prelude` with other top-level
-                    // statements so their global init runs in statement order
-                    // alongside stores (e.g. `log := []` before `mkarr()[i]=v`).
-                    // `ns_of` would split `eval_order_store.log` into a
-                    // separate namespace, stranding `log = []` away from the
-                    // stores that push to it.
-                    let ns = current_ns.clone();
+                    // Top-level declarations belong to the single top-level
+                    // init (`_prelude`) so they execute in source order
+                    // alongside top-level expressions. Using `ns_of` here
+                    // splits `Decl`s into the entry namespace while
+                    // `Stmt::Expr` after a `Func` lands in `_prelude`,
+                    // reordering top-level side effects on AOT (#P0).
+                    let ns = PRELUDE_NS.to_string();
+                    current_ns = ns.clone();
                     if !is_pkg_ns(&ns) {
                         program_ns.insert(ns.clone());
                     }

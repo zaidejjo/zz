@@ -7,7 +7,7 @@ use zz_span_ast::ast::{
 };
 use zz_span_ast::Span;
 
-use super::Parser;
+use super::{Parser, MAX_PAREN_DEPTH};
 
 impl<'a> Parser<'a> {
     // --- expressions ------------------------------------------------------
@@ -1055,10 +1055,21 @@ impl<'a> Parser<'a> {
             TokenKind::LParen => {
                 let lparen = self.advance();
                 self.push_delim(TokenKind::LParen, lparen.span);
+                // Guard against stack overflow on deeply nested input.
+                self.paren_depth += 1;
+                if self.paren_depth > MAX_PAREN_DEPTH {
+                    self.push_error(error_at(
+                        "expression nesting too deep — flatten the expression",
+                        lparen.span,
+                    ));
+                    self.paren_depth -= 1;
+                    return dummy_expr(lparen.span);
+                }
                 // Check for empty tuple `()`
                 if self.at(TokenKind::RParen) {
                     let rparen = self.advance().span;
                     self.pop_delim(TokenKind::RParen, rparen);
+                    self.paren_depth -= 1;
                     return Expr::Tuple {
                         items: vec![],
                         span: tok.span.join(rparen),
@@ -1078,6 +1089,7 @@ impl<'a> Parser<'a> {
                     let end = if self.eat_close(TokenKind::RParen) {
                         let rparen = self.previous().span;
                         self.pop_delim(TokenKind::RParen, rparen);
+                        self.paren_depth -= 1;
                         rparen
                     } else {
                         self.error_missing_close(
@@ -1085,6 +1097,7 @@ impl<'a> Parser<'a> {
                             "expected `)` to close tuple expression",
                             None,
                         );
+                        self.paren_depth -= 1;
                         items.last().map(|e| e.span()).unwrap_or(first_span)
                     };
                     return Expr::Tuple {
@@ -1096,6 +1109,7 @@ impl<'a> Parser<'a> {
                 let end = if self.eat_close(TokenKind::RParen) {
                     let rparen = self.previous().span;
                     self.pop_delim(TokenKind::RParen, rparen);
+                    self.paren_depth -= 1;
                     rparen
                 } else {
                     self.error_missing_close(
@@ -1103,6 +1117,7 @@ impl<'a> Parser<'a> {
                         "expected `)` to close parenthesized expression",
                         None,
                     );
+                    self.paren_depth -= 1;
                     first.span()
                 };
                 let span = tok.span.join(end);

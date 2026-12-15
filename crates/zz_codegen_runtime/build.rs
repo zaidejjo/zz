@@ -19,12 +19,13 @@ fn main() {
         "src/runtime/collections.h",
         "src/runtime/json.c",
         "src/runtime/json.h",
+        "src/runtime/math.c",
+        "src/runtime/math.h",
         "src/runtime/memory.c",
         "src/runtime/memory.h",
-        "src/runtime/runtime.h",
         "src/runtime/platform.h",
+        "src/runtime/runtime.h",
         "src/runtime/socket.h",
-        "src/runtime/lib/zz_stdlib.h",
     ];
     for f in files {
         println!("cargo:rerun-if-changed={f}");
