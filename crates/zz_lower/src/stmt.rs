@@ -2054,8 +2054,14 @@ impl Lowerer {
                 // the temp assignment still executes side effects.
                 if is_tail {
                     if matches!(e, Expr::If { .. }) {
-                        // If/else tails are emitted as branches by
-                        // last_stmt_value (each arm returns).
+                        // Tail-position `if/else` executes its arms in place
+                        // on AOT, mirroring the VM. Lower it void so arm
+                        // pushes take the in-place path (condition stays
+                        // non-void).
+                        let saved_void = *self.void_context.borrow();
+                        *self.void_context.borrow_mut() = true;
+                        self.emit_expr_stateful(e, names, out);
+                        *self.void_context.borrow_mut() = saved_void;
                     } else if matches!(e, Expr::Call { .. }) || needs_temp(e) {
                         let tmp = format!("__tail{}", names.counter);
                         names.counter += 1;
