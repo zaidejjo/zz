@@ -7,6 +7,13 @@
 //! fragile span-keyed lookup that collides across modules.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Process-wide counter: modules are parsed independently, then concatenated
+/// and merged, so ids must stay unique across parse calls, not just within
+/// one parser instance. Starts at 1 so synthetic `NodeId::default()` (0)
+/// never collides.
+static NEXT_NODE_ID: AtomicU32 = AtomicU32::new(1);
 
 /// A stable identifier for a single AST node, assigned once at parse time.
 ///
@@ -22,27 +29,16 @@ impl fmt::Display for NodeId {
     }
 }
 
-/// Assigns incrementing `NodeId`s while parsing a program.
+/// Assigns incrementing `NodeId`s.
 ///
-/// One parser instance owns one `NodeIdGen`, so ids never collide within a
-/// compile. Starts at 1 so synthetic nodes using `NodeId::default()` (0)
-/// never collide with parsed nodes.
-#[derive(Debug, Clone)]
-pub struct NodeIdGen {
-    next: u32,
-}
-
-impl Default for NodeIdGen {
-    fn default() -> Self {
-        Self { next: 1 }
-    }
-}
+/// Backed by a process-wide counter so separately parsed modules merged into
+/// one program never collide.
+#[derive(Debug, Clone, Default)]
+pub struct NodeIdGen;
 
 impl NodeIdGen {
     /// Return the next id and advance the counter.
     pub fn next_id(&mut self) -> NodeId {
-        let id = NodeId(self.next);
-        self.next += 1;
-        id
+        NodeId(NEXT_NODE_ID.fetch_add(1, Ordering::Relaxed))
     }
 }

@@ -341,6 +341,32 @@ pub enum Stmt {
 }
 
 impl Stmt {
+    /// The stable parse-time identifier for this statement node.
+    pub fn node_id(&self) -> NodeId {
+        match self {
+            Stmt::Decl { node_id, .. }
+            | Stmt::Func { node_id, .. }
+            | Stmt::Return { node_id, .. }
+            | Stmt::Import { node_id, .. }
+            | Stmt::Struct { node_id, .. }
+            | Stmt::TypeAlias { node_id, .. }
+            | Stmt::Enum { node_id, .. }
+            | Stmt::For { node_id, .. }
+            | Stmt::Break { node_id, .. }
+            | Stmt::Continue { node_id, .. }
+            | Stmt::Defer { node_id, .. }
+            | Stmt::Assign { node_id, .. }
+            | Stmt::CompoundAssign { node_id, .. }
+            | Stmt::ExternBlock { node_id, .. }
+            | Stmt::Link { node_id, .. }
+            | Stmt::Impl { node_id, .. }
+            | Stmt::Trait { node_id, .. }
+            | Stmt::Atomic { node_id, .. }
+            | Stmt::Destructure { node_id, .. } => *node_id,
+            Stmt::Expr(e) => e.node_id(),
+        }
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Stmt::Decl { span, .. }

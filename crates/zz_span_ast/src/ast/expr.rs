@@ -277,6 +277,43 @@ pub enum Expr {
 }
 
 impl Expr {
+    /// The stable parse-time identifier for this expression node.
+    pub fn node_id(&self) -> NodeId {
+        match self {
+            Expr::Int { node_id, .. }
+            | Expr::Float { node_id, .. }
+            | Expr::Str { node_id, .. }
+            | Expr::Bool { node_id, .. }
+            | Expr::Ident { node_id, .. }
+            | Expr::Path { node_id, .. }
+            | Expr::Fmt { node_id, .. }
+            | Expr::Paren { node_id, .. }
+            | Expr::Tuple { node_id, .. }
+            | Expr::Unary { node_id, .. }
+            | Expr::Binary { node_id, .. }
+            | Expr::Call { node_id, .. }
+            | Expr::Closure { node_id, .. }
+            | Expr::If { node_id, .. }
+            | Expr::While { node_id, .. }
+            | Expr::Match { node_id, .. }
+            | Expr::IfLet { node_id, .. }
+            | Expr::Is { node_id, .. }
+            | Expr::Try { node_id, .. }
+            | Expr::Variant { node_id, .. }
+            | Expr::Array { node_id, .. }
+            | Expr::Dict { node_id, .. }
+            | Expr::Field { node_id, .. }
+            | Expr::Range { node_id, .. }
+            | Expr::StructInit { node_id, .. }
+            | Expr::Index { node_id, .. }
+            | Expr::Slice { node_id, .. }
+            | Expr::ListComp { node_id, .. }
+            | Expr::Break { node_id, .. }
+            | Expr::Continue { node_id, .. } => *node_id,
+            Expr::Block(b) => b.node_id,
+        }
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Expr::Int { span, .. }
@@ -315,6 +352,18 @@ impl Expr {
 }
 
 impl Pattern {
+    /// The stable parse-time identifier for this pattern node.
+    pub fn node_id(&self) -> NodeId {
+        match self {
+            Pattern::Wildcard { node_id, .. }
+            | Pattern::Binding { node_id, .. }
+            | Pattern::Literal { node_id, .. }
+            | Pattern::Variant { node_id, .. }
+            | Pattern::Tuple { node_id, .. }
+            | Pattern::Or { node_id, .. } => *node_id,
+        }
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Pattern::Wildcard { span, .. } => *span,
