@@ -10,7 +10,6 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use zz_checker::Type;
 use zz_diag_core::ErrorCode;
 use zz_frontend::ast::{Expr, Stmt};
 use zz_span_ast::span::Span;
@@ -20,110 +19,6 @@ use crate::TypedProgram;
 /// The pseudo-caller owning all top-level (non-function) statements.
 pub const TOP: &str = "<top>";
 
-/// A resolved method-dispatch edge for a receiver expression.
-///
-/// When the receiver type is known, dispatches to the type's method
-/// namespace. When unknown (an unresolved inference variable), conservatively
-/// emits an edge to every known `*.{method}` function so DCE never drops a
-/// potential target.
-/// Canonicalize a constructed `ns.method` name to its `std.*` seed.
-/// Seeds hold canonical names only; orphans (`option.unwrap`) and user
-/// namespaces pass through unchanged.
-fn canon(name: String) -> String {
-    zz_checker::canonical_std_name(&name).unwrap_or(name)
-}
-
-fn resolve_methods(tp: &TypedProgram, caller: &str, recv: &Expr, method: &str) -> Vec<String> {
-    match tp.type_at(caller, recv.span()) {
-        // Builtin types (`str`, `int`, `float`, `bool`): method names are
-        // `"{type}.{method}"` without a `std.` prefix, e.g. `str.shout`.
-        // `canonical_std_name` would incorrectly map `str.shout` to
-        // `std.str.shout`, which doesn't exist in `tp.funcs`.
-        Some(Type::Str) => vec![format!("str.{method}")],
-        Some(Type::Int) => vec![format!("int.{method}")],
-        Some(Type::Float) => vec![format!("float.{method}")],
-        Some(Type::Bool) => vec![format!("bool.{method}")],
-        Some(Type::Array(_)) => vec![canon(format!("vec.{method}"))],
-        Some(Type::Bytes) => vec![canon(format!("bytes.{method}"))],
-        Some(Type::Option(_)) => vec![canon(format!("option.{method}"))],
-        Some(Type::Result(_, _)) => vec![canon(format!("result.{method}"))],
-        Some(Type::Response) => vec![canon(format!("http.{method}"))],
-        Some(Type::HttpRequest) => vec![canon(format!("http.{method}"))],
-        Some(Type::TcpStream) | Some(Type::TcpListener) => vec![canon(format!("net.{method}"))],
-        Some(Type::HttpServer) => vec![canon(format!("http.{method}"))],
-        Some(Type::Db) => vec![canon(format!("sqlz.{method}"))],
-        Some(Type::Json) => vec![canon(format!("json.{method}"))],
-        // Opaque handles dispatch on their module tag (`regex.*`, …).
-        Some(Type::Opaque(tag)) => vec![canon(format!("{tag}.{method}"))],
-        Some(Type::Struct(s, _)) => {
-            let fq = format!("{s}.{method}");
-            // First check the impl method form: `Type.method`.
-            if tp.funcs.contains_key(&fq) {
-                vec![fq]
-            } else {
-                // Also check for free functions in the same module that take
-                // the struct as their first parameter. Free functions like
-                // `func bump(p: Pt)` can be called with method syntax
-                // `p.bump()`, so the callgraph must edge to them.
-                let module = s.split('.').next().unwrap_or(s);
-                let free_fn = format!("{module}.{method}");
-                if tp.funcs.contains_key(&free_fn) {
-                    vec![free_fn]
-                } else if let Some(promoted) = find_promoted_method(tp, s, method) {
-                    // Embedded promotion: `u.area()` on `User` (embedding
-                    // `Base`) dispatches to `Base.area`.
-                    vec![promoted]
-                } else {
-                    vec![method.to_string()]
-                }
-            }
-        }
-        // Unknown/Var receiver: keep every candidate method conservatively.
-        _ => {
-            let mut out: Vec<String> = tp
-                .funcs
-                .keys()
-                .filter(|k| k.ends_with(&format!(".{method}")))
-                .cloned()
-                .collect();
-            if out.is_empty() {
-                out.push(method.to_string());
-            }
-            out
-        }
-    }
-}
-
-/// True when a struct field is an embedded (anonymous) field: its type is
-/// a struct whose last name segment equals the field name. Mirrors the
-/// checker's rule (see `zz_checker::checker::structs`).
-fn is_embedded_field(fname: &str, fty: &Type) -> bool {
-    matches!(fty, Type::Struct(s, _) if s.rsplit('.').next().unwrap_or(s) == fname)
-}
-
-/// Search structs embedded in `root` (transitively, breadth-first) for a
-/// definition of `{inner}.{method}`. Returns the defining method name.
-fn find_promoted_method(tp: &TypedProgram, root: &str, method: &str) -> Option<String> {
-    let mut visited = vec![root.to_string()];
-    let mut queue = vec![root.to_string()];
-    while let Some(cur) = queue.first().cloned() {
-        queue.remove(0);
-        let sig = tp.structs.get(&cur)?;
-        for (fname, fty) in &sig.fields {
-            if let Type::Struct(inner, _) = fty {
-                if is_embedded_field(fname, fty) && !visited.contains(inner) {
-                    let fq = format!("{inner}.{method}");
-                    if tp.funcs.contains_key(&fq) {
-                        return Some(fq);
-                    }
-                    visited.push(inner.clone());
-                    queue.push(inner.clone());
-                }
-            }
-        }
-    }
-    None
-}
 /// The call graph: edges from each defined function (or [`TOP`]) to every
 /// resolved callee name, plus struct instantiations and function-as-value
 /// uses (escaping closures).
@@ -590,13 +485,32 @@ fn walk_expr_for_graph(tp: &TypedProgram, e: &Expr, caller: &str, cg: &mut CallG
             let mut resolved = false;
             if let Some(resolution) = tp.resolution(*node_id) {
                 match resolution {
-                    zz_checker::Resolution::CallTarget { target, .. }
-                    | zz_checker::Resolution::MethodTarget { target, .. } => {
+                    zz_checker::Resolution::CallTarget { target, .. } => {
                         if !target.is_empty() {
                             cg.edge(caller, target);
                             resolved = true;
                         }
                     }
+                    zz_checker::Resolution::MethodTarget {
+                        target, trait_id, ..
+                    } => {
+                        if let Some(trait_name) = trait_id {
+                            let method = target.rsplit('.').next().unwrap_or(target);
+                            let mut any = false;
+                            for ty in tp.trait_impls.get(trait_name).into_iter().flatten() {
+                                let fq = format!("{ty}.{method}");
+                                if tp.funcs.contains_key(&fq) {
+                                    cg.edge(caller, &fq);
+                                    any = true;
+                                }
+                            }
+                            resolved = any;
+                        } else if !target.is_empty() {
+                            cg.edge(caller, target);
+                            resolved = true;
+                        }
+                    }
+                    zz_checker::Resolution::VariantId { .. } => resolved = true,
                     _ => {}
                 }
             }
@@ -628,61 +542,7 @@ fn walk_expr_for_graph(tp: &TypedProgram, e: &Expr, caller: &str, cg: &mut CallG
                         } else if tp.funcs.contains_key(&joined) {
                             cg.edge(caller, &joined);
                             resolved = true;
-                        } else if parts.len() >= 2 {
-                            // `s.len()` parses as a path call when the receiver
-                            // is a plain identifier. If the first part isn't a
-                            // known module/function, treat the tail as a method
-                            // dispatch and keep every candidate conservatively.
-                            let method = parts.last().unwrap();
-                            let mut candidates: Vec<String> = tp
-                                .funcs
-                                .keys()
-                                .filter(|k| {
-                                    k.ends_with(&format!(".{method}")) || *k == method.as_str()
-                                })
-                                .cloned()
-                                .collect();
-                            if candidates.is_empty() {
-                                candidates.push(method.clone());
-                            }
-                            let mut any_known = false;
-                            for c in &candidates {
-                                if tp.funcs.contains_key(c) || tp.bindings.contains_key(c) {
-                                    cg.edge(caller, c);
-                                    any_known = true;
-                                }
-                            }
-                            // Only mark resolved if we found a known target;
-                            // otherwise the call is through an unknown receiver
-                            // or a func-typed field/path, and we fall through
-                            // to the address-taken conservative edge below.
-                            if any_known {
-                                resolved = true;
-                            }
                         }
-                        // Qualified alias calls (`fspath.join`) edge only the
-                        // alias spelling above, whose seed copy has no body —
-                        // also edge the canonical definition so it survives.
-                        for c in alias_canonical_targets(cg, parts) {
-                            cg.edge(caller, &c);
-                        }
-                    }
-                    Expr::Field { obj, name, .. } => {
-                        let methods = resolve_methods(tp, caller, obj, name);
-                        let mut any_known = false;
-                        for m in &methods {
-                            if tp.funcs.contains_key(m) || tp.bindings.contains_key(m) {
-                                cg.edge(caller, m);
-                                any_known = true;
-                            }
-                        }
-                        // If no resolved method is a known function, the field
-                        // access may be calling a func-typed field value — treat
-                        // as unresolved indirect call below.
-                        resolved = any_known;
-                        // Also descend into the object expression (it may hold
-                        // a func used as a value / further calls).
-                        walk_expr_for_graph(tp, obj, caller, cg);
                     }
                     Expr::Closure { body, .. } => {
                         // Direct closure invocation `{|x| x + 1}(5)`: walk the
@@ -692,6 +552,19 @@ fn walk_expr_for_graph(tp: &TypedProgram, e: &Expr, caller: &str, cg: &mut CallG
                         resolved = true;
                     }
                     _ => {}
+                }
+            }
+            // A field callee's receiver can itself contain calls; walk it
+            // whether or not the call target was resolved by the checker.
+            if let Expr::Field { obj, .. } = callee.as_ref() {
+                walk_expr_for_graph(tp, obj, caller, cg);
+            }
+            // Qualified alias calls (`fspath.join`) edge only the alias
+            // spelling above, whose seed copy has no body — also edge the
+            // canonical definition so it survives.
+            if let Expr::Path { parts, .. } = callee.as_ref() {
+                for c in alias_canonical_targets(cg, parts) {
+                    cg.edge(caller, &c);
                 }
             }
             if !resolved {

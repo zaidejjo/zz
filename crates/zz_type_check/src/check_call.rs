@@ -197,11 +197,25 @@ pub(crate) fn check_call_print_builtin(
     args: &[Expr],
     named: &[(Ident, Expr)],
     _span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     if !is_print_builtin(name) || checker.local_lookup_opt(name).is_some() {
         return None;
     }
     checker.used_names.insert(name.to_string());
+    let key = lookup_std_key(&checker.funcs, name).unwrap_or_else(|| name.to_string());
+    let type_args = checker
+        .funcs
+        .get(&key)
+        .map(|sig| vec![Type::Unit; sig.generics.len()])
+        .unwrap_or_default();
+    checker.record_resolution(
+        call_node,
+        Resolution::CallTarget {
+            target: key,
+            type_args,
+        },
+    );
     for arg in args {
         checker.check_expr(arg);
     }
@@ -577,6 +591,7 @@ pub(crate) fn check_call_sqlz(
     args: &[Expr],
     named: &[(Ident, Expr)],
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     let is_pg_call = name == "pg.query"
         || name == "pg.exec"
@@ -615,6 +630,8 @@ pub(crate) fn check_call_sqlz(
         named,
         span,
     );
+    let key = lookup_std_key(&checker.funcs, name).unwrap_or_else(|| name.to_string());
+    record_call_resolution(checker, call_node, &key, &sig, &subs);
     // Explicit-receiver forms (`pg.query(db, sql)`,
     // `sqlz.query(db, sql)`) carry the SQL second;
     // the bare method-namespace form carries it first.
@@ -1636,13 +1653,13 @@ pub(crate) fn check_call_direct_name(
     if let Some(t) = check_call_math_const(checker, name, args, named, span) {
         return Some(t);
     }
-    if let Some(t) = check_call_sqlz(checker, name, callee, args, named, span) {
+    if let Some(t) = check_call_sqlz(checker, name, callee, args, named, span, call_node) {
         return Some(t);
     }
     if let Expr::Path { parts, .. } = callee {
         checker.lint_http_path_call(parts, args, span);
     }
-    if let Some(t) = check_call_print_builtin(checker, name, args, named, span) {
+    if let Some(t) = check_call_print_builtin(checker, name, args, named, span, call_node) {
         return Some(t);
     }
     if !checker.method_shadow_call(callee, args, named) {

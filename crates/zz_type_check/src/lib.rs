@@ -378,6 +378,7 @@ pub trait TypeCheckOps {
         args: &[Expr],
         named: &[(Ident, Expr)],
         span: Span,
+        node_id: NodeId,
     ) -> Option<Type>;
 
     /// Resolve a method signature for a typed receiver by looking up
@@ -2692,9 +2693,10 @@ impl TypeCheckOps for Checker {
         name: &str,
         args: &[Expr],
         named: &[(Ident, Expr)],
-        _span: Span,
+        span: Span,
+        node_id: NodeId,
     ) -> Option<Type> {
-        check_call::check_call_print_builtin(self, name, args, named, _span)
+        check_call::check_call_print_builtin(self, name, args, named, span, node_id)
     }
 
     /// Handle a `Field` callee (`obj.method(...)`): type-check the receiver,
