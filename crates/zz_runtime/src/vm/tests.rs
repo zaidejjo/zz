@@ -3699,3 +3699,50 @@ fn vm_atomic_nested_state_write_keeps_outer_struct() {
         Some(Value::Int(71))
     );
 }
+
+/// Checked (typed) user codegen performs zero `lookup_std` calls: per-node
+/// resolutions carry call/method/field/variant targets, so the compiler must
+/// not re-derive them from the stdlib table. `lookup_std` is only allowed
+/// for canonical-name fallback in `func_info_contains`/`func_info_get`.
+#[test]
+fn non_stdlib_codegen_zero_lookup_std_calls() {
+    use super::compiler::{lookup_std_calls, reset_lookup_std_calls};
+
+    reset_lookup_std_calls();
+
+    let src = "func main() -> int {\n    return 42\n}";
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+
+    let (checked, types) = zz_checker::check_program_typed(
+        &parsed.program,
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        &[],
+    );
+
+    let natives: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let _chunk = Compiler::compile_program_typed(
+        &parsed.program,
+        std::sync::Arc::new(types),
+        checked.symbol_map,
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::sync::Arc::new(natives),
+    );
+
+    assert_eq!(
+        lookup_std_calls(),
+        0,
+        "non-stdlib codegen performed lookup_std calls"
+    );
+}

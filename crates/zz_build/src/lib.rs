@@ -1473,13 +1473,14 @@ fn chunk_module_for_phased(
     );
     let native_names: std::sync::Arc<std::collections::HashSet<String>> =
         std::sync::Arc::new(loaded.natives.keys().cloned().collect());
-    let chunk = zz_runtime::vm::Compiler::compile_program_typed(
+    let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
         &merged,
         std::sync::Arc::new(typed.program.types),
         typed.program.symbol_map.clone(),
         loaded.structs,
         loaded.enums,
         native_names,
+        std::sync::Arc::new(typed.program.resolutions),
     );
     let module = zz_ir::lower::lower_typed(&chunk, &typed.program.funcs)
         .map_err(|e| format!("zz: ir lower failed: {e}"))?;

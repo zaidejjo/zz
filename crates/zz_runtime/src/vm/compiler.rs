@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, NodeId, Param, Pattern, Program, Stmt};
@@ -13,6 +14,27 @@ use super::capture::*;
 use super::chunk::Chunk;
 use super::op::{Op, TakeHome};
 use crate::value::Value;
+
+/// Counter for [`zz_checker::lookup_std`] calls made from the VM compiler.
+///
+/// Checked (typed) user programs carry per-node [`Resolution`]s and should
+/// resolve call targets from that table rather than re-deriving them via
+/// `lookup_std`. `lookup_std` is only legitimately used by the compiler for
+/// canonical-name fallback in `func_info_contains`/`func_info_get`. Tests
+/// assert that non-stdlib codegen performs zero such calls.
+static LOOKUP_STD_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns the current `lookup_std` call count (for tests).
+#[allow(dead_code)]
+pub(crate) fn lookup_std_calls() -> usize {
+    LOOKUP_STD_CALLS.load(Ordering::Relaxed)
+}
+
+/// Resets the `lookup_std` call counter (for tests).
+#[allow(dead_code)]
+pub(crate) fn reset_lookup_std_calls() {
+    LOOKUP_STD_CALLS.store(0, Ordering::Relaxed);
+}
 
 /// Extract an integer literal from an expression, if it is one.
 fn int_literal(e: &Expr) -> Option<i64> {
@@ -119,6 +141,10 @@ pub struct Compiler {
     /// When present, the compiler can make type-driven decisions (e.g.
     /// integer-specific bytecode, direct field access).
     types: Option<Arc<HashMap<zz_checker::SpanKey, zz_checker::Type>>>,
+    /// Checker per-node resolutions (calls, methods, fields, variants,
+    /// coercions), present for checked typed programs. Sub-compilers share
+    /// the table.
+    resolutions: Option<Arc<zz_checker::Resolutions>>,
     /// Reverse map: func name → Symbol id. Used to resolve `type_scope`
     /// to a `Symbol` for [`SpanKey`] construction in typed lookups.
     symbol_map: HashMap<String, u32>,
@@ -215,6 +241,7 @@ impl Compiler {
             promoted_slots: std::collections::HashMap::new(),
             func_info: std::collections::HashMap::new(),
             types: None,
+            resolutions: None,
             symbol_map: HashMap::new(),
             structs: None,
             native_names: None,
@@ -429,9 +456,33 @@ impl Compiler {
         enums: HashMap<String, zz_checker::EnumSig>,
         native_names: Arc<std::collections::HashSet<String>>,
     ) -> Chunk {
+        Self::compile_program_typed_with_resolutions(
+            program,
+            types,
+            symbol_map,
+            structs,
+            enums,
+            native_names,
+            Arc::new(zz_checker::Resolutions::new()),
+        )
+    }
+
+    /// Like [`compile_program_typed`](Self::compile_program_typed), but with
+    /// the checker's per-node resolution table so the compiler can consume
+    /// resolved call/method/field/variant targets instead of re-deriving them.
+    pub fn compile_program_typed_with_resolutions(
+        program: &Program,
+        types: Arc<HashMap<zz_checker::SpanKey, zz_checker::Type>>,
+        symbol_map: HashMap<String, u32>,
+        structs: HashMap<String, zz_checker::StructSig>,
+        enums: HashMap<String, zz_checker::EnumSig>,
+        native_names: Arc<std::collections::HashSet<String>>,
+        resolutions: Arc<zz_checker::Resolutions>,
+    ) -> Chunk {
         let mut c = Compiler::new();
         c.is_main = true;
         c.types = Some(types);
+        c.resolutions = Some(resolutions);
         c.symbol_map = symbol_map;
         c.structs = Some(structs);
         c.enums = Some(enums);
@@ -1311,11 +1362,13 @@ impl Compiler {
     /// `std.*` only, so a bare `module.func` spelling checks its
     /// canonical form too (orphans like `option.unwrap` hit directly).
     fn func_info_contains(&self, name: &str) -> bool {
+        LOOKUP_STD_CALLS.fetch_add(1, Ordering::Relaxed);
         zz_checker::lookup_std(&self.func_info, name).is_some()
     }
 
     /// `func_info` lookup with canonical fallback (see above).
     fn func_info_get(&self, name: &str) -> Option<FuncInfo> {
+        LOOKUP_STD_CALLS.fetch_add(1, Ordering::Relaxed);
         zz_checker::lookup_std(&self.func_info, name).cloned()
     }
 
@@ -3480,6 +3533,7 @@ impl Compiler {
                 sub.top_globals = self.top_globals.clone();
                 sub.state_names = self.state_names.clone();
                 sub.types = self.types.clone();
+                sub.resolutions = self.resolutions.clone();
                 sub.structs = self.structs.clone();
                 sub.native_names = self.native_names.clone();
                 sub.func_info = self.func_info.clone();
@@ -4611,6 +4665,7 @@ impl Compiler {
         sub.top_globals = self.top_globals.clone();
         sub.state_names = self.state_names.clone();
         sub.types = self.types.clone();
+        sub.resolutions = self.resolutions.clone();
         sub.structs = self.structs.clone();
         sub.native_names = self.native_names.clone();
         sub.func_info = self.func_info.clone();
@@ -4956,6 +5011,7 @@ impl Compiler {
         sub.top_globals = self.top_globals.clone();
         sub.state_names = self.state_names.clone();
         sub.types = self.types.clone();
+        sub.resolutions = self.resolutions.clone();
         sub.structs = self.structs.clone();
         sub.native_names = self.native_names.clone();
         sub.func_info = self.func_info.clone();

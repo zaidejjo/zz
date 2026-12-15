@@ -2222,6 +2222,7 @@ fn setup_test_interp(test: &TestInfo, cover: bool) -> Result<(Interp, Value, Vec
     let types = Arc::new(typed.program.types);
     let structs = typed.program.structs;
     let enums = typed.program.enums;
+    let resolutions = Arc::new(typed.program.resolutions);
 
     let mut interp = Interp::with_natives(natives);
 
@@ -2247,12 +2248,13 @@ fn setup_test_interp(test: &TestInfo, cover: bool) -> Result<(Interp, Value, Vec
             Ok(p) => p,
             Err(e) => return Err(format!("stdlib init error: {e:?}")),
         };
-        if let Err(e) = interp.run_typed(
+        if let Err(e) = interp.run_typed_with_resolutions(
             &zz_prog.program,
             Arc::new(zz_prog.types.clone()),
             HashMap::new(),
             zz_prog.structs.clone(),
             zz_prog.enums.clone(),
+            Arc::new(zz_prog.resolutions.clone()),
         ) {
             return Err(format!("stdlib init error: {e:?}"));
         }
@@ -2283,12 +2285,13 @@ fn setup_test_interp(test: &TestInfo, cover: bool) -> Result<(Interp, Value, Vec
                 interp.set_coverage_source(name, source);
             }
         }
-        if let Err(e) = interp.run_typed(
+        if let Err(e) = interp.run_typed_with_resolutions(
             program,
             types.clone(),
             HashMap::new(),
             structs.clone(),
             enums.clone(),
+            resolutions.clone(),
         ) {
             return Err(format!("module error: {e:?}"));
         }

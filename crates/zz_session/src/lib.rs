@@ -77,12 +77,13 @@ impl Session {
                 Err(e) => panic!("zz: pure-ZZ stdlib module failed to compile: {e:?}"),
             };
             funcs.extend(zz_prog.funcs.clone());
-            if let Err(e) = interp.run_typed(
+            if let Err(e) = interp.run_typed_with_resolutions(
                 &zz_prog.program,
                 std::sync::Arc::new(zz_prog.types.clone()),
                 HashMap::new(),
                 zz_prog.structs.clone(),
                 zz_prog.enums.clone(),
+                std::sync::Arc::new(zz_prog.resolutions.clone()),
             ) {
                 panic!("zz: pure-ZZ stdlib error: {e:?}");
             }

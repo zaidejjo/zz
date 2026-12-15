@@ -687,6 +687,10 @@ pub struct Checker {
     /// Used by the HIR builder to attach a resolved `Type` to every AST node.
     /// Keyed by [`SpanKey`] (function + span): bare spans collide across
     /// modules since every file restarts offsets at 0.
+    ///
+    /// Deprecated: prefer [`resolutions`](Self::resolutions) for call/method/
+    /// field/variant targets; `span_types` is kept as a compatibility shim
+    /// and will be removed in a future release.
     pub span_types: std::collections::HashMap<SpanKey, Type>,
     /// Per-node resolution table produced during checking.
     pub resolutions: Resolutions,
