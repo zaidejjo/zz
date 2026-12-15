@@ -793,6 +793,7 @@ fn tp_with_types(
         traits: Default::default(),
         trait_impls: Default::default(),
         try_converts: Default::default(),
+        resolutions: Default::default(),
         module_origins: Default::default(),
         symbol_map,
     }

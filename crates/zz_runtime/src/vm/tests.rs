@@ -560,6 +560,7 @@ fn vm_method_call_and_cross_module() {
         body: Expr::Block(Block {
             stmts: Vec::new(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }),
         env: interp.env.clone(),
         chunk: Some(Arc::new(chunk)),
@@ -2030,6 +2031,7 @@ fn mk_chunked_func(env: &EnvLink, params: usize) -> FuncValue {
         body: Expr::Block(Block {
             stmts: Vec::new(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }),
         env: env.clone(),
         chunk: Some(chunk),
@@ -3695,5 +3697,115 @@ fn vm_atomic_nested_state_write_keeps_outer_struct() {
         )
         .ok(),
         Some(Value::Int(71))
+    );
+}
+
+/// A checker-recorded `FieldIndex` resolution makes the VM compiler emit
+/// `GetFieldIdx` directly instead of the generic `GetField` path.
+#[test]
+fn vm_field_index_resolution_emits_get_field_idx() {
+    use std::collections::{HashMap, HashSet};
+
+    let src = "struct Point { x: int, y: int }\nfunc main() -> int { s := Point{ x: 1, y: 2 }; return s.x }";
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+
+    let (checked, types) = zz_checker::check_program_typed(
+        &parsed.program,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        &[],
+    );
+    assert!(
+        checked
+            .errors
+            .iter()
+            .all(|e| e.severity != zz_frontend::diag::Severity::Error),
+        "check errors: {:?}",
+        checked.errors
+    );
+
+    let natives: HashSet<String> = HashSet::new();
+    let chunk = Compiler::compile_program_typed_with_resolutions(
+        &parsed.program,
+        Arc::new(types),
+        checked.symbol_map,
+        checked.structs,
+        checked.enums,
+        Arc::new(natives),
+        Arc::new(checked.resolutions),
+    );
+
+    let body = chunk
+        .code
+        .iter()
+        .find_map(|op| match op {
+            Op::MakeFunc { chunk, .. } => Some(chunk.as_ref().code.iter()),
+            _ => None,
+        })
+        .expect("function body chunk missing")
+        .cloned()
+        .collect::<Vec<_>>();
+
+    assert!(
+        body.iter().any(|op| matches!(op, Op::GetFieldIdx(0, _))),
+        "expected GetFieldIdx(0) for s.x, got: {:?}",
+        body
+    );
+}
+
+/// Checked (typed) user codegen performs zero `lookup_std` calls: per-node
+/// resolutions carry call/method/field/variant targets, so the compiler must
+/// not re-derive them from the stdlib table. `lookup_std` is only allowed
+/// for canonical-name fallback in `func_info_contains`/`func_info_get`.
+#[test]
+fn non_stdlib_codegen_zero_lookup_std_calls() {
+    use super::compiler::{lookup_std_calls, reset_lookup_std_calls};
+
+    reset_lookup_std_calls();
+
+    let src = "func main() -> int {\n    return 42\n}";
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+
+    let (checked, types) = zz_checker::check_program_typed(
+        &parsed.program,
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        &[],
+    );
+
+    let natives: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let _chunk = Compiler::compile_program_typed(
+        &parsed.program,
+        std::sync::Arc::new(types),
+        checked.symbol_map,
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::sync::Arc::new(natives),
+    );
+
+    assert_eq!(
+        lookup_std_calls(),
+        0,
+        "non-stdlib codegen performed lookup_std calls"
     );
 }

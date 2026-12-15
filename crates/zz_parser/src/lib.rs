@@ -59,7 +59,7 @@ pub mod stmt;
 use zz_diag::{error_at, FixIt, RawDiag};
 use zz_lexer::lex;
 use zz_lexer::token::{Token, TokenKind};
-use zz_span_ast::{ast::Program, Span};
+use zz_span_ast::{ast::NodeIdGen, ast::Program, Span};
 
 pub struct Parsed {
     pub program: Program,
@@ -77,6 +77,7 @@ pub fn parse(source: &str) -> Parsed {
         pending_gt: 0,
         no_union: false,
         aborted: false,
+        node_id_gen: NodeIdGen,
         paren_depth: 0,
         source,
     };
@@ -133,6 +134,8 @@ struct Parser<'a> {
     /// user's actual code (e.g. dynamic `let x := ...` hints instead of
     /// static placeholder text).
     source: &'a str,
+    /// Assigns incrementing `NodeId`s to every AST node as it is built.
+    node_id_gen: NodeIdGen,
     /// Block nesting depth: only the top-level statement list pre-sizes
     /// from the token stream (see `parse_stmt_list`).
     block_depth: usize,
@@ -167,6 +170,11 @@ impl<'a> Parser<'a> {
 
     fn src_len(&self) -> u32 {
         self.toks.last().map(|t| t.span.start).unwrap_or(0)
+    }
+
+    /// Allocate the next `NodeId` for an AST node being built.
+    fn node_id(&mut self) -> zz_span_ast::ast::NodeId {
+        self.node_id_gen.next_id()
     }
 
     // --- delimiter tracking ------------------------------------------------

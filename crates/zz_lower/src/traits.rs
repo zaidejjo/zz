@@ -142,10 +142,11 @@ impl Lowerer {
     pub(crate) fn split_method_callee(callee: &Expr) -> Option<(Expr, String)> {
         match callee {
             Expr::Field { obj, name, .. } => Some(((**obj).clone(), name.clone())),
-            Expr::Path { parts, span } if parts.len() == 2 => Some((
+            Expr::Path { parts, span, .. } if parts.len() == 2 => Some((
                 Expr::Ident {
                     name: parts[0].clone(),
                     span: *span,
+                    node_id: zz_frontend::ast::NodeId::default(),
                 },
                 parts[1].clone(),
             )),

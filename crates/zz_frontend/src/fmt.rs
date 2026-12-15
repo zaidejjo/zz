@@ -789,7 +789,11 @@ impl<'a> FmtCtx<'a> {
                 self.write_str("..");
                 self.fmt_expr(end, source);
             }
-            Expr::Try { expr, span } => {
+            Expr::Try {
+                expr,
+                span,
+                node_id: _,
+            } => {
                 let is_prefix = source
                     .get(span.start as usize..)
                     .is_some_and(|s| s.starts_with("try ") || s.starts_with("try("));
@@ -924,7 +928,7 @@ impl<'a> FmtCtx<'a> {
     fn fmt_pattern(&mut self, pat: &Pattern, source: &str) {
         match pat {
             Pattern::Wildcard { .. } => self.write_str("_"),
-            Pattern::Binding { name } => self.write_str(&name.name),
+            Pattern::Binding { name, node_id: _ } => self.write_str(&name.name),
             Pattern::Literal { value, .. } => match value {
                 Lit::Int(v) => self.write_str(&v.to_string()),
                 Lit::Float(v) => self.write_str(&v.to_string()),
@@ -946,7 +950,11 @@ impl<'a> FmtCtx<'a> {
                     self.write_str(")");
                 }
             }
-            Pattern::Tuple { pats, span } => {
+            Pattern::Tuple {
+                pats,
+                span,
+                node_id: _,
+            } => {
                 // Bare destructuring (`a, b := ...`) has no parens in
                 // source; adding them would change the significant-token
                 // stream, which formatting must preserve. The span covers

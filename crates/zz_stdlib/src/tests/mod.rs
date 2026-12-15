@@ -50,12 +50,13 @@ pub(super) fn run(src: &str) -> Result<Value, String> {
     for idx in super::stdlib_program_closure(&["math".to_string()]) {
         match zz_stdlib_program_at(idx) {
             Ok(zz_prog) => {
-                if let Err(e) = interp.run_typed(
+                if let Err(e) = interp.run_typed_with_resolutions(
                     &zz_prog.program,
                     Arc::new(zz_prog.types.clone()),
                     zz_prog.symbol_map.clone(),
                     zz_prog.structs.clone(),
                     zz_prog.enums.clone(),
+                    Arc::new(zz_prog.resolutions.clone()),
                 ) {
                     return Err(format!("math stdlib init error: {e:?}"));
                 }

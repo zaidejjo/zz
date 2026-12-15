@@ -27,7 +27,7 @@
 
 use std::collections::HashSet;
 
-use crate::ast::{Block, Decorator, Expr, FmtPart, Program, Stmt};
+use crate::ast::{Block, Decorator, Expr, FmtPart, NodeId, Program, Stmt};
 use crate::bench_attr as bench_attr_mod;
 use crate::span::Span;
 use crate::test_attr as test_attr_mod;
@@ -217,6 +217,7 @@ fn expand_stmts(
                 span,
                 pub_,
                 decorators,
+                node_id,
             } => {
                 if decorators.is_empty() {
                     out.push(Stmt::Func {
@@ -228,6 +229,7 @@ fn expand_stmts(
                         span: *span,
                         pub_: *pub_,
                         decorators: Vec::new(),
+                        node_id: *node_id,
                     });
                     continue;
                 }
@@ -251,6 +253,7 @@ fn expand_stmts(
                         span: *span,
                         pub_: *pub_,
                         decorators: decorators.clone(),
+                        node_id: *node_id,
                     });
                     continue;
                 }
@@ -274,6 +277,7 @@ fn expand_stmts(
                         span: *span,
                         pub_: *pub_,
                         decorators: decorators.clone(),
+                        node_id: *node_id,
                     });
                     continue;
                 }
@@ -291,6 +295,7 @@ fn expand_stmts(
                         span: *span,
                         pub_: *pub_,
                         decorators: decorators.clone(),
+                        node_id: *node_id,
                     });
                     continue;
                 }
@@ -324,6 +329,7 @@ fn expand_stmts(
                     span: *span,
                     pub_: false,
                     decorators: Vec::new(),
+                    node_id: *node_id,
                 });
                 out.push(wrapper_func(
                     name.clone(),
@@ -342,6 +348,7 @@ fn expand_stmts(
                 span,
                 pub_,
                 trait_name,
+                node_id,
             } => {
                 let tname = name.join(".");
                 let mut sibling: HashSet<String> = methods
@@ -363,6 +370,7 @@ fn expand_stmts(
                             span: mspan,
                             pub_: mpub,
                             decorators,
+                            node_id: mnode_id,
                         } => {
                             if decorators.is_empty() {
                                 expanded_methods.push(Stmt::Func {
@@ -374,6 +382,7 @@ fn expand_stmts(
                                     span: *mspan,
                                     pub_: *mpub,
                                     decorators: Vec::new(),
+                                    node_id: *mnode_id,
                                 });
                                 continue;
                             }
@@ -396,6 +405,7 @@ fn expand_stmts(
                                     span: *mspan,
                                     pub_: *mpub,
                                     decorators: decorators.clone(),
+                                    node_id: *mnode_id,
                                 });
                                 continue;
                             }
@@ -419,6 +429,7 @@ fn expand_stmts(
                                     span: *mspan,
                                     pub_: *mpub,
                                     decorators: decorators.clone(),
+                                    node_id: *mnode_id,
                                 });
                                 continue;
                             }
@@ -449,6 +460,7 @@ fn expand_stmts(
                                 span: *mspan,
                                 pub_: false,
                                 decorators: Vec::new(),
+                                node_id: *mnode_id,
                             });
                             // Inside `impl`, methods live under `Type.method`,
                             // so the wrapper references the inner method by
@@ -474,6 +486,7 @@ fn expand_stmts(
                     span: *span,
                     pub_: *pub_,
                     trait_name: trait_name.clone(),
+                    node_id: *node_id,
                 });
             }
             Stmt::For {
@@ -481,11 +494,13 @@ fn expand_stmts(
                 iter,
                 body,
                 span,
+                node_id,
             } => out.push(Stmt::For {
                 vars: vars.clone(),
                 iter: Box::new(expand_expr(iter, taken, errors)),
                 body: expand_block(body, taken, errors),
                 span: *span,
+                node_id: *node_id,
             }),
             Stmt::Decl {
                 ty,
@@ -495,6 +510,7 @@ fn expand_stmts(
                 pub_,
                 is_const,
                 is_state,
+                node_id,
             } => out.push(Stmt::Decl {
                 ty: ty.clone(),
                 name: name.clone(),
@@ -503,39 +519,60 @@ fn expand_stmts(
                 pub_: *pub_,
                 is_const: *is_const,
                 is_state: *is_state,
+                node_id: *node_id,
             }),
             Stmt::Assign {
                 target,
                 value,
                 span,
+                node_id,
             } => out.push(Stmt::Assign {
                 target: expand_expr(target, taken, errors),
                 value: expand_expr(value, taken, errors),
                 span: *span,
+                node_id: *node_id,
             }),
             Stmt::CompoundAssign {
                 target,
                 op,
                 value,
                 span,
+                node_id,
             } => out.push(Stmt::CompoundAssign {
                 target: expand_expr(target, taken, errors),
                 op: *op,
                 value: expand_expr(value, taken, errors),
                 span: *span,
+                node_id: *node_id,
             }),
-            Stmt::Destructure { pat, value, span } => out.push(Stmt::Destructure {
+            Stmt::Destructure {
+                pat,
+                value,
+                span,
+                node_id,
+            } => out.push(Stmt::Destructure {
                 pat: pat.clone(),
                 value: expand_expr(value, taken, errors),
                 span: *span,
+                node_id: *node_id,
             }),
-            Stmt::Return { value, span } => out.push(Stmt::Return {
+            Stmt::Return {
+                value,
+                span,
+                node_id,
+            } => out.push(Stmt::Return {
                 value: value.as_ref().map(|v| expand_expr(v, taken, errors)),
                 span: *span,
+                node_id: *node_id,
             }),
-            Stmt::Defer { expr, span } => out.push(Stmt::Defer {
+            Stmt::Defer {
+                expr,
+                span,
+                node_id,
+            } => out.push(Stmt::Defer {
                 expr: Box::new(expand_expr(expr, taken, errors)),
                 span: *span,
+                node_id: *node_id,
             }),
             Stmt::Expr(e) => out.push(Stmt::Expr(expand_expr(e, taken, errors))),
             other => out.push(other.clone()),
@@ -548,6 +585,7 @@ fn expand_block(block: &Block, taken: &mut HashSet<String>, errors: &mut Vec<Raw
     Block {
         stmts: expand_stmts(&block.stmts, taken, errors),
         span: block.span,
+        node_id: block.node_id,
     }
 }
 
@@ -578,6 +616,7 @@ fn wrapper_func(
             args: call_args,
             named: dec.named.clone(),
             span: join,
+            node_id: NodeId::default(),
         };
     }
     let forward: Vec<Expr> = params
@@ -585,6 +624,7 @@ fn wrapper_func(
         .map(|p| Expr::Ident {
             name: p.name.name.clone(),
             span: p.name.span,
+            node_id: NodeId::default(),
         })
         .collect();
     let call_span = chain.span().join(span);
@@ -602,15 +642,18 @@ fn wrapper_func(
         pub_: false,
         is_const: false,
         is_state: false,
+        node_id: NodeId::default(),
     };
     let call = Expr::Call {
         callee: Box::new(Expr::Ident {
             name: tmp_name,
             span: call_span,
+            node_id: NodeId::default(),
         }),
         args: forward,
         named: Vec::new(),
         span: call_span,
+        node_id: NodeId::default(),
     };
     let body = Block {
         stmts: vec![
@@ -618,9 +661,11 @@ fn wrapper_func(
             Stmt::Return {
                 value: Some(call),
                 span: call_span,
+                node_id: NodeId::default(),
             },
         ],
         span: call_span,
+        node_id: NodeId::default(),
     };
     Stmt::Func {
         name,
@@ -631,6 +676,7 @@ fn wrapper_func(
         span,
         pub_,
         decorators: Vec::new(),
+        node_id: NodeId::default(),
     }
 }
 
@@ -640,9 +686,14 @@ fn path_expr(dotted: &str, span: Span) -> Expr {
         Expr::Ident {
             name: parts.into_iter().next().unwrap_or_default(),
             span,
+            node_id: NodeId::default(),
         }
     } else {
-        Expr::Path { parts, span }
+        Expr::Path {
+            parts,
+            span,
+            node_id: NodeId::default(),
+        }
     }
 }
 
@@ -660,35 +711,45 @@ fn unique_inner(taken: &HashSet<String>, full: &str) -> String {
 fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDiag>) -> Expr {
     match expr {
         Expr::Block(b) => Expr::Block(expand_block(b, taken, errors)),
-        Expr::Paren { expr: inner, span } => Expr::Paren {
+        Expr::Paren {
+            expr: inner,
+            span,
+            node_id,
+        } => Expr::Paren {
             expr: Box::new(expand_expr(inner, taken, errors)),
             span: *span,
+            node_id: *node_id,
         },
         Expr::Unary {
             op,
             expr: inner,
             span,
+            node_id,
         } => Expr::Unary {
             op: *op,
             expr: Box::new(expand_expr(inner, taken, errors)),
             span: *span,
+            node_id: *node_id,
         },
         Expr::Binary {
             op,
             left,
             right,
             span,
+            node_id,
         } => Expr::Binary {
             op: *op,
             left: Box::new(expand_expr(left, taken, errors)),
             right: Box::new(expand_expr(right, taken, errors)),
             span: *span,
+            node_id: *node_id,
         },
         Expr::Call {
             callee,
             args,
             named,
             span,
+            node_id,
         } => Expr::Call {
             callee: Box::new(expand_expr(callee, taken, errors)),
             args: args.iter().map(|a| expand_expr(a, taken, errors)).collect(),
@@ -697,23 +758,27 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
                 .map(|(n, v)| (n.clone(), expand_expr(v, taken, errors)))
                 .collect(),
             span: *span,
+            node_id: *node_id,
         },
         Expr::Closure {
             params,
             ret_ty,
             body,
             span,
+            node_id,
         } => Expr::Closure {
             params: params.clone(),
             ret_ty: ret_ty.clone(),
             body: Box::new(expand_expr(body, taken, errors)),
             span: *span,
+            node_id: *node_id,
         },
         Expr::If {
             cond,
             then,
             els,
             span,
+            node_id,
         } => Expr::If {
             cond: Box::new(expand_expr(cond, taken, errors)),
             then: expand_block(then, taken, errors),
@@ -721,16 +786,24 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
                 .as_ref()
                 .map(|e| Box::new(expand_expr(e, taken, errors))),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::While { cond, body, span } => Expr::While {
+        Expr::While {
+            cond,
+            body,
+            span,
+            node_id,
+        } => Expr::While {
             cond: Box::new(expand_expr(cond, taken, errors)),
             body: expand_block(body, taken, errors),
             span: *span,
+            node_id: *node_id,
         },
         Expr::Match {
             scrutinee,
             arms,
             span,
+            node_id,
         } => Expr::Match {
             scrutinee: Box::new(expand_expr(scrutinee, taken, errors)),
             arms: arms
@@ -740,9 +813,11 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
                     guard: a.guard.as_ref().map(|g| expand_expr(g, taken, errors)),
                     body: expand_expr(&a.body, taken, errors),
                     span: a.span,
+                    node_id: a.node_id,
                 })
                 .collect(),
             span: *span,
+            node_id: *node_id,
         },
         Expr::IfLet {
             pat,
@@ -750,6 +825,7 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
             then,
             els,
             span,
+            node_id,
         } => Expr::IfLet {
             pat: pat.clone(),
             value: Box::new(expand_expr(value, taken, errors)),
@@ -758,33 +834,58 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
                 .as_ref()
                 .map(|e| Box::new(expand_expr(e, taken, errors))),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Try { expr: inner, span } => Expr::Try {
+        Expr::Try {
+            expr: inner,
+            span,
+            node_id,
+        } => Expr::Try {
             expr: Box::new(expand_expr(inner, taken, errors)),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Tuple { items, span } => Expr::Tuple {
+        Expr::Tuple {
+            items,
+            span,
+            node_id,
+        } => Expr::Tuple {
             items: items
                 .iter()
                 .map(|i| expand_expr(i, taken, errors))
                 .collect(),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Array { elems, span } => Expr::Array {
+        Expr::Array {
+            elems,
+            span,
+            node_id,
+        } => Expr::Array {
             elems: elems
                 .iter()
                 .map(|e| expand_expr(e, taken, errors))
                 .collect(),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Dict { entries, span } => Expr::Dict {
+        Expr::Dict {
+            entries,
+            span,
+            node_id,
+        } => Expr::Dict {
             entries: entries
                 .iter()
                 .map(|(k, v)| (expand_expr(k, taken, errors), expand_expr(v, taken, errors)))
                 .collect(),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Fmt { parts, span } => Expr::Fmt {
+        Expr::Fmt {
+            parts,
+            span,
+            node_id,
+        } => Expr::Fmt {
             parts: parts
                 .iter()
                 .map(|p| match p {
@@ -796,22 +897,36 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
                 })
                 .collect(),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Field { obj, name, span } => Expr::Field {
+        Expr::Field {
+            obj,
+            name,
+            span,
+            node_id,
+        } => Expr::Field {
             obj: Box::new(expand_expr(obj, taken, errors)),
             name: name.clone(),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Index { obj, index, span } => Expr::Index {
+        Expr::Index {
+            obj,
+            index,
+            span,
+            node_id,
+        } => Expr::Index {
             obj: Box::new(expand_expr(obj, taken, errors)),
             index: Box::new(expand_expr(index, taken, errors)),
             span: *span,
+            node_id: *node_id,
         },
         Expr::Slice {
             obj,
             start,
             end,
             span,
+            node_id,
         } => Expr::Slice {
             obj: Box::new(expand_expr(obj, taken, errors)),
             start: start
@@ -821,26 +936,45 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
                 .as_ref()
                 .map(|e| Box::new(expand_expr(e, taken, errors))),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Range { start, end, span } => Expr::Range {
+        Expr::Range {
+            start,
+            end,
+            span,
+            node_id,
+        } => Expr::Range {
             start: Box::new(expand_expr(start, taken, errors)),
             end: Box::new(expand_expr(end, taken, errors)),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::StructInit { name, fields, span } => Expr::StructInit {
+        Expr::StructInit {
+            name,
+            fields,
+            span,
+            node_id,
+        } => Expr::StructInit {
             name: name.clone(),
             fields: fields
                 .iter()
                 .map(|(n, v)| (n.clone(), expand_expr(v, taken, errors)))
                 .collect(),
             span: *span,
+            node_id: *node_id,
         },
-        Expr::Variant { name, arg, span } => Expr::Variant {
+        Expr::Variant {
+            name,
+            arg,
+            span,
+            node_id,
+        } => Expr::Variant {
             name: name.clone(),
             arg: arg
                 .as_ref()
                 .map(|a| Box::new(expand_expr(a, taken, errors))),
             span: *span,
+            node_id: *node_id,
         },
         Expr::ListComp {
             body,
@@ -848,6 +982,7 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
             iter,
             filter,
             span,
+            node_id,
         } => Expr::ListComp {
             body: Box::new(expand_expr(body, taken, errors)),
             var: var.clone(),
@@ -856,6 +991,7 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
                 .as_ref()
                 .map(|f| Box::new(expand_expr(f, taken, errors))),
             span: *span,
+            node_id: *node_id,
         },
         other => other.clone(),
     }

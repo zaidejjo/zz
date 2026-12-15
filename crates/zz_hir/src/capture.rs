@@ -65,7 +65,7 @@ impl<'a> Walk<'a> {
 
     fn bind_pattern(&mut self, pat: &Pattern) {
         match pat {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 let n = name.name.clone();
                 self.bind(&n);
             }

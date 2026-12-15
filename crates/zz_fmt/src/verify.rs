@@ -429,7 +429,7 @@ fn fp_stmt(s: &Stmt, out: &mut String) {
 fn fp_pattern(p: &Pattern, out: &mut String) {
     match p {
         Pattern::Wildcard { .. } => out.push('_'),
-        Pattern::Binding { name } => out.push_str(&name.name),
+        Pattern::Binding { name, .. } => out.push_str(&name.name),
         Pattern::Literal { value, .. } => fp_lit(value, out),
         Pattern::Variant { name, arg, .. } => {
             out.push('.');

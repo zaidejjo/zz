@@ -410,6 +410,7 @@ fn check_program_impl(
             target,
             span,
             pub_,
+            ..
         } = stmt
         {
             let full_name = name.join(".");
@@ -504,6 +505,7 @@ fn check_program_impl(
             span,
             pub_,
             variable,
+            ..
         } = stmt
         {
             let full_name = name.join(".");
@@ -592,9 +594,9 @@ fn check_program_impl(
         let Stmt::Trait {
             name,
             methods,
-            span: _,
             pub_,
             deprecated: deprecated_opt,
+            ..
         } = stmt
         else {
             continue;
@@ -1173,6 +1175,7 @@ fn check_program_impl(
     let top_block = zz_span_ast::ast::Block {
         stmts: program.stmts.clone(),
         span: program.span,
+        node_id: zz_span_ast::ast::NodeId::default(),
     };
     let z19 = zz_type_check::check_z0019_in_block(&checker, &top_block);
     checker.errors.extend(z19);
@@ -1652,6 +1655,24 @@ fn check_program_impl(
         }
     }
 
+    // Resolve instantiation type arguments recorded on resolutions now that
+    // all inference is complete (same timing as `span_types`).
+    let mut resolutions = std::mem::take(&mut checker.resolutions);
+    for res in resolutions.values_mut() {
+        match res {
+            Resolution::CallTarget { type_args, .. }
+            | Resolution::MethodTarget { type_args, .. }
+            | Resolution::Instantiation { type_args, .. } => {
+                for t in type_args.iter_mut() {
+                    *t = checker.unifier.resolve_deep(t);
+                }
+            }
+            Resolution::FieldIndex { .. }
+            | Resolution::VariantId { .. }
+            | Resolution::Coercion { .. } => {}
+        }
+    }
+
     // Top-level `const` bindings (name → declaration span) for session
     // persistence across REPL snippets.
     let const_bindings: HashMap<String, Span> =
@@ -1737,6 +1758,7 @@ fn check_program_impl(
             trait_impls,
             symbol_map: checker.symbol_map.clone(),
             coercions: std::mem::take(&mut checker.coercions),
+            resolutions,
         },
         span_types,
     }

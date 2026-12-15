@@ -1227,6 +1227,9 @@ pub(crate) struct PreparedRun {
     pub(crate) symbol_map: std::collections::HashMap<String, u32>,
     pub(crate) structs: std::collections::HashMap<String, zz_checker::StructSig>,
     pub(crate) enums: std::collections::HashMap<String, zz_checker::EnumSig>,
+    /// Checker per-node resolutions from the merge check, threaded to the VM
+    /// compiler and `run_typed`.
+    pub(crate) resolutions: std::sync::Arc<zz_checker::Resolutions>,
     /// func name → interned Symbol id, so `Compiler::type_of` can resolve a
     /// call's span to its resolved type (drives `sqlz.query` struct mapping
     /// and any other type-at-span lookups during VM execution).
@@ -1340,12 +1343,13 @@ fn setup_interp(
     for idx in wanted {
         match zz_stdlib::zz_stdlib_program_at(idx) {
             Ok(zz_prog) => {
-                if let Err(e) = interp.run_typed(
+                if let Err(e) = interp.run_typed_with_resolutions(
                     &zz_prog.program,
                     std::sync::Arc::new(zz_prog.types.clone()),
                     zz_prog.symbol_map.clone(),
                     zz_prog.structs.clone(),
                     zz_prog.enums.clone(),
+                    std::sync::Arc::new(zz_prog.resolutions.clone()),
                 ) {
                     eprintln!("zz: pure-ZZ stdlib error: {e:?}");
                     return Err("stdlib initialization failed".to_string());
@@ -1534,6 +1538,7 @@ pub(crate) fn prepare_run_with_features(
         symbol_map: typed.program.symbol_map,
         structs: typed.program.structs,
         enums: typed.program.enums,
+        resolutions: std::sync::Arc::new(typed.program.resolutions),
         funcs: typed.program.funcs,
         entry_path: path.to_string(),
         consts,
@@ -1556,13 +1561,14 @@ fn compile_prep(prep: &PreparedRun) -> Option<Vec<Vec<u8>>> {
         std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
     let mut modules: Vec<Vec<u8>> = Vec::with_capacity(prep.programs.len());
     for program in &prep.programs {
-        let chunk = zz_runtime::vm::Compiler::compile_program_typed(
+        let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
             program,
             prep.types.clone(),
             prep.symbol_map.clone(),
             prep.structs.clone(),
             prep.enums.clone(),
             native_names.clone(),
+            prep.resolutions.clone(),
         );
         match zz_ir::lower::lower_typed(&chunk, &prep.funcs) {
             Ok(module) => modules.push(zz_ir::codec::encode(&module)),
@@ -1754,14 +1760,17 @@ fn run_bytecode_zz(
     for (i, program) in prep.programs.iter().enumerate() {
         let native_names: std::sync::Arc<std::collections::HashSet<String>> =
             std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
-        let chunk = std::sync::Arc::new(zz_runtime::vm::Compiler::compile_program_typed(
-            program,
-            prep.types.clone(),
-            HashMap::new(),
-            prep.structs.clone(),
-            prep.enums.clone(),
-            native_names,
-        ));
+        let chunk = std::sync::Arc::new(
+            zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
+                program,
+                prep.types.clone(),
+                HashMap::new(),
+                prep.structs.clone(),
+                prep.enums.clone(),
+                native_names,
+                prep.resolutions.clone(),
+            ),
+        );
         // Serialize, then drop every AST-derived structure: from here on
         // only bytes-derived data may flow into execution.
         let module = zz_ir::lower::lower_typed(&chunk, &prep.funcs)
@@ -1876,13 +1885,14 @@ fn dis_file(path: Option<&String>, vm: bool, summary: bool) -> Result<(), String
     for (i, program) in prep.programs.iter().enumerate() {
         let native_names: std::sync::Arc<std::collections::HashSet<String>> =
             std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
-        let chunk = zz_runtime::vm::Compiler::compile_program_typed(
+        let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
             program,
             prep.types.clone(),
             HashMap::new(),
             prep.structs.clone(),
             prep.enums.clone(),
             native_names,
+            prep.resolutions.clone(),
         );
         let name = prep
             .files
@@ -1965,13 +1975,14 @@ fn emit_ir_cmd(args: &[String]) -> Result<(), String> {
     }
     let native_names: std::sync::Arc<std::collections::HashSet<String>> =
         std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
-    let chunk = zz_runtime::vm::Compiler::compile_program_typed(
+    let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
         &prep.programs[0],
         prep.types.clone(),
         HashMap::new(),
         prep.structs.clone(),
         prep.enums.clone(),
         native_names,
+        prep.resolutions.clone(),
     );
     let module = zz_ir::lower::lower_typed(&chunk, &prep.funcs)
         .map_err(|e| format!("zz: ir lower failed: {e}"))?;
@@ -2082,12 +2093,13 @@ fn run_file(
         // (shared with install-time prewarming below).
         let cached_modules = compile_prep(&prep);
         for (i, program) in prep.programs.iter().enumerate() {
-            match prep.interp.run_typed(
+            match prep.interp.run_typed_with_resolutions(
                 program,
                 prep.types.clone(),
                 prep.symbol_map.clone(),
                 prep.structs.clone(),
                 prep.enums.clone(),
+                prep.resolutions.clone(),
             ) {
                 Ok(v) => last = v,
                 Err(e) => {
@@ -2116,12 +2128,13 @@ fn run_file(
     let mut prep = prepare_run_with_features(path, script_args, embed, features)?;
     let mut last = Value::Unit;
     for (i, program) in prep.programs.iter().enumerate() {
-        match prep.interp.run_typed(
+        match prep.interp.run_typed_with_resolutions(
             program,
             prep.types.clone(),
             prep.symbol_map.clone(),
             prep.structs.clone(),
             prep.enums.clone(),
+            prep.resolutions.clone(),
         ) {
             Ok(v) => last = v,
             Err(e) => {

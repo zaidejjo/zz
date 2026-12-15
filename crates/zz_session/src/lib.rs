@@ -77,12 +77,13 @@ impl Session {
                 Err(e) => panic!("zz: pure-ZZ stdlib module failed to compile: {e:?}"),
             };
             funcs.extend(zz_prog.funcs.clone());
-            if let Err(e) = interp.run_typed(
+            if let Err(e) = interp.run_typed_with_resolutions(
                 &zz_prog.program,
                 std::sync::Arc::new(zz_prog.types.clone()),
                 HashMap::new(),
                 zz_prog.structs.clone(),
                 zz_prog.enums.clone(),
+                std::sync::Arc::new(zz_prog.resolutions.clone()),
             ) {
                 panic!("zz: pure-ZZ stdlib error: {e:?}");
             }
@@ -199,11 +200,7 @@ impl Session {
         // imports need a file context and are rejected in the REPL.
         for stmt in &parsed.program.stmts {
             if let zz_frontend::ast::Stmt::Import {
-                path,
-                alias,
-                items: _,
-                span,
-                pub_: _,
+                path, alias, span, ..
             } = stmt
             {
                 if path.first().map(String::as_str) != Some("std") {

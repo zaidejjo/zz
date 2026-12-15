@@ -255,6 +255,7 @@ mod tests {
         Expr::Int {
             value: n,
             span: Span::new(0, 1),
+            node_id: crate::ast::NodeId::default(),
         }
     }
 

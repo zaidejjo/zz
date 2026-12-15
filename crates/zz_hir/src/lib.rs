@@ -14,9 +14,10 @@ use std::collections::HashMap;
 
 use zz_arena::Symbol;
 pub use zz_checker::{
-    check_program_typed, AliasSig, EnumSig, FuncSig, SpanKey, StructSig, TraitSig, Type, TOP_SCOPE,
+    check_program_typed, AliasSig, EnumSig, FuncSig, Resolution, Resolutions, SpanKey, StructSig,
+    TraitSig, Type, TOP_SCOPE,
 };
-pub use zz_frontend::ast::{Block, Expr, Program, Stmt};
+pub use zz_frontend::ast::{Block, Expr, NodeId, Program, Stmt};
 pub use zz_frontend::span::Span;
 
 pub mod walk;
@@ -62,6 +63,9 @@ pub struct TypedProgram {
     /// Mirrors the checker's `try_converts`; consulted by native codegen
     /// to emit error-conversion calls on early return.
     pub try_converts: HashMap<Span, Option<String>>,
+    /// Per-node resolution decisions (call targets, method dispatch, field
+    /// indices, enum variants, coercions) keyed by parse-time NodeId.
+    pub resolutions: Resolutions,
     /// Module namespace → origin: `"project"` for first-party source the
     /// consumer owns, `"pkg"` for an external ZZ package dependency.
     /// Absent namespaces (stdlib bodies, bare `_prelude`) are treated as
@@ -161,6 +165,7 @@ pub fn build_program(
     let traits = checked.traits.clone();
     let trait_impls = checked.trait_impls.clone();
     let try_converts = checked.try_converts;
+    let resolutions = checked.resolutions;
     TypedResult {
         program: TypedProgram {
             program: expanded,
@@ -172,6 +177,7 @@ pub fn build_program(
             traits,
             trait_impls,
             try_converts,
+            resolutions,
             module_origins: HashMap::new(),
             symbol_map: checked.symbol_map,
         },
@@ -186,6 +192,11 @@ impl TypedProgram {
     pub fn type_at(&self, func: &str, span: Span) -> Option<&Type> {
         let sym_id = self.symbol_map.get(func)?;
         self.types.get(&SpanKey::new(Symbol(*sym_id), span))
+    }
+
+    /// The checker's resolution decision for `node_id`, if one was recorded.
+    pub fn resolution(&self, node_id: NodeId) -> Option<&Resolution> {
+        self.resolutions.get(&node_id)
     }
 
     /// Iterate the top-level statements.
@@ -292,6 +303,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
     let mut traits: HashMap<String, TraitSig> = HashMap::new();
     let mut trait_impls: HashMap<String, Vec<String>> = HashMap::new();
     let mut try_converts: HashMap<Span, Option<String>> = HashMap::new();
+    let mut resolutions: Resolutions = HashMap::new();
     let mut module_origins: HashMap<String, String> = HashMap::new();
     let mut span: Span = Span::new(0, 0);
     // Span types are keyed by `(interned scope, span)` and every program's
@@ -346,6 +358,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
             }
         }
         try_converts.extend(tp.try_converts);
+        resolutions.extend(tp.resolutions);
         module_origins.extend(tp.module_origins);
         if tp.program.span.end > span.end {
             span = tp.program.span;
@@ -361,6 +374,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
         traits,
         trait_impls,
         try_converts,
+        resolutions,
         module_origins,
         symbol_map,
     }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use zz_arena::Interner;
 use zz_diag_core::{error_at, ErrorCode, RawDiag, SecondaryLabel};
-use zz_span_ast::ast::{Stmt, Ty};
+use zz_span_ast::ast::{NodeId, Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
 use zz_unify::{Snapshot, Unifier, UnifyError, VarOrigin};
@@ -295,6 +295,69 @@ pub struct ShadowProbe {
     pub referenced: bool,
 }
 
+/// One decision the checker made for an AST node, carried to consumers so
+/// they never re-resolve it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    /// Direct call or qualified path call resolved to `target`.
+    CallTarget {
+        target: String,
+        /// Resolved type arguments for a generic instantiation (empty if
+        /// non-generic).
+        type_args: Vec<Type>,
+    },
+    /// Dot/field-receiver call resolved to a method. `trait_id` is set for a
+    /// generic receiver dispatched through a trait bound; `impl_id` names
+    /// the concrete impl target when known.
+    MethodTarget {
+        target: String,
+        trait_id: Option<String>,
+        impl_id: Option<String>,
+        type_args: Vec<Type>,
+    },
+    /// Struct field access resolved to a field slot.
+    FieldIndex {
+        struct_name: String,
+        field: String,
+        index: usize,
+    },
+    /// Enum variant construction or unit-variant value.
+    VariantId {
+        enum_name: String,
+        variant: String,
+        index: usize,
+    },
+    /// Generic function/method instantiation recorded at the callee node.
+    Instantiation {
+        target: String,
+        type_args: Vec<Type>,
+    },
+    /// Primitive coercion inserted on an argument expression.
+    Coercion { arg_span: Span, param: String },
+}
+
+/// Per-node resolution table produced by the checker.
+pub type Resolutions = HashMap<NodeId, Resolution>;
+
+/// The actual key a [`lookup_std`] hit matched in `map`: the as-written
+/// spelling first, then canonical `std.*`, then the `std.`-stripped key.
+pub fn lookup_std_key<V>(map: &HashMap<String, V>, name: &str) -> Option<String> {
+    if map.contains_key(name) {
+        return Some(name.to_string());
+    }
+    if let Some(canon) = canonical_std_name(name) {
+        if map.contains_key(&canon) {
+            return Some(canon);
+        }
+    }
+    if let Some(stripped) = name.strip_prefix("std.") {
+        if map.contains_key(stripped) {
+            return Some(stripped.to_string());
+        }
+    }
+    None
+}
+
 /// A primitive coercion recorded while checking call arguments.
 #[derive(Debug, Clone)]
 pub enum Coercion {
@@ -357,6 +420,8 @@ pub struct CheckResult {
     /// (currently only Int→Float). Consumed by downstream passes (HIR,
     /// native codegen) to insert casts without re-deriving them.
     pub coercions: Vec<Coercion>,
+    /// Per-node resolutions (calls, methods, fields, variants, coercions).
+    pub resolutions: Resolutions,
 }
 
 /// One binding recorded for unused-variable warnings.
@@ -622,7 +687,13 @@ pub struct Checker {
     /// Used by the HIR builder to attach a resolved `Type` to every AST node.
     /// Keyed by [`SpanKey`] (function + span): bare spans collide across
     /// modules since every file restarts offsets at 0.
+    ///
+    /// Deprecated: prefer [`resolutions`](Self::resolutions) for call/method/
+    /// field/variant targets; `span_types` is kept as a compatibility shim
+    /// and will be removed in a future release.
     pub span_types: std::collections::HashMap<SpanKey, Type>,
+    /// Per-node resolution table produced during checking.
+    pub resolutions: Resolutions,
     /// Native libraries requested via `@link`, in source order, deduped.
     pub link_libs: Vec<String>,
     /// Extern `extern "C"` symbols declared this run: C symbol → defining span.
@@ -802,6 +873,7 @@ impl Checker {
             import_aliases: HashMap::new(),
             module_aliases: HashMap::new(),
             span_types: std::collections::HashMap::new(),
+            resolutions: HashMap::new(),
             scope: Vec::new(),
             func_interner: Interner::new(),
             narrowing: vec![std::collections::HashMap::new()],
@@ -824,6 +896,26 @@ impl Checker {
             state_names: std::collections::HashSet::new(),
             atomic_depth: 0,
         }
+    }
+
+    /// Record a checker decision for an AST node. Synthetic nodes
+    /// (`NodeId(0)`) are ignored so they cannot clobber a real node's slot.
+    pub fn record_resolution(&mut self, node_id: NodeId, res: Resolution) {
+        if node_id.0 != 0 {
+            self.resolutions.insert(node_id, res);
+        }
+    }
+
+    /// Record a call target if `target` is a known function, along with
+    /// its instantiated generic type arguments.
+    pub fn record_call_target(&mut self, node_id: NodeId, target: &str, type_args: Vec<Type>) {
+        self.record_resolution(
+            node_id,
+            Resolution::CallTarget {
+                target: target.to_string(),
+                type_args,
+            },
+        );
     }
 
     /// Get the full name of a function statement.

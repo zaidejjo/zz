@@ -258,7 +258,7 @@ impl<'a> Lowerer<'a> {
     fn lower_pattern(&mut self, pat: &AstPattern) -> Result<Pattern, IrError> {
         match pat {
             AstPattern::Wildcard { .. } => Ok(Pattern::Wildcard),
-            AstPattern::Binding { name } => Ok(Pattern::Binding(self.intern(&name.name))),
+            AstPattern::Binding { name, .. } => Ok(Pattern::Binding(self.intern(&name.name))),
             AstPattern::Literal { value, .. } => Ok(Pattern::Lit(self.lower_lit(value)?)),
             AstPattern::Variant { name, arg, .. } => Ok(Pattern::Variant {
                 name: self.intern(name),

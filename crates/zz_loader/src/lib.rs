@@ -3288,11 +3288,13 @@ impl Loader {
                                             value: Expr::Path {
                                                 parts,
                                                 span: *item_span,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             },
                                             span: *item_span,
                                             pub_: false,
                                             is_const: false,
                                             is_state: false,
+                                            node_id: zz_frontend::ast::NodeId::default(),
                                         });
                                     }
                                     ImportItem::Wildcard { span: item_span } => {
@@ -3338,11 +3340,13 @@ impl Loader {
                                                 value: Expr::Path {
                                                     parts: vec![ns.to_string(), bare.to_string()],
                                                     span: *item_span,
+                                                    node_id: zz_frontend::ast::NodeId::default(),
                                                 },
                                                 span: *item_span,
                                                 pub_: false,
                                                 is_const: false,
                                                 is_state: false,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             });
                                         }
                                     }
@@ -3484,6 +3488,7 @@ impl Loader {
                                     pub_traits: cached.pub_traits.clone().into_owned(),
                                     symbol_map: HashMap::new(),
                                     coercions: Vec::new(),
+                                    resolutions: HashMap::new(),
                                 },
                                 None,
                                 Some(cached.types.into_owned()),
@@ -3674,6 +3679,7 @@ impl Loader {
                         trait_impls: checked.trait_impls.clone(),
                         symbol_map: checked.symbol_map.clone(),
                         coercions: Vec::new(),
+                        resolutions: checked.resolutions.clone(),
                     },
                     span_types.unwrap_or_default(),
                 ));
@@ -4544,7 +4550,7 @@ fn hoist_forward_callable_funcs(program: &mut Program, ns: &str) {
     let mut decl_names: HashSet<String> = HashSet::new();
     fn collect_pat_binds(p: &Pattern, out: &mut HashSet<String>) {
         match p {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 out.insert(name.name.clone());
             }
             Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {

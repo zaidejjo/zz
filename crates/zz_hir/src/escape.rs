@@ -232,7 +232,7 @@ fn assignment_root_name(target: &Expr) -> Option<&str> {
 fn declare_pattern(p: &zz_frontend::ast::Pattern, ctx: &mut FuncCtx<'_>) {
     use zz_frontend::ast::Pattern;
     match p {
-        Pattern::Binding { name } => ctx.declare(&name.name),
+        Pattern::Binding { name, .. } => ctx.declare(&name.name),
         Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
             for p in pats {
                 declare_pattern(p, ctx);
@@ -488,6 +488,7 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
             iter,
             body,
             span,
+            ..
         } => {
             // Iter expression escapes (evaluated once).
             let cls = classify_expr(iter, tp, ctx);

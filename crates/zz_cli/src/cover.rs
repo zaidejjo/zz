@@ -133,12 +133,13 @@ pub fn cover_command(args: &[String]) -> Result<(), String> {
             .cloned()
             .unwrap_or_else(|| (prep.entry_path.clone(), String::new()));
         prep.interp.set_coverage_source(&name, &source);
-        match prep.interp.run_typed(
+        match prep.interp.run_typed_with_resolutions(
             program,
             prep.types.clone(),
             HashMap::new(),
             prep.structs.clone(),
             prep.enums.clone(),
+            prep.resolutions.clone(),
         ) {
             Ok(v) => last = v,
             Err(e) => {

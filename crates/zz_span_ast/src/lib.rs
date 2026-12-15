@@ -10,7 +10,7 @@ pub mod span;
 pub mod visitor;
 
 pub use ast::{
-    BinOp, Block, Decorator, Expr, ExternFunc, FmtPart, Ident, ImportItem, Lit, MatchArm, Param,
-    Pattern, Program, Stmt, TraitBound, Ty, TyKind, TypeParam, UnOp,
+    BinOp, Block, Decorator, Expr, ExternFunc, FmtPart, Ident, ImportItem, Lit, MatchArm, NodeId,
+    NodeIdGen, Param, Pattern, Program, Stmt, TraitBound, Ty, TyKind, TypeParam, UnOp,
 };
 pub use span::Span;

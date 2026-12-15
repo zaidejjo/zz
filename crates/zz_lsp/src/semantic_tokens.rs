@@ -355,7 +355,7 @@ fn collect_expr_tokens(
         Expr::Float { span, .. } => {
             push_token("float", *span, TokenType::Number, source, out);
         }
-        Expr::Str { value, span } => {
+        Expr::Str { value, span, .. } => {
             push_token(
                 &format!("\"{}\"", value),
                 *span,
@@ -364,14 +364,14 @@ fn collect_expr_tokens(
                 out,
             );
         }
-        Expr::Bool { value, span } => {
+        Expr::Bool { value, span, .. } => {
             let s = if *value { "true" } else { "false" };
             push_token(s, *span, TokenType::Keyword, source, out);
         }
-        Expr::Ident { name, span } => {
+        Expr::Ident { name, span, .. } => {
             push_token(name, *span, TokenType::Variable, source, out);
         }
-        Expr::Path { parts, span } => {
+        Expr::Path { parts, span, .. } => {
             push_token(&parts.join("."), *span, TokenType::Namespace, source, out);
         }
         Expr::Fmt { parts, .. } => {
@@ -391,11 +391,11 @@ fn collect_expr_tokens(
             // what colors `pow(2, 3)` and `table.render(..)` as calls
             // instead of plain variables/namespaces.
             let classified = match callee.as_ref() {
-                Expr::Ident { name, span } if known.contains(name) => {
+                Expr::Ident { name, span, .. } if known.contains(name) => {
                     push_ident_token(name, *span, TokenType::Function, source, out);
                     true
                 }
-                Expr::Path { parts, span } if known.contains(&parts.join(".")) => {
+                Expr::Path { parts, span, .. } if known.contains(&parts.join(".")) => {
                     push_token(&parts.join("."), *span, TokenType::Function, source, out);
                     true
                 }
@@ -535,10 +535,10 @@ fn collect_expr_tokens(
                 collect_expr_tokens(e, source, known, out);
             }
         }
-        Expr::Break { span } => {
+        Expr::Break { span, .. } => {
             push_token("break", *span, TokenType::Keyword, source, out);
         }
-        Expr::Continue { span } => {
+        Expr::Continue { span, .. } => {
             push_token("continue", *span, TokenType::Keyword, source, out);
         }
     }
@@ -594,7 +594,7 @@ fn collect_pattern_tokens(
     out: &mut Vec<RawToken>,
 ) {
     match pat {
-        zz_frontend::ast::Pattern::Binding { name } => {
+        zz_frontend::ast::Pattern::Binding { name, .. } => {
             push_ident_token(&name.name, name.span, TokenType::Variable, source, out);
         }
         zz_frontend::ast::Pattern::Variant { arg: Some(a), .. } => {

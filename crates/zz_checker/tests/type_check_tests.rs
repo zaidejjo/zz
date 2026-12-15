@@ -6612,3 +6612,61 @@ fn int_arg_to_float_param_records_coercion() {
         r.coercions
     );
 }
+
+// --- Phase 2: checker resolution table ------------------------------------
+
+#[test]
+fn records_call_method_field_variant_and_coercion_resolutions() {
+    use zz_checker_core::Resolution;
+    let src = r#"
+struct Point { x: int, y: int }
+impl Point {
+    func sum(self) -> int { return self.x + self.y }
+}
+enum Token { Eof, IntLit(int) }
+func double(n: int) -> int { return n * 2 }
+func takes_float(f: float) -> float { return f }
+func main() {
+    p := Point{ x: 3, y: 4 }
+    n := double(p.x)
+    s := p.sum()
+    t := Token.IntLit(n)
+    e := Token.Eof
+    f := takes_float(n)
+}
+"#;
+    let r = check_src(src);
+    assert!(
+        !has_errors(&r),
+        "unexpected errors: {:?}",
+        r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+    let has = |pred: &dyn Fn(&Resolution) -> bool| r.resolutions.values().any(pred);
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::CallTarget { target, .. } if target == "double"
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::MethodTarget { target, .. } if target == "Point.sum"
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::FieldIndex { struct_name, field, index }
+            if struct_name == "Point" && field == "x" && *index == 0
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::VariantId { enum_name, variant, index }
+            if enum_name == "Token" && variant == "IntLit" && *index == 1
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::VariantId { enum_name, variant, index }
+            if enum_name == "Token" && variant == "Eof" && *index == 0
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::Coercion { param, .. } if param == "f"
+    )));
+}
