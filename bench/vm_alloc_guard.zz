@@ -1,0 +1,29 @@
+// VM allocation / timing regression guard (J5, mirrors bench/phase4's
+// heap_buf==0 guard for AOT, but for the VM — "the VM is unchanged" so this
+// must stay flat).
+//
+// Tight loop that builds + reads a small array `n` times. Runtime must scale
+// linearly in n: the script runs it at n and 2n and asserts the ratio stays
+// below ~2.5x (quadratic behaviour would be ~4x).
+//
+// Usage:
+//   zz run bench/vm_alloc_guard.zz          # smoke run, n = 100000
+//   bash bench/vm_alloc_guard.sh            # regression guard (n + 2n)
+import std.time
+
+func main() {
+    n := 100000
+    t0 := time.now_ms()
+    acc := 0
+    for _r in 0..n {
+        buf:[int] = []
+        for i in 0..8 {
+            buf.push(i)
+        }
+        for v in buf {
+            acc = acc + v
+        }
+    }
+    t1 := time.now_ms()
+    println("vm_alloc_guard: {t1 - t0}ms n={n} acc={acc}")
+}

@@ -1,0 +1,916 @@
+// Type-check chain-length benchmark (J5, J1 guard): a chain of N closures
+// where each closure's parameter and return type unify with the previous
+// one, building an O(n) union-find chain in the unifier
+// (crates/zz_unify/src/lib.rs: `resolve` walks the chain without path
+// compression, so a naive unifier is O(n²) here).
+//
+// Checking must stay roughly linear in n: the script times `zz check` at n
+// and 2n and flags a ratio >= ~2.5x (quadratic would be ~4x).
+//
+// Usage:
+//   zz check bench/typecheck_chain.zz          # smoke (N = 300)
+//   bash bench/typecheck_chain.sh              # regression guard
+func main() {
+    f0 := |x| {
+        return x
+    }
+    f1 := |x| {
+        return f0(x)
+    }
+    f2 := |x| {
+        return f1(x)
+    }
+    f3 := |x| {
+        return f2(x)
+    }
+    f4 := |x| {
+        return f3(x)
+    }
+    f5 := |x| {
+        return f4(x)
+    }
+    f6 := |x| {
+        return f5(x)
+    }
+    f7 := |x| {
+        return f6(x)
+    }
+    f8 := |x| {
+        return f7(x)
+    }
+    f9 := |x| {
+        return f8(x)
+    }
+    f10 := |x| {
+        return f9(x)
+    }
+    f11 := |x| {
+        return f10(x)
+    }
+    f12 := |x| {
+        return f11(x)
+    }
+    f13 := |x| {
+        return f12(x)
+    }
+    f14 := |x| {
+        return f13(x)
+    }
+    f15 := |x| {
+        return f14(x)
+    }
+    f16 := |x| {
+        return f15(x)
+    }
+    f17 := |x| {
+        return f16(x)
+    }
+    f18 := |x| {
+        return f17(x)
+    }
+    f19 := |x| {
+        return f18(x)
+    }
+    f20 := |x| {
+        return f19(x)
+    }
+    f21 := |x| {
+        return f20(x)
+    }
+    f22 := |x| {
+        return f21(x)
+    }
+    f23 := |x| {
+        return f22(x)
+    }
+    f24 := |x| {
+        return f23(x)
+    }
+    f25 := |x| {
+        return f24(x)
+    }
+    f26 := |x| {
+        return f25(x)
+    }
+    f27 := |x| {
+        return f26(x)
+    }
+    f28 := |x| {
+        return f27(x)
+    }
+    f29 := |x| {
+        return f28(x)
+    }
+    f30 := |x| {
+        return f29(x)
+    }
+    f31 := |x| {
+        return f30(x)
+    }
+    f32 := |x| {
+        return f31(x)
+    }
+    f33 := |x| {
+        return f32(x)
+    }
+    f34 := |x| {
+        return f33(x)
+    }
+    f35 := |x| {
+        return f34(x)
+    }
+    f36 := |x| {
+        return f35(x)
+    }
+    f37 := |x| {
+        return f36(x)
+    }
+    f38 := |x| {
+        return f37(x)
+    }
+    f39 := |x| {
+        return f38(x)
+    }
+    f40 := |x| {
+        return f39(x)
+    }
+    f41 := |x| {
+        return f40(x)
+    }
+    f42 := |x| {
+        return f41(x)
+    }
+    f43 := |x| {
+        return f42(x)
+    }
+    f44 := |x| {
+        return f43(x)
+    }
+    f45 := |x| {
+        return f44(x)
+    }
+    f46 := |x| {
+        return f45(x)
+    }
+    f47 := |x| {
+        return f46(x)
+    }
+    f48 := |x| {
+        return f47(x)
+    }
+    f49 := |x| {
+        return f48(x)
+    }
+    f50 := |x| {
+        return f49(x)
+    }
+    f51 := |x| {
+        return f50(x)
+    }
+    f52 := |x| {
+        return f51(x)
+    }
+    f53 := |x| {
+        return f52(x)
+    }
+    f54 := |x| {
+        return f53(x)
+    }
+    f55 := |x| {
+        return f54(x)
+    }
+    f56 := |x| {
+        return f55(x)
+    }
+    f57 := |x| {
+        return f56(x)
+    }
+    f58 := |x| {
+        return f57(x)
+    }
+    f59 := |x| {
+        return f58(x)
+    }
+    f60 := |x| {
+        return f59(x)
+    }
+    f61 := |x| {
+        return f60(x)
+    }
+    f62 := |x| {
+        return f61(x)
+    }
+    f63 := |x| {
+        return f62(x)
+    }
+    f64 := |x| {
+        return f63(x)
+    }
+    f65 := |x| {
+        return f64(x)
+    }
+    f66 := |x| {
+        return f65(x)
+    }
+    f67 := |x| {
+        return f66(x)
+    }
+    f68 := |x| {
+        return f67(x)
+    }
+    f69 := |x| {
+        return f68(x)
+    }
+    f70 := |x| {
+        return f69(x)
+    }
+    f71 := |x| {
+        return f70(x)
+    }
+    f72 := |x| {
+        return f71(x)
+    }
+    f73 := |x| {
+        return f72(x)
+    }
+    f74 := |x| {
+        return f73(x)
+    }
+    f75 := |x| {
+        return f74(x)
+    }
+    f76 := |x| {
+        return f75(x)
+    }
+    f77 := |x| {
+        return f76(x)
+    }
+    f78 := |x| {
+        return f77(x)
+    }
+    f79 := |x| {
+        return f78(x)
+    }
+    f80 := |x| {
+        return f79(x)
+    }
+    f81 := |x| {
+        return f80(x)
+    }
+    f82 := |x| {
+        return f81(x)
+    }
+    f83 := |x| {
+        return f82(x)
+    }
+    f84 := |x| {
+        return f83(x)
+    }
+    f85 := |x| {
+        return f84(x)
+    }
+    f86 := |x| {
+        return f85(x)
+    }
+    f87 := |x| {
+        return f86(x)
+    }
+    f88 := |x| {
+        return f87(x)
+    }
+    f89 := |x| {
+        return f88(x)
+    }
+    f90 := |x| {
+        return f89(x)
+    }
+    f91 := |x| {
+        return f90(x)
+    }
+    f92 := |x| {
+        return f91(x)
+    }
+    f93 := |x| {
+        return f92(x)
+    }
+    f94 := |x| {
+        return f93(x)
+    }
+    f95 := |x| {
+        return f94(x)
+    }
+    f96 := |x| {
+        return f95(x)
+    }
+    f97 := |x| {
+        return f96(x)
+    }
+    f98 := |x| {
+        return f97(x)
+    }
+    f99 := |x| {
+        return f98(x)
+    }
+    f100 := |x| {
+        return f99(x)
+    }
+    f101 := |x| {
+        return f100(x)
+    }
+    f102 := |x| {
+        return f101(x)
+    }
+    f103 := |x| {
+        return f102(x)
+    }
+    f104 := |x| {
+        return f103(x)
+    }
+    f105 := |x| {
+        return f104(x)
+    }
+    f106 := |x| {
+        return f105(x)
+    }
+    f107 := |x| {
+        return f106(x)
+    }
+    f108 := |x| {
+        return f107(x)
+    }
+    f109 := |x| {
+        return f108(x)
+    }
+    f110 := |x| {
+        return f109(x)
+    }
+    f111 := |x| {
+        return f110(x)
+    }
+    f112 := |x| {
+        return f111(x)
+    }
+    f113 := |x| {
+        return f112(x)
+    }
+    f114 := |x| {
+        return f113(x)
+    }
+    f115 := |x| {
+        return f114(x)
+    }
+    f116 := |x| {
+        return f115(x)
+    }
+    f117 := |x| {
+        return f116(x)
+    }
+    f118 := |x| {
+        return f117(x)
+    }
+    f119 := |x| {
+        return f118(x)
+    }
+    f120 := |x| {
+        return f119(x)
+    }
+    f121 := |x| {
+        return f120(x)
+    }
+    f122 := |x| {
+        return f121(x)
+    }
+    f123 := |x| {
+        return f122(x)
+    }
+    f124 := |x| {
+        return f123(x)
+    }
+    f125 := |x| {
+        return f124(x)
+    }
+    f126 := |x| {
+        return f125(x)
+    }
+    f127 := |x| {
+        return f126(x)
+    }
+    f128 := |x| {
+        return f127(x)
+    }
+    f129 := |x| {
+        return f128(x)
+    }
+    f130 := |x| {
+        return f129(x)
+    }
+    f131 := |x| {
+        return f130(x)
+    }
+    f132 := |x| {
+        return f131(x)
+    }
+    f133 := |x| {
+        return f132(x)
+    }
+    f134 := |x| {
+        return f133(x)
+    }
+    f135 := |x| {
+        return f134(x)
+    }
+    f136 := |x| {
+        return f135(x)
+    }
+    f137 := |x| {
+        return f136(x)
+    }
+    f138 := |x| {
+        return f137(x)
+    }
+    f139 := |x| {
+        return f138(x)
+    }
+    f140 := |x| {
+        return f139(x)
+    }
+    f141 := |x| {
+        return f140(x)
+    }
+    f142 := |x| {
+        return f141(x)
+    }
+    f143 := |x| {
+        return f142(x)
+    }
+    f144 := |x| {
+        return f143(x)
+    }
+    f145 := |x| {
+        return f144(x)
+    }
+    f146 := |x| {
+        return f145(x)
+    }
+    f147 := |x| {
+        return f146(x)
+    }
+    f148 := |x| {
+        return f147(x)
+    }
+    f149 := |x| {
+        return f148(x)
+    }
+    f150 := |x| {
+        return f149(x)
+    }
+    f151 := |x| {
+        return f150(x)
+    }
+    f152 := |x| {
+        return f151(x)
+    }
+    f153 := |x| {
+        return f152(x)
+    }
+    f154 := |x| {
+        return f153(x)
+    }
+    f155 := |x| {
+        return f154(x)
+    }
+    f156 := |x| {
+        return f155(x)
+    }
+    f157 := |x| {
+        return f156(x)
+    }
+    f158 := |x| {
+        return f157(x)
+    }
+    f159 := |x| {
+        return f158(x)
+    }
+    f160 := |x| {
+        return f159(x)
+    }
+    f161 := |x| {
+        return f160(x)
+    }
+    f162 := |x| {
+        return f161(x)
+    }
+    f163 := |x| {
+        return f162(x)
+    }
+    f164 := |x| {
+        return f163(x)
+    }
+    f165 := |x| {
+        return f164(x)
+    }
+    f166 := |x| {
+        return f165(x)
+    }
+    f167 := |x| {
+        return f166(x)
+    }
+    f168 := |x| {
+        return f167(x)
+    }
+    f169 := |x| {
+        return f168(x)
+    }
+    f170 := |x| {
+        return f169(x)
+    }
+    f171 := |x| {
+        return f170(x)
+    }
+    f172 := |x| {
+        return f171(x)
+    }
+    f173 := |x| {
+        return f172(x)
+    }
+    f174 := |x| {
+        return f173(x)
+    }
+    f175 := |x| {
+        return f174(x)
+    }
+    f176 := |x| {
+        return f175(x)
+    }
+    f177 := |x| {
+        return f176(x)
+    }
+    f178 := |x| {
+        return f177(x)
+    }
+    f179 := |x| {
+        return f178(x)
+    }
+    f180 := |x| {
+        return f179(x)
+    }
+    f181 := |x| {
+        return f180(x)
+    }
+    f182 := |x| {
+        return f181(x)
+    }
+    f183 := |x| {
+        return f182(x)
+    }
+    f184 := |x| {
+        return f183(x)
+    }
+    f185 := |x| {
+        return f184(x)
+    }
+    f186 := |x| {
+        return f185(x)
+    }
+    f187 := |x| {
+        return f186(x)
+    }
+    f188 := |x| {
+        return f187(x)
+    }
+    f189 := |x| {
+        return f188(x)
+    }
+    f190 := |x| {
+        return f189(x)
+    }
+    f191 := |x| {
+        return f190(x)
+    }
+    f192 := |x| {
+        return f191(x)
+    }
+    f193 := |x| {
+        return f192(x)
+    }
+    f194 := |x| {
+        return f193(x)
+    }
+    f195 := |x| {
+        return f194(x)
+    }
+    f196 := |x| {
+        return f195(x)
+    }
+    f197 := |x| {
+        return f196(x)
+    }
+    f198 := |x| {
+        return f197(x)
+    }
+    f199 := |x| {
+        return f198(x)
+    }
+    f200 := |x| {
+        return f199(x)
+    }
+    f201 := |x| {
+        return f200(x)
+    }
+    f202 := |x| {
+        return f201(x)
+    }
+    f203 := |x| {
+        return f202(x)
+    }
+    f204 := |x| {
+        return f203(x)
+    }
+    f205 := |x| {
+        return f204(x)
+    }
+    f206 := |x| {
+        return f205(x)
+    }
+    f207 := |x| {
+        return f206(x)
+    }
+    f208 := |x| {
+        return f207(x)
+    }
+    f209 := |x| {
+        return f208(x)
+    }
+    f210 := |x| {
+        return f209(x)
+    }
+    f211 := |x| {
+        return f210(x)
+    }
+    f212 := |x| {
+        return f211(x)
+    }
+    f213 := |x| {
+        return f212(x)
+    }
+    f214 := |x| {
+        return f213(x)
+    }
+    f215 := |x| {
+        return f214(x)
+    }
+    f216 := |x| {
+        return f215(x)
+    }
+    f217 := |x| {
+        return f216(x)
+    }
+    f218 := |x| {
+        return f217(x)
+    }
+    f219 := |x| {
+        return f218(x)
+    }
+    f220 := |x| {
+        return f219(x)
+    }
+    f221 := |x| {
+        return f220(x)
+    }
+    f222 := |x| {
+        return f221(x)
+    }
+    f223 := |x| {
+        return f222(x)
+    }
+    f224 := |x| {
+        return f223(x)
+    }
+    f225 := |x| {
+        return f224(x)
+    }
+    f226 := |x| {
+        return f225(x)
+    }
+    f227 := |x| {
+        return f226(x)
+    }
+    f228 := |x| {
+        return f227(x)
+    }
+    f229 := |x| {
+        return f228(x)
+    }
+    f230 := |x| {
+        return f229(x)
+    }
+    f231 := |x| {
+        return f230(x)
+    }
+    f232 := |x| {
+        return f231(x)
+    }
+    f233 := |x| {
+        return f232(x)
+    }
+    f234 := |x| {
+        return f233(x)
+    }
+    f235 := |x| {
+        return f234(x)
+    }
+    f236 := |x| {
+        return f235(x)
+    }
+    f237 := |x| {
+        return f236(x)
+    }
+    f238 := |x| {
+        return f237(x)
+    }
+    f239 := |x| {
+        return f238(x)
+    }
+    f240 := |x| {
+        return f239(x)
+    }
+    f241 := |x| {
+        return f240(x)
+    }
+    f242 := |x| {
+        return f241(x)
+    }
+    f243 := |x| {
+        return f242(x)
+    }
+    f244 := |x| {
+        return f243(x)
+    }
+    f245 := |x| {
+        return f244(x)
+    }
+    f246 := |x| {
+        return f245(x)
+    }
+    f247 := |x| {
+        return f246(x)
+    }
+    f248 := |x| {
+        return f247(x)
+    }
+    f249 := |x| {
+        return f248(x)
+    }
+    f250 := |x| {
+        return f249(x)
+    }
+    f251 := |x| {
+        return f250(x)
+    }
+    f252 := |x| {
+        return f251(x)
+    }
+    f253 := |x| {
+        return f252(x)
+    }
+    f254 := |x| {
+        return f253(x)
+    }
+    f255 := |x| {
+        return f254(x)
+    }
+    f256 := |x| {
+        return f255(x)
+    }
+    f257 := |x| {
+        return f256(x)
+    }
+    f258 := |x| {
+        return f257(x)
+    }
+    f259 := |x| {
+        return f258(x)
+    }
+    f260 := |x| {
+        return f259(x)
+    }
+    f261 := |x| {
+        return f260(x)
+    }
+    f262 := |x| {
+        return f261(x)
+    }
+    f263 := |x| {
+        return f262(x)
+    }
+    f264 := |x| {
+        return f263(x)
+    }
+    f265 := |x| {
+        return f264(x)
+    }
+    f266 := |x| {
+        return f265(x)
+    }
+    f267 := |x| {
+        return f266(x)
+    }
+    f268 := |x| {
+        return f267(x)
+    }
+    f269 := |x| {
+        return f268(x)
+    }
+    f270 := |x| {
+        return f269(x)
+    }
+    f271 := |x| {
+        return f270(x)
+    }
+    f272 := |x| {
+        return f271(x)
+    }
+    f273 := |x| {
+        return f272(x)
+    }
+    f274 := |x| {
+        return f273(x)
+    }
+    f275 := |x| {
+        return f274(x)
+    }
+    f276 := |x| {
+        return f275(x)
+    }
+    f277 := |x| {
+        return f276(x)
+    }
+    f278 := |x| {
+        return f277(x)
+    }
+    f279 := |x| {
+        return f278(x)
+    }
+    f280 := |x| {
+        return f279(x)
+    }
+    f281 := |x| {
+        return f280(x)
+    }
+    f282 := |x| {
+        return f281(x)
+    }
+    f283 := |x| {
+        return f282(x)
+    }
+    f284 := |x| {
+        return f283(x)
+    }
+    f285 := |x| {
+        return f284(x)
+    }
+    f286 := |x| {
+        return f285(x)
+    }
+    f287 := |x| {
+        return f286(x)
+    }
+    f288 := |x| {
+        return f287(x)
+    }
+    f289 := |x| {
+        return f288(x)
+    }
+    f290 := |x| {
+        return f289(x)
+    }
+    f291 := |x| {
+        return f290(x)
+    }
+    f292 := |x| {
+        return f291(x)
+    }
+    f293 := |x| {
+        return f292(x)
+    }
+    f294 := |x| {
+        return f293(x)
+    }
+    f295 := |x| {
+        return f294(x)
+    }
+    f296 := |x| {
+        return f295(x)
+    }
+    f297 := |x| {
+        return f296(x)
+    }
+    f298 := |x| {
+        return f297(x)
+    }
+    f299 := |x| {
+        return f298(x)
+    }
+    result := f299(1)
+    println(result)
+}
