@@ -10,7 +10,7 @@ use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
 use zz_lints::http_lint::HttpLintOps;
 use zz_sigs::enums::EnumOps;
-use zz_span_ast::ast::{Expr, Ident};
+use zz_span_ast::ast::{Expr, Ident, NodeId};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::{
@@ -709,7 +709,12 @@ pub(crate) fn check_call_path_method(
     named: &[(Ident, Expr)],
     span: Span,
 ) -> Option<Type> {
-    let Expr::Path { parts, span: pspan } = callee else {
+    let Expr::Path {
+        parts,
+        span: pspan,
+        node_id: _,
+    } = callee
+    else {
         return None;
     };
     if parts.len() < 2 {
@@ -804,11 +809,13 @@ fn check_call_path_variant_method(
             let recv = Expr::Path {
                 parts: parts[..parts.len() - 1].to_vec(),
                 span: pspan,
+                node_id: NodeId::default(),
             };
             let field_callee = Expr::Field {
                 obj: Box::new(recv),
                 name: parts.last().cloned().unwrap_or_default(),
                 span: pspan,
+                node_id: NodeId::default(),
             };
             Some(checker.check_call(&field_callee, args, named, span))
         }
@@ -1154,6 +1161,7 @@ fn check_call_path_sqlz_method(
                     ret_ty,
                     body,
                     span: cspan,
+                    node_id: _,
                 } = arg
                 {
                     let expected_t = checker.unifier.resolve(&ps[1 + i]);
@@ -1395,7 +1403,12 @@ pub(crate) fn check_call_callee_type(
 /// Resolve a selective-import alias (e.g. bare `squared` from `import m(squared)`
 /// becomes `m.squared`). Returns the (possibly rewritten) callee expression.
 pub(crate) fn check_call_resolve_alias(checker: &mut Checker, callee: &Expr) -> Expr {
-    let Expr::Ident { name, span } = callee else {
+    let Expr::Ident {
+        name,
+        span,
+        node_id,
+    } = callee
+    else {
         return callee.clone();
     };
     if checker.funcs.contains_key(name) || checker.env.iter().any(|s| s.contains_key(name)) {
@@ -1408,6 +1421,7 @@ pub(crate) fn check_call_resolve_alias(checker: &mut Checker, callee: &Expr) -> 
     Expr::Path {
         parts: qualified.split('.').map(str::to_string).collect(),
         span: *span,
+        node_id: *node_id,
     }
 }
 

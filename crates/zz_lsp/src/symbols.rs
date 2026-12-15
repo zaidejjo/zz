@@ -244,6 +244,7 @@ fn stmt_to_document_symbol(stmt: &Stmt, source: &str) -> Option<DocumentSymbol> 
             iter,
             body,
             span,
+            ..
         } => {
             let iter_detail = {
                 let p = zz_frontend::printer::Printer::new(source);

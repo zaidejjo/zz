@@ -655,6 +655,7 @@ impl Lowerer {
                 let ident = Expr::Ident {
                     name: name.to_string(),
                     span: zz_frontend::span::Span::new(0, 0),
+                    node_id: zz_frontend::ast::NodeId::default(),
                 };
                 Some(self.emit_boxed_value(&sname, &ident, names, out))
             }
@@ -702,7 +703,7 @@ impl Lowerer {
             Expr::Bool { value, .. } => {
                 format!("zz_bool({})", if *value { "true" } else { "false" })
             }
-            Expr::Str { value, span } => self.emit_str_literal(value, *span, names, out),
+            Expr::Str { value, span, .. } => self.emit_str_literal(value, *span, names, out),
             Expr::Fmt { parts, .. } => {
                 // Full fstring: build with a pre-sized mutable string builder,
                 // then freeze to an immutable ZZ_STR. Avoids the per-part
@@ -911,7 +912,7 @@ impl Lowerer {
                 }
             }
 
-            Expr::Path { parts, span } => {
+            Expr::Path { parts, span, .. } => {
                 // State reads: lock, clone from zz_state_*, unlock.
                 // After namespace rewriting, top-level state bindings are
                 // dotted paths (e.g. `test_state_simple.x`). Match against
@@ -1181,6 +1182,7 @@ impl Lowerer {
                 left,
                 right,
                 span,
+                ..
             } => {
                 // Constant folding: evaluate literal (or const-propagated)
                 // operands at compile time, emitting a single boxed constant
@@ -1205,6 +1207,7 @@ impl Lowerer {
                                 left: Box::new(a),
                                 right: Box::new(b),
                                 span: *span,
+                                node_id: zz_frontend::ast::NodeId::default(),
                             };
                             let base = (**left).clone();
                             let reduced = if *value == 2 {
@@ -1675,6 +1678,7 @@ impl Lowerer {
                 args,
                 named,
                 span,
+                ..
             } => {
                 // Enum construction (`Token.IntLit(1)`) builds a boxed
                 // object, not a call. Resolved two ways: precise via the
@@ -2305,9 +2309,9 @@ impl Lowerer {
                 };
                 format!("zz_call_native3(zz_slice_value, {o}, {s}, {e})")
             }
-            Expr::StructInit { name, fields, span } => {
-                self.emit_struct_init(name, fields, *span, names, out)
-            }
+            Expr::StructInit {
+                name, fields, span, ..
+            } => self.emit_struct_init(name, fields, *span, names, out),
             Expr::Field { obj, name, .. } => {
                 // SROA: if `obj` is a flat struct loop var (`p` in
                 // `for p in pts { sum += p.x }`), rewrite `p.x` to
@@ -2767,6 +2771,7 @@ impl Lowerer {
                     None => Expr::Bool {
                         value: false,
                         span: zz_frontend::span::Span::default(),
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 };
                 let arms = vec![
@@ -2775,14 +2780,17 @@ impl Lowerer {
                         guard: None,
                         body: Expr::Block(then.clone()),
                         span: zz_frontend::span::Span::default(),
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                     MatchArm {
                         pat: Pattern::Wildcard {
                             span: zz_frontend::span::Span::default(),
+                            node_id: zz_frontend::ast::NodeId::default(),
                         },
                         guard: None,
                         body: wildcard_body,
                         span: zz_frontend::span::Span::default(),
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ];
                 self.emit_match(value, &arms, names, out)
@@ -3005,7 +3013,9 @@ impl Lowerer {
                     )
                 }
             }
-            Expr::Try { expr: inner, span } => self.emit_try(inner, *span, names, out),
+            Expr::Try {
+                expr: inner, span, ..
+            } => self.emit_try(inner, *span, names, out),
         }
     }
 
@@ -4066,6 +4076,7 @@ impl Lowerer {
                                             Expr::Ident {
                                                 name: obj_name.clone(),
                                                 span: first_ident_span,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             }
                                         } else {
                                             let mut parts = vec![obj_name.clone()];
@@ -4073,6 +4084,7 @@ impl Lowerer {
                                             Expr::Path {
                                                 parts,
                                                 span: first_ident_span,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             }
                                         };
                                         (impl_name, recv)
@@ -4088,6 +4100,7 @@ impl Lowerer {
                                     let recv = Expr::Ident {
                                         name: obj_name.clone(),
                                         span: first_ident_span,
+                                        node_id: zz_frontend::ast::NodeId::default(),
                                     };
                                     (impl_name, recv)
                                 })
@@ -4325,6 +4338,7 @@ impl Lowerer {
                                 let receiver = Expr::Ident {
                                     name: obj_name.clone(),
                                     span: first_ident_span,
+                                    node_id: zz_frontend::ast::NodeId::default(),
                                 };
                                 let mut target: Option<String> = None;
                                 if self.reachable_funcs.contains(method)
@@ -4387,6 +4401,7 @@ impl Lowerer {
                                 let receiver = Expr::Ident {
                                     name: obj_name.clone(),
                                     span: first_ident_span,
+                                    node_id: zz_frontend::ast::NodeId::default(),
                                 };
                                 (format!("{found_ns}.{method}"), Some(receiver))
                             }
@@ -4452,6 +4467,7 @@ impl Lowerer {
                                     Expr::Path {
                                         parts: parts[..parts.len() - 1].to_vec(),
                                         span: callee.span(),
+                                        node_id: zz_frontend::ast::NodeId::default(),
                                     },
                                 ))
                             } else {
@@ -4488,6 +4504,7 @@ impl Lowerer {
                         let recv_expr = Expr::Path {
                             parts: parts[..parts.len() - 1].to_vec(),
                             span: callee.span(),
+                            node_id: zz_frontend::ast::NodeId::default(),
                         };
                         // Func-typed struct field on a longer path
                         // (`a.b.run(...)`): same value-call route as the
@@ -6402,6 +6419,7 @@ impl Lowerer {
                             let leaf = Expr::Ident {
                                 name: parts.last().cloned().unwrap_or_default(),
                                 span: callee.span(),
+                                node_id: zz_frontend::ast::NodeId::default(),
                             };
                             Some(self.emit_expr(&leaf, names, out))
                         } else {
@@ -6535,7 +6553,7 @@ impl Lowerer {
     /// unchanged (they'll be resolved by `emit_expr` against `names`).
     fn substitute_expr(&self, e: &Expr, subst: &std::collections::HashMap<String, Expr>) -> Expr {
         match e {
-            Expr::Ident { name, span: _ } => {
+            Expr::Ident { name, .. } => {
                 if let Some(replacement) = subst.get(name) {
                     (*replacement).clone()
                 } else {
@@ -6547,30 +6565,49 @@ impl Lowerer {
                 left,
                 right,
                 span,
+                node_id,
             } => Expr::Binary {
                 op: *op,
                 left: Box::new(self.substitute_expr(left, subst)),
                 right: Box::new(self.substitute_expr(right, subst)),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Paren { expr, span } => Expr::Paren {
+            Expr::Paren {
+                expr,
+                span,
+                node_id,
+            } => Expr::Paren {
                 expr: Box::new(self.substitute_expr(expr, subst)),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Field { obj, name, span } => Expr::Field {
+            Expr::Field {
+                obj,
+                name,
+                span,
+                node_id,
+            } => Expr::Field {
                 obj: Box::new(self.substitute_expr(obj, subst)),
                 name: name.clone(),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Path { parts, span } => Expr::Path {
+            Expr::Path {
+                parts,
+                span,
+                node_id,
+            } => Expr::Path {
                 parts: parts.clone(),
                 span: *span,
+                node_id: *node_id,
             },
             Expr::Call {
                 callee,
                 args,
                 named,
                 span,
+                node_id,
             } => Expr::Call {
                 callee: Box::new(self.substitute_expr(callee, subst)),
                 args: args
@@ -6582,11 +6619,18 @@ impl Lowerer {
                     .map(|(i, v)| (i.clone(), self.substitute_expr(v, subst)))
                     .collect(),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Unary { op, expr, span } => Expr::Unary {
+            Expr::Unary {
+                op,
+                expr,
+                span,
+                node_id,
+            } => Expr::Unary {
                 op: *op,
                 expr: Box::new(self.substitute_expr(expr, subst)),
                 span: *span,
+                node_id: *node_id,
             },
             other => other.clone(),
         }
@@ -7313,6 +7357,7 @@ impl Lowerer {
                 obj: Box::new(value.clone()),
                 name: fname.clone(),
                 span: value.span(),
+                node_id: zz_frontend::ast::NodeId::default(),
             };
             if let zz_checker::Type::Struct(inner, _) = fty {
                 if self.is_unboxed_struct(inner) {
@@ -8118,6 +8163,7 @@ impl Lowerer {
                         Expr::Ident {
                             name: matched_tail,
                             span,
+                            node_id: zz_frontend::ast::NodeId::default(),
                         }
                     } else {
                         let mut rparts = vec![matched_tail];
@@ -8125,6 +8171,7 @@ impl Lowerer {
                         Expr::Path {
                             parts: rparts,
                             span,
+                            node_id: zz_frontend::ast::NodeId::default(),
                         }
                     };
                     return Some((impl_name, recv_expr));
@@ -8138,6 +8185,7 @@ impl Lowerer {
                     let recv_expr = Expr::Ident {
                         name: matched_tail,
                         span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     };
                     return Some((impl_name, recv_expr));
                 }
@@ -8229,6 +8277,7 @@ impl Lowerer {
                     Expr::Path {
                         parts: recv_parts.to_vec(),
                         span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ));
             }
@@ -8247,6 +8296,7 @@ impl Lowerer {
                 let recv_expr = Expr::Ident {
                     name: "self".to_string(),
                     span,
+                    node_id: zz_frontend::ast::NodeId::default(),
                 };
                 return Some((impl_name, recv_expr));
             }
@@ -8849,7 +8899,7 @@ impl Lowerer {
         out: &mut String,
     ) -> usize {
         match pat {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 // Record the checker's type for method dispatch:
                 // destructured/match bindings otherwise lower untyped,
                 // and multi-namespace methods (str/vec.contains)
@@ -9008,7 +9058,7 @@ impl Lowerer {
         if self.green_active() {
             return None;
         }
-        let Pattern::Binding { name } = pat else {
+        let Pattern::Binding { name, .. } = pat else {
             return None;
         };
         // The binding is always declared as `zz_value {cid}`, regardless of
@@ -9161,7 +9211,10 @@ impl Lowerer {
                 if let Some(zz_checker::Type::Tuple(ts)) = payload_types {
                     if let Pattern::Tuple { pats, .. } = arg_pat {
                         for (i, pat) in pats.iter().enumerate() {
-                            if let Pattern::Binding { name: elem_name } = pat {
+                            if let Pattern::Binding {
+                                name: elem_name, ..
+                            } = pat
+                            {
                                 let field_expr = format!("({scrut_tmp}).payload.{member}.f{i}");
                                 let pty = ts.get(i).cloned().unwrap_or(zz_checker::Type::Int);
                                 let boxed = match pty {
@@ -9262,7 +9315,7 @@ impl Lowerer {
         flat_enum: Option<&str>,
     ) -> bool {
         match pat {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 // Binding to the whole scrutinee. For a flat enum the
                 // scrutinee is a C struct, so box it into a zz_value first.
                 let expr = if let Some(ename) = flat_enum {
@@ -9691,6 +9744,7 @@ impl Lowerer {
                     name,
                     arg: Some(a),
                     span,
+                    node_id,
                 } => {
                     let inner = expand_pat(a);
                     if inner.len() <= 1 {
@@ -9702,12 +9756,17 @@ impl Lowerer {
                                 name: name.clone(),
                                 arg: Some(Box::new(e)),
                                 span: *span,
+                                node_id: *node_id,
                             })
                             .collect()
                     }
                 }
                 Pattern::Variant { .. } => vec![pat.clone()],
-                Pattern::Tuple { pats, span } => {
+                Pattern::Tuple {
+                    pats,
+                    span,
+                    node_id,
+                } => {
                     let mut acc: Vec<Vec<Pattern>> = vec![Vec::new()];
                     for p in pats {
                         let exp = expand_pat(p);
@@ -9728,6 +9787,7 @@ impl Lowerer {
                             .map(|v| Pattern::Tuple {
                                 pats: v,
                                 span: *span,
+                                node_id: *node_id,
                             })
                             .collect()
                     }
@@ -9743,6 +9803,7 @@ impl Lowerer {
                     guard: arm.guard.clone(),
                     body: arm.body.clone(),
                     span: arm.span,
+                    node_id: arm.node_id,
                 });
             }
         }
@@ -9940,7 +10001,7 @@ impl Lowerer {
                         out.push_str("    }\n");
                     }
                 }
-                Pattern::Binding { name } => {
+                Pattern::Binding { name, .. } => {
                     // Lexical scope for the arm binding (same
                     // push/pop_scope discipline as value blocks).
                     names.push_scope();
@@ -10119,18 +10180,21 @@ mod tests {
         Expr::Int {
             value: v,
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }
     }
     fn bool_expr(v: bool) -> Expr {
         Expr::Bool {
             value: v,
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }
     }
     fn str_lit(s: &str) -> Expr {
         Expr::Str {
             value: s.to_string(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }
     }
 
@@ -10317,6 +10381,7 @@ mod tests {
             left: Box::new(int_expr(3)),
             right: Box::new(int_expr(4)),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         };
         assert_eq!(
             fold_constant_expr(BinOp::Add, &int_expr(2), &inner, &names),
@@ -10361,7 +10426,8 @@ mod tests {
                 BinOp::Add,
                 &Expr::Ident {
                     name: "x".to_string(),
-                    span: Span::new(0, 0)
+                    span: Span::new(0, 0),
+                    node_id: zz_frontend::ast::NodeId::default(),
                 },
                 &int_expr(1),
                 &names,

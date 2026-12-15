@@ -5,7 +5,9 @@ use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;
-use zz_span_ast::ast::{BinOp, Block, Expr, FmtPart, Ident, Lit, Param, Pattern, Stmt, Ty, UnOp};
+use zz_span_ast::ast::{
+    BinOp, Block, Expr, FmtPart, Ident, Lit, NodeId, Param, Pattern, Stmt, Ty, UnOp,
+};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::suggest_top3;
@@ -145,7 +147,7 @@ pub struct MethodCall<'a> {
 pub(crate) fn pattern_bindings(pat: &Pattern) -> Vec<(String, Span)> {
     fn walk(pat: &Pattern, out: &mut Vec<(String, Span)>) {
         match pat {
-            Pattern::Binding { name } => out.push((name.name.clone(), name.span)),
+            Pattern::Binding { name, .. } => out.push((name.name.clone(), name.span)),
             Pattern::Tuple { pats, .. } => pats.iter().for_each(|p| walk(p, out)),
             Pattern::Variant { arg, .. } => {
                 if let Some(a) = arg {
@@ -614,9 +616,11 @@ impl TypeCheckOps for Checker {
 
     fn check_assign_target(&mut self, target: &Expr) -> Type {
         match target {
-            Expr::Ident { name, span } => self.lookup(name, *span),
-            Expr::Path { parts, span } => self.lookup_path(parts, *span),
-            Expr::Field { obj, name, span } => {
+            Expr::Ident { name, span, .. } => self.lookup(name, *span),
+            Expr::Path { parts, span, .. } => self.lookup_path(parts, *span),
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 match ot {
@@ -644,7 +648,9 @@ impl TypeCheckOps for Checker {
                     }
                 }
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 let it = self.check_expr(index);
@@ -989,7 +995,7 @@ impl TypeCheckOps for Checker {
                 // a non-`Int` expectation, so they bind to the expected type
                 // directly instead of failing unification and requiring
                 // coercion. They default to `int` at module end if unresolved.
-                if let Expr::Int { value: _, span } = e {
+                if let Expr::Int { value: _, span, .. } = e {
                     if !matches!(expected, Type::Int) {
                         let Type::Var(id) = self.unifier.fresh_var_at(*span, "integer literal")
                         else {
@@ -1016,7 +1022,7 @@ impl TypeCheckOps for Checker {
                 }
                 // Propagate array element expectations downward so each
                 // element is checked against the expected element type.
-                if let (Expr::Array { elems, span }, Type::Array(elem_ty)) = (e, expected) {
+                if let (Expr::Array { elems, span, .. }, Type::Array(elem_ty)) = (e, expected) {
                     let ty = check_expr_array(self, elems, *span, Some(elem_ty));
                     if let Err(err) = self.unifier.unify(&ty, expected) {
                         let mut err = err;
@@ -1053,8 +1059,8 @@ impl TypeCheckOps for Checker {
             Expr::Float { .. } => Type::Float,
             Expr::Str { .. } => Type::Str,
             Expr::Bool { .. } => Type::Bool,
-            Expr::Ident { name, span } => self.lookup(name, *span),
-            Expr::Path { parts, span } => {
+            Expr::Ident { name, span, .. } => self.lookup(name, *span),
+            Expr::Path { parts, span, .. } => {
                 // Unit-variant value (`Token.Eof`, no parens): a path, not
                 // a call. Resolves against the enum table; payload
                 // variants must use call form (`Token.IntLit(1)`).
@@ -1093,7 +1099,9 @@ impl TypeCheckOps for Checker {
                 }
                 self.lookup_path(parts, *span)
             }
-            Expr::Field { obj, name, span } => {
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 match ot {
@@ -1321,7 +1329,9 @@ impl TypeCheckOps for Checker {
                 }
                 Type::Range(Box::new(Type::Int))
             }
-            Expr::StructInit { name, fields, span } => {
+            Expr::StructInit {
+                name, fields, span, ..
+            } => {
                 self.used_names.insert(name.clone());
                 // Canonicalize selective imports (`Product` →
                 // `product.Product`) so the constructed type matches the
@@ -1493,7 +1503,9 @@ impl TypeCheckOps for Checker {
                         .collect(),
                 )
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 let it = self.check_expr(index);
@@ -1545,6 +1557,7 @@ impl TypeCheckOps for Checker {
                 start,
                 end,
                 span,
+                ..
             } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
@@ -1585,30 +1598,34 @@ impl TypeCheckOps for Checker {
                 Type::Str
             }
             Expr::Paren { expr, .. } => self.check_expr(expr),
-            Expr::Unary { op, expr, span } => self.check_unary(*op, expr, *span),
+            Expr::Unary { op, expr, span, .. } => self.check_unary(*op, expr, *span),
             Expr::Binary {
                 op,
                 left,
                 right,
                 span,
+                ..
             } => self.check_binary(*op, left, right, *span),
             Expr::Call {
                 callee,
                 args,
                 named,
                 span,
+                ..
             } => self.check_call(callee, args, named, *span),
             Expr::Closure {
                 params,
                 ret_ty,
                 body,
                 span,
+                ..
             } => self.check_closure(params, ret_ty.as_ref(), body, *span, None),
             Expr::If {
                 cond,
                 then,
                 els,
                 span,
+                ..
             } => {
                 // Flow-sensitive narrowing: `if x is T` narrows `x` (when it
                 // is a variable) to `T` in the then-branch, and to the
@@ -1749,6 +1766,7 @@ impl TypeCheckOps for Checker {
                 scrutinee,
                 arms,
                 span,
+                ..
             } => self.check_match(scrutinee, arms, *span),
             Expr::IfLet {
                 pat,
@@ -1756,6 +1774,7 @@ impl TypeCheckOps for Checker {
                 then,
                 els,
                 span,
+                ..
             } => {
                 let vt = self.check_expr(value);
                 self.push_scope();
@@ -1811,7 +1830,7 @@ impl TypeCheckOps for Checker {
                     }
                 }
             }
-            Expr::Is { expr, ty, span: _ } => {
+            Expr::Is { expr, ty, .. } => {
                 // Type test `expr is T` → `bool`. The written target type is
                 // resolved (errors reported inline) but we do not reject the
                 // test statically — `is` is a runtime check, so a concrete
@@ -1820,9 +1839,9 @@ impl TypeCheckOps for Checker {
                 let _ = self.ast_to_type(ty, &[]);
                 Type::Bool
             }
-            Expr::Try { expr, span } => self.check_try(expr, *span),
+            Expr::Try { expr, span, .. } => self.check_try(expr, *span),
             Expr::Block(b) => self.check_block(b),
-            Expr::Array { elems, span: _ } => {
+            Expr::Array { elems, .. } => {
                 let types: Vec<Type> = elems.iter().map(|e| self.check_expr(e)).collect();
                 let elem_t = self.merge_types(types);
                 Type::Array(Box::new(elem_t))
@@ -1844,6 +1863,7 @@ impl TypeCheckOps for Checker {
                 iter,
                 filter,
                 span,
+                ..
             } => {
                 let it = self.check_expr(iter);
                 let it = self.unifier.resolve(&it);
@@ -1881,7 +1901,7 @@ impl TypeCheckOps for Checker {
                 self.pop_scope();
                 Type::Array(Box::new(body_t))
             }
-            Expr::Dict { entries, span: _ } => {
+            Expr::Dict { entries, .. } => {
                 let mut key_types = Vec::new();
                 let mut val_types = Vec::new();
                 for (k, v) in entries {
@@ -1892,7 +1912,7 @@ impl TypeCheckOps for Checker {
                 let val_t = self.merge_types(val_types);
                 Type::Dict(Box::new(key_t), Box::new(val_t))
             }
-            Expr::Break { span } => {
+            Expr::Break { span, .. } => {
                 if self.loop_depth == 0 {
                     self.errors.push(
                         error_at("`break` outside of a loop", *span)
@@ -1902,7 +1922,7 @@ impl TypeCheckOps for Checker {
                 }
                 Type::Unit
             }
-            Expr::Continue { span } => {
+            Expr::Continue { span, .. } => {
                 if self.loop_depth == 0 {
                     self.errors.push(
                         error_at("`continue` outside of a loop", *span)
@@ -1912,7 +1932,9 @@ impl TypeCheckOps for Checker {
                 }
                 Type::Unit
             }
-            Expr::Variant { name, arg, span } => {
+            Expr::Variant {
+                name, arg, span, ..
+            } => {
                 let arg_t = arg.as_ref().map(|a| self.check_expr(a));
                 match (name.as_str(), arg_t) {
                     ("ok", Some(t)) => Type::Result(
@@ -3439,7 +3461,7 @@ impl TypeCheckOps for Checker {
     fn bind_pattern(&mut self, pat: &Pattern, ty: &Type) {
         match pat {
             Pattern::Wildcard { .. } => {}
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 self.define_at(&name.name, ty.clone(), name.span);
                 // Record the binding in the flow-sensitive narrowing map so
                 // lookups inside this scope (match-arm / if-let body) resolve
@@ -3461,7 +3483,7 @@ impl TypeCheckOps for Checker {
                     self.new_bindings.insert(name.name.clone(), ty.clone());
                 }
             }
-            Pattern::Literal { value, span } => {
+            Pattern::Literal { value, span, .. } => {
                 let lit_t = match value {
                     Lit::Int(_) => Type::Int,
                     Lit::Float(_) => Type::Float,
@@ -3472,10 +3494,12 @@ impl TypeCheckOps for Checker {
                     self.report_mismatch(e, *span);
                 }
             }
-            Pattern::Variant { name, arg, span } => {
+            Pattern::Variant {
+                name, arg, span, ..
+            } => {
                 self.bind_pattern_variant(name, arg, *span, ty);
             }
-            Pattern::Or { pats, span } => {
+            Pattern::Or { pats, span, .. } => {
                 if pats.is_empty() {
                     return;
                 }
@@ -3525,7 +3549,7 @@ impl TypeCheckOps for Checker {
                     }
                 }
             }
-            Pattern::Tuple { pats, span } => {
+            Pattern::Tuple { pats, span, .. } => {
                 let rt = self.unifier.resolve(ty);
                 match rt {
                     Type::Tuple(inner_types) => {
@@ -4190,6 +4214,7 @@ impl TypeCheckOps for Checker {
             Pattern::Variant { arg: Some(a), .. } => (**a).clone(),
             _ => Pattern::Wildcard {
                 span: Span::new(0, 0),
+                node_id: NodeId::default(),
             },
         }
     }

@@ -560,6 +560,7 @@ fn vm_method_call_and_cross_module() {
         body: Expr::Block(Block {
             stmts: Vec::new(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }),
         env: interp.env.clone(),
         chunk: Some(Arc::new(chunk)),
@@ -2030,6 +2031,7 @@ fn mk_chunked_func(env: &EnvLink, params: usize) -> FuncValue {
         body: Expr::Block(Block {
             stmts: Vec::new(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }),
         env: env.clone(),
         chunk: Some(chunk),

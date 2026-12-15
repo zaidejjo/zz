@@ -199,11 +199,7 @@ impl Session {
         // imports need a file context and are rejected in the REPL.
         for stmt in &parsed.program.stmts {
             if let zz_frontend::ast::Stmt::Import {
-                path,
-                alias,
-                items: _,
-                span,
-                pub_: _,
+                path, alias, span, ..
             } = stmt
             {
                 if path.first().map(String::as_str) != Some("std") {

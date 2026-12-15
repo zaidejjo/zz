@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
+use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, NodeId, Param, Pattern, Program, Stmt};
 use zz_frontend::move_elide::{
     classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
     has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_callee,
@@ -1413,6 +1413,7 @@ impl Compiler {
         let target = Expr::Ident {
             name: name.to_string(),
             span,
+            node_id: NodeId::default(),
         };
         if !matches!(
             classify_self_assign(&target, v2),
@@ -1496,6 +1497,7 @@ impl Compiler {
         let target = Expr::Ident {
             name: var.to_string(),
             span,
+            node_id: NodeId::default(),
         };
         if !matches!(
             classify_self_insert(&target, v2),
@@ -1529,6 +1531,7 @@ impl Compiler {
         let target = Expr::Ident {
             name: name.to_string(),
             span: Span::default(),
+            node_id: NodeId::default(),
         };
         if !matches!(
             classify_self_assign(&target, v2),
@@ -1589,6 +1592,7 @@ impl Compiler {
         let target = Expr::Ident {
             name: parts[1].clone(),
             span,
+            node_id: NodeId::default(),
         };
         match classify_self_assign(&target, v2) {
             Some(MoveKind::ThreadCall(var)) if var == parts[1] => {
@@ -1605,6 +1609,7 @@ impl Compiler {
                 let target_path = Expr::Path {
                     parts: parts.to_vec(),
                     span,
+                    node_id: NodeId::default(),
                 };
                 let single_ok = match value {
                     Expr::Call { args, .. } => {
@@ -1965,6 +1970,7 @@ impl Compiler {
             &Expr::Ident {
                 name: name.to_string(),
                 span: Span::default(),
+                node_id: NodeId::default(),
             },
             value,
         ) else {
@@ -2036,6 +2042,7 @@ impl Compiler {
             args,
             named,
             span,
+            ..
         } = expr
         else {
             return false;
@@ -2281,6 +2288,7 @@ impl Compiler {
             let bare = Expr::Ident {
                 name: parts[1].clone(),
                 span,
+                node_id: NodeId::default(),
             };
             let Some(MoveKind::VecPush(var)) = classify_self_assign(&bare, v2) else {
                 return false;
@@ -2294,6 +2302,7 @@ impl Compiler {
             let target = Expr::Path {
                 parts: parts.to_vec(),
                 span,
+                node_id: NodeId::default(),
             };
             let receiver_ok = match value {
                 Expr::Call { args, .. } => {
@@ -2326,6 +2335,7 @@ impl Compiler {
         let target = Expr::Path {
             parts: parts.to_vec(),
             span,
+            node_id: NodeId::default(),
         };
         let nv = self.normalize_move_value(value);
         let v2 = nv.as_ref().unwrap_or(value);
@@ -2451,6 +2461,7 @@ impl Compiler {
         let target_slot = self.resolve_expr_slot(&Expr::Ident {
             name: target.to_string(),
             span: Span::default(),
+            node_id: NodeId::default(),
         });
         let lhs = self.resolve_expr_slot(l);
         let rhs = self.resolve_expr_slot(r);
@@ -3190,13 +3201,15 @@ impl Compiler {
 
     fn compile_write_back(&mut self, target: &Expr) {
         match target {
-            Expr::Ident { name, span } => match self.resolve(name) {
+            Expr::Ident { name, span, .. } => match self.resolve(name) {
                 Resolved::Slot(slot) => self.emit(Op::StoreSlot(slot as u16)),
                 Resolved::Env => self.emit(Op::StoreVar(name.clone(), *span)),
                 Resolved::State => self.emit(Op::StoreState(name.clone(), *span)),
             },
-            Expr::Path { parts, span } => self.compile_path_store(parts, *span),
-            Expr::Field { obj, name, span } => {
+            Expr::Path { parts, span, .. } => self.compile_path_store(parts, *span),
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 // Take path: when `obj` is a direct home (Ident resolving to
                 // a slot/env), the new value is already on the stack (obj
                 // with the field set by the caller). Store it directly to
@@ -3225,7 +3238,9 @@ impl Compiler {
                 self.emit(Op::SetField(name.clone(), *span));
                 self.compile_write_back(obj);
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 // Chained index store (`m[0][0] = v`): the mutated inner
                 // container sits on the stack; stash it so the outer
                 // base/index evaluate BEFORE the value (spec §7
@@ -3305,7 +3320,7 @@ impl Compiler {
             Pattern::Wildcard { .. } => {
                 self.emit(Op::Pop);
             }
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 self.emit(Op::DefineVar(name.name.clone()));
                 self.emit(Op::Pop);
                 self.locals.push(Local {
@@ -3456,7 +3471,7 @@ impl Compiler {
             // Traits erase at check time: their impl methods are ordinary
             // functions, reached through the runtime's method dispatch.
             Stmt::Trait { .. } => StmtValue::None,
-            Stmt::Atomic { body, span } => {
+            Stmt::Atomic { body, span, .. } => {
                 // Compile the body as a sub-chunk. The VM executes it under
                 // the state lock (see `Op::Atomic` in runtime.rs).
                 let mut sub = Compiler::new();
@@ -3530,6 +3545,7 @@ impl Compiler {
                 iter,
                 body,
                 span,
+                ..
             } => {
                 let pre = self.stack_height;
                 let num_vars_u8 = vars.len() as u8;
@@ -3646,11 +3662,11 @@ impl Compiler {
                 self.stack_height = pre + 1;
                 StmtValue::Discard
             }
-            Stmt::Break { span } => {
+            Stmt::Break { span, .. } => {
                 self.emit(Op::Break(*span));
                 StmtValue::None
             }
-            Stmt::Continue { span } => {
+            Stmt::Continue { span, .. } => {
                 self.emit(Op::Continue(*span));
                 StmtValue::None
             }
@@ -3658,6 +3674,7 @@ impl Compiler {
                 let body = Block {
                     stmts: vec![Stmt::Expr(expr.as_ref().clone())],
                     span: expr.span(),
+                    node_id: NodeId::default(),
                 };
                 let scope = self.type_scope.clone();
                 let chunk = self.compile_func_body(&scope, &body, &[]);
@@ -3682,7 +3699,7 @@ impl Compiler {
                     self.compile_expr(value);
                     StmtValue::Discard
                 }
-                Expr::Ident { name, span } => {
+                Expr::Ident { name, span, .. } => {
                     // Fast path: `x = x + y` / `x = x + 1` / `x = x + N` with
                     // operands resolving to local slots -> single fused op.
                     // Nested left spines (`x = (x + y) % 7`) fuse into a short
@@ -3763,7 +3780,7 @@ impl Compiler {
                         }
                     }
                 }
-                Expr::Path { parts, span } => {
+                Expr::Path { parts, span, .. } => {
                     let full = parts.join(".");
                     // Move-take: fused push/field takes (locals and
                     // module-global homes). State bindings live in the
@@ -3820,7 +3837,9 @@ impl Compiler {
                     self.compile_path_store(parts, *span);
                     self.stmt_unit(value_discarded)
                 }
-                Expr::Index { obj, index, span } => {
+                Expr::Index {
+                    obj, index, span, ..
+                } => {
                     // Take-restore plain index stores (`a[i] = v`): keeps
                     // the container uniquely owned so the element write
                     // mutates in place instead of deep-copying it.
@@ -3855,12 +3874,15 @@ impl Compiler {
                     self.compile_write_back(obj);
                     self.stmt_unit(value_discarded)
                 }
-                Expr::Field { obj, name, span } => {
+                Expr::Field {
+                    obj, name, span, ..
+                } => {
                     // Move-take for simple field homes (`s.f = ...`).
                     if let Expr::Ident { name: obj_name, .. } = obj.as_ref() {
                         let target = Expr::Path {
                             parts: vec![obj_name.clone(), name.clone()],
                             span: *span,
+                            node_id: NodeId::default(),
                         };
                         let nv = self.normalize_move_value(value);
                         let v2 = nv.as_ref().unwrap_or(value);
@@ -3928,6 +3950,7 @@ impl Compiler {
                 op,
                 value,
                 span,
+                ..
             } => match target {
                 Expr::Ident { name, .. } if self.state_names.contains(name) => {
                     // D2: `state x OP= v` is a single atomic RMW under one
@@ -3938,7 +3961,9 @@ impl Compiler {
                     self.emit(Op::RmwState(name.clone(), *op, *span));
                     StmtValue::None
                 }
-                Expr::Path { parts, span: pspan } => {
+                Expr::Path {
+                    parts, span: pspan, ..
+                } => {
                     let full = parts.join(".");
                     if self.state_names.contains(&full) {
                         self.compile_expr(value);
@@ -3953,8 +3978,10 @@ impl Compiler {
                                 left: Box::new(target.clone()),
                                 right: Box::new(value.clone()),
                                 span: *span,
+                                node_id: NodeId::default(),
                             },
                             span: *span,
+                            node_id: NodeId::default(),
                         };
                         self.compile_stmt(&synthetic, value_discarded)
                     }
@@ -4002,8 +4029,10 @@ impl Compiler {
                             left: Box::new(target.clone()),
                             right: Box::new(value.clone()),
                             span: *span,
+                            node_id: NodeId::default(),
                         },
                         span: *span,
+                        node_id: NodeId::default(),
                     };
                     self.compile_stmt(&synthetic, value_discarded)
                 }
@@ -4057,6 +4086,7 @@ impl Compiler {
                         then,
                         els,
                         span,
+                        ..
                     } = e
                     {
                         self.compile_if_stmt(cond, then, els, *span);
@@ -4065,7 +4095,10 @@ impl Compiler {
                     // A discarded `while` needs no loop-result value: the
                     // per-iteration `SetLoopResult` and the unit it popped
                     // only ever fed a caller that read the value.
-                    if let Expr::While { cond, body, span } = e {
+                    if let Expr::While {
+                        cond, body, span, ..
+                    } = e
+                    {
                         self.compile_while(cond, body, *span, true);
                         return StmtValue::None;
                     }
@@ -4315,7 +4348,7 @@ impl Compiler {
                     } = callee.as_ref()
                     {
                         if MUTATING_METHODS.contains(&method_name.as_str()) {
-                            if let Expr::Ident { name, span } = field_obj.as_ref() {
+                            if let Expr::Ident { name, span, .. } = field_obj.as_ref() {
                                 self.compile_expr(field_obj);
                                 for a in args {
                                     self.compile_expr(a);
@@ -4395,6 +4428,7 @@ impl Compiler {
                 then,
                 els,
                 span,
+                ..
             }) => {
                 let j2 = self.emit_jump(JumpKind::Always);
                 self.patch_jump(j);
@@ -5048,13 +5082,13 @@ impl Compiler {
             Expr::Float { value, .. } => self.emit_const(Value::Float(*value)),
             Expr::Str { value, .. } => self.emit_const(Value::Str(value.clone().into())),
             Expr::Bool { value, .. } => self.emit_const(Value::Bool(*value)),
-            Expr::Break { span } => {
+            Expr::Break { span, .. } => {
                 self.emit(Op::Break(*span));
             }
-            Expr::Continue { span } => {
+            Expr::Continue { span, .. } => {
                 self.emit(Op::Continue(*span));
             }
-            Expr::Ident { name, span } => {
+            Expr::Ident { name, span, .. } => {
                 // Move-take: the single `x` load in `x = f(x, ...)` takes
                 // instead of cloning (flag set by the Assign arm, consumed
                 // here exactly once — the home must still match, guarding
@@ -5097,9 +5131,9 @@ impl Compiler {
                     }
                 }
             }
-            Expr::Path { parts, span } => self.compile_path_load(parts, *span),
+            Expr::Path { parts, span, .. } => self.compile_path_load(parts, *span),
             Expr::Paren { expr, .. } => self.compile_expr(expr),
-            Expr::Unary { op, expr, span } => {
+            Expr::Unary { op, expr, span, .. } => {
                 self.compile_expr(expr);
                 // Type-driven fast path: int negation.
                 if matches!(op, zz_frontend::ast::UnOp::Neg)
@@ -5115,6 +5149,7 @@ impl Compiler {
                 left,
                 right,
                 span,
+                ..
             } => match op {
                 BinOp::And => {
                     // Short-circuit: exactly one branch executes, so the
@@ -5213,8 +5248,11 @@ impl Compiler {
                 args,
                 named,
                 span,
+                ..
             } => match callee.as_ref() {
-                Expr::Path { parts, span: pspan } => {
+                Expr::Path {
+                    parts, span: pspan, ..
+                } => {
                     let raw_name = parts.join(".");
                     // Canonical `std.*` seeds only (single source:
                     // `zz_checker::canonical_std_name`): prefer the
@@ -5673,7 +5711,7 @@ impl Compiler {
                         }
                     }
                 }
-                Expr::Field { obj, name, span: _ } => {
+                Expr::Field { obj, name, .. } => {
                     // sqlz method form: `mydb.query(sql)` where mydb is a local
                     // (Field, not Path). Same DbQuery treatment as Path form.
                     let is_db_method = matches!(name.as_str(), "query" | "exec");
@@ -5910,6 +5948,7 @@ impl Compiler {
                 then,
                 els,
                 span,
+                ..
             } => {
                 let pre = self.stack_height;
                 // Fast path: `a < b` / `a < N` on local slots -> one fused
@@ -5984,7 +6023,9 @@ impl Compiler {
                 }
                 self.emit(Op::Concat(n));
             }
-            Expr::While { cond, body, span } => {
+            Expr::While {
+                cond, body, span, ..
+            } => {
                 self.compile_while(cond, body, *span, false);
             }
             Expr::Array { elems, .. } => {
@@ -6005,6 +6046,7 @@ impl Compiler {
                 iter,
                 filter,
                 span,
+                ..
             } => {
                 let result_slot = self.stack_height;
                 self.emit_const(Value::Unit);
@@ -6072,7 +6114,9 @@ impl Compiler {
                 }
                 self.emit(Op::MakeDict(entries.len() as u16));
             }
-            Expr::Field { obj, name, span } => {
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 self.compile_expr(obj);
                 // Type-driven fast path: if the receiver is a known struct
                 // type, resolve the field index at compile time for O(1) access.
@@ -6086,12 +6130,16 @@ impl Compiler {
                 }
                 self.emit(Op::GetField(name.clone(), *span));
             }
-            Expr::Range { start, end, span } => {
+            Expr::Range {
+                start, end, span, ..
+            } => {
                 self.compile_expr(start);
                 self.compile_expr(end);
                 self.emit(Op::MakeRange(*span));
             }
-            Expr::StructInit { name, fields, span } => {
+            Expr::StructInit {
+                name, fields, span, ..
+            } => {
                 for (_, v) in fields {
                     self.compile_expr(v);
                 }
@@ -6104,7 +6152,9 @@ impl Compiler {
                     span: *span,
                 });
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 // Take-restore indexed field reads (#242): O(1) element
                 // clone instead of cloning the field array.
                 if self.try_emit_get_field_index(obj, index, *span) {
@@ -6119,6 +6169,7 @@ impl Compiler {
                 start,
                 end,
                 span,
+                ..
             } => {
                 self.compile_expr(obj);
                 match start {
@@ -6143,6 +6194,7 @@ impl Compiler {
                 scrutinee,
                 arms,
                 span,
+                ..
             } => {
                 // Save scrutinee in a slot. When arms have guards, each
                 // arm reloads from the slot (no push-back on miss). Without
@@ -6284,7 +6336,7 @@ impl Compiler {
                 value,
                 then,
                 els,
-                span: _,
+                ..
             } => {
                 let pre = self.stack_height;
                 self.compile_expr(value);
@@ -6319,11 +6371,13 @@ impl Compiler {
                 };
                 self.patch_jump(j);
             }
-            Expr::Try { expr, span } => {
+            Expr::Try { expr, span, .. } => {
                 self.compile_expr(expr);
                 self.emit(Op::TryOp(*span));
             }
-            Expr::Variant { name, arg, span } => {
+            Expr::Variant {
+                name, arg, span, ..
+            } => {
                 if let Some(a) = arg {
                     self.compile_expr(a);
                 }

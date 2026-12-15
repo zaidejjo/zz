@@ -1456,6 +1456,7 @@ fn graft_doctests(
                     Expr::Bool {
                         value: true,
                         span: doc.header_span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ));
             }
@@ -1468,6 +1469,7 @@ fn graft_doctests(
                     Expr::Bool {
                         value: true,
                         span: doc.header_span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ));
             }
@@ -1482,6 +1484,7 @@ fn graft_doctests(
                     Expr::Bool {
                         value: true,
                         span: doc.header_span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ));
                 named.push((
@@ -1492,6 +1495,7 @@ fn graft_doctests(
                     Expr::Str {
                         value: "no_run doctest".to_string(),
                         span: doc.header_span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ));
             }
@@ -1503,13 +1507,16 @@ fn graft_doctests(
                     callee: Box::new(Expr::Ident {
                         name: "fail".to_string(),
                         span: doc.header_span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     }),
                     args: vec![Expr::Str {
                         value: "compile_fail fence".to_string(),
                         span: doc.header_span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     }],
                     named: Vec::new(),
                     span: doc.header_span,
+                    node_id: zz_frontend::ast::NodeId::default(),
                 }));
             } else {
                 stmts.extend(parsed.program.stmts);
@@ -1523,9 +1530,11 @@ fn graft_doctests(
                 body: Block {
                     stmts,
                     span: block_span,
+                    node_id: zz_frontend::ast::NodeId::default(),
                 },
                 span: doc.header_span,
                 pub_: false,
+                node_id: zz_frontend::ast::NodeId::default(),
                 decorators: vec![Decorator {
                     path: vec!["test".to_string()],
                     args: Vec::new(),

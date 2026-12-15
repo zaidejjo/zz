@@ -25,15 +25,22 @@ impl fmt::Display for NodeId {
 /// Assigns incrementing `NodeId`s while parsing a program.
 ///
 /// One parser instance owns one `NodeIdGen`, so ids never collide within a
-/// compile. `Default` starts at `0`.
-#[derive(Debug, Clone, Default)]
+/// compile. Starts at 1 so synthetic nodes using `NodeId::default()` (0)
+/// never collide with parsed nodes.
+#[derive(Debug, Clone)]
 pub struct NodeIdGen {
     next: u32,
 }
 
+impl Default for NodeIdGen {
+    fn default() -> Self {
+        Self { next: 1 }
+    }
+}
+
 impl NodeIdGen {
     /// Return the next id and advance the counter.
-    pub fn next(&mut self) -> NodeId {
+    pub fn next_id(&mut self) -> NodeId {
         let id = NodeId(self.next);
         self.next += 1;
         id

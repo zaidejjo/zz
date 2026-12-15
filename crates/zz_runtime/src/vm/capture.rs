@@ -320,7 +320,7 @@ pub(crate) fn collect_pattern_bindings(
     defined: &mut std::collections::HashSet<String>,
 ) {
     match pat {
-        Pattern::Binding { name } => {
+        Pattern::Binding { name, .. } => {
             defined.insert(name.name.clone());
         }
         Pattern::Variant { arg: Some(p), .. } => collect_pattern_bindings(p, defined),

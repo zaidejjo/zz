@@ -93,7 +93,7 @@ impl Lint {
 impl AstVisitor for Lint {
     fn visit_expr(&mut self, e: &Expr) -> VisitControl {
         match e {
-            Expr::Path { parts, span } => {
+            Expr::Path { parts, span, .. } => {
                 self.check_use(parts, *span);
             }
             Expr::StructInit { name, span, .. } => {

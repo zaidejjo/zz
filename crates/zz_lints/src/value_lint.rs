@@ -358,7 +358,7 @@ impl Walk {
 
 fn declare_pattern(pat: &Pattern, declare: &mut impl FnMut(&str)) {
     match pat {
-        Pattern::Binding { name } => declare(&name.name),
+        Pattern::Binding { name, .. } => declare(&name.name),
         Pattern::Variant { arg: Some(a), .. } => declare_pattern(a, declare),
         Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
             for p in pats {

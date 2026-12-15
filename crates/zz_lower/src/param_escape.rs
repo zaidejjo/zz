@@ -1036,7 +1036,7 @@ impl<'a> Walker<'a> {
 fn bind_pattern_whole(pat: &Pattern, tainted: bool, scopes: &mut Vec<HashMap<String, bool>>) {
     match pat {
         Pattern::Wildcard { .. } => {}
-        Pattern::Binding { name } => {
+        Pattern::Binding { name, .. } => {
             if let Some(scope) = scopes.last_mut() {
                 scope.insert(name.name.clone(), tainted);
             }
@@ -1063,7 +1063,7 @@ fn bind_pattern_whole(pat: &Pattern, tainted: bool, scopes: &mut Vec<HashMap<Str
 fn bind_pattern_fresh(pat: &Pattern, scopes: &mut Vec<HashMap<String, bool>>) {
     match pat {
         Pattern::Wildcard { .. } => {}
-        Pattern::Binding { name } => {
+        Pattern::Binding { name, .. } => {
             if let Some(scope) = scopes.last_mut() {
                 scope.insert(name.name.clone(), false);
             }
@@ -1515,7 +1515,7 @@ impl<'a> FreshDictUseScan<'a> {
 
     fn poison_pattern(&mut self, p: &Pattern) {
         match p {
-            Pattern::Binding { name } => self.mention(&name.name),
+            Pattern::Binding { name, .. } => self.mention(&name.name),
             Pattern::Wildcard { .. } | Pattern::Literal { .. } => {}
             Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
                 for p in pats {
@@ -1939,7 +1939,7 @@ impl<'a> FlatUseScan<'a> {
 
     fn poison_pattern(&mut self, p: &Pattern) {
         match p {
-            Pattern::Binding { name } => self.mention(&name.name),
+            Pattern::Binding { name, .. } => self.mention(&name.name),
             Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
                 for p in pats {
                     self.poison_pattern(p);

@@ -3288,11 +3288,13 @@ impl Loader {
                                             value: Expr::Path {
                                                 parts,
                                                 span: *item_span,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             },
                                             span: *item_span,
                                             pub_: false,
                                             is_const: false,
                                             is_state: false,
+                                            node_id: zz_frontend::ast::NodeId::default(),
                                         });
                                     }
                                     ImportItem::Wildcard { span: item_span } => {
@@ -3338,11 +3340,13 @@ impl Loader {
                                                 value: Expr::Path {
                                                     parts: vec![ns.to_string(), bare.to_string()],
                                                     span: *item_span,
+                                                    node_id: zz_frontend::ast::NodeId::default(),
                                                 },
                                                 span: *item_span,
                                                 pub_: false,
                                                 is_const: false,
                                                 is_state: false,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             });
                                         }
                                     }
@@ -4544,7 +4548,7 @@ fn hoist_forward_callable_funcs(program: &mut Program, ns: &str) {
     let mut decl_names: HashSet<String> = HashSet::new();
     fn collect_pat_binds(p: &Pattern, out: &mut HashSet<String>) {
         match p {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 out.insert(name.name.clone());
             }
             Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {

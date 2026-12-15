@@ -2538,7 +2538,7 @@ impl Lowerer {
         use zz_frontend::ast::Stmt;
         fn destructure_names(pat: &Pattern, into: &mut Vec<String>) {
             match pat {
-                Pattern::Binding { name } => {
+                Pattern::Binding { name, .. } => {
                     if !into.contains(&name.name) {
                         into.push(name.name.clone());
                     }

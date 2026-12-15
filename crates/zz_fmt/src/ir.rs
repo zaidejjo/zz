@@ -1681,8 +1681,8 @@ impl<'src, 'a> Ctx<'src, 'a> {
     fn emit_pattern(&mut self, p: &Pattern) {
         match p {
             Pattern::Wildcard { .. } => self.text("_"),
-            Pattern::Binding { name } => self.text(name.name.clone()),
-            Pattern::Literal { value, span } => match value {
+            Pattern::Binding { name, .. } => self.text(name.name.clone()),
+            Pattern::Literal { value, span, .. } => match value {
                 // String patterns are raw-immutable (escapes preserved).
                 Lit::Str(_) => self.emit_raw(*span),
                 _ => self.emit_lit(value, *span),
@@ -1696,7 +1696,7 @@ impl<'src, 'a> Ctx<'src, 'a> {
                     self.text(")");
                 }
             }
-            Pattern::Tuple { pats, span } => {
+            Pattern::Tuple { pats, span, .. } => {
                 // Same form-preservation rule as the legacy formatter:
                 // bare `a, b := ...` must not gain parens.
                 let paren = self.source.as_bytes().get(span.start as usize) == Some(&b'(');
@@ -1881,6 +1881,7 @@ impl<'src, 'a> Ctx<'src, 'a> {
                 args,
                 named,
                 span,
+                ..
             } => {
                 // Pipeline chains (`a |> f(b)`) are desugared into nested
                 // `Call`s by the parser; re-emit their original source text
@@ -2098,7 +2099,7 @@ impl<'src, 'a> Ctx<'src, 'a> {
                     self.emit_expr(e);
                 }
             }
-            Expr::Try { expr, span } => {
+            Expr::Try { expr, span, .. } => {
                 // Preserve the source form: prefix `try <chain>` stays prefix
                 // (keeps `try a.b() + c` unambiguous), postfix `expr?` stays
                 // postfix. Both lower to the same node, so sniff the keyword.

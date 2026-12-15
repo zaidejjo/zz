@@ -1016,7 +1016,7 @@ impl Lowerer {
         pat: &zz_frontend::ast::Pattern,
     ) -> Vec<(String, zz_checker::Type)> {
         fn leaf(out: &mut Vec<(String, zz_checker::Type)>, lowerer: &Lowerer, p: &Pattern) {
-            if let Pattern::Binding { name } = p {
+            if let Pattern::Binding { name, .. } = p {
                 if let Some(ty) = lowerer.tp.bindings.get(&name.name) {
                     out.push((name.name.clone(), ty.clone()));
                 }
@@ -1067,7 +1067,7 @@ impl Lowerer {
                             ));
                             self.emit_destructure_global_pat(p, &e, names, out, global_init_done);
                         }
-                        Pattern::Binding { name } => {
+                        Pattern::Binding { name, .. } => {
                             let e = names.fresh("__de");
                             let err = names.fresh("_dee");
                             out.push_str(&format!("    int {err} = 0;\n"));
@@ -1107,7 +1107,7 @@ impl Lowerer {
                 }
             }
             // Non-tuple root (unreachable from the parser): bind directly.
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 if let Some((gid, gtype)) = names
                     .globals
                     .get(&name.name)

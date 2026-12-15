@@ -83,7 +83,7 @@ impl<'a> Rewriter<'a> {
 
     fn declare_pattern(pat: &Pattern, declare: &mut impl FnMut(&str)) {
         match pat {
-            Pattern::Binding { name } => declare(&name.name),
+            Pattern::Binding { name, .. } => declare(&name.name),
             Pattern::Variant { arg: Some(a), .. } => Self::declare_pattern(a, declare),
             Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
                 for p in pats {
@@ -353,7 +353,11 @@ impl<'a> Rewriter<'a> {
 
     pub(crate) fn rewrite_expr(&mut self, expr: &mut Expr) {
         match expr {
-            Expr::Ident { name, span } => {
+            Expr::Ident {
+                name,
+                span,
+                node_id,
+            } => {
                 if self.top.contains(name)
                     && !self.is_shadowed(name)
                     && !self.state_names.contains(name)
@@ -361,6 +365,7 @@ impl<'a> Rewriter<'a> {
                     *expr = Expr::Path {
                         parts: vec![self.ns.to_string(), name.clone()],
                         span: *span,
+                        node_id: *node_id,
                     };
                 }
             }
@@ -820,12 +825,18 @@ fn rewrite_call_expr(
             named,
             ..
         } => {
-            if let Expr::Ident { name, span } = callee.as_mut() {
+            if let Expr::Ident {
+                name,
+                span,
+                node_id,
+            } = callee.as_mut()
+            {
                 if !bound.contains(name) {
                     if let Some(path) = map.get(name) {
                         **callee = Expr::Path {
                             parts: path.clone(),
                             span: *span,
+                            node_id: *node_id,
                         };
                     }
                 }

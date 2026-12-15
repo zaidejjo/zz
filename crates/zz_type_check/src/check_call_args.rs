@@ -181,6 +181,7 @@ pub(crate) fn check_filled_slots(
                 ret_ty,
                 body,
                 span,
+                node_id: _,
             } = arg
             {
                 let expected = checker.unifier.resolve(&ps[i]);

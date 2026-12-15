@@ -441,24 +441,28 @@ mod tests {
         Expr::Int {
             value: n,
             span: Span::new(0, 1),
+            node_id: crate::ast::NodeId::default(),
         }
     }
     fn lit_bool(b: bool) -> Expr {
         Expr::Bool {
             value: b,
             span: Span::new(0, 1),
+            node_id: crate::ast::NodeId::default(),
         }
     }
     fn lit_str(s: &str) -> Expr {
         Expr::Str {
             value: s.into(),
             span: Span::new(0, 1),
+            node_id: crate::ast::NodeId::default(),
         }
     }
     fn lit_array(elems: Vec<Expr>) -> Expr {
         Expr::Array {
             elems,
             span: Span::new(0, 1),
+            node_id: crate::ast::NodeId::default(),
         }
     }
 

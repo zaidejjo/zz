@@ -161,7 +161,11 @@ impl<'a> Parser<'a> {
                 let span = ret_tok
                     .span
                     .join(value.as_ref().map(|e| e.span()).unwrap_or(ret_tok.span));
-                Stmt::Return { value, span }
+                Stmt::Return {
+                    value,
+                    span,
+                    node_id: self.node_id(),
+                }
             }
             // `x := expr` — short declaration with inference.
             TokenKind::Ident if self.peek_kind_at(1) == TokenKind::ColonEq => {
@@ -230,11 +234,17 @@ impl<'a> Parser<'a> {
             TokenKind::For => self.parse_for(),
             TokenKind::Break => {
                 let tok = self.advance();
-                Stmt::Break { span: tok.span }
+                Stmt::Break {
+                    span: tok.span,
+                    node_id: self.node_id(),
+                }
             }
             TokenKind::Continue => {
                 let tok = self.advance();
-                Stmt::Continue { span: tok.span }
+                Stmt::Continue {
+                    span: tok.span,
+                    node_id: self.node_id(),
+                }
             }
             TokenKind::Defer => {
                 let tok = self.advance();
@@ -243,6 +253,7 @@ impl<'a> Parser<'a> {
                 Stmt::Defer {
                     expr: Box::new(expr),
                     span,
+                    node_id: self.node_id(),
                 }
             }
             // `let x := 5` or `let x = 5` — `let` is not a ZZ keyword; use `:=`
@@ -389,6 +400,7 @@ impl<'a> Parser<'a> {
                 Stmt::Return {
                     value: None,
                     span: self.peek().span,
+                    node_id: self.node_id(),
                 }
             }
             // `public` is not a ZZ keyword; use `pub`
@@ -512,6 +524,7 @@ impl<'a> Parser<'a> {
                             },
                             value,
                             span,
+                            node_id: self.node_id(),
                             pub_: false,
                             is_const: false,
                             is_state: false,
@@ -529,6 +542,7 @@ impl<'a> Parser<'a> {
                         target: expr,
                         value,
                         span,
+                        node_id: self.node_id(),
                     };
                 }
                 // `expr OP= value` — compound assignment (`x += 1`).
@@ -549,6 +563,7 @@ impl<'a> Parser<'a> {
                         op,
                         value,
                         span,
+                        node_id: self.node_id(),
                     };
                 }
                 Stmt::Expr(expr)
@@ -647,7 +662,11 @@ impl<'a> Parser<'a> {
             self.error_here("`@link` requires a non-empty library name");
         }
         let span = at_tok.span.join(self.previous().span);
-        Stmt::Link { lib, span }
+        Stmt::Link {
+            lib,
+            span,
+            node_id: self.node_id(),
+        }
     }
 
     pub(crate) fn parse_extern_block(&mut self) -> Stmt {
@@ -785,6 +804,7 @@ impl<'a> Parser<'a> {
             abi: if abi.is_empty() { "C".to_string() } else { abi },
             items,
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -871,6 +891,7 @@ impl<'a> Parser<'a> {
             generics,
             fields,
             span,
+            node_id: self.node_id(),
             pub_,
         }
     }
@@ -992,6 +1013,7 @@ impl<'a> Parser<'a> {
             generics,
             methods,
             span,
+            node_id: self.node_id(),
             pub_,
             trait_name,
         }
@@ -1051,6 +1073,7 @@ impl<'a> Parser<'a> {
             name,
             methods,
             span,
+            node_id: self.node_id(),
             pub_,
             deprecated: None,
         }
@@ -1122,6 +1145,7 @@ impl<'a> Parser<'a> {
             iter: Box::new(iter),
             body,
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1164,6 +1188,7 @@ impl<'a> Parser<'a> {
                 items: Vec::new(),
                 span: import_tok.span.join(str_tok.span),
                 pub_,
+                node_id: self.node_id(),
             };
         }
         let mut path = Vec::new();
@@ -1214,6 +1239,7 @@ impl<'a> Parser<'a> {
             alias,
             items,
             span,
+            node_id: self.node_id(),
             pub_,
         }
     }
@@ -1231,6 +1257,7 @@ impl<'a> Parser<'a> {
             },
             value,
             span,
+            node_id: self.node_id(),
             pub_,
             is_const,
             is_state: false,
@@ -1281,6 +1308,7 @@ impl<'a> Parser<'a> {
             },
             value,
             span,
+            node_id: self.node_id(),
             pub_,
             is_const: true,
             is_state: false,
@@ -1324,6 +1352,7 @@ impl<'a> Parser<'a> {
             },
             value,
             span,
+            node_id: self.node_id(),
             pub_,
             is_const: false,
             is_state: true,
@@ -1337,7 +1366,11 @@ impl<'a> Parser<'a> {
                                          // `parse_block` eats the opening `{`; we only consume `atomic` here.
         let body = self.parse_block();
         let span = atomic_tok.span.join(body.span);
-        Stmt::Atomic { body, span }
+        Stmt::Atomic {
+            body,
+            span,
+            node_id: self.node_id(),
+        }
     }
 
     /// Parse `(a, b) := expr` — tuple destructuring declaration.
@@ -1369,9 +1402,11 @@ impl<'a> Parser<'a> {
             pat: Pattern::Tuple {
                 pats,
                 span: lparen.span.join(rparen),
+                node_id: self.node_id(),
             },
             value,
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1489,6 +1524,7 @@ impl<'a> Parser<'a> {
             generics,
             target,
             span,
+            node_id: self.node_id(),
             pub_,
         }
     }
@@ -1597,6 +1633,7 @@ impl<'a> Parser<'a> {
             generics,
             variants,
             span,
+            node_id: self.node_id(),
             pub_,
             variable,
         }
@@ -1625,9 +1662,11 @@ impl<'a> Parser<'a> {
             pat: Pattern::Tuple {
                 pats,
                 span: start.join(pat_end),
+                node_id: self.node_id(),
             },
             value,
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1682,6 +1721,7 @@ impl<'a> Parser<'a> {
                 },
                 value,
                 span,
+                node_id: self.node_id(),
                 pub_,
                 is_const,
                 is_state: false,
@@ -1700,6 +1740,7 @@ impl<'a> Parser<'a> {
             },
             value,
             span,
+            node_id: self.node_id(),
             pub_,
             is_const,
             is_state: false,
@@ -1763,6 +1804,7 @@ impl<'a> Parser<'a> {
             ret,
             body,
             span,
+            node_id: self.node_id(),
             pub_,
             decorators: Vec::new(),
         }
@@ -1972,8 +2014,10 @@ impl<'a> Parser<'a> {
                 body: Block {
                     stmts: Vec::new(),
                     span,
+                    node_id: self.node_id(),
                 },
                 span,
+                node_id: self.node_id(),
                 pub_: is_pub,
                 decorators: Vec::new(),
             };
@@ -2099,6 +2143,7 @@ impl<'a> Parser<'a> {
         Block {
             stmts,
             span: lbrace.span.join(end),
+            node_id: self.node_id(),
         }
     }
 }
@@ -2128,6 +2173,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
             pub_,
             is_const,
             is_state,
+            node_id,
         } => {
             span(&mut sp);
             Stmt::Decl {
@@ -2138,6 +2184,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
                 pub_,
                 is_const,
                 is_state,
+                node_id,
             }
         }
         Stmt::Import {
@@ -2146,6 +2193,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
             items,
             span: mut sp,
             pub_,
+            node_id,
         } => {
             span(&mut sp);
             Stmt::Import {
@@ -2154,6 +2202,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
                 items,
                 span: sp,
                 pub_,
+                node_id,
             }
         }
         Stmt::Func {
@@ -2165,6 +2214,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
             span: mut sp,
             pub_,
             decorators,
+            node_id,
         } => {
             span(&mut sp);
             Stmt::Func {
@@ -2176,6 +2226,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
                 span: sp,
                 pub_,
                 decorators,
+                node_id,
             }
         }
         Stmt::Struct {
@@ -2184,6 +2235,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
             fields,
             span: mut sp,
             pub_,
+            node_id,
         } => {
             span(&mut sp);
             Stmt::Struct {
@@ -2192,6 +2244,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
                 fields,
                 span: sp,
                 pub_,
+                node_id,
             }
         }
         Stmt::Impl {
@@ -2201,6 +2254,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
             span: mut sp,
             pub_,
             trait_name,
+            node_id,
         } => {
             span(&mut sp);
             Stmt::Impl {
@@ -2210,6 +2264,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
                 span: sp,
                 pub_,
                 trait_name,
+                node_id,
             }
         }
         other => other,
@@ -2259,6 +2314,45 @@ mod import_segment_tests {
             import_of("import std.http"),
             (vec!["std".to_string(), "http".to_string()], None)
         );
+    }
+
+    #[test]
+    fn node_ids_are_nonzero_and_unique() {
+        use zz_span_ast::ast::{Expr, Stmt};
+        let parsed = parse("x := 1 + 2");
+        assert!(parsed.errors.is_empty());
+        let Some(Stmt::Decl {
+            value:
+                Expr::Binary {
+                    left,
+                    right,
+                    node_id,
+                    ..
+                },
+            node_id: decl_id,
+            ..
+        }) = parsed.program.stmts.first()
+        else {
+            panic!(
+                "expected decl with binary value: {:?}",
+                parsed.program.stmts
+            );
+        };
+        let (Expr::Int { node_id: l, .. }, Expr::Int { node_id: r, .. }) =
+            (left.as_ref(), right.as_ref())
+        else {
+            panic!("expected int literals");
+        };
+        let ids = [*decl_id, *node_id, *l, *r];
+        assert!(
+            ids.iter().all(|id| id.0 != 0),
+            "synthetic id leaked: {ids:?}"
+        );
+        for i in 0..ids.len() {
+            for j in i + 1..ids.len() {
+                assert_ne!(ids[i], ids[j], "duplicate node id: {ids:?}");
+            }
+        }
     }
 
     #[test]

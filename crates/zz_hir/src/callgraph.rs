@@ -1036,6 +1036,7 @@ pub fn prune_program(tp: &TypedProgram, reach: &ReachableSet) -> TypedProgram {
                 generics,
                 methods,
                 trait_name,
+                node_id,
                 ..
             } => {
                 let tname = name.join(".");
@@ -1059,6 +1060,7 @@ pub fn prune_program(tp: &TypedProgram, reach: &ReachableSet) -> TypedProgram {
                         span: stmt.span(),
                         pub_: false,
                         trait_name: trait_name.clone(),
+                        node_id: *node_id,
                     });
                 }
             }

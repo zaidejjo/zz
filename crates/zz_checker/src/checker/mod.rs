@@ -410,6 +410,7 @@ fn check_program_impl(
             target,
             span,
             pub_,
+            ..
         } = stmt
         {
             let full_name = name.join(".");
@@ -504,6 +505,7 @@ fn check_program_impl(
             span,
             pub_,
             variable,
+            ..
         } = stmt
         {
             let full_name = name.join(".");
@@ -592,9 +594,9 @@ fn check_program_impl(
         let Stmt::Trait {
             name,
             methods,
-            span: _,
             pub_,
             deprecated: deprecated_opt,
+            ..
         } = stmt
         else {
             continue;
@@ -1173,6 +1175,7 @@ fn check_program_impl(
     let top_block = zz_span_ast::ast::Block {
         stmts: program.stmts.clone(),
         span: program.span,
+        node_id: zz_span_ast::ast::NodeId::default(),
     };
     let z19 = zz_type_check::check_z0019_in_block(&checker, &top_block);
     checker.errors.extend(z19);
