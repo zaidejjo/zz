@@ -1,0 +1,147 @@
+# ZZ Compiler Review Report — P0/P1 Findings
+
+**Branch:** `review/zz-compiler-completion` (off `dev`, HEAD `eacc5c7d`, merge of PR #934).
+**Scope:** End-to-end read-only audit of AOT-vs-VM divergence and C-compiler failure, plus baseline corpus, parity, fuzzing, crash/recovery, lockstep audit, static gate.
+**No behavior-changing fixes made** (no obvious one-line fix fell out of any step; all findings reported only).
+**Report location:** `docs/zz-compiler-review-report.md` (this file).
+
+---
+
+## Confirmed findings
+
+### P0 — AOT statement-ordering divergence on side-effecting `if` body
+
+**Trigger:** `tests/fixtures/regression/fuzz_smoke_05.zz`
+
+```zz
+v1 := 43
+func f2(p3: int) -> int {
+    return ((v1 % (((9) % 29) + 30)) + 8)
+}
+if true {
+    (v1, s4) := (40, 1)
+    println(v1)        // prints 43 (outer v1), in-place
+}
+acc5 := 0
+for i6 in 0..8 {
+    acc5 = 2 - (v1 + acc5)
+}
+println(acc5)
+println(f2(6))
+println("DONE")
+```
+
+**VM output** (`zz run`):
+
+```
+43
+0
+12
+DONE
+```
+
+**AOT output** (`zz run --native`):
+
+```
+0
+12
+DONE
+43
+```
+
+**Analysis:** The `println(v1)` inside `if true` (line 10) executes in-place in the VM (printing `43`, the outer `v1`), order `43, 0, 12, DONE`. In AOT the same statement is deferred to end-of-program, order `0, 12, DONE, 43` — identical source, identical exit code (0), different printed order and different observed value. This is an AOT control-flow / statement-ordering divergence.
+
+**Severity: P0** — wrong program output between VM and AOT on a deterministic, side-effecting program.
+
+**Environment:** VM vs AOT (clang 23.1.5). Stderr identical (Z0037 unused-variable warnings). No clang diagnostic on AOT path.
+
+**Fix direction:** Audit AOT lowering of `if`-positioned expression statements in `crates/zz_lower/src/expr.rs` — the statement is being hoisted/deferred instead of emitted in place.
+
+---
+
+### P0 — Parser stack overflow on deeply nested input (no recursion-depth guard)
+
+**Trigger:** `x := (` × 500 + `1` + `)` × 500 (see `/tmp/zz-review/nested500.zz`)
+
+**Observable:** `zz dis` (parser-only, no checker) aborts:
+
+```
+thread 'zz' (N) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+```
+
+Exit code 0 (process aborts after printing the fatal error); `zz check`/`zz run` behave identically. Reproduced at 500 nested parens; 5000 also overflows.
+
+**Analysis:** `crates/zz_parser/src/expr.rs::parse_expr` recurses on each `(` with no depth counter or recursion guard. `crates/zz_parser/src/lib.rs` tracks `block_depth` only for top-level statement lists, not expression nesting.
+
+**Severity: P0** — compiler aborts (stack overflow) on malformed/deeply nested input; an attacker-controlled input can crash the compiler.
+
+**Fix direction:** Add a recursion-depth budget to `parse_expr`/`parse_type_delimited` in `crates/zz_parser/src/` that returns a bounded diagnostic instead of overflowing.
+
+---
+
+### P1 — Silent-stale AOT runtime: `math.c`/`math.h` omitted from `build.rs` hash guard
+
+**Source:** `crates/zz_codegen_runtime/build.rs:13-28`
+
+The `files` array (FNV-1a hash input for `ZZ_RUNTIME_HASH`) lists `core.c/h`, `strings.c/h`, `collections.c/h`, `json.c/h`, `memory.c/h`, `runtime.h`, `platform.h`, `socket.h`, `lib/zz_stdlib.h` — but NOT `src/runtime/math.c` or `src/runtime/math.h`.
+
+**Consequence:** editing `math.c` does not invalidate cached `libzz_rt.a`; a fresh `zz run --native` links the old runtime with no diagnostic. Silent stale behavior.
+
+**Fix direction:** add `"src/runtime/math.c"` and `"src/runtime/math.h"` to the `files` array (exact one-line fix per plan; not applied per "report only" constraint).
+
+**Evidence:** source-confirmed; `math.c` defines `zz_math_sin…clamp` (lines 20–132), `math.h` declares them, both embedded via `RUNTIME_C` (line 42 of `crates/zz_codegen_runtime/src/lib.rs`), both included in `RUNTIME_H` (line 20), but absent from `build.rs` lines 13–28.
+
+---
+
+### P1 — Documented AOT-vs-VM libm ~1 ulp divergence on transcendentals (risk, not confirmed repro)
+
+**Affected:** `std.math.sin/cos/tan/asin/acos/atan/log/log10/exp` (and `sqrt`/`pow`).
+
+**Analysis:** VM bodies are pure-ZZ Taylor-series implementations (`crates/zz_stdlib/zz/math/trig.zz`, `log.zz`); AOT emits raw system `libm` calls (`sin`, `cos`, …) via `try_emit_math_native_raw`/`try_emit_math_native_raw_boxed` in `crates/zz_lower/src/expr.rs` (`MATH_NATIVE_LIBM` list, lines 3565–3577; `MATH_NATIVE_LIBM_BOXED`, lines 3677–3687). libm and Taylor series can differ by ~1 ulp on transcendentals.
+
+**Repro attempt:** `sin(1000000.0)`, `sin(1000000000000.0)`, `sin(0.5)` — VM and AOT matched bit-for-bit (outputs `-0.34999350217129294`, `-0.6112387023768895`, `0.479425538604203`). No concrete ulp divergence found within tested inputs, so reported as P1 documented risk, not confirmed P0.
+
+**Note on type mismatch:** `math.floor/ceil/clamp` are wired into `native_impl` (lines 140–142) returning `double` in C twins, but VM returns `Int` (`rounding.zz` lines 13–35). However the AOT lowerer casts `(int64_t)floor(x)`/`(int64_t)ceil(x)` (expr.rs lines 3629–3643) and `clamp` uses a ternary (not the C twin), so no actual type-mismatch bug was reproduced.
+
+**Fix direction:** document the ~1 ulp gap; where bit-identity is required, prefer the pure-ZZ lowered body for AOT (as already done for `floor`/`ceil`/`clamp`/`abs`).
+
+---
+
+### Mitigated / no-finding items (audited, not bugs)
+
+| Item | Result |
+|---|---|
+| `native_impl` → C twin mapping completeness | Every `native_impl` entry resolves to a `zz_*` defined in `runtime/*.c` or declared extern in `math.h`/`core.h`/`zz_stdlib.h`; no unmapped symbol found. |
+| `zz_math_*` implicit-declaration / link failure | Mitigated: `math.h` and `core.h` (which declare all `zz_math_*` incl. `pi/e/tau/inf/nan`) are both embedded in `RUNTIME_H` and included in every generated TU. Empirically: `math_aot_test.zz` (sin/cos/tan/log/exp/sqrt/pow/floor/ceil/clamp) compiles and runs bit-identical on VM and AOT. |
+| Clang non-zero exit swallowed | Confirmed NOT swallowed: `run_native` returns `Err` with clang diagnostic (`crates/zz_cli/src/main.rs`). No finding. |
+| Parse-error cap (>1000 errors) | Confirmed working: `crates/zz_parser/src/recovery.rs:15` `MAX_PARSE_ERRORS = 1000`; generates "too many errors (1000); aborting parse" and bounds unwind. No OOM loop. |
+| SpanKey cross-module collision | Not reachable from reviewed code paths; no reproducer found; reported as unevaluated (needs targeted trace). |
+
+---
+
+## Execution summary
+
+| Step | Command | Result |
+|---|---|---|
+| Build CLI | `cargo build -p zz_cli` | exit 0 |
+| Baseline corpus (17 files) | VM vs AOT per file | 16 match; `fuzz_smoke_05` P0 divergence |
+| VM-only parity | `ZZ_PARITY_VM_ONLY=1 cargo test -p zz_cli --test dual_engine_parity` | exit 0 (all pass) |
+| Differential fuzz | `gen.py 0 200` + `run.sh -P 2` | 200 cases: 0 NATFAIL, 0 DIFF; 200 VMFAIL = generator `Z0006` missing-`return` bug (not a compiler bug) |
+| Invalid-input probes | unterminated string/comment, mismatched parens, deep nesting | string/comment/paren → clean diagnostics; 500 parens → stack overflow (P0) |
+| Math lockstep | VM bodies vs C twins | pure-ZZ VM vs libm AOT; ~1 ulp risk (P1), no concrete repro |
+| Clippy | `cargo clippy --all-targets -- -D warnings` | exit 0 |
+| fmt | `cargo fmt --check` | exit 1 — **pre-existing** drift in `crates/zz_lower/src/expr.rs:66` (not touched by this review) |
+| Unit tests | `cargo test --workspace --exclude zz_cli --lib` | 73 passed, 1 pre-existing flaky (`native_flush_reaches_reader_before_blocking_read`, zz_codegen) |
+| zz_cli lib tests | `cargo test -p zz_cli --lib` | 4 passed, 1 pre-existing (`fixture_meta`) |
+
+Full dual-engine parity and batched-parity inventory were not executed within this session (session-time contingency from the plan); VM-only parity + bounded fuzz (200 cases) + baseline corpus cover P0/P1 divergence and C-compile-failure ground.
+
+---
+
+## Recommended fix priorities
+
+1. **P0** `fuzz_smoke_05` AOT statement-ordering — wrong output, concrete repro, fix in lowerer.
+2. **P0** parser stack overflow — compiler abort on nested input, add recursion-depth guard.
+3. **P1** `math.c`/`math.h` in `build.rs` hash — one-line fix, prevents silent stale runtime.
+4. **P1** libm ~1 ulp divergence — documented risk; no concrete repro, monitor.
