@@ -7,7 +7,7 @@ use zz_span_ast::ast::{
 };
 use zz_span_ast::Span;
 
-use super::Parser;
+use super::{Parser, MAX_PAREN_DEPTH};
 
 impl<'a> Parser<'a> {
     // --- expressions ------------------------------------------------------
@@ -1055,6 +1055,16 @@ impl<'a> Parser<'a> {
             TokenKind::LParen => {
                 let lparen = self.advance();
                 self.push_delim(TokenKind::LParen, lparen.span);
+                // Guard against stack overflow on deeply nested input.
+                self.paren_depth += 1;
+                if self.paren_depth > MAX_PAREN_DEPTH {
+                    self.push_error(error_at(
+                        "expression nesting too deep — flatten the expression",
+                        tok.span,
+                    ));
+                    self.paren_depth -= 1;
+                    return dummy_expr(tok.span);
+                }
                 // Check for empty tuple `()`
                 if self.at(TokenKind::RParen) {
                     let rparen = self.advance().span;
@@ -1096,6 +1106,7 @@ impl<'a> Parser<'a> {
                 let end = if self.eat_close(TokenKind::RParen) {
                     let rparen = self.previous().span;
                     self.pop_delim(TokenKind::RParen, rparen);
+                    self.paren_depth -= 1;
                     rparen
                 } else {
                     self.error_missing_close(

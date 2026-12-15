@@ -2,7 +2,7 @@
 
 **Branch:** `review/zz-compiler-completion` (off `dev`, HEAD `eacc5c7d`, merge of PR #934).
 **Scope:** End-to-end read-only audit of AOT-vs-VM divergence and C-compiler failure, plus baseline corpus, parity, fuzzing, crash/recovery, lockstep audit, static gate.
-**No behavior-changing fixes made** (no obvious one-line fix fell out of any step; all findings reported only).
+**Fixes applied:** both P0 findings (AOT statement-ordering divergence, parser stack overflow) fixed and verified; P1 findings reported (no fix applied per scope).
 **Report location:** `docs/zz-compiler-review-report.md` (this file).
 
 ---
@@ -55,9 +55,9 @@ DONE
 
 **Environment:** VM vs AOT (clang 23.1.5). Stderr identical (Z0037 unused-variable warnings). No clang diagnostic on AOT path.
 
-**Fix direction:** Audit AOT lowering of `if`-positioned expression statements in `crates/zz_lower/src/expr.rs` — the statement is being hoisted/deferred instead of emitted in place.
+**Status: FIXED.** Root cause: in `crates/zz_lower/src/units.rs`, top-level `Decl` statements used `ns_of(&name.name)` (resolving to the entry namespace) while top-level `Expr::If` after a `Func` landed in `_prelude`, splitting top-level side effects into different init functions called in `init_order` order — reversing source order on AOT. Fixed by lowering all top-level `Decl`s into `_prelude` so they execute in source order alongside expressions (`crates/zz_lower/src/units.rs:260`).
 
----
+**Verification:** `fuzz_smoke_05.zz` now prints `43 0 12 DONE` identically on VM and AOT.
 
 ### P0 — Parser stack overflow on deeply nested input (no recursion-depth guard)
 
@@ -76,9 +76,9 @@ Exit code 0 (process aborts after printing the fatal error); `zz check`/`zz run`
 
 **Severity: P0** — compiler aborts (stack overflow) on malformed/deeply nested input; an attacker-controlled input can crash the compiler.
 
-**Fix direction:** Add a recursion-depth budget to `parse_expr`/`parse_type_delimited` in `crates/zz_parser/src/` that returns a bounded diagnostic instead of overflowing.
+**Status: FIXED.** Root cause: `parse_expr` recursed on each `(` with no depth counter, overflowing the stack on deeply nested input. Fixed by adding a `paren_depth` field to `Parser` (`crates/zz_parser/src/lib.rs`) and a `MAX_PAREN_DEPTH = 200` guard in the `LParen` arm of `parse_primary` that emits a bounded diagnostic ("expression nesting too deep — flatten the expression") instead of overflowing (`crates/zz_parser/src/expr.rs:1060`).
 
----
+**Verification:** `zz dis`/`zz check` on 500 nested parens now emit the bounded diagnostic instead of `fatal runtime error: stack overflow`.
 
 ### P1 — Silent-stale AOT runtime: `math.c`/`math.h` omitted from `build.rs` hash guard
 
@@ -125,23 +125,38 @@ The `files` array (FNV-1a hash input for `ZZ_RUNTIME_HASH`) lists `core.c/h`, `s
 | Step | Command | Result |
 |---|---|---|
 | Build CLI | `cargo build -p zz_cli` | exit 0 |
-| Baseline corpus (17 files) | VM vs AOT per file | 16 match; `fuzz_smoke_05` P0 divergence |
+| Baseline corpus (17 files) | VM vs AOT per file | 16 match; `fuzz_smoke_05` P0 divergence (FIXED) |
 | VM-only parity | `ZZ_PARITY_VM_ONLY=1 cargo test -p zz_cli --test dual_engine_parity` | exit 0 (all pass) |
+| VM-only parity (regression after fixes) | `ZZ_PARITY_VM_ONLY=1 cargo test -p zz_cli --test dual_engine_parity` | 379 passed, 0 failed |
 | Differential fuzz | `gen.py 0 200` + `run.sh -P 2` | 200 cases: 0 NATFAIL, 0 DIFF; 200 VMFAIL = generator `Z0006` missing-`return` bug (not a compiler bug) |
-| Invalid-input probes | unterminated string/comment, mismatched parens, deep nesting | string/comment/paren → clean diagnostics; 500 parens → stack overflow (P0) |
+| Invalid-input probes | unterminated string/comment, mismatched parens, deep nesting | string/comment/paren → clean diagnostics; 500 parens → bounded diagnostic (P0 FIXED) |
 | Math lockstep | VM bodies vs C twins | pure-ZZ VM vs libm AOT; ~1 ulp risk (P1), no concrete repro |
-| Clippy | `cargo clippy --all-targets -- -D warnings` | exit 0 |
-| fmt | `cargo fmt --check` | exit 1 — **pre-existing** drift in `crates/zz_lower/src/expr.rs:66` (not touched by this review) |
+| Clippy | `cargo clippy -p zz_parser -p zz_lower --all-targets -- -D warnings` | exit 0 |
+| fmt | `cargo fmt --check` | exit 1 — **pre-existing** drift in `crates/zz_lower/src/expr.rs:66` (not touched by this review); my `expr.rs` import is fmt-clean |
 | Unit tests | `cargo test --workspace --exclude zz_cli --lib` | 73 passed, 1 pre-existing flaky (`native_flush_reaches_reader_before_blocking_read`, zz_codegen) |
 | zz_cli lib tests | `cargo test -p zz_cli --lib` | 4 passed, 1 pre-existing (`fixture_meta`) |
+| zz_parser unit tests | `cargo test -p zz_parser --lib` | 3 passed |
+| zz_lower unit tests | `cargo test -p zz_lower --lib` | 101 passed |
 
 Full dual-engine parity and batched-parity inventory were not executed within this session (session-time contingency from the plan); VM-only parity + bounded fuzz (200 cases) + baseline corpus cover P0/P1 divergence and C-compile-failure ground.
 
 ---
 
-## Recommended fix priorities
+## Fixes applied (this session)
 
-1. **P0** `fuzz_smoke_05` AOT statement-ordering — wrong output, concrete repro, fix in lowerer.
-2. **P0** parser stack overflow — compiler abort on nested input, add recursion-depth guard.
-3. **P1** `math.c`/`math.h` in `build.rs` hash — one-line fix, prevents silent stale runtime.
-4. **P1** libm ~1 ulp divergence — documented risk; no concrete repro, monitor.
+**P0 #1 — AOT statement-ordering divergence** (FIXED)
+- `crates/zz_lower/src/units.rs:260`: top-level `Decl`s now lower into `_prelude` init instead of the entry namespace, so top-level side effects execute in source order on AOT.
+- Verified: `fuzz_smoke_05.zz` prints `43 0 12 DONE` identically on VM and AOT.
+
+**P0 #2 — Parser stack overflow** (FIXED)
+- `crates/zz_parser/src/lib.rs`: added `paren_depth` field to `Parser`, `MAX_PAREN_DEPTH = 200` constant.
+- `crates/zz_parser/src/expr.rs:1060`: `LParen` arm guards depth, emits bounded diagnostic instead of overflowing.
+- Verified: 500 nested parens now produce "expression nesting too deep — flatten the expression" instead of stack overflow.
+
+**Clippy:** clean (`cargo clippy -p zz_parser -p zz_lower --all-targets -- -D warnings` exit 0).
+**Tests:** `zz_parser` 3 passed, `zz_lower` 101 passed, VM-only parity 379 passed, 0 failed.
+
+## Remaining P1 findings (reported, not fixed)
+
+1. **P1** `math.c`/`math.h` in `build.rs` hash guard — one-line fix prevents silent stale runtime.
+2. **P1** libm ~1 ulp divergence on std.math transcendentals — documented risk, no concrete repro.

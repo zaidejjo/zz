@@ -77,6 +77,7 @@ pub fn parse(source: &str) -> Parsed {
         pending_gt: 0,
         no_union: false,
         aborted: false,
+        paren_depth: 0,
         source,
     };
     let program = parser.parse_program();
@@ -117,8 +118,15 @@ fn closer_for(open: TokenKind) -> &'static str {
         _ => "}",
     }
 }
+/// Maximum parenthesized-expression nesting depth before the parser
+/// refuses to recurse and emits a bounded diagnostic instead of
+/// overflowing the stack. 200 nested parens ≈ 200 recursive `parse_expr`
+/// frames plus expression lowering frames; well under a typical 8 MiB
+/// Rust stack, yet deep enough for any legitimate program.
+pub(crate) const MAX_PAREN_DEPTH: u32 = 200;
 
 struct Parser<'a> {
+
     toks: Vec<Token<'a>>,
     pos: usize,
     errors: Vec<RawDiag>,
@@ -145,6 +153,9 @@ struct Parser<'a> {
     /// Set once [`MAX_PARSE_ERRORS`] is hit: further diagnostics are dropped
     /// and the cursor is parked on Eof so the parse unwinds immediately.
     aborted: bool,
+    /// Parenthesized-expression nesting depth: guards against stack
+    /// overflow on deeply nested input like `((((...))))`.
+    paren_depth: u32,
 }
 
 impl<'a> Parser<'a> {

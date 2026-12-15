@@ -257,7 +257,13 @@ impl Lowerer {
                     is_state,
                     ..
                 } => {
-                    let ns = ns_of(&name.name).to_string();
+                    // Top-level declarations belong to the single top-level
+                    // init (`_prelude`) so they execute in source order
+                    // alongside top-level expressions. Using `ns_of` here
+                    // splits `Decl`s into the entry namespace while
+                    // `Stmt::Expr` after a `Func` lands in `_prelude`,
+                    // reordering top-level side effects on AOT (#P0).
+                    let ns = PRELUDE_NS.to_string();
                     current_ns = ns.clone();
                     if !is_pkg_ns(&ns) {
                         program_ns.insert(ns.clone());
