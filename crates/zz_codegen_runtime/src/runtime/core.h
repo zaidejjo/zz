@@ -180,22 +180,27 @@ static inline void zz_flat_str_array_at(const zz_flat_str_array *f, size_t i,
 void zz_release_flat_str_array(zz_flat_str_array *f);
 
 // ---- relaxed ARC: single-threaded non-atomic fast path ---------------
-// `ZZ_ARC_RELAXED=1` makes retain/release use plain (non-atomic)
-// increments/decrements. Atomics are pure overhead when no thread
-// contends, but they are required for `spawn`/`chan`/`task`/channels.
-// Opt-in and UNSAFE for multi-threaded programs: only set it for
-// single-threaded `zz_main` programs (nothing reachable uses spawn,
-// channels, or tasks). Arrays/dicts/funcs/bytes still go through the
-// atomic helpers in memory.c/collections.c; strings/ranges/objects/vboxes
+// `ZZ_ARC_RELAXED` controls whether retain/release use plain (non-atomic)
+// increments/decrements. Non-atomic is the DEFAULT: single-threaded
+// `zz_main` programs skip the atomic RMW on every boxed value touch.
+// Atomics are required for `spawn`/`chan`/`task`/channels, so programs
+// using concurrency must opt back in with `ZZ_ARC_RELAXED=0`.
+// UNSAFE if any reachable code spawns threads or passes boxes across
+// threads without that opt-out. Arrays/dicts/funcs/bytes still go through
+// the atomic helpers in memory.c/collections.c; strings/ranges/objects/vboxes
 // (the inline paths below) are covered here.
 static __thread int zz_arc_relaxed = -1;  // -1 = unprobed
 
 static inline int zz_arc_relaxed_enabled(void) {
     if (zz_arc_relaxed < 0) {
         const char *v = getenv("ZZ_ARC_RELAXED");
-        zz_arc_relaxed =
-            v && (v[0] == '1' || v[0] == 't' || v[0] == 'T' ||
-                  v[0] == 'y' || v[0] == 'Y');
+        if (!v) {
+            zz_arc_relaxed = 1;  // default ON: no atomics in the single-threaded case
+        } else {
+            zz_arc_relaxed =
+                v[0] == '1' || v[0] == 't' || v[0] == 'T' ||
+                v[0] == 'y' || v[0] == 'Y';
+        }
     }
     return zz_arc_relaxed;
 }
