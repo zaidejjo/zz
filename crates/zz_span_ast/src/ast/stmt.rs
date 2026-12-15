@@ -1,6 +1,7 @@
 //! Statement AST nodes.
 
 use crate::ast::expr::{Expr, Ident, Pattern};
+use crate::ast::id::NodeId;
 use crate::ast::types::{BinOp, Ty};
 use crate::span::Span;
 
@@ -78,6 +79,7 @@ pub struct TypeParam {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub span: Span,
+    pub node_id: NodeId,
 }
 
 /// Top-level program.
@@ -151,6 +153,7 @@ pub enum Stmt {
         pub_: bool,
         is_const: bool,
         is_state: bool,
+        node_id: NodeId,
     },
     /// `import std.str` — a dotted path of identifiers, optionally aliased
     /// (`import std.str as s`), with optional selective items
@@ -162,6 +165,7 @@ pub enum Stmt {
         items: Vec<ImportItem>,
         span: Span,
         pub_: bool,
+        node_id: NodeId,
     },
     Func {
         name: Vec<String>,
@@ -174,10 +178,12 @@ pub enum Stmt {
         /// Explicit decorators (`@name` / `@name(args)`) awaiting the
         /// compile-time desugar pass. Always empty after expansion.
         decorators: Vec<Decorator>,
+        node_id: NodeId,
     },
     Return {
         value: Option<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     /// `struct Point { x: int, y: int }` — a named record type.
     /// For cross-module: `struct shapes.Point { ... }` stores ["shapes", "Point"].
@@ -189,6 +195,7 @@ pub enum Stmt {
         fields: Vec<(Ident, Ty)>,
         span: Span,
         pub_: bool,
+        node_id: NodeId,
     },
     /// `trait Draw { func draw(self) }` — a static-dispatch trait
     /// declaration. Methods are signatures only (no bodies, no generics);
@@ -203,6 +210,7 @@ pub enum Stmt {
         /// Optional `#[deprecated]` span — when set, using this trait as
         /// a bound emits a deprecation warning.
         deprecated: Option<Span>,
+        node_id: NodeId,
     },
     /// `impl Point { func dist(self) -> int { ... } }` — method block.
     /// Methods inside are registered as `TypeName.method_name` functions.
@@ -223,6 +231,7 @@ pub enum Stmt {
         /// `Some(trait_path)` for `impl Trait for Type`, `None` for an
         /// inherent `impl Type`.
         trait_name: Option<Vec<String>>,
+        node_id: NodeId,
     },
     /// `type Tokens = [Token]` — a named type alias. Generic aliases
     /// take plain parameters (`type Pair<T> = (T, T)`); use sites name
@@ -235,6 +244,7 @@ pub enum Stmt {
         target: Ty,
         span: Span,
         pub_: bool,
+        node_id: NodeId,
     },
     /// `enum Token { IntLit(int), Eof }` — a user-defined tagged union.
     /// Each variant holds an optional single payload type (any type,
@@ -257,6 +267,7 @@ pub enum Stmt {
         span: Span,
         pub_: bool,
         variable: bool,
+        node_id: NodeId,
     },
     /// `for x in xs { ... }` or `for k, v in dict { ... }` — iterate an
     /// array, range, or dictionary.
@@ -265,17 +276,21 @@ pub enum Stmt {
         iter: Box<Expr>,
         body: Block,
         span: Span,
+        node_id: NodeId,
     },
     Break {
         span: Span,
+        node_id: NodeId,
     },
     Continue {
         span: Span,
+        node_id: NodeId,
     },
     /// `defer expr` — schedule expr to run when the enclosing scope exits.
     Defer {
         expr: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     /// `atomic { ... }` — execute the body while holding the shared state
     /// lock. Contextual keyword: `atomic` at statement start followed by `{`.
@@ -283,12 +298,14 @@ pub enum Stmt {
     Atomic {
         body: Block,
         span: Span,
+        node_id: NodeId,
     },
     /// `target = value` — assignment to a variable or struct field.
     Assign {
         target: Expr,
         value: Expr,
         span: Span,
+        node_id: NodeId,
     },
     /// `target OP= value` (`x += 1`, `arr[i] *= 2`) — compound
     /// assignment. Semantically `target = target OP value` with the
@@ -298,23 +315,27 @@ pub enum Stmt {
         op: BinOp,
         value: Expr,
         span: Span,
+        node_id: NodeId,
     },
     /// Tuple destructuring: `(a, b) := expr`
     Destructure {
         pat: Pattern,
         value: Expr,
         span: Span,
+        node_id: NodeId,
     },
     /// `extern "C" { func strlen(s: *const u8) -> int ... }` — raw C signatures.
     ExternBlock {
         abi: String,
         items: Vec<ExternFunc>,
         span: Span,
+        node_id: NodeId,
     },
     /// `@link("sqlite3")` — request `-lsqlite3` at native link time.
     Link {
         lib: String,
         span: Span,
+        node_id: NodeId,
     },
     Expr(Expr),
 }
@@ -330,8 +351,8 @@ impl Stmt {
             | Stmt::TypeAlias { span, .. }
             | Stmt::Enum { span, .. }
             | Stmt::For { span, .. }
-            | Stmt::Break { span }
-            | Stmt::Continue { span }
+            | Stmt::Break { span, .. }
+            | Stmt::Continue { span, .. }
             | Stmt::Defer { span, .. }
             | Stmt::Assign { span, .. }
             | Stmt::Atomic { span, .. } => *span,

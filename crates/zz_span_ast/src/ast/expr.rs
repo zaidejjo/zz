@@ -1,5 +1,6 @@
 //! Expression AST nodes.
 
+use crate::ast::id::NodeId;
 use crate::ast::types::Ty;
 use crate::span::Span;
 
@@ -19,32 +20,39 @@ pub struct MatchArm {
     pub guard: Option<Expr>,
     pub body: Expr,
     pub span: Span,
+    pub node_id: NodeId,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pattern {
     Wildcard {
         span: Span,
+        node_id: NodeId,
     },
     Binding {
         name: Ident,
+        node_id: NodeId,
     },
     Literal {
         value: Lit,
         span: Span,
+        node_id: NodeId,
     },
     Variant {
         name: String,
         arg: Option<Box<Pattern>>,
         span: Span,
+        node_id: NodeId,
     },
     Tuple {
         pats: Vec<Pattern>,
         span: Span,
+        node_id: NodeId,
     },
     Or {
         pats: Vec<Pattern>,
         span: Span,
+        node_id: NodeId,
     },
 }
 
@@ -69,83 +77,99 @@ pub enum Expr {
     Int {
         value: i64,
         span: Span,
+        node_id: NodeId,
     },
     Float {
         value: f64,
         span: Span,
+        node_id: NodeId,
     },
     Str {
         value: String,
         span: Span,
+        node_id: NodeId,
     },
     Bool {
         value: bool,
         span: Span,
+        node_id: NodeId,
     },
     Ident {
         name: String,
         span: Span,
+        node_id: NodeId,
     },
     /// Dotted path: `std.str.length`. Resolved as a single qualified name.
     Path {
         parts: Vec<String>,
         span: Span,
+        node_id: NodeId,
     },
     /// Interpolated string: `"Hello {name}"`. Parts alternate between
     /// literal text and embedded expressions.
     Fmt {
         parts: Vec<FmtPart>,
         span: Span,
+        node_id: NodeId,
     },
     /// Parenthesized expression. Kept in the AST so the printer preserves the
     /// parens (round-trip fidelity); the checker/interpreter just unwrap it.
     Paren {
         expr: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     /// Tuple literal: `(a, b, c)`.
     Tuple {
         items: Vec<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     Unary {
         op: UnOp,
         expr: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     Binary {
         op: BinOp,
         left: Box<Expr>,
         right: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
         named: Vec<(Ident, Expr)>,
         span: Span,
+        node_id: NodeId,
     },
     Closure {
         params: Vec<Param>,
         ret_ty: Option<Ty>,
         body: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     If {
         cond: Box<Expr>,
         then: Block,
         els: Option<Box<Expr>>,
         span: Span,
+        node_id: NodeId,
     },
     While {
         cond: Box<Expr>,
         body: Block,
         span: Span,
+        node_id: NodeId,
     },
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
         span: Span,
+        node_id: NodeId,
     },
     IfLet {
         pat: Pattern,
@@ -153,6 +177,7 @@ pub enum Expr {
         then: Block,
         els: Option<Box<Expr>>,
         span: Span,
+        node_id: NodeId,
     },
     /// Type test: `expr is T`. Evaluates to `bool`; when used as an `if`
     /// condition it narrows `expr` (when it is a variable) to `T` in the
@@ -161,12 +186,14 @@ pub enum Expr {
         expr: Box<Expr>,
         ty: Box<Ty>,
         span: Span,
+        node_id: NodeId,
     },
     /// `?` postfix or prefix `try <postfix-chain>`: unwrap Option/Result or propagate.
     /// `try a.b().c()` = whole chain; `try a.b() + c` = only `a.b()`.
     Try {
         expr: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     Block(Block),
     /// Variant constructor: `.ok(x)`, `.err(e)`, `.some(x)`, `.none`.
@@ -174,17 +201,20 @@ pub enum Expr {
         name: String,
         arg: Option<Box<Expr>>,
         span: Span,
+        node_id: NodeId,
     },
     /// Array literal: `[10, 20, 30]`.
     Array {
         elems: Vec<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     /// Dictionary literal: `{"name": "Zaid", "age": 20}`. Entries are
     /// `(key, value)` pairs.
     Dict {
         entries: Vec<(Expr, Expr)>,
         span: Span,
+        node_id: NodeId,
     },
     /// Field access on a non-trivial base: `makePoint().x`. Pure identifier
     /// chains (`p.x`) parse as [`Expr::Path`] instead.
@@ -192,24 +222,28 @@ pub enum Expr {
         obj: Box<Expr>,
         name: String,
         span: Span,
+        node_id: NodeId,
     },
     /// `a..b` — an integer range (used by `for` loops).
     Range {
         start: Box<Expr>,
         end: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     /// `Point{ x: 1, y: 2 }` — struct construction with named fields.
     StructInit {
         name: String,
         fields: Vec<(String, Expr)>,
         span: Span,
+        node_id: NodeId,
     },
     /// `arr[0]`, `dict["key"]`, `str[0]` — element access.
     Index {
         obj: Box<Expr>,
         index: Box<Expr>,
         span: Span,
+        node_id: NodeId,
     },
     /// `s[1:3]`, `s[:2]`, `s[1:]` — array/string slicing.
     Slice {
@@ -217,6 +251,7 @@ pub enum Expr {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
         span: Span,
+        node_id: NodeId,
     },
     /// List comprehension: `[expr for x in iter]` or
     /// `[expr for x in iter if cond]`.
@@ -226,15 +261,18 @@ pub enum Expr {
         iter: Box<Expr>,
         filter: Option<Box<Expr>>,
         span: Span,
+        node_id: NodeId,
     },
     /// `break` used as an expression (e.g. as a match arm body).
     /// Semantically identical to the `break` statement.
     Break {
         span: Span,
+        node_id: NodeId,
     },
     /// `continue` used as an expression (e.g. as a match arm body).
     Continue {
         span: Span,
+        node_id: NodeId,
     },
 }
 
@@ -268,8 +306,8 @@ impl Expr {
             | Expr::Index { span, .. }
             | Expr::Slice { span, .. }
             | Expr::ListComp { span, .. }
-            | Expr::Break { span }
-            | Expr::Continue { span }
+            | Expr::Break { span, .. }
+            | Expr::Continue { span, .. }
             | Expr::Tuple { span, .. } => *span,
             Expr::Block(b) => b.span,
         }
@@ -279,8 +317,8 @@ impl Expr {
 impl Pattern {
     pub fn span(&self) -> Span {
         match self {
-            Pattern::Wildcard { span } => *span,
-            Pattern::Binding { name } => name.span,
+            Pattern::Wildcard { span, .. } => *span,
+            Pattern::Binding { name, .. } => name.span,
             Pattern::Literal { span, .. } => *span,
             Pattern::Variant { span, .. } => *span,
             Pattern::Tuple { span, .. } => *span,
