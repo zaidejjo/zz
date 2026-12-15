@@ -547,6 +547,18 @@ impl<'a> Lowerer<'a> {
                 // correct — the chunk VM executes `VmOp::VecInsert` directly.
                 Err(IrError::new("VecInsert cannot be lowered to IR"))
             }
+            VmOp::MakeFlatArray { .. }
+            | VmOp::FlatGet { .. }
+            | VmOp::FlatSet { .. }
+            | VmOp::FlatLen { .. } => {
+                // Flat-array ops are VM-only for now: they execute directly
+                // in the chunk VM and have no `.zzc` IR twin. Programs using
+                // them are not stored in the run cache (they recompile on
+                // each run) but remain correct — the chunk VM executes them
+                // directly. Typed-source emission of these ops is left to a
+                // later change (J4 handles flat-array call args in AOT only).
+                Err(IrError::new("flat-array op cannot be lowered to IR"))
+            }
             VmOp::VecPushField { home, field, .. } => {
                 let (home_slot, home_var) = self.lower_home(home);
                 Ok(vec![Op::VecPushField {
