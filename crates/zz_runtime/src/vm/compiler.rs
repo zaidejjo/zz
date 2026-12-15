@@ -1,5 +1,5 @@
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, NodeId, Param, Pattern, Program, Stmt};
@@ -15,25 +15,31 @@ use super::chunk::Chunk;
 use super::op::{Op, TakeHome};
 use crate::value::Value;
 
-/// Counter for [`zz_checker::lookup_std`] calls made from the VM compiler.
-///
-/// Checked (typed) user programs carry per-node [`Resolution`]s and should
-/// resolve call targets from that table rather than re-deriving them via
-/// `lookup_std`. `lookup_std` is only legitimately used by the compiler for
-/// canonical-name fallback in `func_info_contains`/`func_info_get`. Tests
-/// assert that non-stdlib codegen performs zero such calls.
-static LOOKUP_STD_CALLS: AtomicUsize = AtomicUsize::new(0);
+// Counter for [`zz_checker::lookup_std`] calls made from the VM compiler.
+//
+// Checked (typed) user programs carry per-node [`Resolution`]s and should
+// resolve call targets from that table rather than re-deriving them via
+// `lookup_std`. `lookup_std` is only legitimately used by the compiler for
+// canonical-name fallback in `func_info_contains`/`func_info_get`. Tests
+// assert that non-stdlib codegen performs zero such calls.
+//
+// `thread_local!` (rather than a process-global `static`) so that parallel
+// test threads cannot observe each other's increments between `reset` and
+// `assert` (cargo runs lib tests in parallel by default).
+thread_local! {
+    static LOOKUP_STD_CALLS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// Returns the current `lookup_std` call count (for tests).
 #[allow(dead_code)]
 pub(crate) fn lookup_std_calls() -> usize {
-    LOOKUP_STD_CALLS.load(Ordering::Relaxed)
+    LOOKUP_STD_CALLS.with(|c| c.get())
 }
 
 /// Resets the `lookup_std` call counter (for tests).
 #[allow(dead_code)]
 pub(crate) fn reset_lookup_std_calls() {
-    LOOKUP_STD_CALLS.store(0, Ordering::Relaxed);
+    LOOKUP_STD_CALLS.with(|c| c.set(0));
 }
 
 /// Extract an integer literal from an expression, if it is one.
@@ -1368,13 +1374,13 @@ impl Compiler {
     /// `std.*` only, so a bare `module.func` spelling checks its
     /// canonical form too (orphans like `option.unwrap` hit directly).
     fn func_info_contains(&self, name: &str) -> bool {
-        LOOKUP_STD_CALLS.fetch_add(1, Ordering::Relaxed);
+        LOOKUP_STD_CALLS.with(|c| c.set(c.get() + 1));
         zz_checker::lookup_std(&self.func_info, name).is_some()
     }
 
     /// `func_info` lookup with canonical fallback (see above).
     fn func_info_get(&self, name: &str) -> Option<FuncInfo> {
-        LOOKUP_STD_CALLS.fetch_add(1, Ordering::Relaxed);
+        LOOKUP_STD_CALLS.with(|c| c.set(c.get() + 1));
         zz_checker::lookup_std(&self.func_info, name).cloned()
     }
 
