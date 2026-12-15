@@ -3159,7 +3159,11 @@ impl Vm {
                             ));
                         }
                     };
-                    self.stack[cached_base + *dst as usize] = v;
+                    let dst_idx = cached_base + *dst as usize;
+                    if dst_idx >= self.stack.len() {
+                        self.stack.resize(dst_idx + 1, Value::Unit);
+                    }
+                    self.stack[dst_idx] = v;
                 }
                 // Write `flat_arr[idx] = value` (all frame slots) in place
                 // when uniquely owned (`Arc::make_mut` clones once when
@@ -3236,7 +3240,11 @@ impl Vm {
                             ));
                         }
                     };
-                    self.stack[cached_base + *dst as usize] = Value::Int(len as i64);
+                    let dst_idx = cached_base + *dst as usize;
+                    if dst_idx >= self.stack.len() {
+                        self.stack.resize(dst_idx + 1, Value::Unit);
+                    }
+                    self.stack[dst_idx] = Value::Int(len as i64);
                 }
                 // Read `dict[key]` where key is an int: probe DictData with
                 // a precomputed hash + open-addressed table.

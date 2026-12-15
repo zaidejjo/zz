@@ -405,9 +405,9 @@ pub enum Value {
     Array(std::sync::Arc<Vec<Value>>),
     /// `[v1, v2, ...]` with flat (unboxed) storage: one scalar type in a
     /// contiguous buffer, shared by `Arc`. Elements are raw scalars, so
-    /// reads box the scalar on the `Value` boundary without any
-    /// per-element refcount bump, and writes mutate the buffer in place
-    /// when uniquely owned. Numeric arrays (`[int]`/`[float]`/`[bool]`).
+    /// reads box the scalar on the `Value` boundary but never bump a
+    /// per-element refcount, and writes mutate the buffer in place when
+    /// uniquely owned. Numeric arrays (`[int]`/`[float]`/`[bool]`).
     FlatArray(std::sync::Arc<FlatArray>),
     /// Contiguous byte buffer (produced by `fs.read_bytes`,
     /// `fs.read_chunk_bytes`). Shares its backing store on clone/slice
@@ -1509,7 +1509,7 @@ impl Value {
                             if i > 0 {
                                 out.push_str(", ");
                             }
-                            write!(out, "{v}").unwrap();
+                            out.push_str(&v.to_string());
                         }
                     }
                     FlatData::Float(d) => {
@@ -1517,7 +1517,7 @@ impl Value {
                             if i > 0 {
                                 out.push_str(", ");
                             }
-                            write!(out, "{v}").unwrap();
+                            out.push_str(&v.to_string());
                         }
                     }
                     FlatData::Bool(d) => {
@@ -1525,7 +1525,7 @@ impl Value {
                             if i > 0 {
                                 out.push_str(", ");
                             }
-                            write!(out, "{v}").unwrap();
+                            out.push_str(&v.to_string());
                         }
                     }
                 }
