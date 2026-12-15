@@ -8848,7 +8848,7 @@ impl Lowerer {
         format!(
             "({{ zz_value {db_tmp} = {recv_c}; \
              zz_value {ret_tmp} = zz_call_native3({rt}, {db_tmp}, {tvar}, {arr}); \
-             zz_release(&{db_tmp}); {ret_tmp}; }})"
+             {ret_tmp}; }})"
         )
     }
 
