@@ -371,6 +371,14 @@ fn encode_op(v: &mut Vec<u8>, op: &Op) {
             put_u32(v, id.0);
         }
         Op::LoadPath(parts) | Op::StorePath(parts) => put_ids(v, parts),
+        Op::StorePathTake {
+            home_slot,
+            home_var,
+            parts,
+        } => {
+            encode_home(v, home_slot, home_var);
+            put_ids(v, parts);
+        }
         Op::LoadSlot(s) | Op::StoreSlot(s) | Op::GetFieldIdx(s) | Op::SetFieldIdx(s) => {
             put_u16(v, *s);
         }
@@ -1313,6 +1321,14 @@ fn decode_op(r: &mut Reader) -> Result<Op, IrError> {
         6 => Ok(Op::DefineVar(StrId(r.u32()?))),
         7 => Ok(Op::StoreVar(StrId(r.u32()?))),
         8 => Ok(Op::StorePath(str_ids(r)?)),
+        108 => {
+            let (home_slot, home_var) = decode_home(r)?;
+            Ok(Op::StorePathTake {
+                home_slot,
+                home_var,
+                parts: str_ids(r)?,
+            })
+        }
         9 => Ok(Op::LoadSlot(r.u16()?)),
         10 => Ok(Op::StoreSlot(r.u16()?)),
         11 => Ok(Op::TakeVar(StrId(r.u32()?))),

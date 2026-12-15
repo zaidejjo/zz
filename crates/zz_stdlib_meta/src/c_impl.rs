@@ -131,12 +131,12 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "math.log10" | "std.math.log10" => Some("zz_math_log10"),
         "math.exp" | "std.math.exp" => Some("zz_math_exp"),
         "math.sqrt" | "std.math.sqrt" => Some("zz_math_sqrt"),
-        "math.pow" | "std.math.pow" => Some("zz_math_pow"),
+        // math.pow is intentionally NOT wired to a C twin: C libm pow()
+        // diverges from the pure-ZZ implementation by ~1 ulp on
+        // transcendentals (e.g. pow(8, 1/3) = 1.9999999999999998 vs 2.0).
+        // Keep pow on the pure-ZZ lowered body for AOT so VM and native
+        // stay bit-identical.
         // math.abs is generic <T: Num + Ord> — returns int for int input,
-        // float for float input. The C twin fabs() always returns double,
-        // so abs must NOT use the AOT fast-path (would change return type
-        // for int args, breaking VM/AOT bit-identity). Keep abs on the
-        // pure-ZZ lowered body for AOT.
         "math.floor" | "std.math.floor" => Some("zz_math_floor"),
         "math.ceil" | "std.math.ceil" => Some("zz_math_ceil"),
         "math.clamp" | "std.math.clamp" => Some("zz_math_clamp"),

@@ -291,7 +291,7 @@ pub fn build_native_units_with_sink(
     // build_staticlib builds zz_native_rt with --no-default-features, so omitting
     // any of these leaves libzz_native_rt.a without the zz_*_raw symbols the link
     // force-extracts (-u zz_float_format_raw, -u zz_pg_*_raw).
-    let mut features = crate::ffi::native_rt_features(&reach.natives);
+    let mut features = crate::ffi::native_rt_features(&reach.natives, &reach.funcs);
     if opts.float_link && !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
@@ -462,7 +462,7 @@ pub fn build_native_with_sink(
     // build_staticlib builds zz_native_rt with --no-default-features, so omitting
     // any of these leaves libzz_native_rt.a without the zz_*_raw symbols the link
     // force-extracts (-u zz_float_format_raw, -u zz_pg_*_raw).
-    let mut features = crate::ffi::native_rt_features(&reach.natives);
+    let mut features = crate::ffi::native_rt_features(&reach.natives, &reach.funcs);
     if opts.float_link && !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }

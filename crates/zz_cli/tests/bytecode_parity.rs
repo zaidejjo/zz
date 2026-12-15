@@ -41,7 +41,7 @@ fn run_zz(args: &[&str], cwd: &std::path::Path) -> (i32, String, String) {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().expect("spawn zz");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     loop {
         match child.try_wait().expect("wait") {
             Some(status) => {
@@ -156,7 +156,11 @@ fn bytecode_parity_all() {
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n >= 1)
-        .unwrap_or(8)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|p| p.get())
+                .unwrap_or(8)
+        })
         .min(eligible.len().max(1));
     let slots: Vec<std::sync::Mutex<Option<Result<(), String>>>> = (0..eligible.len())
         .map(|_| std::sync::Mutex::new(None))

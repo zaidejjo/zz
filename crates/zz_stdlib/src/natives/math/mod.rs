@@ -65,26 +65,10 @@ fn math_log10(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result
     Ok(Value::Float(x.ln() / 10_f64.ln()))
 }
 
-// math.pow(x, y) → x^y, matching libm pow (double, double → double).
-fn math_pow(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
-    let base = args
-        .first()
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for math.pow", span))?;
-    let exp = args
-        .get(1)
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for math.pow", span))?;
-    let x = match base.to_float() {
-        Some(x) => x,
-        None => return Ok(Value::Float(f64::NAN)),
-    };
-    let y = match exp.to_float() {
-        Some(y) => y,
-        None => return Ok(Value::Float(f64::NAN)),
-    };
-    Ok(Value::Float(x.powf(y)))
-}
+// math.pow(x, y) → x^y is intentionally NOT a VM native: Rust's f64::powf()
+// diverges from exp(y * log(x)) by ~1 ulp (e.g. pow(8, 1/3)).
+// Keep pow on the pure-ZZ lowered body in both VM and AOT for bit-identity.
+// See crates/zz_stdlib/zz/math/log.zz.
 
 // math.floor(x) → floor(x) as Int, matching libm floor (double → int64_t).
 fn math_floor(_interp: &mut Interp, args: &mut Vec<Value>, span: Span) -> Result<Value, EvalError> {
@@ -217,13 +201,9 @@ pub(crate) const MATH_NATIVES: &[(&str, NativeEntry)] = &[
             f: math_sqrt,
         },
     ),
-    (
-        "std.math.pow",
-        NativeEntry {
-            arity: 2,
-            f: math_pow,
-        },
-    ),
+    // std.math.pow is intentionally NOT a VM native: Rust's f64::powf()
+    // diverges from exp(y * log(x)) by ~1 ulp (e.g. pow(8, 1/3)).
+    // Keep pow on the pure-ZZ lowered body in both VM and AOT for bit-identity.
     (
         "std.math.floor",
         NativeEntry {

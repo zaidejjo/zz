@@ -257,8 +257,13 @@ impl Lowerer {
                     is_state,
                     ..
                 } => {
-                    let ns = ns_of(&name.name).to_string();
-                    current_ns = ns.clone();
+                    // Top-level Decls share `_prelude` with other top-level
+                    // statements so their global init runs in statement order
+                    // alongside stores (e.g. `log := []` before `mkarr()[i]=v`).
+                    // `ns_of` would split `eval_order_store.log` into a
+                    // separate namespace, stranding `log = []` away from the
+                    // stores that push to it.
+                    let ns = current_ns.clone();
                     if !is_pkg_ns(&ns) {
                         program_ns.insert(ns.clone());
                     }
@@ -349,6 +354,17 @@ impl Lowerer {
                         before_fwd,
                     );
                 }
+            }
+        }
+        // Top-level statements with computed targets (e.g. `mkarr()[i] = v`,
+        // `mkp().x = v`) lower to `_prelude` because `current_ns` is reset to
+        // `_prelude` after each Func. Decl statements like `log := []` go to
+        // their own namespace (via `ns_of`), so `_prelude`'s inits must run
+        // FIRST: `log = []` initializes the global before `_prelude` stores
+        // push to it, and before program-namespace stores execute.
+        if let Some(prelude_inits) = inits.get(PRELUDE_NS) {
+            if !prelude_inits.is_empty() && !init_order.contains(&PRELUDE_NS.to_string()) {
+                init_order.insert(0, PRELUDE_NS.to_string());
             }
         }
         // ---- Emit monomorphized generic functions -----------------------
@@ -587,7 +603,8 @@ impl Lowerer {
         } else {
             format!("\n// ---- native-runtime FFI ----\n{ffi_pre}\n")
         };
-        let needs_native_rt = zz_codegen_ffi::needs_native_rt(&expanded_natives);
+        let needs_native_rt =
+            zz_codegen_ffi::needs_native_rt(&expanded_natives, &self.reachable_funcs);
         let runtime_c = if self.precompiled {
             String::new()
         } else {

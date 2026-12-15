@@ -2128,6 +2128,20 @@ zz_value zz_chan_send(zz_value chan, zz_value val, int *err) {
         }
         __atomic_sub_fetch(&ch->sleepers, 1, __ATOMIC_ACQ_REL);
     }
+    // Grow the spill buffer before writing: cap starts at 16 and a fast
+    // producer can spill far past it (au7 flood spills ~48k values).
+    if (ch->len == ch->cap) {
+        size_t new_cap = ch->cap * 2;
+        zz_value *new_queue = (zz_value *)malloc(sizeof(zz_value) * new_cap);
+        if (!new_queue) { zz_mtx_unlock(&ch->lock); *err = 1; return zz_unit(); }
+        for (size_t j = 0; j < ch->len; j++)
+            new_queue[j] = ch->queue[(ch->head + j) % ch->cap];
+        free(ch->queue);
+        ch->queue = new_queue;
+        ch->cap = new_cap;
+        ch->head = 0;
+        ch->tail = ch->len;
+    }
     ch->queue[ch->tail] = owned;
     ch->tail = (ch->tail + 1) % ch->cap;
     ch->len++;
@@ -2813,6 +2827,19 @@ zz_value zz_chan_send_green(zz_value chan, zz_value val, zz_task_frame *fr,
             if (!ch->swait_head) ch->swait_tail = NULL;
             __atomic_sub_fetch(&ch->swait_count, 1, __ATOMIC_RELEASE);
             zz_gwait_recycle(ch, w);
+            // Grow the spill buffer before writing (cap starts at 16).
+            if (ch->len == ch->cap) {
+                size_t new_cap = ch->cap * 2;
+                zz_value *new_queue = (zz_value *)malloc(sizeof(zz_value) * new_cap);
+                if (!new_queue) { zz_mtx_unlock(&ch->lock); *err = 1; return zz_unit(); }
+                for (size_t j = 0; j < ch->len; j++)
+                    new_queue[j] = ch->queue[(ch->head + j) % ch->cap];
+                free(ch->queue);
+                ch->queue = new_queue;
+                ch->cap = new_cap;
+                ch->head = 0;
+                ch->tail = ch->len;
+            }
             ch->queue[ch->tail] = owned;
             ch->tail = (ch->tail + 1) % ch->cap;
             ch->len++;
@@ -2827,6 +2854,19 @@ zz_value zz_chan_send_green(zz_value chan, zz_value val, zz_task_frame *fr,
         *err = 0;
         zz_suspend_verdict = 1;
         return zz_unit();
+    }
+    // Grow the spill buffer before writing (cap starts at 16).
+    if (ch->len == ch->cap) {
+        size_t new_cap = ch->cap * 2;
+        zz_value *new_queue = (zz_value *)malloc(sizeof(zz_value) * new_cap);
+        if (!new_queue) { zz_mtx_unlock(&ch->lock); *err = 1; return zz_unit(); }
+        for (size_t j = 0; j < ch->len; j++)
+            new_queue[j] = ch->queue[(ch->head + j) % ch->cap];
+        free(ch->queue);
+        ch->queue = new_queue;
+        ch->cap = new_cap;
+        ch->head = 0;
+        ch->tail = ch->len;
     }
     ch->queue[ch->tail] = owned;
     ch->tail = (ch->tail + 1) % ch->cap;
@@ -2886,6 +2926,19 @@ zz_value zz_chan_try_send(zz_value chan, zz_value val, int *err) {
         zz_mtx_unlock(&ch->lock);
         *err = 1;
         return zz_unit();
+    }
+    // Grow the spill buffer before writing (cap starts at 16).
+    if (ch->len == ch->cap) {
+        size_t new_cap = ch->cap * 2;
+        zz_value *new_queue = (zz_value *)malloc(sizeof(zz_value) * new_cap);
+        if (!new_queue) { zz_mtx_unlock(&ch->lock); *err = 1; return zz_unit(); }
+        for (size_t j = 0; j < ch->len; j++)
+            new_queue[j] = ch->queue[(ch->head + j) % ch->cap];
+        free(ch->queue);
+        ch->queue = new_queue;
+        ch->cap = new_cap;
+        ch->head = 0;
+        ch->tail = ch->len;
     }
     ch->queue[ch->tail] = owned;
     ch->tail = (ch->tail + 1) % ch->cap;
