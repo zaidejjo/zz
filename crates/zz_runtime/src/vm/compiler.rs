@@ -1095,6 +1095,12 @@ impl Compiler {
             .and_then(|t| t.get(&zz_checker::SpanKey::new(zz_arena::Symbol(*sym_id), span)))
     }
 
+    /// Checker resolution recorded for `node_id`, if this compile was given a
+    /// resolution table.
+    fn resolution(&self, node_id: NodeId) -> Option<&zz_checker::Resolution> {
+        self.resolutions.as_ref().and_then(|r| r.get(&node_id))
+    }
+
     /// Variant methods with a canonical `<ns>.<method>` native *and* an
     /// AOT C twin (`option.*` / `result.*`, see `zz_stdlib` and
     /// `zz_codegen::lower::native_impl`). Restricting static resolution to
@@ -2943,7 +2949,25 @@ impl Compiler {
         })
     }
 
-    fn compile_path_load(&mut self, parts: &[String], span: Span) {
+    fn compile_path_load(&mut self, parts: &[String], span: Span, node_id: NodeId) {
+        // Checker-resolved field slot: load the receiver once, then index the
+        // field slot directly with `GetFieldIdx` instead of the named
+        // `GetField` lookup. The receiver is `parts[..len-1]` (e.g. `s` for
+        // `s.x`); it is compiled with a synthetic node id so the lookup does
+        // not recurse into this same resolution.
+        if let Some(zz_checker::Resolution::FieldIndex { index, .. }) = self.resolution(node_id) {
+            let index = *index; // copy out, ending the borrow of self.resolutions
+            if parts.len() >= 2 {
+                let receiver = Expr::Path {
+                    parts: parts[..parts.len() - 1].to_vec(),
+                    span,
+                    node_id: NodeId::default(),
+                };
+                self.compile_expr(&receiver);
+                self.emit(Op::GetFieldIdx(index as u16, span));
+                return;
+            }
+        }
         // State binding: read from the state registry under the full dotted
         // name (`test_state3.hits`). Must be checked before slot resolution
         // because `resolve(&full)` returns `Resolved::State`, not `Resolved::Slot`.
@@ -4322,7 +4346,7 @@ impl Compiler {
                                 .is_some_and(|n| zz_checker::contains_std(n, &dotted));
                             if !is_native && MUTATING_METHODS.contains(&method_name.as_str()) {
                                 let recv_parts = parts[..parts.len() - 1].to_vec();
-                                self.compile_path_load(&recv_parts, e.span());
+                                self.compile_path_load(&recv_parts, e.span(), NodeId::default());
                                 for a in args {
                                     self.compile_expr(a);
                                 }
@@ -5187,7 +5211,12 @@ impl Compiler {
                     }
                 }
             }
-            Expr::Path { parts, span, .. } => self.compile_path_load(parts, *span),
+            Expr::Path {
+                parts,
+                span,
+                node_id,
+                ..
+            } => self.compile_path_load(parts, *span, *node_id),
             Expr::Paren { expr, .. } => self.compile_expr(expr),
             Expr::Unary { op, expr, span, .. } => {
                 self.compile_expr(expr);
@@ -6171,9 +6200,21 @@ impl Compiler {
                 self.emit(Op::MakeDict(entries.len() as u16));
             }
             Expr::Field {
-                obj, name, span, ..
+                obj,
+                name,
+                span,
+                node_id,
+                ..
             } => {
                 self.compile_expr(obj);
+                // Checker-resolved field slot: emit O(1) GetFieldIdx directly,
+                // skipping the type-map walk and runtime field lookup.
+                if let Some(zz_checker::Resolution::FieldIndex { index, .. }) =
+                    self.resolution(*node_id)
+                {
+                    self.emit(Op::GetFieldIdx(*index as u16, *span));
+                    return;
+                }
                 // Type-driven fast path: if the receiver is a known struct
                 // type, resolve the field index at compile time for O(1) access.
                 if let Some(zz_checker::Type::Struct(struct_name, _)) = self.type_of(obj.span()) {
