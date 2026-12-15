@@ -182,11 +182,7 @@ fn check_stmt_decl(
     if let Some(ann) = ty {
         let gens = checker.current_generics.clone();
         let at = checker.ast_to_type(ann, &gens);
-        let vt = checker.check_expr_expect(
-            value,
-            &crate::Expectation::HasType(at.clone()),
-            Some(ann.span),
-        );
+        let vt = checker.check_expr_impl(value);
         // Re-resolve after unification may have bound vt.
         let vt = checker.unifier.resolve(&vt);
         // Warn about shadowing - value has been checked, probe should be marked
