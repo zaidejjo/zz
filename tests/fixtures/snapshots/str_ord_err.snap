@@ -8,5 +8,5 @@ error: Z0001: undefined variable `ord`
 | ^^^
 = to use `ord`, add `import std.str` at the top of the file
 = `std.str.ord` — returns the code point of a character at an index
-= or `import std.str(ord)` and call `ord(...)`
+= or `import std.str` and call `str.ord(...)`
 zz: 1 file(s) failed type-check
