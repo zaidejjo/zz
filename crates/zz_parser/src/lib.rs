@@ -77,7 +77,7 @@ pub fn parse(source: &str) -> Parsed {
         pending_gt: 0,
         no_union: false,
         aborted: false,
-        node_id_gen: NodeIdGen::default(),
+        node_id_gen: NodeIdGen,
         source,
     };
     let program = parser.parse_program();

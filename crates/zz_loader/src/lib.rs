@@ -3488,6 +3488,7 @@ impl Loader {
                                     pub_traits: cached.pub_traits.clone().into_owned(),
                                     symbol_map: HashMap::new(),
                                     coercions: Vec::new(),
+                                    resolutions: HashMap::new(),
                                 },
                                 None,
                                 Some(cached.types.into_owned()),
@@ -3678,6 +3679,7 @@ impl Loader {
                         trait_impls: checked.trait_impls.clone(),
                         symbol_map: checked.symbol_map.clone(),
                         coercions: Vec::new(),
+                        resolutions: checked.resolutions.clone(),
                     },
                     span_types.unwrap_or_default(),
                 ));

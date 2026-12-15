@@ -283,6 +283,7 @@ fn expression_type_at(
         traits: HashMap::new(),
         trait_impls: HashMap::new(),
         try_converts: HashMap::new(),
+        resolutions: HashMap::new(),
         module_origins: HashMap::new(),
         symbol_map: HashMap::new(),
     };

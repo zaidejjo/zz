@@ -4,7 +4,7 @@
 use crate::check_stmt::find_union_violation;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
-use zz_checker_core::{is_std_module_head, Checker};
+use zz_checker_core::{is_std_module_head, lookup_std_key, Checker, FuncSig, Resolution};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
@@ -315,6 +315,147 @@ fn report_ambiguous_trait_method(
     true
 }
 
+/// Type-check a call expression and record its resolution under `node_id`.
+pub(crate) fn check_call_expr(
+    checker: &mut Checker,
+    callee: &Expr,
+    args: &[Expr],
+    named: &[(Ident, Expr)],
+    span: Span,
+    call_node: NodeId,
+) -> Type {
+    let callee = check_call_resolve_alias(checker, callee);
+    // Direct call of a named function: bypass `lookup` so generic
+    // functions are instantiated here rather than rejected as values.
+    let direct_name = match &callee {
+        Expr::Ident { name, .. } => Some(name.clone()),
+        Expr::Path { parts, .. } => Some(parts.join(".")),
+        Expr::Field { obj, name, .. } => {
+            match check_call_field_callee(checker, obj, name.clone(), args, named, span, call_node)
+            {
+                Some(t) => return t,
+                None => {
+                    // Try alias-qualified direct name: `f.write` → `std.fs.write`
+                    if let Expr::Ident { name: obj_name, .. } = &**obj {
+                        Some(format!("{obj_name}.{name}"))
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some(t) =
+        check_call_direct_name(checker, &direct_name, &callee, args, named, span, call_node)
+    {
+        return t;
+    }
+    if let Some(t) = check_call_path_method(checker, &callee, args, named, span, call_node) {
+        return t;
+    }
+    check_call_callee_type(checker, &callee, args, named, span, call_node)
+}
+
+/// Look up a stdlib namespace method and return the actual key matched plus
+/// its signature.
+fn lookup_ns_method(checker: &Checker, ns: &str, method: &str) -> Option<(String, FuncSig)> {
+    let cand = format!("{ns}.{method}");
+    let key = lookup_std_key(&checker.funcs, &cand)?;
+    checker.funcs.get(&key).cloned().map(|sig| (key, sig))
+}
+
+/// Resolve a method signature for a typed receiver, returning the actual key
+/// in `checker.funcs`, the signature, and the trait name for bound-derived
+/// generic methods.
+pub(crate) fn lookup_method_sig(
+    checker: &Checker,
+    recv_t: &Type,
+    method: &str,
+) -> Option<(String, FuncSig, Option<String>)> {
+    let ns =
+        |name: &str| lookup_ns_method(checker, name, method).map(|(key, sig)| (key, sig, None));
+    match recv_t {
+        Type::Named(gen) => {
+            let mut found = None;
+            for bound in checker.current_bounds.get(gen).into_iter().flatten() {
+                let zz_span_ast::ast::TraitBound::User(tname, _) = bound else {
+                    continue;
+                };
+                let Some(msig) = checker
+                    .traits
+                    .get(tname)
+                    .and_then(|t| t.methods.get(method))
+                else {
+                    continue;
+                };
+                if found.is_some() {
+                    continue;
+                }
+                let mut subs = std::collections::HashMap::new();
+                subs.insert(
+                    zz_checker_core::SELF_TYPE_PARAM.to_string(),
+                    Type::Named(gen.clone()),
+                );
+                let mut sig = msig.clone();
+                for (_, ty) in sig.params.iter_mut() {
+                    *ty = zz_infer::subst(ty, &subs);
+                }
+                sig.ret = zz_infer::subst(&sig.ret, &subs);
+                found = Some((format!("{tname}.{method}"), sig, Some(tname.clone())));
+            }
+            found
+        }
+        Type::Str => ns("str"),
+        Type::Array(_) => ns("vec"),
+        Type::Bytes => ns("bytes"),
+        Type::Option(_) => ns("option"),
+        Type::Result(_, _) => ns("result"),
+        Type::Int => ns("int"),
+        Type::Float => ns("float"),
+        Type::Bool => ns("bool"),
+        Type::Response | Type::HttpRequest | Type::HttpServer => ns("http"),
+        Type::TcpStream | Type::TcpListener => ns("net"),
+        Type::Json => ns("json"),
+        Type::Db => ns("sqlz"),
+        Type::Chan => ns("chan"),
+        Type::TaskJoin => ns("task"),
+        Type::Opaque(tag) => ns(tag),
+        Type::Struct(sname, _) | Type::Enum(sname, _) => {
+            if let Some(key) = lookup_std_key(&checker.funcs, &format!("{sname}.{method}")) {
+                return checker.funcs.get(&key).cloned().map(|sig| (key, sig, None));
+            }
+            let (ns_name, _) = sname.rsplit_once('.')?;
+            ns(ns_name)
+        }
+        _ => None,
+    }
+}
+
+fn record_call_resolution(
+    checker: &mut Checker,
+    call_node: NodeId,
+    target: &str,
+    sig: &FuncSig,
+    subs: &std::collections::HashMap<String, Type>,
+) {
+    if call_node.0 == 0 {
+        return;
+    }
+    let type_args = sig
+        .generics
+        .iter()
+        .map(|g| subs.get(g).cloned().unwrap_or(Type::Unit))
+        .collect();
+    checker.record_resolution(
+        call_node,
+        Resolution::CallTarget {
+            target: target.to_string(),
+            type_args,
+        },
+    );
+}
+
 /// Handle a `Field` callee (`obj.method(...)`): type-check the receiver,
 /// resolve the method signature against the receiver's type (builtins,
 /// struct/enum impls, embedded promotion), lint HTTP route/param usage,
@@ -327,6 +468,7 @@ pub(crate) fn check_call_field_callee(
     args: &[Expr],
     named: &[(Ident, Expr)],
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     // Namespace-qualified field call like `f.write()` where `f` is an
     // import alias head (`import std.fs as f`): don't resolve `f` as a
@@ -374,10 +516,19 @@ pub(crate) fn check_call_field_callee(
                 .insert((name.clone(), method.clone()), span);
         }
     }
-    let free_sig = zz_checker_core::lookup_std(&checker.funcs, &method).cloned();
+    let free_key = lookup_std_key(&checker.funcs, &method);
+    let free_sig = free_key
+        .as_ref()
+        .and_then(|key| checker.funcs.get(key).cloned());
+    let mut target: Option<String> = if impl_owned { None } else { free_key.clone() };
+    let mut trait_id: Option<String> = None;
     let mut sig = if impl_owned { None } else { free_sig.clone() };
     if sig.is_none() {
-        sig = checker.resolve_method_sig(&recv_t, &method);
+        if let Some((key, msig, tid)) = lookup_method_sig(checker, &recv_t, &method) {
+            target = Some(key);
+            trait_id = tid;
+            sig = Some(msig);
+        }
     }
     // Embedded promotion: `u.area()` dispatches to `Base.area`
     // when `User` embeds `Base`. The runtime passes the embedded
@@ -389,7 +540,8 @@ pub(crate) fn check_call_field_callee(
             if let Some((defining, psig)) = checker.find_struct_method(&sname, &method) {
                 promoted_recv = checker
                     .promoted_method_receiver(&sname, &sargs, &defining)
-                    .or_else(|| Some(Type::Struct(defining, Vec::new())));
+                    .or_else(|| Some(Type::Struct(defining.clone(), Vec::new())));
+                target = Some(format!("{defining}.{method}"));
                 sig = Some(psig);
             }
         }
@@ -408,6 +560,10 @@ pub(crate) fn check_call_field_callee(
             args,
             named,
             span,
+            node_id: call_node,
+            target: target.as_deref(),
+            trait_id: trait_id.as_deref(),
+            impl_id: None,
         })
     })
 }
@@ -708,6 +864,7 @@ pub(crate) fn check_call_path_method(
     args: &[Expr],
     named: &[(Ident, Expr)],
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     let Expr::Path {
         parts,
@@ -730,11 +887,14 @@ pub(crate) fn check_call_path_method(
         return None;
     }
     let joined = parts.join(".");
-    if let Some(t) = check_call_path_enum_construction(checker, parts, args, named, span) {
+    if let Some(t) = check_call_path_enum_construction(checker, parts, args, named, span, call_node)
+    {
         return Some(t);
     }
     if parts.len() >= 3 {
-        if let Some(t) = check_call_path_variant_method(checker, parts, args, named, *pspan, span) {
+        if let Some(t) =
+            check_call_path_variant_method(checker, parts, args, named, *pspan, span, call_node)
+        {
             return Some(t);
         }
     }
@@ -743,9 +903,9 @@ pub(crate) fn check_call_path_method(
     }
     let method = parts.last().unwrap();
     let recv_t = checker.lookup_path(&parts[..parts.len() - 1], *pspan);
-    if let Some(t) =
-        check_call_path_type_dispatch(checker, &recv_t, method, args, named, *pspan, span)
-    {
+    if let Some(t) = check_call_path_type_dispatch(
+        checker, &recv_t, method, args, named, *pspan, span, call_node,
+    ) {
         return Some(t);
     }
     None
@@ -760,6 +920,7 @@ fn check_call_path_enum_construction(
     args: &[Expr],
     named: &[(Ident, Expr)],
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     let enum_head = parts[..parts.len() - 1].join(".");
     let canonical_head = checker.canonical_enum_name(&enum_head);
@@ -770,6 +931,20 @@ fn check_call_path_enum_construction(
         return None;
     }
     let variant = parts.last().cloned().unwrap_or_default();
+    if let Some(index) = checker
+        .enums
+        .get(&canonical_head)
+        .and_then(|sig| sig.variants.iter().position(|(v, _)| v == &variant))
+    {
+        checker.record_resolution(
+            call_node,
+            Resolution::VariantId {
+                enum_name: canonical_head.clone(),
+                variant: variant.clone(),
+                index,
+            },
+        );
+    }
     checker.check_enum_construction(&canonical_head, &variant, args, named, span)
 }
 
@@ -782,6 +957,7 @@ fn check_call_path_variant_method(
     named: &[(Ident, Expr)],
     pspan: Span,
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     let enum_head = parts[..parts.len() - 2].join(".");
     let canonical_head = checker.canonical_enum_name(&enum_head);
@@ -804,6 +980,7 @@ fn check_call_path_variant_method(
             args,
             named,
             span,
+            call_node,
         ),
         Some(None) => {
             let recv = Expr::Path {
@@ -817,7 +994,7 @@ fn check_call_path_variant_method(
                 span: pspan,
                 node_id: NodeId::default(),
             };
-            Some(checker.check_call(&field_callee, args, named, span))
+            Some(checker.check_call(&field_callee, args, named, span, call_node))
         }
         None => {
             let (gen_vars, _) = checker.fresh_enum_vars(&canonical_head);
@@ -838,6 +1015,7 @@ fn check_call_path_variant_payload(
     args: &[Expr],
     named: &[(Ident, Expr)],
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     if args.is_empty() {
         checker.errors.push(error_at(
@@ -861,13 +1039,20 @@ fn check_call_path_variant_payload(
         .map(|v| checker.unifier.resolve_deep(v))
         .collect();
     let recv_t = Type::Enum(canonical_head.to_string(), recv_args);
+    let mut target: Option<String> = None;
     let mut sig = checker
         .funcs
         .get(&format!("{canonical_head}.{method}"))
         .cloned();
+    if sig.is_some() {
+        target = Some(format!("{canonical_head}.{method}"));
+    }
     if sig.is_none() {
         if let Some((ns, _)) = canonical_head.rsplit_once('.') {
-            sig = zz_checker_core::lookup_std(&checker.funcs, &format!("{ns}.{method}")).cloned();
+            if let Some((key, found)) = lookup_ns_method(checker, ns, method) {
+                target = Some(key);
+                sig = Some(found);
+            }
         }
     }
     if let Some(sig) = sig {
@@ -882,6 +1067,10 @@ fn check_call_path_variant_payload(
             args: &args[1..],
             named,
             span,
+            node_id: call_node,
+            target: target.as_deref(),
+            trait_id: None,
+            impl_id: None,
         }));
     }
     checker.errors.push(
@@ -954,6 +1143,7 @@ fn check_call_path_local_var(
 }
 
 /// Type-based stdlib dispatch for `recv.method(...)` on a path callee.
+#[allow(clippy::too_many_arguments)]
 fn check_call_path_type_dispatch(
     checker: &mut Checker,
     recv_t: &Type,
@@ -962,6 +1152,7 @@ fn check_call_path_type_dispatch(
     named: &[(Ident, Expr)],
     pspan: Span,
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     let recv_t_resolved = checker.unifier.resolve(recv_t);
     // `s.draw()` parses as a path callee, so the generic-receiver case is
@@ -981,13 +1172,19 @@ fn check_call_path_type_dispatch(
                 .insert((name.clone(), method.to_string()), span);
         }
     }
-    let free_sig = zz_checker_core::lookup_std(&checker.funcs, method).cloned();
+    let free_key = lookup_std_key(&checker.funcs, method);
+    let free_sig = free_key
+        .as_ref()
+        .and_then(|key| checker.funcs.get(key).cloned());
+    let mut target: Option<String> = if impl_owned { None } else { free_key.clone() };
+    let mut trait_id: Option<String> = None;
     let mut sig = if impl_owned { None } else { free_sig.clone() };
     if sig.is_none() {
-        sig = check_call_path_stdlib_ns(checker, &recv_t_resolved, method);
-    }
-    if sig.is_none() && matches!(recv_t_resolved, Type::Named(_)) {
-        sig = checker.resolve_method_sig(&recv_t_resolved, method);
+        if let Some((key, found, tid)) = lookup_method_sig(checker, &recv_t_resolved, method) {
+            target = Some(key);
+            trait_id = tid;
+            sig = Some(found);
+        }
     }
     // Embedded promotion.
     let mut promoted_recv: Option<Type> = None;
@@ -996,7 +1193,8 @@ fn check_call_path_type_dispatch(
             if let Some((defining, psig)) = checker.find_struct_method(&sname, method) {
                 promoted_recv = checker
                     .promoted_method_receiver(&sname, &sargs, &defining)
-                    .or_else(|| Some(Type::Struct(defining, Vec::new())));
+                    .or_else(|| Some(Type::Struct(defining.clone(), Vec::new())));
+                target = Some(format!("{defining}.{method}"));
                 sig = Some(psig);
             }
         }
@@ -1009,6 +1207,19 @@ fn check_call_path_type_dispatch(
     if (method == "query" || method == "exec" || method == "transaction")
         && matches!(checker.unifier.resolve(recv_t), Type::Db)
     {
+        if let Some(target) = target {
+            if call_node.0 != 0 {
+                checker.record_resolution(
+                    call_node,
+                    Resolution::MethodTarget {
+                        target,
+                        trait_id,
+                        impl_id: None,
+                        type_args: Vec::new(),
+                    },
+                );
+            }
+        }
         return check_call_path_sqlz_method(
             checker, &sig, recv_t, method, args, named, pspan, span,
         );
@@ -1042,86 +1253,25 @@ fn check_call_path_type_dispatch(
         span,
     );
     checker.defer_bounds(&sig, &subs, span);
-    Some(ret)
-}
-
-/// Look up a stdlib namespace method for a typed receiver (e.g. `str.`,
-/// `vec.`, `option.`, etc.).
-fn check_call_path_stdlib_ns(
-    checker: &mut Checker,
-    recv_t: &Type,
-    method: &str,
-) -> Option<zz_checker_core::FuncSig> {
-    match recv_t {
-        Type::Str => zz_checker_core::lookup_std(&checker.funcs, &format!("str.{method}")).cloned(),
-        Type::Array(_) => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("vec.{method}")).cloned()
+    if let Some(target) = target {
+        if call_node.0 != 0 {
+            let type_args = sig
+                .generics
+                .iter()
+                .map(|g| subs.get(g).cloned().unwrap_or(Type::Unit))
+                .collect();
+            checker.record_resolution(
+                call_node,
+                Resolution::MethodTarget {
+                    target,
+                    trait_id,
+                    impl_id: None,
+                    type_args,
+                },
+            );
         }
-        Type::Option(_) => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("option.{method}")).cloned()
-        }
-        Type::Result(_, _) => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("result.{method}")).cloned()
-        }
-        Type::Int => zz_checker_core::lookup_std(&checker.funcs, &format!("int.{method}")).cloned(),
-        Type::Float => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("float.{method}")).cloned()
-        }
-        Type::Bool => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("bool.{method}")).cloned()
-        }
-        Type::Response => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("http.{method}")).cloned()
-        }
-        Type::HttpRequest => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("http.{method}")).cloned()
-        }
-        Type::TcpStream => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("net.{method}")).cloned()
-        }
-        Type::TcpListener => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("net.{method}")).cloned()
-        }
-        Type::HttpServer => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("http.{method}")).cloned()
-        }
-        Type::Json => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("json.{method}")).cloned()
-        }
-        Type::Db => zz_checker_core::lookup_std(&checker.funcs, &format!("sqlz.{method}")).cloned(),
-        Type::Chan => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("chan.{method}")).cloned()
-        }
-        Type::TaskJoin => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("task.{method}")).cloned()
-        }
-        Type::Opaque(tag) => {
-            zz_checker_core::lookup_std(&checker.funcs, &format!("{tag}.{method}")).cloned()
-        }
-        Type::Struct(sname, _) => {
-            let mut sig =
-                zz_checker_core::lookup_std(&checker.funcs, &format!("{sname}.{method}")).cloned();
-            if sig.is_none() {
-                if let Some((ns, _)) = sname.rsplit_once('.') {
-                    sig = zz_checker_core::lookup_std(&checker.funcs, &format!("{ns}.{method}"))
-                        .cloned();
-                }
-            }
-            sig
-        }
-        Type::Enum(ename, _) => {
-            let mut sig =
-                zz_checker_core::lookup_std(&checker.funcs, &format!("{ename}.{method}")).cloned();
-            if sig.is_none() {
-                if let Some((ns, _)) = ename.rsplit_once('.') {
-                    sig = zz_checker_core::lookup_std(&checker.funcs, &format!("{ns}.{method}"))
-                        .cloned();
-                }
-            }
-            sig
-        }
-        _ => None,
     }
+    Some(ret)
 }
 
 /// sqlz method form: `db.exec(sql)`, `db.query(sql)`,
@@ -1248,6 +1398,7 @@ pub(crate) fn check_call_callee_type(
     args: &[Expr],
     named: &[(Ident, Expr)],
     span: Span,
+    call_node: NodeId,
 ) -> Type {
     // Handle alias-qualified field calls like `f.write()` where `f` is a
     // module alias (`import std.fs as f`). The callee can't be evaluated
@@ -1276,6 +1427,7 @@ pub(crate) fn check_call_callee_type(
                         span,
                     );
                     checker.defer_bounds(&sig, &subs, span);
+                    record_call_resolution(checker, call_node, &canonical, &sig, &subs);
                     return ret.clone();
                 }
                 // Fall back to natives: accept any arity, return Unit
@@ -1310,6 +1462,7 @@ pub(crate) fn check_call_callee_type(
                     );
                     checker.defer_bounds(&sig, &subs, span);
                     checker.used_names.insert(canonical.clone());
+                    record_call_resolution(checker, call_node, &canonical, &sig, &subs);
                     return ret.clone();
                 }
                 // Canonical name not found in funcs: fall through to normal
@@ -1340,6 +1493,8 @@ pub(crate) fn check_call_callee_type(
                     span,
                 );
                 checker.defer_bounds(&sig, &subs, span);
+                let key = lookup_std_key(&checker.funcs, &name).unwrap_or_else(|| name.clone());
+                record_call_resolution(checker, call_node, &key, &sig, &subs);
                 ret
             }
             None => {
@@ -1436,6 +1591,7 @@ pub(crate) fn check_call_direct_name(
     args: &[Expr],
     named: &[(Ident, Expr)],
     span: Span,
+    call_node: NodeId,
 ) -> Option<Type> {
     let Some(name) = direct_name else {
         return None;
@@ -1540,6 +1696,9 @@ pub(crate) fn check_call_direct_name(
                 } else {
                     resolved.clone()
                 };
+                let key = lookup_std_key(&checker.funcs, name)
+                    .or_else(|| lookup_std_key(&checker.funcs, &resolved))
+                    .unwrap_or_else(|| used.clone());
                 checker.used_names.insert(used.clone());
                 // Phase 2: Emit deprecation warning if the resolved function
                 // has a successor API.
@@ -1562,6 +1721,7 @@ pub(crate) fn check_call_direct_name(
                     }
                 }
                 let (ps, ret, subs) = checker.instantiate(&sig);
+                record_call_resolution(checker, call_node, &key, &sig, &subs);
                 if let Some(t) = check_call_input_range(
                     checker,
                     name,

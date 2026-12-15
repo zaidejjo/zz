@@ -578,6 +578,7 @@ fn walk_expr_for_graph(tp: &TypedProgram, e: &Expr, caller: &str, cg: &mut CallG
             callee,
             args,
             named,
+            node_id,
             ..
         } => {
             // Resolve the callee. Statically-resolved callees (known funcs /
@@ -587,95 +588,111 @@ fn walk_expr_for_graph(tp: &TypedProgram, e: &Expr, caller: &str, cg: &mut CallG
             // function whose value is taken anywhere in the program
             // (`cg.address_taken`), so DCE never prunes a reachable target.
             let mut resolved = false;
-            match callee.as_ref() {
-                Expr::Ident { name, .. } => {
-                    if tp.bindings.contains_key(name) {
-                        // A first-class function value held in a global,
-                        // variable, or parameter (bindings) — not a defined
-                        // function. Conservatively treat as an unresolved
-                        // indirect call so DCE retains every address-taken
-                        // target and R2/Z0017 sees code reachable through
-                        // func values stored in globals/params and called
-                        // from tasks. (Globals can also appear in `tp.funcs`
-                        // for codegen; bindings wins here.)
-                        resolved = false;
-                    } else if tp.funcs.contains_key(name) {
-                        cg.edge(caller, name);
-                        resolved = true;
-                    }
-                }
-                Expr::Path { parts, .. } => {
-                    let joined = parts.join(".");
-                    if tp.bindings.contains_key(&joined) {
-                        // A first-class function value held in a global /
-                        // variable (bindings): unresolved indirect call, as
-                        // for the Ident case above.
-                        resolved = false;
-                    } else if tp.funcs.contains_key(&joined) {
-                        cg.edge(caller, &joined);
-                        resolved = true;
-                    } else if parts.len() >= 2 {
-                        // `s.len()` parses as a path call when the receiver
-                        // is a plain identifier. If the first part isn't a
-                        // known module/function, treat the tail as a method
-                        // dispatch and keep every candidate conservatively.
-                        let method = parts.last().unwrap();
-                        let mut candidates: Vec<String> = tp
-                            .funcs
-                            .keys()
-                            .filter(|k| k.ends_with(&format!(".{method}")) || *k == method.as_str())
-                            .cloned()
-                            .collect();
-                        if candidates.is_empty() {
-                            candidates.push(method.clone());
-                        }
-                        let mut any_known = false;
-                        for c in &candidates {
-                            if tp.funcs.contains_key(c) || tp.bindings.contains_key(c) {
-                                cg.edge(caller, c);
-                                any_known = true;
-                            }
-                        }
-                        // Only mark resolved if we found a known target;
-                        // otherwise the call is through an unknown receiver
-                        // or a func-typed field/path, and we fall through
-                        // to the address-taken conservative edge below.
-                        if any_known {
+            if let Some(resolution) = tp.resolution(*node_id) {
+                match resolution {
+                    zz_checker::Resolution::CallTarget { target, .. }
+                    | zz_checker::Resolution::MethodTarget { target, .. } => {
+                        if !target.is_empty() {
+                            cg.edge(caller, target);
                             resolved = true;
                         }
                     }
-                    // Qualified alias calls (`fspath.join`) edge only the
-                    // alias spelling above, whose seed copy has no body —
-                    // also edge the canonical definition so it survives.
-                    for c in alias_canonical_targets(cg, parts) {
-                        cg.edge(caller, &c);
-                    }
+                    _ => {}
                 }
-                Expr::Field { obj, name, .. } => {
-                    let methods = resolve_methods(tp, caller, obj, name);
-                    let mut any_known = false;
-                    for m in &methods {
-                        if tp.funcs.contains_key(m) || tp.bindings.contains_key(m) {
-                            cg.edge(caller, m);
-                            any_known = true;
+            }
+            if !resolved {
+                match callee.as_ref() {
+                    Expr::Ident { name, .. } => {
+                        if tp.bindings.contains_key(name) {
+                            // A first-class function value held in a global,
+                            // variable, or parameter (bindings) — not a defined
+                            // function. Conservatively treat as an unresolved
+                            // indirect call so DCE retains every address-taken
+                            // target and R2/Z0017 sees code reachable through
+                            // func values stored in globals/params and called
+                            // from tasks. (Globals can also appear in `tp.funcs`
+                            // for codegen; bindings wins here.)
+                            resolved = false;
+                        } else if tp.funcs.contains_key(name) {
+                            cg.edge(caller, name);
+                            resolved = true;
                         }
                     }
-                    // If no resolved method is a known function, the field
-                    // access may be calling a func-typed field value — treat
-                    // as unresolved indirect call below.
-                    resolved = any_known;
-                    // Also descend into the object expression (it may hold
-                    // a func used as a value / further calls).
-                    walk_expr_for_graph(tp, obj, caller, cg);
+                    Expr::Path { parts, .. } => {
+                        let joined = parts.join(".");
+                        if tp.bindings.contains_key(&joined) {
+                            // A first-class function value held in a global /
+                            // variable (bindings): unresolved indirect call, as
+                            // for the Ident case above.
+                            resolved = false;
+                        } else if tp.funcs.contains_key(&joined) {
+                            cg.edge(caller, &joined);
+                            resolved = true;
+                        } else if parts.len() >= 2 {
+                            // `s.len()` parses as a path call when the receiver
+                            // is a plain identifier. If the first part isn't a
+                            // known module/function, treat the tail as a method
+                            // dispatch and keep every candidate conservatively.
+                            let method = parts.last().unwrap();
+                            let mut candidates: Vec<String> = tp
+                                .funcs
+                                .keys()
+                                .filter(|k| {
+                                    k.ends_with(&format!(".{method}")) || *k == method.as_str()
+                                })
+                                .cloned()
+                                .collect();
+                            if candidates.is_empty() {
+                                candidates.push(method.clone());
+                            }
+                            let mut any_known = false;
+                            for c in &candidates {
+                                if tp.funcs.contains_key(c) || tp.bindings.contains_key(c) {
+                                    cg.edge(caller, c);
+                                    any_known = true;
+                                }
+                            }
+                            // Only mark resolved if we found a known target;
+                            // otherwise the call is through an unknown receiver
+                            // or a func-typed field/path, and we fall through
+                            // to the address-taken conservative edge below.
+                            if any_known {
+                                resolved = true;
+                            }
+                        }
+                        // Qualified alias calls (`fspath.join`) edge only the
+                        // alias spelling above, whose seed copy has no body —
+                        // also edge the canonical definition so it survives.
+                        for c in alias_canonical_targets(cg, parts) {
+                            cg.edge(caller, &c);
+                        }
+                    }
+                    Expr::Field { obj, name, .. } => {
+                        let methods = resolve_methods(tp, caller, obj, name);
+                        let mut any_known = false;
+                        for m in &methods {
+                            if tp.funcs.contains_key(m) || tp.bindings.contains_key(m) {
+                                cg.edge(caller, m);
+                                any_known = true;
+                            }
+                        }
+                        // If no resolved method is a known function, the field
+                        // access may be calling a func-typed field value — treat
+                        // as unresolved indirect call below.
+                        resolved = any_known;
+                        // Also descend into the object expression (it may hold
+                        // a func used as a value / further calls).
+                        walk_expr_for_graph(tp, obj, caller, cg);
+                    }
+                    Expr::Closure { body, .. } => {
+                        // Direct closure invocation `{|x| x + 1}(5)`: walk the
+                        // body with the enclosing caller so any functions called
+                        // inside the closure body are retained by DCE.
+                        walk_expr_for_graph(tp, body, caller, cg);
+                        resolved = true;
+                    }
+                    _ => {}
                 }
-                Expr::Closure { body, .. } => {
-                    // Direct closure invocation `{|x| x + 1}(5)`: walk the
-                    // body with the enclosing caller so any functions called
-                    // inside the closure body are retained by DCE.
-                    walk_expr_for_graph(tp, body, caller, cg);
-                    resolved = true;
-                }
-                _ => {}
             }
             if !resolved {
                 // Unresolved indirect call: callee is a local first-class
@@ -1116,6 +1133,7 @@ pub fn prune_program(tp: &TypedProgram, reach: &ReachableSet) -> TypedProgram {
         traits: tp.traits.clone(),
         trait_impls: tp.trait_impls.clone(),
         try_converts: tp.try_converts.clone(),
+        resolutions: tp.resolutions.clone(),
         module_origins: tp.module_origins.clone(),
         symbol_map: tp.symbol_map.clone(),
     }
