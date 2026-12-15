@@ -15,7 +15,7 @@ use crate::runtime::ops::{
     object_field, object_field_opt, set_index, set_object_field, slice_value,
 };
 use crate::runtime::Flow;
-use crate::value::{FuncValue, NativeFunc, RangeValue, Value};
+use crate::value::{FlatArray, FlatData, FlatKind, FuncValue, NativeFunc, RangeValue, Value};
 
 /// Safepoint budget: iterations between timeslice clock reads. One counter
 /// decrement + branch per iteration; the clock (`Instant::now`, ~20ns) runs
@@ -2969,6 +2969,31 @@ impl Vm {
                     items.reverse();
                     self.stack.push(Value::Array(std::sync::Arc::new(items)));
                 }
+                Op::MakeFlatArray { kind, span } => {
+                    let len = self.stack.pop().unwrap();
+                    let n = match len {
+                        Value::Int(n) => n,
+                        other => {
+                            return Err(self.error(
+                                format!("MakeFlatArray: expected int length, found `{other}`"),
+                                *span,
+                            ));
+                        }
+                    };
+                    if n < 0 {
+                        return Err(self.error("MakeFlatArray: negative length".to_string(), *span));
+                    }
+                    let data = match kind {
+                        FlatKind::Int => FlatData::Int(vec![0; n as usize]),
+                        FlatKind::Float => FlatData::Float(vec![0.0; n as usize]),
+                        FlatKind::Bool => FlatData::Bool(vec![false; n as usize]),
+                    };
+                    self.stack
+                        .push(Value::FlatArray(std::sync::Arc::new(FlatArray {
+                            kind: *kind,
+                            data,
+                        })));
+                }
                 Op::UnpackTuple(n) => {
                     let val = self.stack.pop().unwrap();
                     match val {
@@ -3106,6 +3131,112 @@ impl Vm {
                         }
                     };
                     self.stack[cached_base + *dst as usize] = v;
+                }
+                // Read `flat_arr[idx]` (both frame slots) into `dst`,
+                // boxing the scalar on the `Value` boundary without any
+                // per-element refcount bump.
+                Op::FlatGet {
+                    arr,
+                    idx,
+                    dst,
+                    span,
+                } => {
+                    let ov = self.stack[cached_base + *arr as usize].clone();
+                    let iv = self.stack[cached_base + *idx as usize].clone();
+                    let v = match (&ov, &iv) {
+                        (Value::FlatArray(fa), Value::Int(i)) => {
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &fa.data {
+                                FlatData::Int(d) => Value::Int(d[ix]),
+                                FlatData::Float(d) => Value::Float(d[ix]),
+                                FlatData::Bool(d) => Value::Bool(d[ix]),
+                            }
+                        }
+                        _ => {
+                            return Err(self.error(
+                                format!("cannot flat-index a value of type `{}`", ov.type_name()),
+                                *span,
+                            ));
+                        }
+                    };
+                    self.stack[cached_base + *dst as usize] = v;
+                }
+                // Write `flat_arr[idx] = value` (all frame slots) in place
+                // when uniquely owned (`Arc::make_mut` clones once when
+                // shared). The taken buffer is restored on error.
+                Op::FlatSet {
+                    arr,
+                    idx,
+                    value,
+                    span,
+                } => {
+                    let iv = self.stack[cached_base + *idx as usize].clone();
+                    let vv = self.stack[cached_base + *value as usize].clone();
+                    let mut ov = self.stack[cached_base + *arr as usize].clone();
+                    let res = match (&mut ov, &iv, &vv) {
+                        (Value::FlatArray(fa), Value::Int(i), Value::Int(val)) => {
+                            let fa = std::sync::Arc::make_mut(fa);
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &mut fa.data {
+                                FlatData::Int(d) => {
+                                    d[ix] = *val;
+                                    Ok(())
+                                }
+                                _ => Err(self.error(
+                                    "cannot set int into a non-int flat array".to_string(),
+                                    *span,
+                                )),
+                            }
+                        }
+                        (Value::FlatArray(fa), Value::Int(i), Value::Float(val)) => {
+                            let fa = std::sync::Arc::make_mut(fa);
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &mut fa.data {
+                                FlatData::Float(d) => {
+                                    d[ix] = *val;
+                                    Ok(())
+                                }
+                                _ => Err(self.error(
+                                    "cannot set float into a non-float flat array".to_string(),
+                                    *span,
+                                )),
+                            }
+                        }
+                        (Value::FlatArray(fa), Value::Int(i), Value::Bool(val)) => {
+                            let fa = std::sync::Arc::make_mut(fa);
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &mut fa.data {
+                                FlatData::Bool(d) => {
+                                    d[ix] = *val;
+                                    Ok(())
+                                }
+                                _ => Err(self.error(
+                                    "cannot set bool into a non-bool flat array".to_string(),
+                                    *span,
+                                )),
+                            }
+                        }
+                        _ => Err(self.error(
+                            format!("cannot flat-set a value of type `{}`", ov.type_name()),
+                            *span,
+                        )),
+                    };
+                    res?;
+                    self.stack[cached_base + *arr as usize] = ov;
+                }
+                // Push the length of `flat_arr` (frame slot) to `dst`.
+                Op::FlatLen { arr, dst, span } => {
+                    let ov = self.stack[cached_base + *arr as usize].clone();
+                    let len = match &ov {
+                        Value::FlatArray(fa) => fa.len(),
+                        _ => {
+                            return Err(self.error(
+                                format!("expected flat array, found `{}`", ov.type_name()),
+                                *span,
+                            ));
+                        }
+                    };
+                    self.stack[cached_base + *dst as usize] = Value::Int(len as i64);
                 }
                 // Read `dict[key]` where key is an int: probe DictData with
                 // a precomputed hash + open-addressed table.

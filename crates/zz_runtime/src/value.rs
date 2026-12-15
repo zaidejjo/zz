@@ -317,6 +317,47 @@ pub struct RangeValue {
     pub step: i64,
 }
 
+/// Kind of a flat (unboxed) array: one scalar type stored contiguously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlatKind {
+    Int,
+    Float,
+    Bool,
+}
+
+/// Contiguous buffer of a single scalar type (flat array storage).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlatData {
+    Int(Vec<i64>),
+    Float(Vec<f64>),
+    Bool(Vec<bool>),
+}
+
+/// Flat (unboxed) array: a single scalar type in a contiguous buffer,
+/// shared by `Arc`. Cloning bumps the refcount (O(1)); mutation goes
+/// through `Arc::make_mut` so uniquely-owned buffers are written in
+/// place and shared buffers copy once — the same copy-on-write value
+/// semantics as [`Value::Array`], without boxing each element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatArray {
+    pub kind: FlatKind,
+    pub data: FlatData,
+}
+
+impl FlatArray {
+    pub fn len(&self) -> usize {
+        match &self.data {
+            FlatData::Int(d) => d.len(),
+            FlatData::Float(d) => d.len(),
+            FlatData::Bool(d) => d.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// A runtime value.
 ///
 /// Heap-allocates (boxes) every payload larger than a word so the enum fits
@@ -362,6 +403,12 @@ pub enum Value {
     /// the buffer when uniquely owned and copies once otherwise — the
     /// same copy value semantics always required.
     Array(std::sync::Arc<Vec<Value>>),
+    /// `[v1, v2, ...]` with flat (unboxed) storage: one scalar type in a
+    /// contiguous buffer, shared by `Arc`. Elements are raw scalars, so
+    /// reads box the scalar on the `Value` boundary without any
+    /// per-element refcount bump, and writes mutate the buffer in place
+    /// when uniquely owned. Numeric arrays (`[int]`/`[float]`/`[bool]`).
+    FlatArray(std::sync::Arc<FlatArray>),
     /// Contiguous byte buffer (produced by `fs.read_bytes`,
     /// `fs.read_chunk_bytes`). Shares its backing store on clone/slice
     /// (`Arc` + window), so slicing is O(1) and whole-file reads cost
@@ -928,6 +975,14 @@ fn deep_clone_value(v: Value, seen: &mut HashMap<usize, Value>) -> Value {
                 .map(|v| deep_clone_value(v.clone(), seen))
                 .collect(),
         )),
+        Value::FlatArray(fa) => Value::FlatArray(std::sync::Arc::new(FlatArray {
+            kind: fa.kind,
+            data: match &fa.data {
+                FlatData::Int(d) => FlatData::Int(d.clone()),
+                FlatData::Float(d) => FlatData::Float(d.clone()),
+                FlatData::Bool(d) => FlatData::Bool(d.clone()),
+            },
+        })),
         Value::Dict(dict) => Value::Dict(std::sync::Arc::new(DictData::from_entries(
             dict.entries()
                 .iter()
@@ -1446,6 +1501,36 @@ impl Value {
                 }
                 out.push(']');
             }
+            Value::FlatArray(fa) => {
+                out.push('[');
+                match &fa.data {
+                    FlatData::Int(d) => {
+                        for (i, v) in d.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            write!(out, "{v}").unwrap();
+                        }
+                    }
+                    FlatData::Float(d) => {
+                        for (i, v) in d.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            write!(out, "{v}").unwrap();
+                        }
+                    }
+                    FlatData::Bool(d) => {
+                        for (i, v) in d.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            write!(out, "{v}").unwrap();
+                        }
+                    }
+                }
+                out.push(']');
+            }
             Value::Dict(entries) => {
                 out.push('{');
                 for (i, (k, v)) in entries.iter().enumerate() {
@@ -1552,6 +1637,7 @@ impl Value {
             Value::Result(_) => "result".to_string(),
             Value::Func(_) => "func".to_string(),
             Value::Array(_) => "array".to_string(),
+            Value::FlatArray(_) => "array".to_string(),
             Value::Bytes(_) => "bytes".to_string(),
             Value::Dict(_) => "dict".to_string(),
             Value::Native(_) => "native".to_string(),
@@ -1641,6 +1727,36 @@ impl fmt::Display for Value {
                 }
                 write!(f, "]")
             }
+            Value::FlatArray(fa) => {
+                write!(f, "[")?;
+                match &fa.data {
+                    FlatData::Int(d) => {
+                        for (i, v) in d.iter().enumerate() {
+                            if i > 0 {
+                                write!(f, ", ")?;
+                            }
+                            write!(f, "{v}")?;
+                        }
+                    }
+                    FlatData::Float(d) => {
+                        for (i, v) in d.iter().enumerate() {
+                            if i > 0 {
+                                write!(f, ", ")?;
+                            }
+                            write!(f, "{v}")?;
+                        }
+                    }
+                    FlatData::Bool(d) => {
+                        for (i, v) in d.iter().enumerate() {
+                            if i > 0 {
+                                write!(f, ", ")?;
+                            }
+                            write!(f, "{v}")?;
+                        }
+                    }
+                }
+                write!(f, "]")
+            }
             // Same shape as an int array (`[104, 105]`) so byte buffers
             // print exactly like the old boxed representation.
             Value::Bytes(b) => {
@@ -1720,6 +1836,7 @@ impl PartialEq for Value {
             (Value::Option(a), Value::Option(b)) => a == b,
             (Value::Result(a), Value::Result(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => a == b,
+            (Value::FlatArray(a), Value::FlatArray(b)) => a == b,
             (Value::Bytes(a), Value::Bytes(b)) => a.as_slice() == b.as_slice(),
             (Value::Dict(a), Value::Dict(b)) => a == b,
             (Value::Json(a), Value::Json(b)) => a == b,

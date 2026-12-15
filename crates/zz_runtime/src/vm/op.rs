@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::value::FlatKind;
 use zz_frontend::ast::{BinOp, Param, Pattern, UnOp};
 use zz_frontend::span::Span;
 
@@ -466,8 +467,30 @@ pub enum Op {
     // ---- collections ----
     /// Pop `n` values and push an array.
     MakeArray(u16),
+    /// Pop a length (`Int`) and push a flat (unboxed) array of `kind` with
+    /// that many zero-initialized elements. The buffer is `Arc`-shared;
+    /// elements are raw scalars, not boxed `Value`s.
+    MakeFlatArray { kind: FlatKind, span: Span },
     /// Pop a tuple/array and push its elements on the stack.
     UnpackTuple(u8),
+    /// Read `flat_arr[idx]` (both slots) into `dst` slot, boxing the scalar
+    /// as `Value::Int/Float/Bool`. No per-element refcount bump.
+    FlatGet {
+        arr: u16,
+        idx: u16,
+        dst: u16,
+        span: Span,
+    },
+    /// Write `flat_arr[idx] = value` (all slots) in place when uniquely
+    /// owned (`Arc::make_mut`); copies once when shared.
+    FlatSet {
+        arr: u16,
+        idx: u16,
+        value: u16,
+        span: Span,
+    },
+    /// Push the length of `flat_arr` (slot) to `dst` slot.
+    FlatLen { arr: u16, dst: u16, span: Span },
     /// Pop a value and an array; push the array with the value appended.
     ArrayPush(Span),
     /// Pop `2n` values (key, value pairs) and push a dict.
@@ -823,8 +846,12 @@ impl Op {
             Op::SetLoopResult => "SetLoopResult",
             Op::Safepoint => "Safepoint",
             Op::MakeArray(..) => "MakeArray",
+            Op::MakeFlatArray { .. } => "MakeFlatArray",
             Op::UnpackTuple(..) => "UnpackTuple",
             Op::ArrayPush(..) => "ArrayPush",
+            Op::FlatGet { .. } => "FlatGet",
+            Op::FlatSet { .. } => "FlatSet",
+            Op::FlatLen { .. } => "FlatLen",
             Op::MakeDict(..) => "MakeDict",
             Op::IndexOp(..) => "IndexOp",
             Op::StoreIndexOp(..) => "StoreIndexOp",
@@ -976,6 +1003,9 @@ impl Op {
             | Op::IndexOp(..)
             | Op::IndexIntSlot { .. }
             | Op::IndexDictInt { .. }
+            | Op::FlatGet { .. }
+            | Op::FlatSet { .. }
+            | Op::FlatLen { .. }
             | Op::StoreIndexOp(..)
             | Op::CompoundIndexOp { .. }
             | Op::SliceOp(..)
@@ -991,6 +1021,7 @@ impl Op {
             | Op::MakeStruct { .. }
             | Op::MakeEnum { .. }
             | Op::MakeVariant { .. }
+            | Op::MakeFlatArray { .. }
             | Op::RegisterStruct { .. }
             | Op::RegisterEnum { .. }
             | Op::DbQuery { .. } => OpClass::Alloc,

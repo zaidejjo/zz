@@ -1509,6 +1509,7 @@ impl Interp {
                     Value::Unit => "unit",
                     Value::Bytes(_) => "bytes",
                     Value::Array(_) => "array",
+                    Value::FlatArray(_) => "array",
                     Value::Dict(_) => "dict",
                     Value::Tuple(_) => "tuple",
                     Value::Range(_) => "range",
