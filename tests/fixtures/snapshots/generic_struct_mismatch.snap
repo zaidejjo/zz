@@ -17,14 +17,6 @@ error: Z0002: type mismatch: expected `str` for `variable `generic_struct_mismat
 
 = to fix: change the annotation to `generic_struct_mismatch.Box<int>` or convert the value
 
-warning: Z0037: unused variable `s` is never read, consider prefixing with `_s`
-
---> <path>
-|
-4 | s: Box<str> = Box{ v: 1 }
-| ^ help: rename to ``_s``
-
-
 warning: unused struct field `generic_struct_mismatch.Box.v`
 
 = field is never read

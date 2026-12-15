@@ -6,4 +6,12 @@ error: Z0009: integer division by zero (divisor is literal `0`)
 |
 3 | x := 1 <path> 0
 | ^
+
+warning: Z0037: unused variable `x` is never read, consider prefixing with `_x`
+
+--> <path>
+|
+3 | x := 1 <path> 0
+| ^ help: rename to ``_x``
+
 zz: 1 file(s) failed type-check

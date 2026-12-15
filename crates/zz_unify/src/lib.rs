@@ -155,6 +155,26 @@ impl Unifier {
         out
     }
 
+    /// Print all inference variables (id, origin span/reason, resolved value)
+    /// for `--explain-inference` debugging. Called after all bodies are checked.
+    pub fn dump_inference(&self) {
+        let mut ids: Vec<u32> = self.vars.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let origin = self.origins.get(&id);
+            let resolved = self.resolve(&Type::Var(id));
+            eprintln!(
+                "  var #{}: origin={:?} resolved={}",
+                id,
+                origin.map(|o| format!("{}@{:?}", o.reason, o.span)),
+                resolved
+            );
+        }
+        if !self.snapshot_marks.is_empty() {
+            eprintln!("  (live snapshot marks: {:?})", self.snapshot_marks);
+        }
+    }
+
     fn collect_unresolved(&self, t: &Type, out: &mut Vec<u32>) {
         match t {
             Type::Var(id) => match self.vars.get(id) {

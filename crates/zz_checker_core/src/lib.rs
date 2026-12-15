@@ -721,6 +721,22 @@ impl Checker {
         }
     }
 
+    /// Print inference variables and deferred obligations for `--explain-inference`.
+    /// Called after all bodies are checked, once per module.
+    pub fn explain_inference(&self) {
+        eprintln!("zz: inference variables:");
+        self.unifier.dump_inference();
+        if !self.deferred_bounds.is_empty() {
+            eprintln!("zz: deferred bound obligations:");
+            for (sig, subs, span) in &self.deferred_bounds {
+                eprintln!("  bounds={:?} subs={:?} span={:?}", sig.bounds, subs, span);
+            }
+        }
+        if !self.empty_container_vars.is_empty() {
+            eprintln!("zz: empty container vars: {:?}", self.empty_container_vars);
+        }
+    }
+
     /// Create a checker seeded with prior state. `initial_traits`/`initial_trait_impls`
     /// carry cross-module pub traits and impls for bound checking.
     #[allow(clippy::too_many_arguments)]

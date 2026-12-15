@@ -1302,6 +1302,10 @@ fn check_program_impl(
     // against the final unifier state instead of eagerly.
     checker.solve_deferred_bounds();
 
+    if std::env::var("ZZ_EXPLAIN_INFERENCE").is_ok() {
+        checker.explain_inference();
+    }
+
     // Finalize: bindings that still contain inference variables were already
     // reported inline (see check_stmt `Let`); skip them so the session never
     // seeds an unresolved type.

@@ -23,4 +23,11 @@ error: Z0002: type mismatch: expected `unit` for `variable `x``, found `int`
 | - expected `unit` here
 
 = to fix: change the annotation to `int` or convert the value
+
+error: Z0001: undefined variable `x`
+
+--> <path>
+|
+8 | println(x)
+| ^
 zz: 1 file(s) failed type-check

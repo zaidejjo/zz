@@ -24,14 +24,6 @@ error: type argument arity mismatch
 
 = to fix: change the annotation to `generic_struct_arity.Box<int>` or convert the value
 
-warning: Z0037: unused variable `b` is never read, consider prefixing with `_b`
-
---> <path>
-|
-4 | b: Box = Box{ v: 1 }
-| ^ help: rename to ``_b``
-
-
 warning: unused struct field `generic_struct_arity.Box.v`
 
 = field is never read
