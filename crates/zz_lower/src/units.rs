@@ -357,6 +357,17 @@ impl Lowerer {
                 }
             }
         }
+        // Top-level statements with computed targets (e.g. `mkarr()[i] = v`,
+        // `mkp().x = v`) lower to `_prelude` because `current_ns` is reset to
+        // `_prelude` after each Func. Decl statements like `log := []` go to
+        // their own namespace (via `ns_of`), so `_prelude`'s inits must run
+        // FIRST: `log = []` initializes the global before `_prelude` stores
+        // push to it, and before program-namespace stores execute.
+        if let Some(prelude_inits) = inits.get(PRELUDE_NS) {
+            if !prelude_inits.is_empty() && !init_order.contains(&PRELUDE_NS.to_string()) {
+                init_order.insert(0, PRELUDE_NS.to_string());
+            }
+        }
         // ---- Emit monomorphized generic functions -----------------------
         // Generic functions called with concrete scalar args were recorded
         // during `emit_call`. Emit their monomorphized bodies here. Loop
@@ -593,7 +604,8 @@ impl Lowerer {
         } else {
             format!("\n// ---- native-runtime FFI ----\n{ffi_pre}\n")
         };
-        let needs_native_rt = zz_codegen_ffi::needs_native_rt(&expanded_natives);
+        let needs_native_rt =
+            zz_codegen_ffi::needs_native_rt(&expanded_natives, &self.reachable_funcs);
         let runtime_c = if self.precompiled {
             String::new()
         } else {

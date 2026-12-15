@@ -69,13 +69,13 @@ bool zz_rt_handle_tag_eq(uint64_t id, const uint8_t *tag, size_t tag_len);
 /// fault in, so the cost is link time + file size, never RSS; registry
 /// sources open PG URLs from env vars, which no static analysis can
 /// prove, so the conservative gate is load-bearing, not lazy.
-pub fn needs_native_rt(natives: &HashSet<String>) -> bool {
+pub fn needs_native_rt(natives: &HashSet<String>, funcs: &HashSet<String>) -> bool {
     natives.iter().any(|n| {
         if is_sql_native(n) {
             return true;
         }
         matches!(ffi_impl(n), Some(s) if s != "zz_env_args")
-    })
+    }) || funcs.iter().any(|f| is_http_stdlib(f) || is_time_stdlib(f))
 }
 
 /// `sqlz.*` / `pg.*` spellings (both bare and `std.`-qualified):
@@ -85,6 +85,30 @@ pub fn needs_native_rt(natives: &HashSet<String>) -> bool {
 fn is_sql_native(name: &str) -> bool {
     const PREFIXES: &[&str] = &["sqlz.", "std.sqlz.", "pg.", "std.sqlz.postgres."];
     PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// True when `name` is an `http` stdlib function reachable as a function
+/// value (bare `http.*` or qualified `std.http.*`). The precompiled
+/// `std_http.mod.zz.clean.o` inside `libzz_stdlib.a` transitively references
+/// native_rt-only symbols (`zz_crypto_*`, `zz_uuid_v7`), so any program
+/// reaching an `http` stdlib function must link `libzz_native_rt.a` with the
+/// `crypto` and `uuid` features.
+fn is_http_stdlib(name: &str) -> bool {
+    name.starts_with("http.") || name.starts_with("std.http.")
+}
+
+/// True when `name` is a `time` stdlib function reachable as a function value
+/// (`time.sleep`, `std.time.sleep_micros`, ...). The precompiled
+/// `std_time.mod.zz.clean.o` inside `libzz_stdlib.a` transitively references
+/// the native_rt-only symbol `zz_time_sleep_micros`, so any program reaching a
+/// `time` stdlib function must link `libzz_native_rt.a`.
+///
+/// Applied to `reach.funcs` (pure-ZZ stdlib functions such as `time.is_leap`
+/// live there, not in `reach.natives`). C-inline `time` natives (`now_ms`,
+/// `now_nanos`, ...) are defined in `libzz_rt.a` and are covered by the
+/// `ffi_impl` check on `reach.natives`, so they are not listed here.
+fn is_time_stdlib(name: &str) -> bool {
+    name.starts_with("time.") || name.starts_with("std.time.")
 }
 
 /// True when the program can reach the Postgres backend: force-extract
@@ -112,13 +136,22 @@ pub fn needs_curl_link(natives: &HashSet<String>) -> bool {
 ///
 /// Callers sort + dedup the result so the feature string is stable and the
 /// native-rt cache key is deterministic.
-pub fn native_rt_features(natives: &HashSet<String>) -> Vec<String> {
+pub fn native_rt_features(natives: &HashSet<String>, funcs: &HashSet<String>) -> Vec<String> {
     let mut out: std::collections::HashSet<String> = std::collections::HashSet::new();
     for n in natives {
         if is_sql_native(n) {
             // pg implies tls (pg_conn does the rustls TLS upgrade).
             out.insert("pg".to_string());
             out.insert("tls".to_string());
+            continue;
+        }
+        // `std_http.mod.zz.clean.o` in `libzz_stdlib.a` transitively references
+        // native_rt-only symbols (`zz_crypto_*`, `zz_uuid_v7`), so any program
+        // reaching http must build the staticlib with the `crypto` and `uuid`
+        // features.
+        if is_http_stdlib(n) {
+            out.insert("crypto".to_string());
+            out.insert("uuid".to_string());
             continue;
         }
         // `ffi_impl` accepts both spellings (`term.flush` | `std.term.flush`);
@@ -240,6 +273,25 @@ pub fn native_rt_features(natives: &HashSet<String>) -> Vec<String> {
                 out.insert("log".to_string());
             }
             _ => {}
+        }
+    }
+    // Pure-ZZ stdlib functions (e.g. `time.millis`, `http.test`) live in
+    // `reach.funcs`, not `reach.natives`. The same module-gated link rule
+    // applies: http pulls `crypto`+`uuid`; time needs no feature (its
+    // `zz_time_sleep_micros` symbol is unconditional in `time_ext`).
+    for f in funcs {
+        if is_sql_native(f) {
+            out.insert("pg".to_string());
+            out.insert("tls".to_string());
+            continue;
+        }
+        if is_http_stdlib(f) {
+            out.insert("crypto".to_string());
+            out.insert("uuid".to_string());
+            continue;
+        }
+        if is_time_stdlib(f) {
+            continue;
         }
     }
     let mut out: Vec<String> = out.into_iter().collect();
@@ -1592,7 +1644,7 @@ mod tests {
         let natives: HashSet<String> = ["println".to_string(), "std.time.now_ms".to_string()]
             .into_iter()
             .collect();
-        assert!(!needs_native_rt(&natives));
+        assert!(!needs_native_rt(&natives, &HashSet::new()));
         assert_eq!(ffi_prelude(&natives), "");
         // Unknown future names without a registry entry stay embedded-only.
         assert_eq!(ffi_impl("std.quic.connect"), None);
@@ -1606,7 +1658,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert!(needs_native_rt(&natives));
+        assert!(needs_native_rt(&natives, &HashSet::new()));
         let pre = ffi_prelude(&natives);
         assert!(pre.contains("zz_rt_handle_alloc"));
         assert!(pre.contains("zz_value zz_regexp_compile(zz_value pat, int *err);"));

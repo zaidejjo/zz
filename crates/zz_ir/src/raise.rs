@@ -322,6 +322,18 @@ impl<'a> Raiser<'a> {
                     .collect::<Result<_, _>>()?,
                 VmSpan::default(),
             )),
+            Op::StorePathTake {
+                home_slot,
+                home_var,
+                parts,
+            } => Ok(VmOp::StorePathTake {
+                home: self.raise_home(home_slot, home_var)?,
+                parts: parts
+                    .iter()
+                    .map(|p| self.str(*p))
+                    .collect::<Result<_, _>>()?,
+                span: VmSpan::default(),
+            }),
             Op::LoadSlot(s) => Ok(VmOp::LoadSlot(*s)),
             Op::StoreSlot(s) => Ok(VmOp::StoreSlot(*s)),
             Op::TakeVar(id) => Ok(VmOp::TakeVar(self.str(*id)?, VmSpan::default())),

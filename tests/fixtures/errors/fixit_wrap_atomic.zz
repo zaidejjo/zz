@@ -1,5 +1,6 @@
 // features: atomic, error-case, state
 // Z0055: check-then-act on state → wrap-in-atomic fixit
+// features: error-case, state, atomic, int-arith, locals, if-else, return
 state n := 0
 
 func f() -> int {

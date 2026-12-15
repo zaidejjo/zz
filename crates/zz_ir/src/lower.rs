@@ -490,9 +490,14 @@ impl<'a> Lowerer<'a> {
             VmOp::StorePath(parts, _) => Ok(vec![Op::StorePath(
                 parts.iter().map(|p| self.intern(p)).collect(),
             )]),
-            VmOp::StorePathTake { parts, .. } => Ok(vec![Op::StorePath(
-                parts.iter().map(|p| self.intern(p)).collect(),
-            )]),
+            VmOp::StorePathTake { home, parts, .. } => {
+                let (home_slot, home_var) = self.lower_home(home);
+                Ok(vec![Op::StorePathTake {
+                    home_slot,
+                    home_var,
+                    parts: parts.iter().map(|p| self.intern(p)).collect(),
+                }])
+            }
             VmOp::LoadSlot(s) => Ok(vec![Op::LoadSlot(*s)]),
             VmOp::StoreSlot(s) => Ok(vec![Op::StoreSlot(*s)]),
             VmOp::TakeSlot(s) => {
