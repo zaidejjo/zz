@@ -112,6 +112,7 @@ pub fn supported(op: &Op) -> bool {
             | Op::IndexOp
             | Op::StoreIndexOp
             | Op::StoreIndexTake { .. }
+            | Op::StrConcatTake { .. }
             | Op::VecPushMethod { .. }
             | Op::MakeRange
             | Op::MakeFunc { .. }
@@ -215,6 +216,7 @@ fn origins(code: &[Op], resolve: &dyn Fn(StrId, usize) -> Callee) -> Vec<Vec<Cal
             Op::IndexOp => (2, 1),
             Op::StoreIndexOp => (3, 1),
             Op::StoreIndexTake { .. } => (2, 0),
+            Op::StrConcatTake { .. } => (1, 0),
             Op::MakeRange => (2, 1),
             Op::MakeFunc { .. } => (0, 1),
             Op::Call { argc } => (*argc as usize + 1, 1),
@@ -1114,6 +1116,7 @@ fn fuse_scan(code: &[Op]) -> (HashMap<usize, u16>, HashSet<usize>, HashSet<usize
             Op::IndexOp => (2, 1),
             Op::StoreIndexOp => (3, 1),
             Op::StoreIndexTake { .. } => (2, 0),
+            Op::StrConcatTake { .. } => (1, 0),
             Op::MakeRange => (2, 1),
             Op::MakeFunc { .. } => (0, 1),
             Op::Call { argc } => (*argc as usize + 1, 1),
@@ -4402,6 +4405,39 @@ impl<'a> Emitter<'a> {
                     ));
                 }
             }
+            Op::StrConcatTake {
+                home_slot,
+                home_var,
+            } => {
+                // Fused `s = s + rhs`: pop rhs, append it to the home string
+                // in place (`zz_str_append_str`: in-place when uniquely
+                // owned, fresh alloc + heal otherwise), then release rhs.
+                // Stack: [rhs] -> []. Mirrors `StoreIndexTake`'s base
+                // resolution (frame slot or env/global cell).
+                let base = match (home_slot, home_var) {
+                    (Some(s), None) => format!("st[{s}]"),
+                    (None, Some(id)) => {
+                        let name = self.str(*id).to_string();
+                        let cid = self
+                            .env_cell(&name)
+                            .cloned()
+                            .or_else(|| self.globals.get(&name).cloned());
+                        match cid {
+                            Some(cid) => cid,
+                            None => {
+                                return Err(ChunkError::op(&format!(
+                                    "strconctake to a runtime binding `{name}`"
+                                )))
+                            }
+                        }
+                    }
+                    _ => return Err(ChunkError::op("strconctake without a home")),
+                };
+                out.push_str("    { zz_value _rhs = st[--sp];\n");
+                out.push_str(&format!("    zz_str_append_str(&{}, _rhs);\n", base));
+                out.push_str("    zz_release(&_rhs);\n");
+                out.push_str("    }\n");
+            }
             Op::UnOp(u) => {
                 match u {
                     // Identity (VM returns the value unchanged).
@@ -5557,7 +5593,8 @@ pub fn build_module(module: &Module, entry_main: &str) -> Result<zz_lower::Lower
         .join("\n");
     Ok(zz_lower::LoweredC {
         source,
-        needs_native_rt: em.needs_native_rt || zz_codegen_ffi::needs_native_rt(&native_names),
+        needs_native_rt: em.needs_native_rt
+            || zz_codegen_ffi::needs_native_rt(&native_names, &HashSet::new()),
         needs_pg_link: zz_codegen_ffi::needs_pg_link(&native_names),
         needs_float_fmt: em.needs_float_fmt,
         needs_curl: zz_codegen_ffi::needs_curl_link(&native_names),

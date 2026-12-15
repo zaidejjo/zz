@@ -2635,6 +2635,8 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
     // Phased output (#629): one numbered, timed line per build step. The
     // header names the target — the package for a project build, the file
     // for a loose one — so `zz build` never shows an internal path.
+    let target = zz_build::build_target(p);
+    crate::ui::header(&format!("building {} ({mode_str})", target.label()));
     let progress = std::sync::Arc::new(crate::build_progress::BuildProgress::new(
         crate::build_progress::Style::Top,
     ));

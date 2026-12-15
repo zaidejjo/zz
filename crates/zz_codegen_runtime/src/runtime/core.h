@@ -292,8 +292,11 @@ static inline void zz_state_write_unlock(const char *name) {
 static inline void zz_state_lock(const char *name)     { zz_state_write_lock(name); }
 static inline void zz_state_unlock(const char *name)   { zz_state_write_unlock(name); }
 
-/* Shared read lock: first reader takes the stripe mutex; last releases it. */
+/* Shared read lock: first reader takes the stripe mutex; last releases it.
+ * When `zz_state_depth > 0` (inside `atomic { }` via global lock), skip —
+ * all stripes are already held. */
 static inline void zz_state_read_lock(const char *name) {
+    if (zz_state_depth > 0) return;
     zz_state_stripe_t *s = &zz_state_locks[zz_state_stripe_index(name)];
     if (__atomic_add_fetch(&s->readers, 1, __ATOMIC_ACQ_REL) == 1) {
         zz_mtx_lock(&s->mtx);
@@ -301,6 +304,7 @@ static inline void zz_state_read_lock(const char *name) {
 }
 
 static inline void zz_state_read_unlock(const char *name) {
+    if (zz_state_depth > 0) return;
     zz_state_stripe_t *s = &zz_state_locks[zz_state_stripe_index(name)];
     if (__atomic_sub_fetch(&s->readers, 1, __ATOMIC_RELEASE) == 0) {
         zz_mtx_unlock(&s->mtx);
@@ -308,12 +312,21 @@ static inline void zz_state_read_unlock(const char *name) {
 }
 
 /* Global lock: acquire all stripes in index order (deadlock-free), used by
- * `atomic { }` bodies and pure multi-state regions. Rare path. */
+ * `atomic { }` bodies and pure multi-state regions. Rare path.
+ * Reentrant on `zz_state_depth`: nested calls just bump the depth, only the
+ * outermost lock/unlock touches the stripes. This prevents self-deadlock when
+ * code inside `atomic { }` (or called from it) takes a per-stripe lock. */
 static inline void zz_state_global_lock(void) {
-    for (int i = 0; i < ZZ_STATE_STRIPES; i++) zz_mtx_lock(&zz_state_locks[i].mtx);
+    if (zz_state_depth == 0) {
+        for (int i = 0; i < ZZ_STATE_STRIPES; i++) zz_mtx_lock(&zz_state_locks[i].mtx);
+    }
+    zz_state_depth++;
 }
 static inline void zz_state_global_unlock(void) {
-    for (int i = ZZ_STATE_STRIPES - 1; i >= 0; i--) zz_mtx_unlock(&zz_state_locks[i].mtx);
+    zz_state_depth--;
+    if (zz_state_depth == 0) {
+        for (int i = ZZ_STATE_STRIPES - 1; i >= 0; i--) zz_mtx_unlock(&zz_state_locks[i].mtx);
+    }
 }
 
 /// Abort with a clear diagnostic if a task yields/blocks while holding the

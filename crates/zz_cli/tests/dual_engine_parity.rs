@@ -558,11 +558,6 @@ fn known_native_failure(file: &Path) -> Option<&'static str> {
         // reports FIXED! — native now matches VM (socket shutdown works).
         // Removed from known_native_failures().
         // --- Native backend bugs tracked as known divergence ---
-        // Heap corruption in dict/heap-string lifecycle (double-free under
-        // loop-arena reset): `edge_dict_loop_heap_str` aborts with SIGABRT.
-        "edge_dict_loop_heap_str" => {
-            Some("native: heap corruption in dict loop with heap-string values (SIGABRT)")
-        }
         // VM/sqlz query results are not materialized as annotated `Row`
         // structs in the VM (`rows[0].v` fails), while native maps them
         // correctly. FIXED by plumbing the real `symbol_map` into `run_typed`
@@ -918,6 +913,7 @@ macro_rules! parity_strict {
 ///
 /// - If native fails/differs as expected → test PASSES (known bug documented)
 /// - If native unexpectedly succeeds → test PANICS with "FIXED!" so we clean up
+#[allow(unused_macros)]
 macro_rules! parity_known_failure {
     ($name:ident, $category:expr, $file:expr) => {
         #[test]
@@ -1313,7 +1309,8 @@ parity_strict!(
 );
 // Loop-arena heap-string dict values: the heap dict entry must be zeroed
 // before `zz_assign` releases by tag (slab recycle used to corrupt it).
-parity_known_failure!(
+// Native now matches VM (sweep reports FIXED!), so it runs as strict parity.
+parity_strict!(
     parity_regression_edge_dict_loop_heap_str,
     "regression",
     "edge_dict_loop_heap_str.zz"

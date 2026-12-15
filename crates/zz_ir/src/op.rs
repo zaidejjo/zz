@@ -88,6 +88,16 @@ pub enum Op {
     StoreVar(StrId),
     /// Pop a value and assign it to a dotted path.
     StorePath(Vec<StrId>),
+    /// Pop a value and assign it to a dotted path, taking the root from its
+    /// home (slot or env) and restoring it after the write. IR form of the
+    /// VM's `VmOp::StorePathTake` — survives the bytecode round-trip so the
+    /// VM can execute the take optimization instead of falling back to
+    /// env-based `assign_path`.
+    StorePathTake {
+        home_slot: Option<u16>,
+        home_var: Option<StrId>,
+        parts: Vec<StrId>,
+    },
     /// Push a compile-time-resolved local slot.
     LoadSlot(u16),
     /// Pop a value into a compile-time-resolved local slot.
@@ -568,6 +578,7 @@ impl Op {
             Op::DefineVar(_) => 6,
             Op::StoreVar(_) => 7,
             Op::StorePath(_) => 8,
+            Op::StorePathTake { .. } => 108,
             Op::LoadSlot(_) => 9,
             Op::StoreSlot(_) => 10,
             Op::TakeVar(_) => 11,
@@ -681,6 +692,7 @@ impl Op {
             Op::DefineVar(_) => "define",
             Op::StoreVar(_) => "store",
             Op::StorePath(_) => "storepath",
+            Op::StorePathTake { .. } => "storepathtake",
             Op::LoadSlot(_) => "loadslot",
             Op::StoreSlot(_) => "storeslot",
             Op::TakeVar(_) => "take",

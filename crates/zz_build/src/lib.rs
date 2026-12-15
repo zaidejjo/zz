@@ -1886,8 +1886,9 @@ pub fn build_release(
     // archive must be built with, from reachable natives. Derived here
     // (before clang resolution) so the no-clang fallback script below
     // gets the same feature set as the main build path.
-    let native_rt_needed = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
-    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
+    let native_rt_needed =
+        opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives, &reach.funcs);
+    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives, &reach.funcs);
     if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
@@ -2031,6 +2032,16 @@ pub fn build_release(
             eprintln!("zz: timing chunk_lower={}ms", t_chunk.elapsed().as_millis());
         }
         lowered.apply_link_needs(&mut opts);
+        // `apply_link_needs` can flip `float_link` on (float-typed locals/
+        // params in stdlib units copied into the chunk module). `build_native_*`
+        // in `zz_codegen` re-derives `native_rt_features` after `apply_link_needs`
+        // to force `float-fmt` into the archive cache key; do the same here so
+        // `zz_float_format_raw` is actually present in `libzz_native_rt.a`.
+        if opts.float_link && !opts.native_rt_features.contains(&"float-fmt".to_string()) {
+            opts.native_rt_features.push("float-fmt".to_string());
+            opts.native_rt_features.sort();
+            opts.native_rt_features.dedup();
+        }
         obs.done(
             STEP_OPTIMIZING,
             StepDetail::Optimized {
@@ -2284,8 +2295,9 @@ pub fn build_release_prechecked(
     // archive must be built with, from reachable natives. Derived here
     // (before clang resolution) so the no-clang fallback script below
     // gets the same feature set as the main build path.
-    let native_rt_needed = opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives);
-    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives);
+    let native_rt_needed =
+        opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives, &reach.funcs);
+    let mut features = zz_codegen::ffi::native_rt_features(&reach.natives, &reach.funcs);
     if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
@@ -2402,6 +2414,16 @@ pub fn build_release_prechecked(
             eprintln!("zz: timing chunk_lower={}ms", t_chunk.elapsed().as_millis());
         }
         lowered.apply_link_needs(&mut opts);
+        // `apply_link_needs` can flip `float_link` on (float-typed locals/
+        // params in stdlib units copied into the chunk module). `build_native_*`
+        // in `zz_codegen` re-derives `native_rt_features` after `apply_link_needs`
+        // to force `float-fmt` into the archive cache key; do the same here so
+        // `zz_float_format_raw` is actually present in `libzz_native_rt.a`.
+        if opts.float_link && !opts.native_rt_features.contains(&"float-fmt".to_string()) {
+            opts.native_rt_features.push("float-fmt".to_string());
+            opts.native_rt_features.sort();
+            opts.native_rt_features.dedup();
+        }
         obs.done(
             STEP_OPTIMIZING,
             StepDetail::Optimized {

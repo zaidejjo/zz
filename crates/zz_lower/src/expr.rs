@@ -59,40 +59,20 @@ fn is_floatish_param(param_ty: Option<&zz_checker::Type>, ret_ty: &zz_checker::T
 /// `_T_`) are not emitted in user programs and would be undefined symbols at
 /// link time (they resolve from `libzz_stdlib.a` instead). Used to skip
 /// specialized lowering of stdlib calls in user code.
-fn is_stdlib_cname(cname: &str) -> bool {
-    matches!(
-        cname.split('.').next(),
-        Some(
-            "math"
-                | "str"
-                | "path"
-                | "vec"
-                | "json"
-                | "regexp"
-                | "time"
-                | "args"
-                | "colors"
-                | "http"
-                | "map"
-                | "set"
-                | "dec"
-                | "bytes"
-                | "csv"
-                | "property"
-                | "cell"
-                | "env"
-                | "fs"
-                | "encoding"
-                | "net"
-                | "sqlz"
-                | "chan"
-                | "task"
-                | "option"
-                | "result"
-                | "dict"
-                | "test"
-        )
-    )
+pub(crate) fn is_stdlib_cname(cname: &str) -> bool {
+    // Match any dotted segment against the stdlib module list so both
+    // qualified (`std.math.round`, `math.round`) and bare (`round`,
+    // `sum`) spellings are recognized. Stdlib `_u` scalar variants are
+    // not defined in user programs — they resolve from libzz_stdlib.a —
+    // so specialized lowering of these would emit undefined symbols.
+    const STDLIB_MODULES: &[&str] = &[
+        "math", "str", "path", "vec", "json", "regexp", "time", "args",
+        "colors", "http", "map", "set", "dec", "bytes", "csv", "property",
+        "cell", "env", "fs", "encoding", "net", "sqlz", "chan", "task",
+        "option", "result", "dict", "test",
+    ];
+    let seg = cname.strip_prefix("std.").unwrap_or(cname);
+    seg.split('.').any(|part| STDLIB_MODULES.contains(&part))
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1705,12 +1685,23 @@ impl Lowerer {
                         // qualified) enum name, which matches the tp.enums key.
                         // `head` may be short (`Shape`) while `enum_name` is
                         // qualified (`vm_test.Shape`), so don't compare them.
+                        // Guard: `head` must actually be an enum name. A
+                        // function call like `ordcall_make(5)` returns `OrdR`
+                        // (an enum) but `ordcall_make` is a function, not a
+                        // variant — `head = "enum_call_order"` is not an enum,
+                        // so `ty_at` returning Enum must not trigger construction.
                         if let Some(zz_checker::Type::Enum(enum_name, _)) =
                             self.ty_at(names, *span).cloned()
                         {
-                            return self.emit_enum_construction(
-                                &enum_name, variant, args, named, names, out,
-                            );
+                            if self.tp.enums.keys().any(|k| {
+                                let k_last = k.rsplit('.').next().unwrap_or(k);
+                                let h_last = head.rsplit('.').next().unwrap_or(&head);
+                                k_last == h_last
+                            }) {
+                                return self.emit_enum_construction(
+                                    &enum_name, variant, args, named, names, out,
+                                );
+                            }
                         }
                         // Name-table fallback for typeless positions. Search
                         // enum keys for a last-segment match on `head`.
@@ -1790,6 +1781,11 @@ impl Lowerer {
                 // condition; in-body re-establishment (fresh literals)
                 // still folds within the iteration.
                 names.clear_array_lens();
+                // Stale pre-loop constants (e.g. `x := 1` above this loop)
+                // must not be folded into this re-evaluated guard (#350
+                // analog for const propagation): `while x < 10 { x = x + 1 }`
+                // would otherwise bake `true` and loop forever.
+                names.clear_const_vals();
                 // Track while-loop bound for bounds-check elimination:
                 // `while j < n { ... }` means j < n inside the body, so
                 // `arr[j]` with arr.len == n is provably in bounds. Recorded
@@ -8777,16 +8773,28 @@ impl Lowerer {
         // matching ZZ_SSO_MAX) with no NUL (heap data would leak on stack
         // exit).
         let is_sso = s.len() <= 23 && !s.contains('\0');
-        if is_sso && self.arena_for(span).is_some() {
-            let s_var = names.fresh("_sstr");
-            let v_var = names.fresh("_sv");
-            let escaped = Self::c_escape(s);
-            let len = s.len();
-            out.push_str(&format!(
-                "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
-            ));
-            out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
-            return v_var;
+        // Stack-resident zz_str header for non-escaping SSO literals: header
+        // + inline data both live on the C stack, released when the frame
+        // exits. Only safe when the zz_value cannot outlive the stack frame
+        // — i.e. loop arenas (reset per iteration). `_static_arena` and
+        // `_func_arena` strings must not use stack promotion because the
+        // zz_value may be stored in a global (`zz_global_*`) that outlives
+        // the init/function frame, leaving a dangling pointer (#421 analog
+        // for string literals assigned to module globals).
+        if is_sso {
+            if let Some(arena) = self.arena_for(span) {
+                if arena.starts_with("_loop_") {
+                    let s_var = names.fresh("_sstr");
+                    let v_var = names.fresh("_sv");
+                    let escaped = Self::c_escape(s);
+                    let len = s.len();
+                    out.push_str(&format!(
+                        "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
+                    ));
+                    out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
+                    return v_var;
+                }
+            }
         }
         Self::emit_str_literal_plain(s)
     }
@@ -9006,7 +9014,8 @@ impl Lowerer {
         format!(
             "({{ zz_value {db_tmp} = {recv_c}; \
              zz_value {ret_tmp} = zz_call_native3({rt}, {db_tmp}, {tvar}, {arr}); \
-             zz_release(&{db_tmp}); {ret_tmp}; }})"
+             zz_release(&{db_tmp}); \
+             {ret_tmp}; }})"
         )
     }
 
@@ -10158,6 +10167,13 @@ impl Lowerer {
                     } else {
                         let cid = names.enter(&name.name);
                         out.push_str(&format!("        zz_value {cid} = {scrut_expr};\n"));
+                    }
+                    // Register the binding's logical ZZ type so guard
+                    // expressions can unbox it (e.g. `v if v > 0` where
+                    // v: int must emit `(({v0}).i) > 0`, not
+                    // `zz_clone(v0) > 0` which is a C type error).
+                    if let Some(pty) = self.ty_at(names, scrutinee.span()).cloned() {
+                        names.checker_types.insert(name.name.clone(), pty);
                     }
 
                     if let Some(guard_expr) = &arm.guard {

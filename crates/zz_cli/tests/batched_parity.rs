@@ -335,6 +335,7 @@ fn batched_native_parity() {
             }
         }
     }
+    let n_cases = cases.len();
     let mut failures: Vec<String> = Vec::new();
     let per_batch_idx: Vec<Vec<usize>> = cases
         .iter()
@@ -344,7 +345,23 @@ fn batched_native_parity() {
         .chunks(PER_BATCH)
         .map(|c| c.to_vec())
         .collect();
+    let n_batches = per_batch_idx.len();
+    eprintln!(
+        "batched_native_parity: {n_cases} case(s) in {n_batches} batch(es) (PER_BATCH={PER_BATCH})"
+    );
     for (b, idxs) in per_batch_idx.iter().enumerate() {
+        let names: Vec<String> = idxs
+            .iter()
+            .map(|idx| {
+                let (cat, file) = (&staged[*idx].2, &staged[*idx].3);
+                format!("{cat}/{file}")
+            })
+            .collect();
+        eprintln!(
+            "driver {b}: staging {} case(s) [{}]",
+            idxs.len(),
+            names.join(", ")
+        );
         let driver = sandbox.join(format!("driver_{b}.zz"));
         let mut src = String::new();
         // All imports first (bodies run at import, in order), then one
@@ -370,8 +387,10 @@ fn batched_native_parity() {
         }
         src.push_str("println(\"ZZDONE\")\n");
         std::fs::write(&driver, &src).expect("write driver");
+        eprintln!("driver {b}: VM leg ...");
         let (vm_code, vm_out, vm_err) = run_driver(&driver, false);
         if vm_code != 0 {
+            eprintln!("driver {b}: VM FAILED exit {vm_code}");
             failures.push(format!(
                 "driver {b}: VM exit {vm_code}:\n--- stdout ---\n{}\n--- stderr ---\n{}",
                 trunc_out(&vm_out),
@@ -379,12 +398,15 @@ fn batched_native_parity() {
             ));
             continue;
         }
+        eprintln!("driver {b}: VM leg ok");
         if vm_only() {
             eprintln!("SKIP native (VM-only mode): driver {b}");
             continue;
         }
+        eprintln!("driver {b}: native leg (clang build, up to 600s) ...");
         let (nat_code, nat_out, nat_err) = run_driver(&driver, true);
         if nat_code != 0 {
+            eprintln!("driver {b}: native FAILED exit {nat_code}");
             failures.push(format!(
                 "driver {b}: native exit {nat_code}:\n--- stdout ---\n{}\n--- stderr ---\n{}",
                 trunc_out(&nat_out),
@@ -392,6 +414,7 @@ fn batched_native_parity() {
             ));
             continue;
         }
+        eprintln!("driver {b}: native leg ok");
         let vm_chunks = demux(&vm_out);
         let nat_chunks = demux(&nat_out);
         for (i, idx) in idxs.iter().enumerate() {
@@ -400,28 +423,43 @@ fn batched_native_parity() {
             match (vm_chunks.get(&alias), nat_chunks.get(&alias)) {
                 (Some(v), Some(n)) => {
                     if norm(&v.join("\n")) != norm(&n.join("\n")) {
+                        eprintln!("driver {b} {cat}/{file}: OUTPUT DIFFERS");
                         failures.push(format!(
                             "driver {b} {cat}/{file} ({modname}): output differs:\nVM:\n{}\nnative:\n{}",
                             v.join("\n"),
                             n.join("\n")
                         ));
+                    } else {
+                        eprintln!("driver {b} {cat}/{file}: match");
                     }
                 }
-                _ => failures.push(format!("driver {b} {cat}/{file}: lost marker")),
+                _ => {
+                    eprintln!("driver {b} {cat}/{file}: LOST MARKER");
+                    failures.push(format!("driver {b} {cat}/{file}: lost marker"));
+                }
             }
         }
         if norm_err(&vm_err) != norm_err(&nat_err) {
+            eprintln!("driver {b}: stderr DIFFERS");
             failures.push(format!(
                 "driver {b}: stderr differs:\nVM stderr:\n{}\n---\nnative stderr:\n{}",
                 norm_err(&vm_err).join("\n"),
                 norm_err(&nat_err).join("\n")
             ));
+        } else {
+            eprintln!("driver {b}: stderr match");
         }
+        eprintln!("driver {b}: done");
     }
     if failures.is_empty() {
+        eprintln!("batched_native_parity: all {n_batches} driver(s) matched (sandbox removed)");
         let _ = std::fs::remove_dir_all(&sandbox);
     } else {
-        eprintln!("batch sandbox kept at {}", sandbox.display());
+        eprintln!(
+            "batched_native_parity: {} failure(s); sandbox kept at {}",
+            failures.len(),
+            sandbox.display()
+        );
     }
     assert!(
         failures.is_empty(),

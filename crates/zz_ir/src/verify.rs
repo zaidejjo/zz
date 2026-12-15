@@ -26,6 +26,7 @@ fn effect(op: &Op) -> i64 {
         Op::TakeVar(_) => 1,
         Op::DefineVar(_) => 0,
         Op::StoreVar(_) | Op::StorePath(_) | Op::StoreSlot(_) => -1,
+        Op::StorePathTake { .. } => -1,
         Op::VecPushField { .. } | Op::VecPushMethod { .. } => -1,
         Op::SetFieldTake { .. } | Op::FieldBinopTake { .. } => -1,
         Op::SetFieldIndexTake { .. } => -2,
@@ -216,6 +217,21 @@ fn verify_func(
                 str(*id, "variable name")?;
             }
             Op::LoadPath(parts) | Op::StorePath(parts) => {
+                for id in parts {
+                    str(*id, "path component")?;
+                }
+            }
+            Op::StorePathTake {
+                home_slot,
+                home_var,
+                parts,
+            } => {
+                if home_slot.is_some() == home_var.is_some() {
+                    return Err(IrError::spanned("take home must be a slot xor a var", span));
+                }
+                if let Some(id) = home_var {
+                    str(*id, "take home")?;
+                }
                 for id in parts {
                     str(*id, "path component")?;
                 }
@@ -1230,6 +1246,9 @@ fn infer_func(
             // DefineVar pops its value and pushes it straight back.
             Op::DefineVar(_) => {}
             Op::StoreVar(_) | Op::StorePath(_) => {
+                pop(&mut st, pc)?;
+            }
+            Op::StorePathTake { .. } => {
                 pop(&mut st, pc)?;
             }
             Op::LoadSlot(s) => {

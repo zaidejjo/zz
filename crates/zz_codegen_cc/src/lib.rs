@@ -651,6 +651,12 @@ pub fn clang_flags_with(
     // Wrapping + aliasing contract first: applies to dev and release.
     flags.push("-fwrapv".to_string());
     flags.push("-fno-strict-aliasing".to_string());
+    // Strict IEEE-754 float contract: disable FMA / multiply-add contraction
+    // so `a * b + c` never fuses into `fma(a, b, c)`, which would produce
+    // different results than the VM's strict f64 arithmetic (e.g. pow/log
+    // Taylor series). The VM does not contract, so native must not either
+    // for bit-identical parity.
+    flags.push("-ffp-contract=off".to_string());
     if opts.optimize {
         flags.push("-O3".to_string());
         if opts.full_lto {

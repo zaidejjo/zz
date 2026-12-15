@@ -6,7 +6,7 @@
 //! classification helpers shared by the expression and statement
 //! lowerers.
 
-use super::expr::intern_tag;
+use super::expr::{intern_tag, is_stdlib_cname};
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -663,6 +663,16 @@ impl NameCtx {
         self.dict_lens.clear();
         self.stack_array_elems.clear();
         self.last_promoted_array = None;
+    }
+
+    /// Drop all compile-time constant bindings. Called before re-evaluated
+    /// loop guards so `const_of` never folds a stale pre-loop binding (e.g.
+    /// `x := 1; while x < 10 { x = x + 1 }` would otherwise bake `true` into
+    /// the guard and loop forever). Scope bookkeeping (`const_val_scopes`)
+    /// is untouched: `pop_scope` retains removals of absent keys harmlessly,
+    /// and `set_const_val` re-attributes fresh bindings to the current scope.
+    pub(crate) fn clear_const_vals(&mut self) {
+        self.const_vals.clear();
     }
 
     /// Record that `name` currently holds a compile-time constant scalar
@@ -1547,6 +1557,12 @@ impl Lowerer {
         let mut names: Vec<&String> = self.reachable_funcs.iter().collect();
         names.sort();
         for fname in names {
+            // Stdlib functions keep the boxed path — their `_u` scalar
+            // variants are not defined in user programs (resolve from
+            // libzz_stdlib.a instead) and would be undefined symbols.
+            if is_stdlib_cname(fname) {
+                continue;
+            }
             let Some(sig) = self.tp.funcs.get(fname) else {
                 continue;
             };
