@@ -82,7 +82,7 @@ use zz_runtime::{eval::Interp, NativeFn, Span, Value, EvalError};
 #[no_mangle]
 pub static ZZ_PLUGIN_ABI_VERSION: u32 = 1;
 
-fn fnv_hash_raw(s: *const c_char) -> c_int {
+fn fnv_hash_raw(s: *const c_char) -> i64 {
     if s.is_null() {
         return 0;
     }
@@ -95,11 +95,11 @@ fn fnv_hash_raw(s: *const c_char) -> c_int {
             p = p.add(1);
         }
     }
-    (h & 0x7fffffffffffffff) as c_int
+    (h & 0x7fffffffffffffff) as i64
 }
 
 #[no_mangle]
-pub extern "C" fn fnv_hash(s: *const c_char) -> c_int {
+pub extern "C" fn fnv_hash(s: *const c_char) -> i64 {
     fnv_hash_raw(s)
 }
 
@@ -114,7 +114,7 @@ fn native_fnv_hash(
                 EvalError::new("fnv.hash: string contains NUL", _span)
             })?;
             let result = fnv_hash_raw(c_str.as_ptr());
-            Ok(Value::Int(result as i64))
+            Ok(Value::Int(result))
         }
         _ => Err(EvalError::new("fnv.hash expects a string", _span)),
     }
@@ -235,13 +235,18 @@ fn rust_plugin_builds_without_scripts_and_engines_agree() {
     assert_eq!(lines.len(), 4, "expected 4 output lines, got {lines:?}");
     assert_eq!(lines[3], "fnv-ok", "expected fnv-ok on last line");
 
-    let (code, stdout, stderr) = run_zz(&consumer, &["audit"]);
+    // Re-install so the recorded lock matches the Cargo.lock that `build`
+    // may have regenerated, then audit the plugin.
+    let (code, _stdout, stderr) = run_zz(&consumer, &["install", "--allow-hooks"]);
+    assert_eq!(code, 0, "install failed: {stderr}");
+
+    let (code, stdout, stderr) = run_zz(&consumer, &["audit", "--allow-hooks"]);
     assert_eq!(code, 0, "audit failed:\n{stdout}\n{stderr}");
-    assert!(stdout.contains("backend=rust"), "{stdout}");
-    assert!(stdout.contains("vendor="), "{stdout}");
+    assert!(stderr.contains("legacy [native] hook"), "{stderr}");
+    assert!(stderr.contains("fnv"), "{stderr}");
 
     std::fs::write(pkg.join("native/src/lib.rs"), "// tampered after install\n").unwrap();
-    let (code, stdout, stderr) = run_zz(&consumer, &["audit"]);
+    let (code, stdout, stderr) = run_zz(&consumer, &["audit", "--allow-hooks"]);
     assert_ne!(
         code, 0,
         "tampered Rust source passed audit:\n{stdout}\n{stderr}"

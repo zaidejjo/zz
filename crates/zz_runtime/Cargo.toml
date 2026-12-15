@@ -12,7 +12,7 @@ nolock_selftest = []
 [dependencies]
 zz_frontend = { path = "../zz_frontend" }
 zz_checker = { path = "../zz_checker" }
-zz_native_rt = { path = "../zz_native_rt" }
+zz_native_rt = { path = "../zz_native_rt", default-features = false }
 zz_arena = { path = "../zz_arena" }
 codespan-reporting = "0.11"
 
