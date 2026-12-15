@@ -1,5 +1,13 @@
 first module that broke: <path> <path>
 
+error: Z0051: `state` cannot hold a closure or function value (bad)
+hint: store the data the closure needs instead of the closure itself
+
+--> <path>
+|
+3 | state bad := |x: int| x + 1
+| ^^^
+
 warning: Z0037: unused variable `bad` is never read, consider prefixing with `_bad`
 
 --> <path>
@@ -7,4 +15,4 @@ warning: Z0037: unused variable `bad` is never read, consider prefixing with `_b
 3 | state bad := |x: int| x + 1
 | ^^^ help: rename to ``_bad``
 
-help: run `zz check --fix <path> to automatically apply safe fixes
+zz: 1 file(s) failed type-check

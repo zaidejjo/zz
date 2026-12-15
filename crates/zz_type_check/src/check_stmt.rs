@@ -114,6 +114,13 @@ fn check_stmt_decl(
             checker.local_consts.insert(name.name.clone());
         }
     }
+    // Pre-bind state variables so self-references in the initializer don't
+    // produce spurious "undefined variable" errors — Z0013 already catches
+    // the semantic issue of reading state inside its own initializer.
+    if is_state {
+        let fv = checker.unifier.fresh_var_at(name.span, "state initializer");
+        checker.define_var_at(&name.name, fv, name.span, is_const);
+    }
     let errors_before = checker.errors.len();
     // If the initializer had a parse/lex error, mark the declaration as
     // poisoned so unused-variable and discarded-tail warnings are suppressed
@@ -141,7 +148,7 @@ fn check_stmt_decl(
             .with_code(ErrorCode(52)),
         );
     }
-    let mut vt = Type::Error;
+    let vt;
     // D1: `state` is module-level only in v1. At top level the env stack
     // has exactly one entry (the module scope). Inside any function/block
     // it's deeper.
@@ -154,27 +161,6 @@ fn check_stmt_decl(
             )
             .with_code(ErrorCode(50)),
         );
-    }
-    // D6: a `state` may not hold a closure/function value (or any type
-    // containing one), because closures capture by reference through
-    // shared heap cells and would smuggle unsynchronized shared cells
-    // across tasks.
-    if is_state {
-        let rt = checker.unifier.resolve_deep(&vt);
-        if type_contains_func(rt) {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "`state` cannot hold a closure or function value ({})\n\
-                     hint: store the data the closure needs instead of the closure itself",
-                        name.name
-                    ),
-                    name.span,
-                )
-                .with_code(ErrorCode(51)),
-            );
-        }
-        checker.state_names.insert(name.name.clone());
     }
     // Phase 2.2: inherit `std.http` route tables across server
     // builder chains (`s2 := s.route_get(...)`, `s2 := s`).
@@ -221,6 +207,27 @@ fn check_stmt_decl(
         vt = checker.check_expr(value);
         // Warn about shadowing - value has been checked, probe should be marked
         checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
+    }
+    // D6: a `state` may not hold a closure/function value (or any type
+    // containing one), because closures capture by reference through
+    // shared heap cells and would smuggle unsynchronized shared cells
+    // across tasks.
+    if is_state {
+        let rt_d6 = checker.unifier.resolve_deep(&vt);
+        if type_contains_func(rt_d6) {
+            checker.errors.push(
+                error_at(
+                    format!(
+                        "`state` cannot hold a closure or function value ({})\n\
+                     hint: store the data the closure needs instead of the closure itself",
+                        name.name
+                    ),
+                    name.span,
+                )
+                .with_code(ErrorCode(51)),
+            );
+        }
+        checker.state_names.insert(name.name.clone());
     }
     let rt = checker.unifier.resolve_deep(&vt); // Variant types (Option/Result/Enum) may carry unconstrained payload vars
                                                 // that get resolved by later usage (e.g. `.unwrap_or(7)` on `.none`).
