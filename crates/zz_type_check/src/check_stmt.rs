@@ -176,16 +176,21 @@ fn check_stmt_decl(
         }
         checker.state_names.insert(name.name.clone());
     }
-    checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
     // Phase 2.2: inherit `std.http` route tables across server
     // builder chains (`s2 := s.route_get(...)`, `s2 := s`).
     checker.propagate_http_routes(&name.name, value);
     if let Some(ann) = ty {
         let gens = checker.current_generics.clone();
         let at = checker.ast_to_type(ann, &gens);
-        let vt = checker.check_expr_impl(value);
+        let vt = checker.check_expr_expect(
+            value,
+            &crate::Expectation::HasType(at.clone()),
+            Some(ann.span),
+        );
         // Re-resolve after unification may have bound vt.
         let vt = checker.unifier.resolve(&vt);
+        // Warn about shadowing - value has been checked, probe should be marked
+        checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
         if let Err(mut e) = checker.unifier.unify(&vt, &at) {
             // Sherlock: point at the fix direction. Skip the
             // note while the value type is still uninferred
@@ -218,6 +223,8 @@ fn check_stmt_decl(
     } else {
         // Unannotated declaration: infer freely without an expectation.
         vt = checker.check_expr(value);
+        // Warn about shadowing - value has been checked, probe should be marked
+        checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
     }
     let rt = checker.unifier.resolve_deep(&vt); // Variant types (Option/Result/Enum) may carry unconstrained payload vars
                                                 // that get resolved by later usage (e.g. `.unwrap_or(7)` on `.none`).
