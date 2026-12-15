@@ -236,16 +236,17 @@ impl Unifier {
 
     /// Check whether a variable is still unresolved (not bound in vars).
     pub fn is_unresolved(&self, id: u32) -> bool {
-        self.vars.get(&id).is_none()
+        !self.vars.contains_key(&id)
     }
 
     /// Bind a variable to `default` only if it is still unresolved.
     pub fn bind_if_unresolved(&mut self, id: u32, default: Type) -> bool {
-        if self.vars.get(&id).is_none() {
-            self.vars.insert(id, default);
-            true
-        } else {
-            false
+        match self.vars.entry(id) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(default);
+                true
+            }
         }
     }
 

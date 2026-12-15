@@ -1,6 +1,6 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
-use zz_checker_core::{Checker, FuncSig, UsageUsage};
+use zz_checker_core::{Checker, FuncSig, UsageUsage, VarData};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
@@ -10,6 +10,7 @@ use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::suggest_top3;
 use zz_types::Type;
+use zz_unify::VarOrigin;
 
 /// Expected type for an expression, used to propagate type information
 /// downward during checking (expectation propagation).
@@ -982,9 +983,52 @@ impl TypeCheckOps for Checker {
         exp: &Expectation,
         expected_span: Option<Span>,
     ) -> Type {
-        let ty = self.check_expr_impl(e);
         match exp {
             Expectation::HasType(expected) => {
+                // Integer literals create inference variables when they have
+                // a non-`Int` expectation, so they bind to the expected type
+                // directly instead of failing unification and requiring
+                // coercion. They default to `int` at module end if unresolved.
+                if let Expr::Int { value: _, span } = e {
+                    if !matches!(expected, Type::Int) {
+                        let Type::Var(id) = self.unifier.fresh_var_at(*span, "integer literal")
+                        else {
+                            unreachable!("fresh_var_at always returns Type::Var")
+                        };
+                        self.infer_ctxt.vars.push(VarData {
+                            origin: VarOrigin {
+                                span: *span,
+                                reason: "integer literal",
+                            },
+                            value: Type::Var(id),
+                            default: Some(Type::Int),
+                        });
+                        if let Err(err) = self.unifier.unify(&Type::Var(id), expected) {
+                            let mut err = err;
+                            if let Some(s) = expected_span {
+                                err.right_span = Some(s);
+                            }
+                            err.left_span = Some(e.span());
+                            self.report_mismatch(err, e.span());
+                        }
+                        return Type::Var(id);
+                    }
+                }
+                // Propagate array element expectations downward so each
+                // element is checked against the expected element type.
+                if let (Expr::Array { elems, span }, Type::Array(elem_ty)) = (e, expected) {
+                    let ty = check_expr_array(self, elems, *span, Some(elem_ty));
+                    if let Err(err) = self.unifier.unify(&ty, expected) {
+                        let mut err = err;
+                        if let Some(s) = expected_span {
+                            err.right_span = Some(s);
+                        }
+                        err.left_span = Some(e.span());
+                        self.report_mismatch(err, e.span());
+                    }
+                    return ty;
+                }
+                let ty = self.check_expr_impl(e);
                 if let Err(mut err) = self.unifier.unify(&ty, expected) {
                     if let Some(s) = expected_span {
                         err.right_span = Some(s);
@@ -992,14 +1036,15 @@ impl TypeCheckOps for Checker {
                     err.left_span = Some(e.span());
                     self.report_mismatch(err, e.span());
                 }
+                ty
             }
             Expectation::HasTypeLike(_hint) => {
                 // TODO: hint-based defaulting (e.g. "numeric" -> int)
                 // for integer literals as {integer}.
+                self.check_expr_impl(e)
             }
-            Expectation::None => {}
+            Expectation::None => self.check_expr_impl(e),
         }
-        ty
     }
 
     fn check_expr_impl(&mut self, e: &Expr) -> Type {
@@ -4556,4 +4601,36 @@ impl TypeCheckOps for Checker {
             _ => false,
         }
     }
+}
+
+/// Type-check an array literal, optionally propagating an expected element
+/// type to each element (expectation propagation).
+pub(crate) fn check_expr_array(
+    checker: &mut Checker,
+    elems: &[Expr],
+    span: Span,
+    elem_expectation: Option<&Type>,
+) -> Type {
+    let mut elem_types = Vec::new();
+    for elem in elems {
+        let et = match elem_expectation {
+            Some(elem_ty) => {
+                checker.check_expr_expect(elem, &Expectation::HasType(elem_ty.clone()), None)
+            }
+            None => checker.check_expr(elem),
+        };
+        elem_types.push(et);
+    }
+    // Unify all element types
+    let merged = if elem_types.is_empty() {
+        // An empty array literal has no elements to infer from, so its
+        // element type stays an inference variable that later usage (e.g.
+        // `n := []; n = n + 1`) can pin down — see the Z0071 deferred hint
+        // in check_program_impl / check_stmt. Do NOT collapse to `Unit`,
+        // which would make the type concrete and kill the inference hint.
+        checker.unifier.fresh_var_at(span, "empty array element")
+    } else {
+        checker.merge_types(elem_types)
+    };
+    Type::Array(Box::new(merged))
 }

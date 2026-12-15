@@ -249,6 +249,8 @@ pub(crate) fn check_filled_slots(
                 let snap = checker.unifier.snapshot();
                 if let Err(mut e) = checker.unifier.unify(&at, &expected) {
                     checker.unifier.rollback(snap);
+                    // Secondary label: point at the argument ("found int here").
+                    e.left_span = Some(arg.span());
                     // Int→Float coercion: allow passing an Int literal/value
                     // to a Float param; codegen inserts a `(double)` cast at
                     // monomorphized call sites. `expected` is already
