@@ -6,6 +6,11 @@ error: Z0002: type mismatch: expected `int` for `f`, found `str`
 |
 7 | @bad
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+--> <path>
+
+7 | @bad
+| ----------------------------------------------------- found `str` here
+
 = parameter `f` expects `func(int) -> int`
 
 error: Z0002: type mismatch: expected `int` for `_0`, found `str`
@@ -14,6 +19,11 @@ error: Z0002: type mismatch: expected `int` for `_0`, found `str`
 |
 8 | func hello(name: str) -> str {
 | ^^^^
+--> <path>
+
+8 | func hello(name: str) -> str {
+| ---- found `str` here
+
 = parameter `_0` expects `int`
 
 error: Z0002: type mismatch: expected `str`, found `int`

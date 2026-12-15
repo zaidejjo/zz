@@ -155,6 +155,26 @@ impl Unifier {
         out
     }
 
+    /// Print all inference variables (id, origin span/reason, resolved value)
+    /// for `--explain-inference` debugging. Called after all bodies are checked.
+    pub fn dump_inference(&self) {
+        let mut ids: Vec<u32> = self.vars.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let origin = self.origins.get(&id);
+            let resolved = self.resolve(&Type::Var(id));
+            eprintln!(
+                "  var #{}: origin={:?} resolved={}",
+                id,
+                origin.map(|o| format!("{}@{:?}", o.reason, o.span)),
+                resolved
+            );
+        }
+        if !self.snapshot_marks.is_empty() {
+            eprintln!("  (live snapshot marks: {:?})", self.snapshot_marks);
+        }
+    }
+
     fn collect_unresolved(&self, t: &Type, out: &mut Vec<u32>) {
         match t {
             Type::Var(id) => match self.vars.get(id) {
@@ -211,6 +231,22 @@ impl Unifier {
     pub fn bind_var(&mut self, t: &Type, ty: Type) {
         if let Type::Var(id) = self.resolve(t) {
             self.bind(id, ty);
+        }
+    }
+
+    /// Check whether a variable is still unresolved (not bound in vars).
+    pub fn is_unresolved(&self, id: u32) -> bool {
+        !self.vars.contains_key(&id)
+    }
+
+    /// Bind a variable to `default` only if it is still unresolved.
+    pub fn bind_if_unresolved(&mut self, id: u32, default: Type) -> bool {
+        match self.vars.entry(id) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(default);
+                true
+            }
         }
     }
 

@@ -243,7 +243,14 @@ pub(crate) fn check_filled_slots(
                     }
                     _ => at,
                 };
+                // Snapshot before speculative unification: a failed unify may
+                // have bound inference variables that must be undone so later
+                // arguments or call sites see a clean state.
+                let snap = checker.unifier.snapshot();
                 if let Err(mut e) = checker.unifier.unify(&at, &expected) {
+                    checker.unifier.rollback(snap);
+                    // Secondary label: point at the argument ("found int here").
+                    e.left_span = Some(arg.span());
                     // Int→Float coercion: allow passing an Int literal/value
                     // to a Float param; codegen inserts a `(double)` cast at
                     // monomorphized call sites. `expected` is already
@@ -279,29 +286,31 @@ pub(crate) fn check_filled_slots(
                             Checker::param_mismatch_notes(param_names, ps, i),
                         );
                     }
-                } else if let Some((member, expected)) =
-                    find_union_violation(checker, &at, &expected)
-                {
-                    let at_r = checker.unifier.resolve_deep(&at);
-                    let pt_r = checker.unifier.resolve_deep(&expected);
-                    let mut notes = Vec::new();
-                    notes.push(format!(
-                        "argument element `{member}` does not fit expected type `{expected}`"
-                    ));
-                    notes.push(format!(
-                        "to fix: convert `{member}` to `{expected}`, or change the parameter type to `{at_r}`"
-                    ));
-                    let e = UnifyError {
-                        message: "type mismatch".into(),
-                        left: at_r.to_string(),
-                        right: pt_r.to_string(),
-                        context: None,
-                        left_span: None,
-                        right_span: None,
-                        left_ty: Box::new(at_r),
-                        right_ty: Box::new(pt_r),
-                    };
-                    checker.report_mismatch_with_notes(e, arg.span(), notes);
+                } else {
+                    checker.unifier.commit(snap);
+                    if let Some((member, expected)) = find_union_violation(checker, &at, &expected)
+                    {
+                        let at_r = checker.unifier.resolve_deep(&at);
+                        let pt_r = checker.unifier.resolve_deep(&expected);
+                        let mut notes = Vec::new();
+                        notes.push(format!(
+                            "argument element `{member}` does not fit expected type `{expected}`"
+                        ));
+                        notes.push(format!(
+                            "to fix: convert `{member}` to `{expected}`, or change the parameter type to `{at_r}`"
+                        ));
+                        let e = UnifyError {
+                            message: "type mismatch".into(),
+                            left: at_r.to_string(),
+                            right: pt_r.to_string(),
+                            context: None,
+                            left_span: None,
+                            right_span: None,
+                            left_ty: Box::new(at_r),
+                            right_ty: Box::new(pt_r),
+                        };
+                        checker.report_mismatch_with_notes(e, arg.span(), notes);
+                    }
                 }
             }
         }

@@ -1,12 +1,5 @@
 first module that broke: <path> <path>
 
-error: Z0001: undefined variable `self_ref`
-
---> <path>
-|
-3 | state self_ref := self_ref + 1
-| ^^^^^^^^
-
 error: Z0052: read of `state` `self_ref` inside its own initializer
 hint: initialize `self_ref` without referencing itself
 

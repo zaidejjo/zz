@@ -773,7 +773,7 @@ impl ScopeOps for Checker {
                 self.used_names.insert(name.to_string());
                 self.used_bindings.insert((d, name.to_string()));
                 for probe in self.shadow_probes.iter_mut() {
-                    if probe.name == name && d < probe.depth {
+                    if probe.name == name && d < depth {
                         probe.referenced = true;
                     }
                 }

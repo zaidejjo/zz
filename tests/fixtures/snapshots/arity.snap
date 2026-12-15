@@ -7,4 +7,12 @@ error: Z0021: `add` takes 2 arguments (a: int, b: int), found 1
 7 | x := add(1)
 | ^^^^^^
 = missing argument for `b: int`
+
+warning: Z0037: unused variable `x` is never read, consider prefixing with `_x`
+
+--> <path>
+|
+7 | x := add(1)
+| ^ help: rename to ``_x``
+
 zz: 1 file(s) failed type-check

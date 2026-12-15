@@ -16,4 +16,11 @@ error: Z0002: type mismatch: expected `int` for `variable `array_literal_type_mi
 | ----- expected `int` here
 
 = to fix: change the annotation to `[int | str]` or convert the value
+
+error: Z0001: undefined variable `array_literal_type_mismatch.age`
+
+--> <path>
+|
+5 | println(age)
+| ^^^
 zz: 1 file(s) failed type-check

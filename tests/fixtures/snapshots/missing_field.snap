@@ -7,6 +7,14 @@ error: Z0027: missing field `y` in struct literal `missing_field.Point`
 5 | p := Point{x: 1}
 | ^^^^^^^^^^^
 
+warning: Z0037: unused variable `p` is never read, consider prefixing with `_p`
+
+--> <path>
+|
+5 | p := Point{x: 1}
+| ^ help: rename to ``_p``
+
+
 warning: unused struct field `missing_field.Point.x`
 
 = field is never read

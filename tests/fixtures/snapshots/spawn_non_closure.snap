@@ -6,5 +6,18 @@ error: Z0002: type mismatch: expected `func(_) -> _` for `f`, found `int`
 |
 6 | h := task.spawn(42)
 | ^^
+--> <path>
+
+6 | h := task.spawn(42)
+| -- found `int` here
+
 = parameter `f` expects `func(_) -> _`
+
+warning: Z0037: unused variable `h` is never read, consider prefixing with `_h`
+
+--> <path>
+|
+6 | h := task.spawn(42)
+| ^ help: rename to ``_h``
+
 zz: 1 file(s) failed type-check

@@ -108,14 +108,20 @@ fn check_stmt_decl(
     }
     // Pre-bind closures so recursive references resolve.
     if matches!(value, Expr::Closure { .. }) {
-        let fv = checker.unifier.fresh_var();
+        let fv = checker.unifier.fresh_var_at(name.span, "closure return");
         checker.define_var_at(&name.name, fv, name.span, is_const);
         if is_const && checker.env.len() == 1 {
             checker.local_consts.insert(name.name.clone());
         }
     }
+    // Pre-bind state variables so self-references in the initializer don't
+    // produce spurious "undefined variable" errors — Z0013 already catches
+    // the semantic issue of reading state inside its own initializer.
+    if is_state {
+        let fv = checker.unifier.fresh_var_at(name.span, "state initializer");
+        checker.define_var_at(&name.name, fv, name.span, is_const);
+    }
     let errors_before = checker.errors.len();
-    let vt = checker.check_expr(value);
     // If the initializer had a parse/lex error, mark the declaration as
     // poisoned so unused-variable and discarded-tail warnings are suppressed
     // for it — the declaration itself is already broken.
@@ -142,6 +148,7 @@ fn check_stmt_decl(
             .with_code(ErrorCode(52)),
         );
     }
+    let vt;
     // D1: `state` is module-level only in v1. At top level the env stack
     // has exactly one entry (the module scope). Inside any function/block
     // it's deeper.
@@ -155,34 +162,17 @@ fn check_stmt_decl(
             .with_code(ErrorCode(50)),
         );
     }
-    // D6: a `state` may not hold a closure/function value (or any type
-    // containing one), because closures capture by reference through
-    // shared heap cells and would smuggle unsynchronized shared cells
-    // across tasks.
-    if is_state {
-        let rt = checker.unifier.resolve_deep(&vt);
-        if type_contains_func(rt) {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "`state` cannot hold a closure or function value ({})\n\
-                     hint: store the data the closure needs instead of the closure itself",
-                        name.name
-                    ),
-                    name.span,
-                )
-                .with_code(ErrorCode(51)),
-            );
-        }
-        checker.state_names.insert(name.name.clone());
-    }
-    checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
     // Phase 2.2: inherit `std.http` route tables across server
     // builder chains (`s2 := s.route_get(...)`, `s2 := s`).
     checker.propagate_http_routes(&name.name, value);
     if let Some(ann) = ty {
         let gens = checker.current_generics.clone();
         let at = checker.ast_to_type(ann, &gens);
+        let vt = checker.check_expr_impl(value);
+        // Re-resolve after unification may have bound vt.
+        let vt = checker.unifier.resolve(&vt);
+        // Warn about shadowing - value has been checked, probe should be marked
+        checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
         if let Err(mut e) = checker.unifier.unify(&vt, &at) {
             // Sherlock: point at the fix direction. Skip the
             // note while the value type is still uninferred
@@ -202,45 +192,42 @@ fn check_stmt_decl(
             e.right_span = Some(ann.span);
             checker.report_mismatch_with_notes(e, ann.span, notes);
         } else {
-            // Unification succeeded, but a heterogeneous literal may have
-            // produced a union whose members don't all fit the concrete
-            // annotation (e.g. `[int] = [1, 2, "x"]` infers `[int | str]`:
-            // `int` matches `int` and `str` is never compared). Reject any
-            // inferred union member that does not fit the expected type.
-            if let Some((member, expected)) = find_union_violation(checker, &vt, &at) {
-                let vt_r = checker.unifier.resolve_deep(&vt);
-                let at_r = checker.unifier.resolve_deep(&at);
-                let binding_ty = at_r.clone();
-                let mut notes = Vec::new();
-                notes.push(format!(
-                    "array element `{member}` does not fit expected element type `{expected}`"
-                ));
-                notes.push(format!(
-                    "to fix: change the annotation to `{vt_r}` or convert the value"
-                ));
-                let e = UnifyError {
-                    message: "type mismatch".into(),
-                    left: vt_r.to_string(),
-                    right: at_r.to_string(),
-                    context: Some(format!("variable `{}`", name.name)),
-                    left_span: Some(value.span()),
-                    right_span: Some(ann.span),
-                    left_ty: Box::new(vt_r),
-                    right_ty: Box::new(at_r),
-                };
-                checker.report_mismatch_with_notes(e, ann.span, notes);
-                // Bind to the expected annotation type so downstream uses are
-                // consistent with the declaration, then return early instead of
-                // binding the inferred union type that doesn't fit.
-                checker.define_var_at(&name.name, binding_ty.clone(), name.span, is_const);
-                if checker.env.len() == 1 {
-                    checker
-                        .new_bindings
-                        .insert(name.name.clone(), binding_ty.clone());
-                }
-                return binding_ty;
+            // Bind to the expected annotation type so downstream uses are
+            // consistent with the declaration, then return early instead of
+            // binding the inferred union type that doesn't fit.
+            checker.define_var_at(&name.name, vt.clone(), name.span, is_const);
+            if checker.env.len() == 1 {
+                checker.new_bindings.insert(name.name.clone(), vt.clone());
             }
+            return vt;
         }
+        return vt;
+    } else {
+        // Unannotated declaration: infer freely without an expectation.
+        vt = checker.check_expr(value);
+        // Warn about shadowing - value has been checked, probe should be marked
+        checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
+    }
+    // D6: a `state` may not hold a closure/function value (or any type
+    // containing one), because closures capture by reference through
+    // shared heap cells and would smuggle unsynchronized shared cells
+    // across tasks.
+    if is_state {
+        let rt_d6 = checker.unifier.resolve_deep(&vt);
+        if type_contains_func(rt_d6) {
+            checker.errors.push(
+                error_at(
+                    format!(
+                        "`state` cannot hold a closure or function value ({})\n\
+                     hint: store the data the closure needs instead of the closure itself",
+                        name.name
+                    ),
+                    name.span,
+                )
+                .with_code(ErrorCode(51)),
+            );
+        }
+        checker.state_names.insert(name.name.clone());
     }
     let rt = checker.unifier.resolve_deep(&vt); // Variant types (Option/Result/Enum) may carry unconstrained payload vars
                                                 // that get resolved by later usage (e.g. `.unwrap_or(7)` on `.none`).
@@ -472,7 +459,7 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
     };
     match value {
         Some(v) => {
-            let vt = checker.check_expr(v);
+            let vt = checker.check_expr_impl(v);
             if let Err(mut e) = checker.unifier.unify(&vt, &ret) {
                 if !checker.report_result_return_hint(&vt, &ret, v.span()) {
                     // Point at the declared return type as a secondary label;
@@ -998,8 +985,8 @@ fn check_for_pair(
                     // Element type not yet inferred
                     // (e.g. generic): fresh vars; body
                     // usage constrains them later.
-                    let k_var = checker.unifier.fresh_var();
-                    let v_var = checker.unifier.fresh_var();
+                    let k_var = checker.unifier.fresh_var_at(vars[0].span, "dict key");
+                    let v_var = checker.unifier.fresh_var_at(vars[1].span, "dict value");
                     checker.push_scope();
                     checker.define_binding_at(&vars[0].name, k_var, vars[0].span, false);
                     checker.define_binding_at(&vars[1].name, v_var, vars[1].span, false);

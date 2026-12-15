@@ -445,7 +445,9 @@ impl InferOps for Checker {
                             ));
                             return Type::Enum(
                                 cname,
-                                (0..want).map(|_| self.unifier.fresh_var()).collect(),
+                                (0..want)
+                                    .map(|_| self.unifier.fresh_var_at(ty.span, "generic enum arg"))
+                                    .collect(),
                             );
                         }
                         if args.len() != want {
@@ -459,7 +461,9 @@ impl InferOps for Checker {
                             ));
                             return Type::Enum(
                                 cname,
-                                (0..want).map(|_| self.unifier.fresh_var()).collect(),
+                                (0..want)
+                                    .map(|_| self.unifier.fresh_var_at(ty.span, "generic enum arg"))
+                                    .collect(),
                             );
                         }
                         Type::Enum(

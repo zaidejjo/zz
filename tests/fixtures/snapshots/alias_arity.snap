@@ -23,4 +23,11 @@ error: Z0002: type mismatch: expected `int` for `variable `p``, found `str`
 | ---- expected `int` here
 
 = to fix: change the annotation to `(int, str)` or convert the value
+
+error: Z0001: undefined variable `p`
+
+--> <path>
+|
+7 | println(p)
+| ^
 zz: 1 file(s) failed type-check

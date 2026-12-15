@@ -293,6 +293,10 @@ fn main_inner() -> ExitCode {
             let bytecode = rest.iter().any(|a| a == "--bytecode");
             let watching = rest.iter().any(|a| a == "--watch");
             let daemon_native = rest.iter().any(|a| a == "--daemon");
+            let explain_inference = rest.iter().any(|a| a == "--explain-inference");
+            if explain_inference {
+                std::env::set_var("ZZ_EXPLAIN_INFERENCE", "1");
+            }
             if daemon_native && !native {
                 eprintln!("zz: `--daemon` requires `--native`");
                 return ExitCode::FAILURE;
@@ -313,7 +317,7 @@ fn main_inner() -> ExitCode {
             // `--bytecode`, plus `-o <name>` for native) so neither the
             // loader nor the script sees them as paths/args.
             let mut args: Vec<String> = strip_flag_value(rest, "--embed", "--native");
-            args.retain(|a| a != "--bytecode");
+            args.retain(|a| a != "--bytecode" && a != "--explain-inference");
             if native {
                 args = strip_output_flag(&args);
             }
@@ -531,6 +535,11 @@ fn main_inner() -> ExitCode {
                 }
                 rest_filtered.push(a.clone());
             }
+            // --explain-inference: dump inference vars/obligations after checking.
+            if rest_filtered.iter().any(|a| a == "--explain-inference") {
+                std::env::set_var("ZZ_EXPLAIN_INFERENCE", "1");
+                rest_filtered.retain(|a| a != "--explain-inference");
+            }
             let (path, flags) = parse_path_and_flags(&rest_filtered);
             if flags.iter().any(|f| f == "--check" || f == "-c") {
                 eprintln!(
@@ -673,6 +682,11 @@ fn main_inner() -> ExitCode {
                     continue;
                 }
                 rest_filtered.push(a.clone());
+            }
+            // --explain-inference: dump inference vars/obligations after checking.
+            if rest_filtered.iter().any(|a| a == "--explain-inference") {
+                std::env::set_var("ZZ_EXPLAIN_INFERENCE", "1");
+                rest_filtered.retain(|a| a != "--explain-inference");
             }
             let (path, flags) = parse_path_and_flags(&rest_filtered);
             let check_only =

@@ -935,7 +935,7 @@ fn check_call_path_local_var(
         }
         Type::Var(_) => {
             let arg_types: Vec<Type> = args.iter().map(|a| checker.check_expr(a)).collect();
-            let ret_var = checker.unifier.fresh_var();
+            let ret_var = checker.unifier.fresh_var_at(span, "call return");
             let func_ty = Type::Func(arg_types, Box::new(ret_var.clone()));
             if let Err(e) = checker.unifier.unify(&var_ty, &func_ty) {
                 checker.report_mismatch(e, span);

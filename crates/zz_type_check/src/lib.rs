@@ -1,6 +1,6 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
-use zz_checker_core::{Checker, FuncSig, UsageUsage};
+use zz_checker_core::{Checker, FuncSig, UsageUsage, VarData};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
@@ -10,6 +10,20 @@ use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::suggest_top3;
 use zz_types::Type;
+use zz_unify::VarOrigin;
+
+/// Expected type for an expression, used to propagate type information
+/// downward during checking (expectation propagation).
+#[derive(Debug, Clone)]
+pub enum Expectation {
+    /// No expectation — infer freely.
+    None,
+    /// The expression is expected to have exactly this type.
+    HasType(Type),
+    /// A hint about what kind of type is expected (e.g. "numeric",
+    /// "comparable"), used for defaulting and suggestions.
+    HasTypeLike(String),
+}
 
 mod check_call;
 mod check_call_args;
@@ -257,6 +271,18 @@ pub trait TypeCheckOps {
     fn check_expr(&mut self, e: &Expr) -> Type;
 
     fn check_expr_impl(&mut self, e: &Expr) -> Type;
+
+    /// Check an expression with a downward type expectation. The inferred
+    /// type is unified with the expectation when one is present, producing
+    /// a precise mismatch diagnostic at both ends.
+    /// `expected_span` is where the expected type was declared (e.g. the
+    /// annotation span for `x: int = ...`), used for the secondary label.
+    fn check_expr_expect(
+        &mut self,
+        e: &Expr,
+        exp: &Expectation,
+        expected_span: Option<Span>,
+    ) -> Type;
 
     fn check_unary(&mut self, op: UnOp, expr: &Expr, span: Span) -> Type;
 
@@ -951,6 +977,76 @@ impl TypeCheckOps for Checker {
         ty
     }
 
+    fn check_expr_expect(
+        &mut self,
+        e: &Expr,
+        exp: &Expectation,
+        expected_span: Option<Span>,
+    ) -> Type {
+        match exp {
+            Expectation::HasType(expected) => {
+                // Integer literals create inference variables when they have
+                // a non-`Int` expectation, so they bind to the expected type
+                // directly instead of failing unification and requiring
+                // coercion. They default to `int` at module end if unresolved.
+                if let Expr::Int { value: _, span } = e {
+                    if !matches!(expected, Type::Int) {
+                        let Type::Var(id) = self.unifier.fresh_var_at(*span, "integer literal")
+                        else {
+                            unreachable!("fresh_var_at always returns Type::Var")
+                        };
+                        self.infer_ctxt.vars.push(VarData {
+                            origin: VarOrigin {
+                                span: *span,
+                                reason: "integer literal",
+                            },
+                            value: Type::Var(id),
+                            default: Some(Type::Int),
+                        });
+                        if let Err(err) = self.unifier.unify(&Type::Var(id), expected) {
+                            let mut err = err;
+                            if let Some(s) = expected_span {
+                                err.right_span = Some(s);
+                            }
+                            err.left_span = Some(e.span());
+                            self.report_mismatch(err, e.span());
+                        }
+                        return Type::Var(id);
+                    }
+                }
+                // Propagate array element expectations downward so each
+                // element is checked against the expected element type.
+                if let (Expr::Array { elems, span }, Type::Array(elem_ty)) = (e, expected) {
+                    let ty = check_expr_array(self, elems, *span, Some(elem_ty));
+                    if let Err(err) = self.unifier.unify(&ty, expected) {
+                        let mut err = err;
+                        if let Some(s) = expected_span {
+                            err.right_span = Some(s);
+                        }
+                        err.left_span = Some(e.span());
+                        self.report_mismatch(err, e.span());
+                    }
+                    return ty;
+                }
+                let ty = self.check_expr_impl(e);
+                if let Err(mut err) = self.unifier.unify(&ty, expected) {
+                    if let Some(s) = expected_span {
+                        err.right_span = Some(s);
+                    }
+                    err.left_span = Some(e.span());
+                    self.report_mismatch(err, e.span());
+                }
+                ty
+            }
+            Expectation::HasTypeLike(_hint) => {
+                // TODO: hint-based defaulting (e.g. "numeric" -> int)
+                // for integer literals as {integer}.
+                self.check_expr_impl(e)
+            }
+            Expectation::None => self.check_expr_impl(e),
+        }
+    }
+
     fn check_expr_impl(&mut self, e: &Expr) -> Type {
         match e {
             Expr::Int { .. } => Type::Int,
@@ -1050,7 +1146,7 @@ impl TypeCheckOps for Checker {
                     Type::Var(_id) => {
                         // Inference variable — not yet resolved (e.g. untyped closure param).
                         // Return a fresh var; unification will catch real mismatches later.
-                        self.unifier.fresh_var()
+                        self.unifier.fresh_var_at(*span, "field access")
                     }
                     Type::Error => Type::Error,
                     other => {
@@ -1270,7 +1366,7 @@ impl TypeCheckOps for Checker {
                 let gen_vars: Vec<Type> = sig
                     .generics
                     .iter()
-                    .map(|_| self.unifier.fresh_var())
+                    .map(|_| self.unifier.fresh_var_at(*span, "generic struct param"))
                     .collect();
                 let gen_map: std::collections::HashMap<String, Type> = sig
                     .generics
@@ -1819,21 +1915,29 @@ impl TypeCheckOps for Checker {
             Expr::Variant { name, arg, span } => {
                 let arg_t = arg.as_ref().map(|a| self.check_expr(a));
                 match (name.as_str(), arg_t) {
-                    ("ok", Some(t)) => {
-                        Type::Result(Box::new(t), Box::new(self.unifier.fresh_var()))
-                    }
+                    ("ok", Some(t)) => Type::Result(
+                        Box::new(t),
+                        Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
+                    ),
                     ("ok", None) => {
                         self.errors
                             .push(error_at("`.ok` requires an argument", *span));
-                        Type::Result(Box::new(Type::Unit), Box::new(self.unifier.fresh_var()))
+                        Type::Result(
+                            Box::new(Type::Unit),
+                            Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
+                        )
                     }
-                    ("err", Some(e)) => {
-                        Type::Result(Box::new(self.unifier.fresh_var()), Box::new(e))
-                    }
+                    ("err", Some(e)) => Type::Result(
+                        Box::new(self.unifier.fresh_var_at(*span, ".err ok")),
+                        Box::new(e),
+                    ),
                     ("err", None) => {
                         self.errors
                             .push(error_at("`.err` requires an argument", *span));
-                        Type::Result(Box::new(self.unifier.fresh_var()), Box::new(Type::Unit))
+                        Type::Result(
+                            Box::new(self.unifier.fresh_var_at(*span, ".err ok")),
+                            Box::new(Type::Unit),
+                        )
                     }
                     ("some", Some(t)) => Type::Option(Box::new(t)),
                     ("some", None) => {
@@ -1841,11 +1945,13 @@ impl TypeCheckOps for Checker {
                             .push(error_at("`.some` requires an argument", *span));
                         Type::Option(Box::new(Type::Unit))
                     }
-                    ("none", None) => Type::Option(Box::new(self.unifier.fresh_var())),
+                    ("none", None) => {
+                        Type::Option(Box::new(self.unifier.fresh_var_at(*span, ".none")))
+                    }
                     ("none", Some(_)) => {
                         self.errors
                             .push(error_at("`.none` takes no argument", *span));
-                        Type::Option(Box::new(self.unifier.fresh_var()))
+                        Type::Option(Box::new(self.unifier.fresh_var_at(*span, ".none")))
                     }
                     (other, _) => {
                         let candidates: Vec<&str> = vec!["ok", "err", "some", "none"];
@@ -2322,7 +2428,7 @@ impl TypeCheckOps for Checker {
         match (&ea, &eb) {
             (Type::Var(_), Type::Var(_)) => {
                 // Both sides unknown — can't pin element type yet.
-                Type::Array(Box::new(self.unifier.fresh_var()))
+                Type::Array(Box::new(self.unifier.fresh_var_at(span, "concat element")))
             }
             (Type::Var(_), concrete) => {
                 self.unifier.bind_var(a, concrete.clone());
@@ -2841,6 +2947,10 @@ impl TypeCheckOps for Checker {
         expected_params: Option<&[Type]>,
     ) -> Type {
         self.push_scope();
+        // Phase 1: reset inference context for this closure body.
+        self.infer_ctxt.vars.clear();
+        self.infer_ctxt.obligations.clear();
+        self.infer_ctxt.snapshot_stack.clear();
         let mut ptypes = Vec::new();
         for (i, p) in params.iter().enumerate() {
             let ty = match &p.ty {
@@ -2879,7 +2989,7 @@ impl TypeCheckOps for Checker {
                 body.span(),
             ));
         }
-        let ret_var = self.unifier.fresh_var();
+        let ret_var = self.unifier.fresh_var_at(body.span(), "closure return");
         let prev_ret = self.current_ret.replace(ret_var.clone());
         let prev_ret_span = std::mem::replace(&mut self.current_ret_span, ret_ty.map(|t| t.span));
         let prev_tail = std::mem::replace(&mut self.tail_is_value, true);
@@ -2907,6 +3017,16 @@ impl TypeCheckOps for Checker {
                 self.report_mismatch(e, ann.span);
             }
             resolved_ret = self.unifier.resolve(&ann_type);
+        }
+        // Phase 1: default unresolved integer literals to `int`.
+        for vd in &self.infer_ctxt.vars {
+            if vd.origin.reason == "integer literal" {
+                if let Type::Var(id) = &vd.value {
+                    if let Some(default) = &vd.default {
+                        self.unifier.bind_if_unresolved(*id, default.clone());
+                    }
+                }
+            }
         }
         Type::Func(ptypes, Box::new(resolved_ret))
     }
@@ -3426,7 +3546,7 @@ impl TypeCheckOps for Checker {
                     }
                     Type::Var(_) => {
                         // If type is unknown, bind all patterns to fresh vars
-                        let fv = self.unifier.fresh_var();
+                        let fv = self.unifier.fresh_var_at(*span, "tuple element");
                         for pat in pats {
                             self.bind_pattern(pat, &fv);
                         }
@@ -3462,10 +3582,12 @@ impl TypeCheckOps for Checker {
         if let Type::Var(id) = self.unifier.resolve(ty) {
             let constrained = match name {
                 "ok" | "err" => Some(Type::Result(
-                    Box::new(self.unifier.fresh_var()),
-                    Box::new(self.unifier.fresh_var()),
+                    Box::new(self.unifier.fresh_var_at(span, ".ok/.err ok")),
+                    Box::new(self.unifier.fresh_var_at(span, ".ok/.err err")),
                 )),
-                "some" | "none" => Some(Type::Option(Box::new(self.unifier.fresh_var()))),
+                "some" | "none" => Some(Type::Option(Box::new(
+                    self.unifier.fresh_var_at(span, ".some/.none"),
+                ))),
                 _ => None,
             };
             if let Some(ct) = constrained {
@@ -3515,9 +3637,12 @@ impl TypeCheckOps for Checker {
             (Type::Enum(ename, eargs), vname) => {
                 self.bind_pattern_variant_enum(ename, vname, eargs, arg, span)
             }
-            (Type::Var(_), _) => arg
-                .as_ref()
-                .map(|p| (p.as_ref().clone(), self.unifier.fresh_var())),
+            (Type::Var(_), _) => arg.as_ref().map(|p| {
+                (
+                    p.as_ref().clone(),
+                    self.unifier.fresh_var_at(span, "variant payload"),
+                )
+            }),
             (Type::Error, _) => {
                 // Poisoned scrutinee: bind names as Error silently
                 // so follow-on uses don't cascade (#246).
@@ -4112,7 +4237,7 @@ impl TypeCheckOps for Checker {
                 enum_name.to_string(),
                 sig.generics
                     .iter()
-                    .map(|_| self.unifier.fresh_var())
+                    .map(|_| self.unifier.fresh_var_at(span, "generic enum param"))
                     .collect(),
             ));
         };
@@ -4238,6 +4363,11 @@ impl TypeCheckOps for Checker {
                 return;
             }
         };
+        // Phase 1: reset inference context for this body so var state does
+        // not leak across function boundaries.
+        self.infer_ctxt.vars.clear();
+        self.infer_ctxt.obligations.clear();
+        self.infer_ctxt.snapshot_stack.clear();
         self.push_scope();
         for (i, (pname, pty)) in sig.params.iter().enumerate() {
             // Bind with the source span when available (powers precise
@@ -4344,6 +4474,16 @@ impl TypeCheckOps for Checker {
         let fallthrough = if diverges { Type::Never } else { Type::Unit };
         if let Err(e) = self.unifier.unify(&fallthrough, &sig.ret) {
             self.report_mismatch(e, body.span);
+        }
+        // Phase 1: default unresolved integer literals to `int`.
+        for vd in &self.infer_ctxt.vars {
+            if vd.origin.reason == "integer literal" {
+                if let Type::Var(id) = &vd.value {
+                    if let Some(default) = &vd.default {
+                        self.unifier.bind_if_unresolved(*id, default.clone());
+                    }
+                }
+            }
         }
         definite_assignment::analyze_function_body(self, body);
     }
@@ -4461,4 +4601,36 @@ impl TypeCheckOps for Checker {
             _ => false,
         }
     }
+}
+
+/// Type-check an array literal, optionally propagating an expected element
+/// type to each element (expectation propagation).
+pub(crate) fn check_expr_array(
+    checker: &mut Checker,
+    elems: &[Expr],
+    span: Span,
+    elem_expectation: Option<&Type>,
+) -> Type {
+    let mut elem_types = Vec::new();
+    for elem in elems {
+        let et = match elem_expectation {
+            Some(elem_ty) => {
+                checker.check_expr_expect(elem, &Expectation::HasType(elem_ty.clone()), None)
+            }
+            None => checker.check_expr(elem),
+        };
+        elem_types.push(et);
+    }
+    // Unify all element types
+    let merged = if elem_types.is_empty() {
+        // An empty array literal has no elements to infer from, so its
+        // element type stays an inference variable that later usage (e.g.
+        // `n := []; n = n + 1`) can pin down — see the Z0071 deferred hint
+        // in check_program_impl / check_stmt. Do NOT collapse to `Unit`,
+        // which would make the type concrete and kill the inference hint.
+        checker.unifier.fresh_var_at(span, "empty array element")
+    } else {
+        checker.merge_types(elem_types)
+    };
+    Type::Array(Box::new(merged))
 }
