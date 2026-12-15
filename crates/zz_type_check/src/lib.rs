@@ -1,6 +1,6 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
-use zz_checker_core::{Checker, FuncSig, UsageUsage, VarData};
+use zz_checker_core::{Checker, FuncSig, UsageUsage};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
@@ -10,7 +10,6 @@ use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::suggest_top3;
 use zz_types::Type;
-use zz_unify::VarOrigin;
 
 /// Expected type for an expression, used to propagate type information
 /// downward during checking (expectation propagation).
@@ -990,6 +989,7 @@ impl TypeCheckOps for Checker {
                     if let Some(s) = expected_span {
                         err.right_span = Some(s);
                     }
+                    err.left_span = Some(e.span());
                     self.report_mismatch(err, e.span());
                 }
             }
@@ -2973,16 +2973,6 @@ impl TypeCheckOps for Checker {
             }
             resolved_ret = self.unifier.resolve(&ann_type);
         }
-        // Phase 1: default unresolved integer literals to `int`.
-        for vd in &self.infer_ctxt.vars {
-            if vd.origin.reason == "integer literal" {
-                if let Type::Var(id) = &vd.value {
-                    if let Some(default) = &vd.default {
-                        self.unifier.bind_if_unresolved(*id, default.clone());
-                    }
-                }
-            }
-        }
         Type::Func(ptypes, Box::new(resolved_ret))
     }
 
@@ -4429,16 +4419,6 @@ impl TypeCheckOps for Checker {
         let fallthrough = if diverges { Type::Never } else { Type::Unit };
         if let Err(e) = self.unifier.unify(&fallthrough, &sig.ret) {
             self.report_mismatch(e, body.span);
-        }
-        // Phase 1: default unresolved integer literals to `int`.
-        for vd in &self.infer_ctxt.vars {
-            if vd.origin.reason == "integer literal" {
-                if let Type::Var(id) = &vd.value {
-                    if let Some(default) = &vd.default {
-                        self.unifier.bind_if_unresolved(*id, default.clone());
-                    }
-                }
-            }
         }
         definite_assignment::analyze_function_body(self, body);
     }
