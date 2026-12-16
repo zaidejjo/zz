@@ -101,3 +101,13 @@ Any VM-vs-native divergence on capture (read or write visibility) is a **P0 bug*
 - **True expectation propagation** (`x: float = 1` made valid): requires `Op::ToFloat` in the VM plus AOT lowering; deferred to Phase 6 / PR 2b.
 - **Closed-interface exhaustive checking**: trait-implementor-set enumeration for bound errors; not specified concretely, deferred.
 - **Double-check elimination in `zz run`**: performance candidate, not implemented due to risk of regressing the run path.
+
+## Decision: supertraits and associated types (Phase 4, gated)
+
+**Status:** Deferred.
+
+**Decision:** Phase 4 does NOT add supertraits or associated types to user traits. `TraitSig` keeps `methods` + `deprecated` only; there is no supertraits list and no associated-type map. Bound checking stays nominal via `implements_trait` against the `impl_table`.
+
+**Reasoning:** `docs/checker/traits-design.md` defers user-defined traits entirely, and the language roadmap has not confirmed supertraits/associated types. Adding them would require a trait solver (super-trait traversal), associated-type projection in bounds, and coherence changes across the checker, HIR, and all three backends — a large, unrequested feature. If the roadmap later confirms them, they can be added as `TraitSig.supertraits` + `TraitSig.associated_types` with a solver in `zz_infer`.
+
+**Cost if wrong:** User traits remain single-level; programs needing supertrait bounds must restate bounds explicitly (e.g. `<T: Draw, T: Render>` instead of `<T: Render>` where `Render: Draw`).
