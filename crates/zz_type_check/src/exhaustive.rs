@@ -259,8 +259,10 @@ pub fn pat_snippet(pat: &Pattern) -> String {
             name, arg: None, ..
         } => format!(".{name}"),
         Pattern::Variant {
-            name, arg: Some(_), ..
-        } => format!(".{name}(_)"),
+            name,
+            arg: Some(arg),
+            ..
+        } => format!(".{}({})", name, pat_snippet(arg)),
         Pattern::Tuple { .. } => "(_, ...)".into(),
         Pattern::Or { pats, .. } => pats.iter().map(pat_snippet).collect::<Vec<_>>().join(" | "),
     }
@@ -674,5 +676,13 @@ mod tests {
         assert!(!a.exhaustive);
         assert_eq!(a.missing.len(), 1);
         assert!(matches!(&a.missing[0], Pattern::Variant { name, .. } if name == "IntLit"));
+    }
+
+    #[test]
+    fn pat_snippet_renders_nested_payload() {
+        // A witness that carries a nested payload must render the full
+        // constructor path (.some(.none)), not collapse to .some(_).
+        let pat = var_with_arg("some", var("none"));
+        assert_eq!(pat_snippet(&pat), ".some(.none)");
     }
 }

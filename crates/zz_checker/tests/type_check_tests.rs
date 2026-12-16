@@ -1045,7 +1045,7 @@ fn guarded_catchall_does_not_kill_next_arm() {
     assert!(
         !r.errors
             .iter()
-            .any(|d| d.message.contains("unreachable pattern")),
+            .any(|d| d.message.contains("unreachable match arm")),
         "guarded catch-all must not mark next arm dead, got: {:?}",
         r.errors
     );
@@ -6731,6 +6731,33 @@ fn match_redundant_arm_reported_once() {
         !has_errors(&r),
         "redundancy is a warning, not an error: {:?}",
         r.errors
+    );
+}
+
+#[test]
+fn match_guarded_note_on_every_missing_witness() {
+    // Every constructor is covered only by a guarded arm, so excluding guards
+    // the match is non-exhaustive with two missing witnesses (.some and
+    // .none), but counting guards it is exhaustive -> every witness must get
+    // the "is guarded" note, not just the first one.
+    let r = check_src(
+        "func main() { o := .some(1); match o { .some(v) if v > 0 => 0, .none if true => 0 } }",
+    );
+    assert!(
+        has_errors(&r),
+        "expected non-exhaustive error, got: {:?}",
+        r.errors
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    let guard_notes: Vec<&str> = notes
+        .iter()
+        .map(|n| n.as_str())
+        .filter(|n| n.contains("is guarded, so it does not count toward exhaustiveness"))
+        .collect();
+    assert_eq!(
+        guard_notes.len(),
+        2,
+        "expected a guard note on every missing witness, got: {guard_notes:?}"
     );
 }
 

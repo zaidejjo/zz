@@ -3787,21 +3787,27 @@ impl TypeCheckOps for Checker {
         let analysis = exhaustive::analyze_match(arms, st, &enum_variants);
 
         // Guards never count as coverage: if the match is exhaustive only
-        // when guarded arms are counted, say so on the first missing witness.
-        let arms_counting_guards: Vec<zz_span_ast::ast::MatchArm> = arms
-            .iter()
-            .map(|a| {
-                let mut a = a.clone();
-                a.guard = None;
-                a
-            })
-            .collect();
-        let counting_guards = exhaustive::analyze_match(&arms_counting_guards, st, &enum_variants);
-        let guard_note =
-            !analysis.exhaustive && counting_guards.exhaustive && !analysis.missing.is_empty();
+        // when guarded arms are counted, say so on every missing witness.
+        // The second analysis pass is only needed when there actually are
+        // missing witnesses to annotate.
+        let guard_note = if !analysis.exhaustive && !analysis.missing.is_empty() {
+            let arms_counting_guards: Vec<zz_span_ast::ast::MatchArm> = arms
+                .iter()
+                .map(|a| {
+                    let mut a = a.clone();
+                    a.guard = None;
+                    a
+                })
+                .collect();
+            let counting_guards =
+                exhaustive::analyze_match(&arms_counting_guards, st, &enum_variants);
+            counting_guards.exhaustive
+        } else {
+            false
+        };
 
         // Non-exhaustive: report each missing constructor as a named witness.
-        for (idx, w) in analysis.missing.iter().enumerate() {
+        for w in analysis.missing.iter() {
             let snippet = exhaustive::pat_snippet(w);
             let mut diag = error_at(
                 format!("non-exhaustive match: pattern `{snippet}` not covered"),
@@ -3809,7 +3815,7 @@ impl TypeCheckOps for Checker {
             )
             .with_code(ErrorCode(4))
             .with_note(format!("add arm(s) for {snippet} or a `_` wildcard arm"));
-            if guard_note && idx == 0 {
+            if guard_note {
                 diag = diag.with_note(format!(
                     "the arm covering `{snippet}` is guarded, so it does not count toward exhaustiveness"
                 ));

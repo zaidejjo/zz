@@ -1,13 +1,13 @@
 first module that broke: <path> <path>
 
-error: Z0004: non-exhaustive match: pattern `.some(_)` not covered
+error: Z0004: non-exhaustive match: pattern `.some(.none)` not covered
 
 --> <path>
 |
 5 | match o {
-| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: add missing arm ``.some(_) => () {}``
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: add missing arm ``.some(.none) => () {}``
 
-= add arm(s) for .some(_) or a `_` wildcard arm
+= add arm(s) for .some(.none) or a `_` wildcard arm
 
 warning: Z0037: unused variable `v` is never read, consider prefixing with `_v`
 
