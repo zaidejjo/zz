@@ -1,0 +1,15 @@
+// E2E: a generic function with a trait bound called with a non-implementing
+// type reports the deferred bound failure at the call site (ErrorCode 77),
+// rather than failing eagerly inside the generic body.
+trait Draw {
+    func draw(self) -> str
+}
+
+func render<T: Draw>(x: T) -> str {
+    return x.draw()
+}
+
+func main() {
+    render(42)
+    println("trait_bound_chain_ok")
+}

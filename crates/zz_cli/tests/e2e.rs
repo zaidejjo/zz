@@ -1699,6 +1699,7 @@ e2e_error_test!(e2e_err_ext_orphan_dup, "ext_orphan_dup.zz");
 e2e_error_test!(e2e_err_ext_builtin_collision, "ext_builtin_collision.zz");
 e2e_error_test!(e2e_err_trait_overlap, "trait_overlap.zz");
 e2e_error_test!(e2e_err_trait_method_ambiguous, "trait_method_ambiguous.zz");
+e2e_error_test!(e2e_err_trait_bound_chain, "trait_bound_chain.zz");
 e2e_error_test!(e2e_err_main_result_err, "main_result_err.zz");
 e2e_error_test!(e2e_err_try_double_unwrap, "try_double_unwrap.zz");
 e2e_error_test!(e2e_err_spawn_non_closure, "spawn_non_closure.zz");

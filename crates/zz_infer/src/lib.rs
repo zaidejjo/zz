@@ -295,14 +295,16 @@ impl InferOps for Checker {
                 }
                 for b in bounds {
                     if !self.satisfies_bound(&rt, b) {
-                        self.errors.push(error_at(
-                            format!(
-                                "type `{rt}` does not satisfy bound `{}` for generic parameter `{gen}`",
-                                b.name()
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(77)));
+                        self.errors.push(
+                            error_at(
+                                format!(
+                                    "could not prove `{rt}: {}` for generic parameter `{gen}`",
+                                    b.name()
+                                ),
+                                span,
+                            )
+                            .with_code(ErrorCode(77)),
+                        );
                     }
                 }
             }
