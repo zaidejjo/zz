@@ -1092,7 +1092,7 @@ fn match_nonexhaustive_errors() {
 
 #[test]
 fn match_on_int_requires_wildcard() {
-    errors_contain("match 5 { 1 => 1 }", "requires a `_` wildcard arm");
+    errors_contain("match 5 { 1 => 1 }", "not covered");
 }
 
 #[test]
@@ -6669,4 +6669,82 @@ func main() {
         res,
         Resolution::Coercion { param, .. } if param == "f"
     )));
+}
+
+#[test]
+fn match_bool_exhaustive_no_errors() {
+    let r = check_src("func main() { match true { true => 1, false => 0 } }");
+    assert!(!has_errors(&r), "errors: {:?}", r.errors);
+}
+
+#[test]
+fn match_bool_non_exhaustive_reports_witness() {
+    // Old code said "missing `.false`"; the Maranget core names a witness:
+    // "pattern `false` not covered".
+    let r = check_src("func main() { match true { true => 1 } }");
+    assert!(
+        has_errors(&r),
+        "expected non-exhaustive error, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("not covered") && e.message.contains("`false`")),
+        "expected witness `false`, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn match_guarded_does_not_certify_exhaustiveness() {
+    // A guarded arm never counts as coverage, so `true` is still missing.
+    let r = check_src("func main() { match true { true if false => 1, false => 0 } }");
+    assert!(
+        has_errors(&r),
+        "guarded arm must not certify coverage, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors.iter().any(|e| e.message.contains("not covered")),
+        "expected missing witness, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn match_redundant_arm_reported_once() {
+    // Duplicate `true` arm: exactly one unreachable-pattern warning, and it
+    // is a warning (redundancy is not non-exhaustiveness).
+    let r = check_src("func main() { match true { true => 1, true => 2, false => 0 } }");
+    let n = r
+        .errors
+        .iter()
+        .filter(|e| e.message.contains("unreachable match arm"))
+        .count();
+    assert_eq!(
+        n, 1,
+        "expected exactly one unreachable-pattern warning, got {:?}",
+        r.errors
+    );
+    assert!(
+        !has_errors(&r),
+        "redundancy is a warning, not an error: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn match_int_requires_wildcard() {
+    let r = check_src("func main() { x := 1; match x { 1 => 0 } }");
+    assert!(
+        has_errors(&r),
+        "expected non-exhaustive error for int, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors.iter().any(|e| e.message.contains("not covered")),
+        "expected missing wildcard witness, got: {:?}",
+        r.errors
+    );
 }

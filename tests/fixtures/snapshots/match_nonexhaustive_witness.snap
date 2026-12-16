@@ -1,0 +1,19 @@
+first module that broke: <path> <path>
+
+error: Z0004: non-exhaustive match: pattern `.some(_)` not covered
+
+--> <path>
+|
+5 | match o {
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: add missing arm ``.some(_) => () {}``
+
+= add arm(s) for .some(_) or a `_` wildcard arm
+
+warning: Z0037: unused variable `v` is never read, consider prefixing with `_v`
+
+--> <path>
+|
+6 | .some(.some(v)) => println("nested")
+| ^ help: rename to ``_v``
+
+zz: 1 file(s) failed type-check

@@ -93,9 +93,10 @@ pub fn space_of(ty: &Type, enum_variants: &[(String, Option<Type>)]) -> Space {
         ]),
         Type::Int | Type::Float | Type::Str => Space::Open,
         Type::Tuple(ts) => Space::Finite(vec![Constructor::Tuple { arity: ts.len() }]),
-        // Unit, Var, Named, Error, etc.: a wildcard covers the single
-        // inhabitant / we conservatively assume covered.
-        _ => Space::Finite(vec![Constructor::Wildcard]),
+        // Unit, Var, Named, Never, Error, etc.: either a single inhabitant
+        // covered by a catch-all, or an uninferred/opaque type we can't
+        // analyze — conservatively assume covered (no constructors to check).
+        _ => Space::Finite(Vec::new()),
     }
 }
 
@@ -243,6 +244,28 @@ fn wrap_in(ctor: &Constructor, w: Pattern) -> Pattern {
     }
 }
 
+/// Render a pattern as a short source snippet for diagnostics / fixits.
+pub fn pat_snippet(pat: &Pattern) -> String {
+    match pat {
+        Pattern::Wildcard { .. } => "_".into(),
+        Pattern::Binding { name, .. } => name.name.clone(),
+        Pattern::Literal { value, .. } => match value {
+            Lit::Bool(b) => b.to_string(),
+            Lit::Int(i) => i.to_string(),
+            Lit::Float(f) => f.to_string(),
+            Lit::Str(s) => format!("\"{s}\""),
+        },
+        Pattern::Variant {
+            name, arg: None, ..
+        } => format!(".{name}"),
+        Pattern::Variant {
+            name, arg: Some(_), ..
+        } => format!(".{name}(_)"),
+        Pattern::Tuple { .. } => "(_, ...)".into(),
+        Pattern::Or { pats, .. } => pats.iter().map(pat_snippet).collect::<Vec<_>>().join(" | "),
+    }
+}
+
 /// Constructors of `space` not covered by `pats`, as witness patterns.
 fn missing_patterns(
     ty: &Type,
@@ -254,7 +277,20 @@ fn missing_patterns(
         return Vec::new();
     }
     match space {
-        Space::Open => vec![witness_for(&Constructor::Wildcard, None)],
+        Space::Open => {
+            // A scalar domain can only be covered by a catch-all; literal
+            // patterns cover single points. When every arm is a non-literal
+            // (e.g. a variant that will already be reported as a mismatch),
+            // skip the exhaustiveness noise and let the mismatch errors lead
+            // (#246).
+            if pats.iter().any(is_catch_all) {
+                Vec::new()
+            } else if pats.iter().any(|p| matches!(p, Pattern::Literal { .. })) {
+                vec![witness_for(&Constructor::Wildcard, None)]
+            } else {
+                Vec::new()
+            }
+        }
         Space::Finite(ctors) => {
             let mut missing = Vec::new();
             for ctor in ctors {
