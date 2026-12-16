@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::EvalError;
-use crate::value::{DictData, ObjectValue, Value};
+use crate::value::{DictData, FlatData, ObjectValue, Value};
 
 /// Interned one-byte ASCII strings, indexed by the byte value.
 ///
@@ -366,6 +366,14 @@ pub(crate) fn get_index(obj: &Value, index: &Value, span: Span) -> Result<Value,
             let idx = normalize_index(*i, b.len(), span)?;
             Ok(Value::Int(b.as_slice()[idx] as i64))
         }
+        (Value::FlatArray(fa), Value::Int(i)) => {
+            let idx = normalize_index(*i, fa.len(), span)?;
+            match &fa.data {
+                FlatData::Int(d) => Ok(Value::Int(d[idx])),
+                FlatData::Float(d) => Ok(Value::Float(d[idx])),
+                FlatData::Bool(d) => Ok(Value::Bool(d[idx])),
+            }
+        }
         (Value::Dict(dict), key) => dict
             .get_cloned(key)
             .ok_or_else(|| EvalError::new(format!("key `{key}` not found in dict"), span)),
@@ -412,6 +420,45 @@ pub(crate) fn set_index(
             let idx = normalize_index(*i, items.len(), span)?;
             std::sync::Arc::make_mut(items)[idx] = value;
             Ok(())
+        }
+        (Value::FlatArray(fa), Value::Int(i)) => {
+            let idx = normalize_index(*i, fa.len(), span)?;
+            let fa = Arc::make_mut(fa);
+            match &mut fa.data {
+                FlatData::Int(d) => {
+                    if let Value::Int(v) = value {
+                        d[idx] = v;
+                        Ok(())
+                    } else {
+                        Err(EvalError::new(
+                            format!("cannot set `{}` into a flat int array", value.type_name()),
+                            span,
+                        ))
+                    }
+                }
+                FlatData::Float(d) => {
+                    if let Value::Float(v) = value {
+                        d[idx] = v;
+                        Ok(())
+                    } else {
+                        Err(EvalError::new(
+                            format!("cannot set `{}` into a flat float array", value.type_name()),
+                            span,
+                        ))
+                    }
+                }
+                FlatData::Bool(d) => {
+                    if let Value::Bool(v) = value {
+                        d[idx] = v;
+                        Ok(())
+                    } else {
+                        Err(EvalError::new(
+                            format!("cannot set `{}` into a flat bool array", value.type_name()),
+                            span,
+                        ))
+                    }
+                }
+            }
         }
         (Value::Dict(dict), key) => {
             // Copy-on-write: uniquely-owned dicts mutate in place, shared
@@ -468,6 +515,17 @@ pub(crate) fn slice_value(
         Value::Array(items) => {
             let (a, b) = slice_bounds(start, end, items.len());
             Ok(Value::Array(std::sync::Arc::new(items[a..b].to_vec())))
+        }
+        Value::FlatArray(fa) => {
+            // Slice of a flat array degrades to a boxed array (slice has no
+            // flat twin yet). Box the elements, then slice the boxed array.
+            let boxed: Vec<Value> = match &fa.data {
+                FlatData::Int(d) => d.iter().map(|&v| Value::Int(v)).collect(),
+                FlatData::Float(d) => d.iter().map(|&v| Value::Float(v)).collect(),
+                FlatData::Bool(d) => d.iter().map(|&v| Value::Bool(v)).collect(),
+            };
+            let (a, b) = slice_bounds(start, end, boxed.len());
+            Ok(Value::Array(std::sync::Arc::new(boxed[a..b].to_vec())))
         }
         Value::Bytes(b) => {
             let (a, c) = slice_bounds(start, end, b.len());

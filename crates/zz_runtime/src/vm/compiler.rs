@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt};
+use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, Param, Pattern, Program, Stmt, TyKind};
 use zz_frontend::move_elide::{
     classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
     has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_callee,
@@ -2612,16 +2612,35 @@ impl Compiler {
 
     fn resolve_expr_slot(&self, e: &Expr) -> Option<u16> {
         match e {
-            Expr::Ident { name, .. } => match self.resolve(name) {
-                Resolved::Slot(slot) => Some(slot as u16),
-                Resolved::Env | Resolved::State => None,
-            },
+            Expr::Ident { name, .. } => {
+                // Frame locals (functions/blocks) take precedence; top-level
+                // promoted slots are module globals.
+                for local in self.locals.iter().rev() {
+                    if local.name == *name {
+                        return if local.in_env {
+                            None
+                        } else {
+                            Some(local.slot as u16)
+                        };
+                    }
+                }
+                self.promoted_slots.get(name).copied().map(|s| s as u16)
+            }
             // Namespaced top-level slot: `ns.var` resolves to a slot when the
             // full dotted name is a promoted local.
-            Expr::Path { parts, .. } => match self.resolve(&parts.join(".")) {
-                Resolved::Slot(slot) => Some(slot as u16),
-                Resolved::Env | Resolved::State => None,
-            },
+            Expr::Path { parts, .. } => {
+                let full = parts.join(".");
+                for local in self.locals.iter().rev() {
+                    if local.name == full {
+                        return if local.in_env {
+                            None
+                        } else {
+                            Some(local.slot as u16)
+                        };
+                    }
+                }
+                self.promoted_slots.get(&full).copied().map(|s| s as u16)
+            }
             _ => None,
         }
     }
@@ -3379,6 +3398,7 @@ impl Compiler {
         match stmt {
             Stmt::Decl {
                 name,
+                ty,
                 value,
                 is_state,
                 ..
@@ -3388,8 +3408,47 @@ impl Compiler {
                 // stores emit `LoadState`/`StoreState`.
                 if *is_state {
                     self.state_names.insert(name.name.clone());
+                    self.compile_expr(value);
+                } else {
+                    // Fast path: empty flat array literal `arr: [int] = []`.
+                    // Detect from the declaration annotation: the checker does
+                    // not record `span_types` for empty array literals in
+                    // annotated decls, so `type_of` returns `None` here and the
+                    // literal would otherwise lower to a boxed `MakeArray(0)`
+                    // while `arr[i]` reads emit `FlatGet`, a boxed/flat
+                    // mismatch at runtime (flat_arrays.zz #74).
+                    let is_flat_empty = matches!(
+                        (ty, value),
+                        (Some(ann), Expr::Array { elems, .. })
+                            if elems.is_empty()
+                                && matches!(
+                                    &ann.kind,
+                                    TyKind::Array(inner) if matches!(
+                                        &inner.kind,
+                                        TyKind::Int | TyKind::Float | TyKind::Bool
+                                    )
+                                )
+                    );
+                    if is_flat_empty {
+                        let ann = ty.as_ref().unwrap();
+                        let kind = match &ann.kind {
+                            TyKind::Array(inner) => match &inner.kind {
+                                TyKind::Int => FlatKind::Int,
+                                TyKind::Float => FlatKind::Float,
+                                TyKind::Bool => FlatKind::Bool,
+                                _ => unreachable!(),
+                            },
+                            _ => unreachable!(),
+                        };
+                        self.emit_const(Value::Int(0));
+                        self.emit(Op::MakeFlatArray {
+                            kind,
+                            span: value.span(),
+                        });
+                    } else {
+                        self.compile_expr(value);
+                    }
                 }
-                self.compile_expr(value);
                 if *is_state {
                     // `state name := expr` — store the initializer into the
                     // state registry. No slot allocation.
@@ -5914,6 +5973,25 @@ impl Compiler {
                     }
                     if is_input {
                         self.emit_const(Value::Str(String::new().into()));
+                    }
+                    // `len(flat_arr)` on a flat array: emit `FlatLen` instead
+                    // of `CallNative("len")`, since the `len` native has no
+                    // `Value::FlatArray` arm.
+                    if direct_native.as_deref() == Some("len")
+                        && args.len() == 1
+                        && flat_array_kind(
+                            self.type_of(args[0].span())
+                                .unwrap_or(&zz_checker::Type::Unit),
+                        )
+                        .is_some()
+                    {
+                        if let Some(arr_slot) = self.resolve_expr_slot(&args[0]) {
+                            self.emit(Op::FlatLen {
+                                arr: arr_slot,
+                                span: *span,
+                            });
+                            return;
+                        }
                     }
                     match direct_native {
                         Some(name) => self.emit(Op::CallNative {
