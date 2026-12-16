@@ -1,0 +1,22 @@
+// features: func-call, func-return, generics, locals, methods, print, return, struct-literal, structs, string-literal
+// E2E: local trait + local type impl is allowed (orphan rule targets
+// foreign-foreign only; local-local is fine).
+trait Draw {
+    func draw(self) -> str
+}
+
+struct Circle {
+    r: int,
+}
+
+impl Draw for Circle {
+    func draw(self) -> str {
+        return "circle:" + str(self.r)
+    }
+}
+
+func main() {
+    c := Circle{r: 42}
+    println(c.draw())
+    println("trait_orphan_allowed_ok")
+}

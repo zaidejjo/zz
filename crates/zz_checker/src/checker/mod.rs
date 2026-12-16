@@ -1789,6 +1789,23 @@ fn check_trait_impl(
         }
     };
 
+    // Orphan rule (coherence part 1): implementing a foreign trait for a
+    // foreign type is rejected. A trait/type is "local" if it is defined in
+    // the module currently being checked (tracked by local_traits /
+    // local_structs / local_enums); builtin types count as local.
+    let type_foreign = !checker.local_structs.contains(type_key)
+        && !checker.local_enums.contains(type_key)
+        && !is_builtin_type_key(type_key);
+    if !checker.local_traits.contains(&trait_key) && type_foreign {
+        checker.errors.push(zz_diag_core::error_at(
+            format!(
+                "orphan impl: cannot implement foreign trait `{trait_key}` for foreign type `{type_key}`"
+            ),
+            span,
+        ));
+        return;
+    }
+
     // Collect impl method sigs: params[0] = receiver (the implementing type),
     // remaining params + ret from the method declaration.
     let mut impl_sigs: HashMap<String, FuncSig> = HashMap::new();
@@ -1945,6 +1962,23 @@ fn check_trait_impl(
             module: String::new(),
         },
     );
+}
+
+/// True for builtin/primitive type keys, which count as local for the orphan rule.
+fn is_builtin_type_key(key: &str) -> bool {
+    matches!(
+        key,
+        "int"
+            | "float"
+            | "bool"
+            | "str"
+            | "vec"
+            | "option"
+            | "result"
+            | "Array"
+            | "Option"
+            | "Result"
+    )
 }
 
 /// Result of the check pass: the public [`CheckResult`] plus the typed AST
@@ -2320,4 +2354,141 @@ fn expr_refers_to_name_mod(e: &zz_frontend::ast::Expr, name: &str) -> bool {
 
 fn block_reads_name_mod(b: &zz_frontend::ast::Block, name: &str) -> bool {
     b.stmts.iter().any(|s| stmt_reads_state_name(s, name))
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+    use zz_span_ast::span::Span;
+
+    fn checker_with_draw_trait() -> Checker {
+        let mut checker = Checker::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        checker.traits.insert(
+            "Draw".to_string(),
+            TraitSig {
+                methods: HashMap::new(),
+                deprecated: None,
+            },
+        );
+        checker
+    }
+
+    #[test]
+    fn orphan_rejects_foreign_trait_for_foreign_type() {
+        let mut checker = checker_with_draw_trait();
+        // `Draw` is not in local_traits (foreign); `Circle` is not in
+        // local_structs/local_enums and is not a builtin (foreign).
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+        );
+        assert!(
+            checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "expected an orphan error, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_allows_local_trait_for_local_type() {
+        let mut checker = checker_with_draw_trait();
+        checker.local_traits.insert("Draw".to_string());
+        checker.local_structs.insert("Circle".to_string());
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "local-local impl should not be orphan, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_allows_foreign_trait_for_local_type() {
+        let mut checker = checker_with_draw_trait();
+        // `Draw` foreign, `Circle` local -> allowed (orphan rule targets
+        // foreign-foreign only).
+        checker.local_structs.insert("Circle".to_string());
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "foreign-trait-for-local-type should be allowed, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_allows_local_trait_for_foreign_type() {
+        let mut checker = checker_with_draw_trait();
+        checker.local_traits.insert("Draw".to_string());
+        // `Draw` local, `Circle` foreign -> allowed.
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "local-trait-for-foreign-type should be allowed, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_builtin_type_counts_as_local() {
+        let mut checker = checker_with_draw_trait();
+        // `Draw` foreign but `int` is a builtin (local) -> allowed.
+        check_trait_impl(
+            &mut checker,
+            "int",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "foreign-trait-for-builtin should be allowed, got: {:?}",
+            checker.errors
+        );
+    }
 }
