@@ -855,8 +855,25 @@ impl Checker {
             alias_expanding: Vec::new(),
             enums,
             traits: initial_traits,
+            // Seed the authoritative impl_table from the seeded pub impls so
+            // `implements_trait` finds cross-module impls too. `trait_impls`
+            // is kept as the downstream-mirrored persisted form.
+            impl_table: initial_trait_impls
+                .iter()
+                .flat_map(|(trait_name, types)| {
+                    types.iter().map(move |type_key| {
+                        (
+                            (trait_name.clone(), type_key.clone()),
+                            ImplEntry {
+                                methods: HashMap::new(),
+                                span: Span::new(0, 0),
+                                module: String::new(),
+                            },
+                        )
+                    })
+                })
+                .collect(),
             trait_impls: initial_trait_impls,
-            impl_table: HashMap::new(),
             ext_methods: HashMap::new(),
             convert_impls: HashMap::new(),
             try_resolutions: HashMap::new(),

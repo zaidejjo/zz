@@ -1916,20 +1916,35 @@ fn check_trait_impl(
             .insert(format!("{type_key}.{mname}"), isig.clone());
     }
 
-    // Record the impl so bound checking (`implements_trait`) finds it.
+    // Coherence: at most one impl per (trait, type) pair. Report both impl
+    // spans so the user can fix either side.
     let type_key_str = type_key.to_string();
+    let impl_key = (trait_key.clone(), type_key_str.clone());
+    if let Some(prev) = checker.impl_table.get(&impl_key) {
+        checker.errors.push(zz_diag_core::error_at(
+            format!("duplicate implementation of trait `{trait_key}` for type `{type_key_str}`"),
+            span,
+        ));
+        checker.errors.push(zz_diag_core::error_at(
+            format!("previous implementation of `{trait_key}` for `{type_key_str}` here"),
+            prev.span,
+        ));
+        return;
+    }
+
+    // Record the impl so bound checking (`implements_trait`) finds it.
     let entry = checker.trait_impls.entry(trait_key.clone()).or_default();
     if !entry.contains(&type_key_str) {
-        entry.push(type_key_str.clone());
+        entry.push(type_key_str);
     }
-    checker
-        .impl_table
-        .entry((trait_key.clone(), type_key_str))
-        .or_insert_with(|| ImplEntry {
+    checker.impl_table.insert(
+        impl_key,
+        ImplEntry {
             methods: impl_sigs.clone(),
             span,
             module: String::new(),
-        });
+        },
+    );
 }
 
 /// Result of the check pass: the public [`CheckResult`] plus the typed AST

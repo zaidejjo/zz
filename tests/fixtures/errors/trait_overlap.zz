@@ -1,0 +1,25 @@
+// E2E: two impls of the same trait for the same type must be rejected
+// with a coherence/overlap error naming both impl spans.
+trait Draw {
+    func draw(self) -> str
+}
+
+struct Circle {
+    r: int,
+}
+
+impl Draw for Circle {
+    func draw(self) -> str {
+        return "circle"
+    }
+}
+
+impl Draw for Circle {
+    func draw(self) -> str {
+        return "circle-two"
+    }
+}
+
+func main() {
+    println("unreachable")
+}
