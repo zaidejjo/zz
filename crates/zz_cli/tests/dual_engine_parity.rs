@@ -1824,6 +1824,15 @@ parity_strict_error!(parity_err_alias_cycle, "alias_cycle.zz");
 parity_strict_error!(parity_err_alias_dup, "alias_dup.zz");
 parity_strict_error!(parity_err_alias_arity, "alias_arity.zz");
 parity_strict_error!(parity_err_enum_nonexhaustive, "enum_nonexhaustive.zz");
+parity_strict_error!(
+    parity_err_match_guarded_nonexhaustive,
+    "match_guarded_nonexhaustive.zz"
+);
+parity_strict_error!(
+    parity_err_match_nonexhaustive_witness,
+    "match_nonexhaustive_witness.zz"
+);
+parity_strict_error!(parity_err_match_scalar_wildcard, "match_scalar_wildcard.zz");
 parity_strict_error!(parity_err_enum_unknown_variant, "enum_unknown_variant.zz");
 parity_strict_error!(parity_err_enum_missing_payload, "enum_missing_payload.zz");
 parity_strict_error!(parity_err_enum_extra_arg, "enum_extra_arg.zz");

@@ -32,6 +32,7 @@ mod check_call_args;
 mod check_stmt;
 pub use check_stmt::check_z0019_in_block;
 mod definite_assignment;
+mod exhaustive;
 
 /// Cheap static sanity check over the literal SQL text: balanced
 /// single/double quotes and parens. Returns an error message when the
@@ -501,22 +502,6 @@ pub trait TypeCheckOps {
     ) -> Option<(Pattern, Type)>;
 
     fn check_exhaustive(&mut self, st: &Type, arms: &[zz_span_ast::ast::MatchArm], span: Span);
-
-    /// True if `pat` matches every value of its type (wildcard / binding /
-    /// catch-all or-pattern / all-catch-all tuple).
-    fn pat_covers_all(&self, pat: &Pattern) -> bool;
-
-    /// Constructors of `ty` not covered by `pats` (Maranget specialization).
-    fn missing_patterns(&self, pats: &[&Pattern], ty: &Type) -> Option<Vec<String>>;
-
-    /// Check missing patterns for an enum type.
-    fn missing_patterns_enum(&self, ename: &str, flat: &[&Pattern]) -> Option<Vec<String>>;
-
-    /// Flatten an `or`-pattern into its alternatives.
-    fn or_alt<'a>(&self, pat: &'a Pattern) -> Vec<&'a Pattern>;
-
-    /// Argument pattern of a variant pattern `.V(arg)`, or wildcard if none.
-    fn variant_arg(&self, pat: &Pattern) -> Pattern;
 
     /// Compute the complement type: `original` minus `narrowed`. Used for
     // else-branch narrowing: `if x is T` where `x: Union(int, str)` narrows
@@ -3062,34 +3047,6 @@ impl TypeCheckOps for Checker {
         let st = self.check_expr(scrutinee);
         let st = self.unifier.resolve(&st);
         self.check_exhaustive(&st, arms, span);
-        // Sherlock: arms after a catch-all arm can never run. A guard
-        // disqualifies the catch-all (it may fail and fall through), so
-        // only guard-free `_`/binding patterns count. Warning, not error:
-        // the program still runs, but the arm is dead code.
-        fn pat_is_catchall(pat: &zz_span_ast::ast::Pattern) -> bool {
-            match pat {
-                zz_span_ast::ast::Pattern::Wildcard { .. } => true,
-                zz_span_ast::ast::Pattern::Binding { .. } => true,
-                zz_span_ast::ast::Pattern::Or { pats, .. } => pats.iter().any(pat_is_catchall),
-                _ => false,
-            }
-        }
-        let mut seen_catchall = false;
-        for arm in arms {
-            if seen_catchall {
-                self.errors.push(
-                    warning_at(
-                        "unreachable match arm — a previous arm matches everything",
-                        arm.pat.span(),
-                    )
-                    .with_code(ErrorCode(5))
-                    .with_note("remove this arm or move it above the catch-all arm"),
-                );
-            }
-            if arm.guard.is_none() && pat_is_catchall(&arm.pat) {
-                seen_catchall = true;
-            }
-        }
         let mut result: Option<Type> = None;
         let mut saw_arm = false;
         for arm in arms {
@@ -3819,382 +3776,69 @@ impl TypeCheckOps for Checker {
         if matches!(self.unifier.resolve(st), Type::Error) {
             return;
         }
-        // A wildcard or binding pattern matches every value, so either makes
-        // the match exhaustive (a binding binds whatever the scrutinee holds).
-        fn pat_is_wildcard(pat: &Pattern) -> bool {
-            match pat {
-                Pattern::Wildcard { .. } | Pattern::Binding { .. } => true,
-                Pattern::Or { pats, .. } => pats.iter().any(pat_is_wildcard),
-                _ => false,
-            }
-        }
-        // A wildcard/binding arm with a guard does not satisfy exhaustiveness:
-        // the guard may reject every value. Only unguarded wildcard/binding
-        // arms certify coverage (Phase 0 item 0.1).
-        if arms
-            .iter()
-            .any(|a| pat_is_wildcard(&a.pat) && a.guard.is_none())
-        {
-            return;
-        }
-        // Enum exhaustiveness needs owned names (the signature table
-        // can't lend `&str`s past the borrow), so enums take a separate
-        // path from the static `&str` tables above.
-        if let Type::Enum(ename, _) = st {
-            let needs: Vec<String> = self
+        let enum_variants: Vec<(String, Option<Type>)> = match st {
+            Type::Enum(ename, _) => self
                 .enums
                 .get(ename)
-                .map(|s| s.variants.iter().map(|(v, _)| v.clone()).collect())
-                .unwrap_or_default();
-            if needs.is_empty() {
-                // Unknown enum (no registered signature): can't verify,
-                // don't cascade.
-                return;
-            }
-            let mut have: Vec<String> = Vec::new();
-            for a in arms {
-                // Guards never contribute coverage: an arm with a guard may
-                // reject every value, so only unguarded arms are counted
-                // (Phase 0 item 0.1).
-                if a.guard.is_none() {
-                    pat_tags(&a.pat, &mut have);
-                }
-            }
-            let missing: Vec<&String> = needs.iter().filter(|n| !have.contains(n)).collect();
-            if !missing.is_empty() {
-                let missing_str = missing
-                    .iter()
-                    .map(|m| format!("`.{m}`"))
-                    .collect::<Vec<_>>()
-                    .join(" or ");
-                let mut diag = error_at(
-                    format!("non-exhaustive match: missing {missing_str} (or add a `_` arm)"),
-                    span,
-                )
-                .with_code(ErrorCode(4));
-                // Add a fixit for each missing arm, plus a wildcard arm.
-                let mut alts: Vec<String> = Vec::new();
-                for m in &missing {
-                    alts.push(format!("`{m} => ()`"));
-                }
-                alts.push("`_ => ()`".to_string());
-                if alts.len() == 1 {
-                    diag = diag.with_fixit(FixIt::safe(
-                        span,
-                        format!("{} => () {{}}", missing[0]),
-                        "add missing arm",
-                    ));
-                } else {
-                    diag = diag.with_fixit(FixIt::ambiguous(
-                        span,
-                        format!("{} => () {{}}", missing[0]),
-                        "add missing arm",
-                        alts,
-                    ));
-                }
-                diag = diag.with_note(format!(
-                    "add arm(s) for {missing_str} or a `_` wildcard arm"
-                ));
-                self.errors.push(diag);
-            }
-            return;
-        }
-        let needs: Option<Vec<&str>> = match st {
-            Type::Option(_) => Some(vec!["some", "none"]),
-            Type::Result(_, _) => Some(vec!["ok", "err"]),
-            Type::Bool => Some(vec!["true", "false"]),
-            Type::Int | Type::Float | Type::Str | Type::Unit => {
-                // Mismatch-first: variant arms on a plain scalar get their
-                // mismatch errors from bind_pattern; skip the wildcard noise
-                // here so the real error leads (#247).
-                let has_variant = arms.iter().any(|a| {
-                    fn has_variant_pat(pat: &Pattern) -> bool {
-                        match pat {
-                            Pattern::Variant { .. } => true,
-                            Pattern::Or { pats, .. } => pats.iter().any(has_variant_pat),
-                            _ => false,
-                        }
-                    }
-                    has_variant_pat(&a.pat)
-                });
-                if !has_variant {
-                    self.errors.push(error_at(
-                        format!("match on `{st}` requires a `_` wildcard arm"),
-                        span,
-                    ));
-                }
-                return;
-            }
-            _ => return,
+                .map(|s| s.variants.clone())
+                .unwrap_or_default(),
+            _ => Vec::new(),
         };
-        let Some(needs) = needs else { return };
-        fn pat_tags(pat: &Pattern, out: &mut Vec<String>) {
-            match pat {
-                Pattern::Variant { name, .. } => out.push(name.clone()),
-                Pattern::Literal {
-                    value: Lit::Bool(b),
-                    ..
-                } => out.push(if *b { "true" } else { "false" }.to_string()),
-                Pattern::Or { pats, .. } => {
-                    for p in pats {
-                        pat_tags(p, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut have: Vec<String> = Vec::new();
-        for a in arms {
-            // Guards never contribute coverage (Phase 0 item 0.1).
-            if a.guard.is_none() {
-                pat_tags(&a.pat, &mut have);
-            }
-        }
-        let missing: Vec<&str> = needs
-            .iter()
-            .filter(|n| !have.iter().any(|h| h == *n))
-            .copied()
-            .collect();
-        if !missing.is_empty() {
-            let missing = missing
+        let analysis = exhaustive::analyze_match(arms, st, &enum_variants);
+
+        // Guards never count as coverage: if the match is exhaustive only
+        // when guarded arms are counted, say so on every missing witness.
+        // The second analysis pass is only needed when there actually are
+        // missing witnesses to annotate.
+        let guard_note = if !analysis.exhaustive && !analysis.missing.is_empty() {
+            let arms_counting_guards: Vec<zz_span_ast::ast::MatchArm> = arms
                 .iter()
-                .map(|m| format!("`.{m}`"))
-                .collect::<Vec<_>>()
-                .join(" or ");
-            self.errors.push(error_at(
-                format!("non-exhaustive match: missing {missing} (or add a `_` arm)"),
-                span,
-            ));
-        }
-
-        // Phase 0 item 0.2: redundant-arm detection.
-        // A later top-level wildcard/binding arm is redundant if an earlier
-        // unguarded arm already covered everything. Payload-carrying patterns
-        // under the same variant (e.g. .some("done"|"yes") then .some(_))
-        // are NOT redundant — they may match different payloads.
-        let mut seen_top_wildcard: bool = false;
-        for a in arms {
-            if a.guard.is_some() {
-                continue;
-            }
-            match &a.pat {
-                Pattern::Wildcard { .. } | Pattern::Binding { .. } => {
-                    if seen_top_wildcard {
-                        self.errors.push(
-                            error_at(
-                                "unreachable pattern: already covered by an earlier arm",
-                                a.pat.span(),
-                            )
-                            .with_code(ErrorCode(5)),
-                        );
-                    }
-                    seen_top_wildcard = true;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// True if `pat` matches every value of its type: a wildcard, a binding,
-    /// or an `or`-pattern containing one, or a tuple whose every element is
-    /// itself a catch-all.
-    fn pat_covers_all(&self, pat: &Pattern) -> bool {
-        match pat {
-            Pattern::Wildcard { .. } | Pattern::Binding { .. } => true,
-            Pattern::Or { pats, .. } => pats.iter().any(|p| self.pat_covers_all(p)),
-            Pattern::Tuple { pats, .. } => pats.iter().all(|p| self.pat_covers_all(p)),
-            _ => false,
-        }
-    }
-
-    /// Determine which top-level constructors of `ty` are NOT covered by
-    /// `pats` (a list of unguarded patterns). Returns `None` when `ty` can't
-    /// be analyzed conservatively (assume covered), or `Some(missing)` when
-    /// constructors are provably absent. Nested constructors are checked
-    /// recursively (Maranget-style specialization).
-    fn missing_patterns(&self, pats: &[&Pattern], ty: &Type) -> Option<Vec<String>> {
-        use zz_span_ast::ast::Lit;
-        // Flatten `or`-patterns: `a | b` covers whatever `a` or `b` covers.
-        let flat: Vec<&Pattern> = pats.iter().copied().flat_map(|p| self.or_alt(p)).collect();
-        // Catch-all present → nothing missing.
-        if flat.iter().any(|p| self.pat_covers_all(p)) {
-            return Some(Vec::new());
-        }
-        match ty {
-            Type::Enum(ename, _) => self.missing_patterns_enum(ename, &flat),
-            Type::Option(inner) => {
-                let has_none = flat
-                    .iter()
-                    .any(|p| matches!(p, Pattern::Variant { name, .. } if name == "none"));
-                let some_sub: Vec<&Pattern> = flat
-                    .iter()
-                    .filter(|p| matches!(p, Pattern::Variant { name, .. } if name == "some"))
-                    .copied()
-                    .collect();
-                let mut missing = Vec::new();
-                if !has_none {
-                    missing.push(".none".to_string());
-                }
-                if !some_sub.is_empty() {
-                    let inner_ty = &**inner;
-                    let args: Vec<Pattern> = some_sub.iter().map(|p| self.variant_arg(p)).collect();
-                    let args: Vec<&Pattern> = args.iter().collect();
-                    if let Some(m) = self.missing_patterns(&args, inner_ty) {
-                        if !m.is_empty() {
-                            missing.push(format!(".some ({})", m.join(", ")));
-                        }
-                    }
-                } else if missing.is_empty() {
-                    // `.none` present but no `.some` at all → missing .some.
-                    missing.push(".some".to_string());
-                }
-                Some(missing)
-            }
-            Type::Result(ok, _err) => {
-                let has_err = flat
-                    .iter()
-                    .any(|p| matches!(p, Pattern::Variant { name, .. } if name == "err"));
-                let ok_sub: Vec<&Pattern> = flat
-                    .iter()
-                    .filter(|p| matches!(p, Pattern::Variant { name, .. } if name == "ok"))
-                    .copied()
-                    .collect();
-                let mut missing = Vec::new();
-                if !has_err {
-                    missing.push(".err".to_string());
-                }
-                if !ok_sub.is_empty() {
-                    let args: Vec<Pattern> = ok_sub.iter().map(|p| self.variant_arg(p)).collect();
-                    let args: Vec<&Pattern> = args.iter().collect();
-                    if let Some(m) = self.missing_patterns(&args, ok) {
-                        if !m.is_empty() {
-                            missing.push(format!(".ok ({})", m.join(", ")));
-                        }
-                    }
-                } else if missing.is_empty() {
-                    missing.push(".ok".to_string());
-                }
-                Some(missing)
-            }
-            Type::Bool => {
-                let has_true = flat.iter().any(|p| {
-                    matches!(
-                        p,
-                        Pattern::Literal {
-                            value: Lit::Bool(b),
-                            ..
-                        } if *b
-                    )
-                });
-                let has_false = flat.iter().any(|p| {
-                    matches!(
-                        p,
-                        Pattern::Literal {
-                            value: Lit::Bool(b),
-                            ..
-                        } if !*b
-                    )
-                });
-                let mut missing = Vec::new();
-                if !has_true {
-                    missing.push("true".to_string());
-                }
-                if !has_false {
-                    missing.push("false".to_string());
-                }
-                Some(missing)
-            }
-            Type::Tuple(_ts) => {
-                // A tuple domain is covered only if a catch-all pattern is
-                // present (handled by `pat_covers_all` above, which returns
-                // early). Without one, literal tuple patterns cover only
-                // finitely many points of an open domain, so the match is
-                // non-exhaustive.
-                Some(vec!["tuple pattern".to_string()])
-            }
-            Type::Int
-            | Type::Float
-            | Type::Str
-            | Type::Unit
-            | Type::Never
-            | Type::Var(_)
-            | Type::Named(_) => {
-                let has_literal = flat.iter().any(|p| matches!(p, Pattern::Literal { .. }));
-                if has_literal {
-                    Some(vec!["`_` wildcard arm".to_string()])
-                } else {
-                    Some(Vec::new())
-                }
-            }
-            _ => Some(Vec::new()), // opaque / function / etc.: assume covered
-        }
-    }
-
-    /// Check missing patterns for an enum type: list variants with no
-    /// matching arm, recursing into payload types.
-    fn missing_patterns_enum(&self, ename: &str, flat: &[&Pattern]) -> Option<Vec<String>> {
-        let variants: Vec<(String, Option<Type>)> = self
-            .enums
-            .get(ename)
-            .map(|s| {
-                s.variants
-                    .iter()
-                    .map(|(v, p)| (v.clone(), p.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if variants.is_empty() {
-            // Unknown enum: can't verify, assume covered.
-            return Some(Vec::new());
-        }
-        let mut missing = Vec::new();
-        for (vname, payload) in &variants {
-            let sub: Vec<&Pattern> = flat
-                .iter()
-                .filter(|p| matches!(p, Pattern::Variant { name, .. } if name == vname))
-                .copied()
+                .map(|a| {
+                    let mut a = a.clone();
+                    a.guard = None;
+                    a
+                })
                 .collect();
-            if sub.is_empty() {
-                missing.push(format!(".{vname}"));
-                continue;
-            }
-            // Recurse: variant arms must cover the payload type.
-            let payload_ty = payload.clone().unwrap_or(Type::Unit);
-            let args: Vec<Pattern> = sub.iter().map(|p| self.variant_arg(p)).collect();
-            let args: Vec<&Pattern> = args.iter().collect();
-            if let Some(m) = self.missing_patterns(&args, &payload_ty) {
-                if !m.is_empty() {
-                    missing.push(format!(".{vname} ({})", m.join(", ")));
-                }
-            }
-        }
-        Some(missing)
-    }
+            let counting_guards =
+                exhaustive::analyze_match(&arms_counting_guards, st, &enum_variants);
+            counting_guards.exhaustive
+        } else {
+            false
+        };
 
-    /// Flatten an `or`-pattern into its alternatives (non-or patterns pass
-    /// through unchanged).
-    fn or_alt<'a>(&self, pat: &'a Pattern) -> Vec<&'a Pattern> {
-        match pat {
-            Pattern::Or { pats, .. } => {
-                let mut out = Vec::new();
-                for p in pats {
-                    out.extend(self.or_alt(p));
-                }
-                out
+        // Non-exhaustive: report each missing constructor as a named witness.
+        for w in analysis.missing.iter() {
+            let snippet = exhaustive::pat_snippet(w);
+            let mut diag = error_at(
+                format!("non-exhaustive match: pattern `{snippet}` not covered"),
+                span,
+            )
+            .with_code(ErrorCode(4))
+            .with_note(format!("add arm(s) for {snippet} or a `_` wildcard arm"));
+            if guard_note {
+                diag = diag.with_note(format!(
+                    "the arm covering `{snippet}` is guarded, so it does not count toward exhaustiveness"
+                ));
             }
-            p => vec![p],
+            if analysis.missing.len() == 1 {
+                diag = diag.with_fixit(FixIt::safe(
+                    span,
+                    format!("{snippet} => () {{}}"),
+                    "add missing arm",
+                ));
+            }
+            self.errors.push(diag);
         }
-    }
 
-    /// Extract the argument pattern of a variant pattern `.V(arg)`, or a
-    /// wildcard if the variant has no payload.
-    fn variant_arg(&self, pat: &Pattern) -> Pattern {
-        match pat {
-            Pattern::Variant { arg: Some(a), .. } => (**a).clone(),
-            _ => Pattern::Wildcard {
-                span: Span::new(0, 0),
-                node_id: NodeId::default(),
-            },
+        // Redundant arms: each unreachable arm reported exactly once.
+        for &i in &analysis.redundant {
+            self.errors.push(
+                warning_at(
+                    "unreachable match arm: already covered by an earlier arm",
+                    arms[i].pat.span(),
+                )
+                .with_code(ErrorCode(5)),
+            );
         }
     }
 

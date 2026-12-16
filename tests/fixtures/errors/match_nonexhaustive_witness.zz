@@ -1,0 +1,9 @@
+// features: enums, match, locals
+// ERROR: a missing nested constructor must be named as a witness.
+func main() {
+    o:Option<Option<int>> = .some(.some(1))
+    match o {
+        .some(.some(v)) => println("nested")
+        .none => println("none")
+    }
+}

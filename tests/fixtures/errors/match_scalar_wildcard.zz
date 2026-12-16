@@ -1,0 +1,8 @@
+// features: match, locals
+// ERROR: a scalar match without a wildcard must report the missing wildcard.
+func main() {
+    x := 1
+    match x {
+        1 => println("one")
+    }
+}

@@ -1,13 +1,13 @@
 first module that broke: <path> <path>
 
-error: Z0004: non-exhaustive match: missing `.IntLit` (or add a `_` arm)
+error: Z0004: non-exhaustive match: pattern `.IntLit` not covered
 
 --> <path>
 |
 10 | match t {
-| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: add missing arm ``IntLit => () {}``
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: add missing arm ``.IntLit => () {}``
 
-= add arm(s) for `.IntLit` or a `_` wildcard arm
+= add arm(s) for .IntLit or a `_` wildcard arm
 
 warning: unused enum variant `enum_nonexhaustive.Token.IntLit`, consider prefixing with `_IntLit` or removing it
 

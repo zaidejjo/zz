@@ -1593,6 +1593,15 @@ e2e_error_test!(e2e_err_alias_cycle, "alias_cycle.zz");
 e2e_error_test!(e2e_err_alias_dup, "alias_dup.zz");
 e2e_error_test!(e2e_err_alias_arity, "alias_arity.zz");
 e2e_error_test!(e2e_err_enum_nonexhaustive, "enum_nonexhaustive.zz");
+e2e_error_test!(
+    e2e_err_match_guarded_nonexhaustive,
+    "match_guarded_nonexhaustive.zz"
+);
+e2e_error_test!(
+    e2e_err_match_nonexhaustive_witness,
+    "match_nonexhaustive_witness.zz"
+);
+e2e_error_test!(e2e_err_match_scalar_wildcard, "match_scalar_wildcard.zz");
 e2e_error_test!(e2e_err_enum_unknown_variant, "enum_unknown_variant.zz");
 e2e_error_test!(e2e_err_enum_missing_payload, "enum_missing_payload.zz");
 e2e_error_test!(e2e_err_enum_extra_arg, "enum_extra_arg.zz");

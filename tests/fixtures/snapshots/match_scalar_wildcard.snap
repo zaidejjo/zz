@@ -1,0 +1,11 @@
+first module that broke: <path> <path>
+
+error: Z0004: non-exhaustive match: pattern `_` not covered
+
+--> <path>
+|
+5 | match x {
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: add missing arm ``_ => () {}``
+
+= add arm(s) for _ or a `_` wildcard arm
+zz: 1 file(s) failed type-check

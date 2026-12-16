@@ -1,0 +1,12 @@
+first module that broke: <path> <path>
+
+error: Z0004: non-exhaustive match: pattern `.some` not covered
+
+--> <path>
+|
+5 | match o {
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: add missing arm ``.some => () {}``
+
+= add arm(s) for .some or a `_` wildcard arm
+= the arm covering `.some` is guarded, so it does not count toward exhaustiveness
+zz: 1 file(s) failed type-check
