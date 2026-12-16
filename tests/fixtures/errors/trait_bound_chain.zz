@@ -1,3 +1,4 @@
+// features: error-case, func-call, generics, print, string-literal, trait
 // E2E: a generic function with a trait bound called with a non-implementing
 // type reports the deferred bound failure at the call site (ErrorCode 77),
 // rather than failing eagerly inside the generic body.

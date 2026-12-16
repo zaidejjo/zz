@@ -742,7 +742,14 @@ fn check_program_impl(
             // `type_key` is known and before inherent/extension logic since
             // a trait impl is neither.
             if let Some(trait_path) = trait_name {
-                check_trait_impl(&mut checker, &type_key, trait_path, methods, stmt.span());
+                check_trait_impl(
+                    &mut checker,
+                    &type_key,
+                    trait_path,
+                    methods,
+                    stmt.span(),
+                    module_ns,
+                );
                 continue;
             }
             // `impl` on a known enum is inherent, exactly like structs:
@@ -1776,6 +1783,7 @@ fn check_trait_impl(
     trait_path: &[String],
     methods: &[Stmt],
     span: Span,
+    module_ns: &str,
 ) {
     let trait_key = trait_path.join(".");
     let tsig = match checker.traits.get(&trait_key) {
@@ -1925,16 +1933,9 @@ fn check_trait_impl(
         }
     }
 
-    // Register impl method signatures so `check_stmt_impl` (Pass 2) can
-    // look them up and check bodies, and so `item.draw()` resolves.
-    for (mname, isig) in &impl_sigs {
-        checker
-            .funcs
-            .insert(format!("{type_key}.{mname}"), isig.clone());
-    }
-
     // Coherence: at most one impl per (trait, type) pair. Report both impl
-    // spans so the user can fix either side.
+    // spans so the user can fix either side. Checked *before* registering
+    // method signatures so a duplicate impl leaves no stale state in `funcs`.
     let type_key_str = type_key.to_string();
     let impl_key = (trait_key.clone(), type_key_str.clone());
     if let Some(prev) = checker.impl_table.get(&impl_key) {
@@ -1949,6 +1950,14 @@ fn check_trait_impl(
         return;
     }
 
+    // Register impl method signatures so `check_stmt_impl` (Pass 2) can
+    // look them up and check bodies, and so `item.draw()` resolves.
+    for (mname, isig) in &impl_sigs {
+        checker
+            .funcs
+            .insert(format!("{type_key}.{mname}"), isig.clone());
+    }
+
     // Record the impl so bound checking (`implements_trait`) finds it.
     let entry = checker.trait_impls.entry(trait_key.clone()).or_default();
     if !entry.contains(&type_key_str) {
@@ -1959,7 +1968,7 @@ fn check_trait_impl(
         ImplEntry {
             methods: impl_sigs.clone(),
             span,
-            module: String::new(),
+            module: module_ns.to_string(),
         },
     );
 }
@@ -2393,6 +2402,7 @@ mod orphan_tests {
             &["Draw".to_string()],
             &[],
             Span::new(0, 0),
+            "",
         );
         assert!(
             checker
@@ -2415,6 +2425,7 @@ mod orphan_tests {
             &["Draw".to_string()],
             &[],
             Span::new(0, 0),
+            "",
         );
         assert!(
             !checker
@@ -2438,6 +2449,7 @@ mod orphan_tests {
             &["Draw".to_string()],
             &[],
             Span::new(0, 0),
+            "",
         );
         assert!(
             !checker
@@ -2460,6 +2472,7 @@ mod orphan_tests {
             &["Draw".to_string()],
             &[],
             Span::new(0, 0),
+            "",
         );
         assert!(
             !checker
@@ -2481,6 +2494,7 @@ mod orphan_tests {
             &["Draw".to_string()],
             &[],
             Span::new(0, 0),
+            "",
         );
         assert!(
             !checker
@@ -2489,6 +2503,66 @@ mod orphan_tests {
                 .any(|e| e.message.contains("orphan impl")),
             "foreign-trait-for-builtin should be allowed, got: {:?}",
             checker.errors
+        );
+    }
+
+    #[test]
+    fn overlap_prevents_reregistration() {
+        let mut checker = checker_with_draw_trait();
+        checker.local_traits.insert("Draw".to_string());
+        checker.local_structs.insert("Circle".to_string());
+
+        // First impl registers successfully.
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "mymod",
+        );
+        assert!(
+            checker.errors.is_empty(),
+            "first impl should be clean: {:?}",
+            checker.errors
+        );
+        assert_eq!(
+            checker.impl_table.len(),
+            1,
+            "impl_table should have one entry after first impl"
+        );
+
+        // Second impl for the same (trait, type) must be rejected and must
+        // NOT overwrite the first entry in impl_table or funcs.
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "mymod",
+        );
+        assert!(
+            checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("duplicate implementation")),
+            "expected overlap error, got: {:?}",
+            checker.errors
+        );
+        assert_eq!(
+            checker.impl_table.len(),
+            1,
+            "impl_table should still have exactly one entry after overlap"
+        );
+        assert_eq!(
+            checker
+                .impl_table
+                .get(&("Draw".to_string(), "Circle".to_string()))
+                .unwrap()
+                .module,
+            "mymod",
+            "module plumbing should record the declaring module"
         );
     }
 }
