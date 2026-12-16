@@ -32,6 +32,7 @@ mod check_call_args;
 mod check_stmt;
 pub use check_stmt::check_z0019_in_block;
 mod definite_assignment;
+mod exhaustive;
 
 /// Cheap static sanity check over the literal SQL text: balanced
 /// single/double quotes and parens. Returns an error message when the
