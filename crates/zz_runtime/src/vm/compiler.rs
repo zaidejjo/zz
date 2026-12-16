@@ -165,6 +165,11 @@ pub struct Compiler {
     /// Module-level `state` binding names. State bindings live in the
     /// shared registry, not in frame slots or the env chain.
     state_names: std::collections::HashSet<String>,
+    /// Names known to hold a flat (unboxed) array at runtime: empty typed
+    /// literal declarations (`arr: [int] = []`) lowered by the `Stmt::Decl`
+    /// fast path. Only these are safe to read with `FlatGet`/`FlatLen`;
+    /// other `Array`-typed variables are boxed at runtime.
+    flat_vars: std::collections::HashSet<String>,
     /// `Type.method` names defined by an `impl` block in this compilation
     /// unit. A struct-typed receiver can then be resolved at compile time
     /// (see `resolved_method`) instead of through the dynamic call op.
@@ -239,6 +244,7 @@ impl Compiler {
             move_take: None,
             top_globals: std::collections::HashSet::new(),
             state_names: std::collections::HashSet::new(),
+            flat_vars: std::collections::HashSet::new(),
             impl_methods: std::collections::HashSet::new(),
             in_atomic_depth: 0,
             in_batch_depth: 0,
@@ -3445,6 +3451,9 @@ impl Compiler {
                             kind,
                             span: value.span(),
                         });
+                        // Record that this name holds a flat array at runtime,
+                        // so `FlatGet`/`FlatLen` emission is safe for it.
+                        self.flat_vars.insert(name.name.clone());
                     } else {
                         self.compile_expr(value);
                     }
@@ -5976,7 +5985,10 @@ impl Compiler {
                     }
                     // `len(flat_arr)` on a flat array: emit `FlatLen` instead
                     // of `CallNative("len")`, since the `len` native has no
-                    // `Value::FlatArray` arm.
+                    // `Value::FlatArray` arm. Only safe when the argument is a
+                    // name known to hold a flat array (empty typed literal
+                    // declaration); other `Array`-typed values are boxed at
+                    // runtime.
                     if direct_native.as_deref() == Some("len")
                         && args.len() == 1
                         && flat_array_kind(
@@ -5985,12 +5997,16 @@ impl Compiler {
                         )
                         .is_some()
                     {
-                        if let Some(arr_slot) = self.resolve_expr_slot(&args[0]) {
-                            self.emit(Op::FlatLen {
-                                arr: arr_slot,
-                                span: *span,
-                            });
-                            return;
+                        if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                            if self.flat_vars.contains(arr_name) {
+                                if let Some(arr_slot) = self.resolve_expr_slot(&args[0]) {
+                                    self.emit(Op::FlatLen {
+                                        arr: arr_slot,
+                                        span: *span,
+                                    });
+                                    return;
+                                }
+                            }
                         }
                     }
                     match direct_native {
@@ -6088,20 +6104,11 @@ impl Compiler {
             Expr::While { cond, body, span } => {
                 self.compile_while(cond, body, *span, false);
             }
-            Expr::Array { elems, span } => {
-                // Empty flat array literal: `arr: [int] = []` → push the
-                // length (0) and emit `MakeFlatArray` instead of the boxed
-                // `MakeArray(0)`. Elements are zero-initialized; pushes
-                // populate the buffer via `FlatSet` later.
-                if elems.is_empty() {
-                    if let Some(ty) = self.type_of(*span) {
-                        if let Some(kind) = flat_array_kind(ty) {
-                            self.emit_const(Value::Int(0));
-                            self.emit(Op::MakeFlatArray { kind, span: *span });
-                            return;
-                        }
-                    }
-                }
+            Expr::Array { elems, span: _ } => {
+                // Empty array literals lower to boxed `MakeArray(0)` here.
+                // Flat storage is only emitted in `Stmt::Decl` (which also
+                // records the name in `flat_vars`); flat arrays cannot live
+                // in struct fields, call arguments, return positions, etc.
                 for e in elems {
                     self.compile_expr(e);
                 }
@@ -6224,23 +6231,26 @@ impl Compiler {
                 if self.try_emit_get_field_index(obj, index, *span) {
                     return;
                 }
-                // Flat array read: `arr[k]` where `arr` is `[int]`/`[float]`/`[bool]`
-                // and both operands resolve to stack slots. Reads the element
-                // directly from the flat buffer with no per-element refcount
-                // bump and no `zz_index_get` tag dispatch.
-                if let (Expr::Ident { .. }, _) = (obj.as_ref(), index.as_ref()) {
-                    if let Some(ty) = self.type_of(obj.span()) {
-                        if flat_array_kind(ty).is_some() {
-                            if let (Some(arr_slot), Some(idx_slot)) =
-                                (self.resolve_expr_slot(obj), self.resolve_expr_slot(index))
-                            {
-                                self.emit(Op::FlatGet {
-                                    arr: arr_slot,
-                                    idx: idx_slot,
-                                    span: *span,
-                                });
-                                return;
-                            }
+                // Flat array read: `arr[k]` where `arr` is known flat (empty
+                // typed literal `arr: [int] = []`) and both operands resolve
+                // to stack slots. Reads directly from the flat buffer with no
+                // per-element refcount bump and no `zz_index_get` dispatch.
+                if let Expr::Ident { name: arr_name, .. } = obj.as_ref() {
+                    if self.flat_vars.contains(arr_name)
+                        && flat_array_kind(
+                            self.type_of(obj.span()).unwrap_or(&zz_checker::Type::Unit),
+                        )
+                        .is_some()
+                    {
+                        if let (Some(arr_slot), Some(idx_slot)) =
+                            (self.resolve_expr_slot(obj), self.resolve_expr_slot(index))
+                        {
+                            self.emit(Op::FlatGet {
+                                arr: arr_slot,
+                                idx: idx_slot,
+                                span: *span,
+                            });
+                            return;
                         }
                     }
                 }
