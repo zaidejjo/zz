@@ -241,6 +241,26 @@ pub fn trait_type_key(ty: &Type) -> Option<String> {
     }
 }
 
+/// Canonical registry key for a concrete trait impl: the trait key and the
+/// implementing type's key (see [`trait_type_key`]).
+pub type ImplKey = (String, String);
+
+/// One registered `impl Trait for Type`: the implemented method signatures,
+/// the declaration span (for overlap/orphan diagnostics), and the module that
+/// owns the impl (for the orphan rule).
+#[derive(Debug, Clone, Default)]
+pub struct ImplEntry {
+    /// Method name → signature, with `Self` substituted to the implementing
+    /// type. Registered so `recv.method()` resolves and bodies type-check.
+    pub methods: HashMap<String, FuncSig>,
+    /// Span of the `impl` declaration, used to point diagnostics at both
+    /// sides of an overlap/orphan conflict.
+    pub span: Span,
+    /// Module that declares the impl. Empty until the checker plumbs current
+    /// module through Pass 1b (filled in by the orphan-rule task).
+    pub module: String,
+}
+
 /// A registered type alias: type parameters and the target type with
 /// parameters as `Type::Named` (e.g. `type Pair<T> = (T, T)` stores
 /// `Tuple([Named("T"), Named("T")])`). Uses resolve to the target, so
@@ -387,6 +407,8 @@ pub struct CheckResult {
     /// Top-level user trait declarations.
     pub traits: HashMap<String, TraitSig>,
     /// Trait name → implementing type keys (all impls in this program).
+    /// Kept in sync with the checker's `impl_table`; the persisted form
+    /// mirrored into `TypedProgram` and consumed by downstream passes.
     pub trait_impls: HashMap<String, Vec<String>>,
     /// `try` site span → conversion impl span (`None` = identity).
     pub try_resolutions: HashMap<Span, Option<Span>>,
@@ -512,6 +534,10 @@ pub struct Checker {
     /// to build method dispatch tables. Appended in declaration order and
     /// deduplicated by the checker.
     pub trait_impls: HashMap<String, Vec<String>>,
+    /// Trait impl registry keyed by `(trait_key, type_key)` → `ImplEntry`.
+    /// Authoritative source for `implements_trait`, overlap/coherence, and the
+    /// orphan rule; carries the impl's span and owning module.
+    pub impl_table: HashMap<ImplKey, ImplEntry>,
     /// Extension methods (separate table): (TypeName, method) → (sig, def span).
     /// Holds `impl` on builtins and cross-type extensions. Lookup priority:
     /// inherent (`funcs`) → extension (here) → stdlib namespace.
@@ -762,13 +788,10 @@ impl Checker {
     /// `trait_name`? Bound checking for `<T: Draw>` funnels through here so
     /// every call site agrees with codegen about what counts as an impl.
     pub fn implements_trait(&self, ty: &Type, trait_name: &str) -> bool {
-        match trait_type_key(ty) {
-            Some(key) => self
-                .trait_impls
-                .get(trait_name)
-                .is_some_and(|types| types.iter().any(|t| t == &key)),
-            None => false,
-        }
+        let Some(key) = trait_type_key(ty) else {
+            return false;
+        };
+        self.impl_table.contains_key(&(trait_name.to_string(), key))
     }
 
     /// Scope-qualified key for an expression span under the item currently
@@ -833,6 +856,7 @@ impl Checker {
             enums,
             traits: initial_traits,
             trait_impls: initial_trait_impls,
+            impl_table: HashMap::new(),
             ext_methods: HashMap::new(),
             convert_impls: HashMap::new(),
             try_resolutions: HashMap::new(),
@@ -1603,4 +1627,39 @@ pub fn state_safe_natives() -> HashSet<String> {
     s.insert("std.args.was_help".into());
 
     s
+}
+
+#[cfg(test)]
+mod impl_table_tests {
+    use super::*;
+
+    #[test]
+    fn impl_table_lookup_by_trait_and_type() {
+        let mut checker = Checker::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        let entry = ImplEntry {
+            methods: HashMap::new(),
+            span: Span::new(0, 0),
+            module: "m".to_string(),
+        };
+        checker
+            .impl_table
+            .insert(("Draw".to_string(), "Circle".to_string()), entry);
+        assert!(checker.implements_trait(&Type::Struct("Circle".to_string(), Vec::new()), "Draw",));
+        assert!(!checker.implements_trait(&Type::Struct("Rect".to_string(), Vec::new()), "Draw",));
+        assert!(checker
+            .impl_table
+            .contains_key(&("Draw".to_string(), "Circle".to_string())));
+        assert!(!checker
+            .impl_table
+            .contains_key(&("Draw".to_string(), "Rect".to_string())));
+    }
 }

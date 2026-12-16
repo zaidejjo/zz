@@ -1917,10 +1917,19 @@ fn check_trait_impl(
     }
 
     // Record the impl so bound checking (`implements_trait`) finds it.
+    let type_key_str = type_key.to_string();
     let entry = checker.trait_impls.entry(trait_key.clone()).or_default();
-    if !entry.contains(&type_key.to_string()) {
-        entry.push(type_key.to_string());
+    if !entry.contains(&type_key_str) {
+        entry.push(type_key_str.clone());
     }
+    checker
+        .impl_table
+        .entry((trait_key.clone(), type_key_str))
+        .or_insert_with(|| ImplEntry {
+            methods: impl_sigs.clone(),
+            span,
+            module: String::new(),
+        });
 }
 
 /// Result of the check pass: the public [`CheckResult`] plus the typed AST
