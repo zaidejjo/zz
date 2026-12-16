@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0077: type `str` does not satisfy bound `Num` for generic parameter `T`
+error: Z0077: could not prove `str: Num` for generic parameter `T`
 
 --> <path>
 |

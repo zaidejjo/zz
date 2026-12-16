@@ -403,6 +403,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "stdlib/trait_dispatch_no_traits.zz",
         "pure-ZZ trait_dispatch_no_traits gap test",
     ),
+    (
+        "stdlib/trait_orphan_allowed.zz",
+        "pure-ZZ trait_orphan_allowed gap test",
+    ),
     // Gap tests: test edge cases/error cases in isolation
     (
         "stdlib/math_gaps_test.zz",

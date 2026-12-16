@@ -1,0 +1,9 @@
+first module that broke: <path> <path>
+
+error: Z0077: could not prove `int: trait_bound_chain.Draw` for generic parameter `T`
+
+--> <path>
+|
+13 | render(42)
+| ^^^^^^^^^^
+zz: 1 file(s) failed type-check

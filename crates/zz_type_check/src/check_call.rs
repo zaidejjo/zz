@@ -4,7 +4,9 @@
 use crate::check_stmt::find_union_violation;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
-use zz_checker_core::{is_std_module_head, lookup_std_key, Checker, FuncSig, Resolution};
+use zz_checker_core::{
+    is_std_module_head, lookup_std_key, trait_type_key, Checker, FuncSig, Resolution,
+};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
@@ -565,6 +567,26 @@ pub(crate) fn check_call_field_callee(
     if sig.is_none() {
         sig = free_sig;
     }
+    // Populate impl_id from the impl registry so downstream consumers
+    // (codegen) can emit `<Type as Trait>::method` instead of just
+    // `Type.method`. Look up which trait impl provides this method for the
+    // receiver's concrete type. Coherence guarantees at most one impl per
+    // (trait, type); if several traits provide the method we leave impl_id
+    // None (ambiguity is surfaced at the call site elsewhere).
+    let mut impl_id: Option<String> = None;
+    if sig.is_some() {
+        if let Some(type_key) = trait_type_key(&recv_t) {
+            let matches: Vec<String> = checker
+                .impl_table
+                .iter()
+                .filter(|((_, key), entry)| key == &type_key && entry.methods.contains_key(&method))
+                .map(|((trait_key, _), _)| trait_key.clone())
+                .collect();
+            if matches.len() == 1 {
+                impl_id = Some(matches[0].clone());
+            }
+        }
+    }
     sig.map(|sig| {
         checker.check_method_call(&crate::MethodCall {
             sig: &sig,
@@ -577,7 +599,7 @@ pub(crate) fn check_call_field_callee(
             node_id: call_node,
             target: target.as_deref(),
             trait_id: trait_id.as_deref(),
-            impl_id: None,
+            impl_id: impl_id.as_deref(),
         })
     })
 }
@@ -1767,4 +1789,169 @@ pub(crate) fn check_call_direct_name(
         }
     }
     check_call_unknown_suggestion(checker, name, callee, args, span)
+}
+
+#[cfg(test)]
+mod impl_id_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use zz_checker_core::{ImplEntry, TraitSig};
+    use zz_span_ast::ast::{Expr, NodeId};
+    use zz_types::Type;
+
+    fn setup_checker() -> Checker {
+        let mut checker = Checker::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        let draw_sig = FuncSig {
+            generics: Vec::new(),
+            bounds: Vec::new(),
+            params: vec![(
+                "self".to_string(),
+                Type::Struct("Circle".to_string(), Vec::new()),
+            )],
+            has_default: vec![false],
+            ret: Type::Str,
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+        };
+        // Register the Draw trait.
+        checker.traits.insert(
+            "Draw".to_string(),
+            TraitSig {
+                methods: HashMap::from([("draw".to_string(), draw_sig.clone())]),
+                deprecated: None,
+            },
+        );
+        // Register the Circle struct.
+        checker.structs.insert(
+            "Circle".to_string(),
+            zz_checker_core::StructSig {
+                generics: Vec::new(),
+                fields: Vec::new(),
+            },
+        );
+        // Register the impl method sig in funcs (as check_trait_impl would).
+        checker
+            .funcs
+            .insert("Circle.draw".to_string(), draw_sig.clone());
+        // Register the impl in impl_table.
+        checker.impl_table.insert(
+            ("Draw".to_string(), "Circle".to_string()),
+            ImplEntry {
+                methods: HashMap::from([("draw".to_string(), draw_sig)]),
+                span: Span::new(0, 0),
+                module: "mymod".to_string(),
+            },
+        );
+        // Add `circle: Circle` to the env so check_expr resolves the receiver.
+        checker.env.push(HashMap::from([(
+            "circle".to_string(),
+            Type::Struct("Circle".to_string(), Vec::new()),
+        )]));
+        checker
+    }
+
+    #[test]
+    fn impl_id_populated_for_trait_method_dispatch() {
+        let mut checker = setup_checker();
+        let obj = Expr::Ident {
+            name: "circle".to_string(),
+            span: Span::new(0, 0),
+            node_id: NodeId(0),
+        };
+        let result = check_call_field_callee(
+            &mut checker,
+            &obj,
+            "draw".to_string(),
+            &[],
+            &[],
+            Span::new(0, 0),
+            NodeId(1),
+        );
+        assert!(result.is_some(), "method call should resolve to a type");
+        let res = checker
+            .resolutions
+            .get(&NodeId(1))
+            .expect("resolution should be recorded for node_id 1");
+        match res {
+            Resolution::MethodTarget { impl_id, .. } => {
+                assert_eq!(
+                    impl_id.as_deref(),
+                    Some("Draw"),
+                    "impl_id should be the trait providing the method"
+                );
+            }
+            other => panic!(
+                "expected Resolution::MethodTarget with impl_id, got {:?}",
+                other
+            ),
+        }
+    }
+
+    #[test]
+    fn impl_id_none_for_builtin_method() {
+        let mut checker = Checker::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        // Register a stdlib method on str (e.g. str.len) in funcs only,
+        // not in impl_table.
+        checker.funcs.insert(
+            "str.len".to_string(),
+            FuncSig {
+                generics: Vec::new(),
+                bounds: Vec::new(),
+                params: vec![("self".to_string(), Type::Str)],
+                has_default: vec![false],
+                ret: Type::Int,
+                is_extern: false,
+                readonly: false,
+                extern_c_symbol: None,
+            },
+        );
+        checker
+            .env
+            .push(HashMap::from([("s".to_string(), Type::Str)]));
+        let obj = Expr::Ident {
+            name: "s".to_string(),
+            span: Span::new(0, 0),
+            node_id: NodeId(0),
+        };
+        let result = check_call_field_callee(
+            &mut checker,
+            &obj,
+            "len".to_string(),
+            &[],
+            &[],
+            Span::new(0, 0),
+            NodeId(2),
+        );
+        assert!(result.is_some(), "builtin method call should resolve");
+        let res = checker.resolutions.get(&NodeId(2));
+        match res {
+            Some(Resolution::MethodTarget { impl_id, .. }) => {
+                assert!(
+                    impl_id.is_none(),
+                    "builtin methods should have impl_id None, got {:?}",
+                    impl_id
+                );
+            }
+            other => panic!("expected Resolution::MethodTarget, got {:?}", other),
+        }
+    }
 }

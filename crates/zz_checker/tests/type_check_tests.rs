@@ -282,7 +282,7 @@ fn generic_multi_bound_ok() {
 fn generic_call_site_bound_violation() {
     errors_contain(
         "func min<T: Ord>(a: T, b: T) -> T { return if a < b { a } else { b } }\nmin(true, false)",
-        "does not satisfy bound `Ord`",
+        "could not prove `bool: Ord` for generic parameter `T`",
     );
 }
 
@@ -6512,7 +6512,7 @@ func main() {
     assert!(
         r.errors
             .iter()
-            .any(|e| e.message.contains("does not satisfy bound")),
+            .any(|e| e.message.contains("could not prove `Stone: Draw`")),
         "concrete argument outside the bound must still be rejected, got: {:?}",
         r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
     );

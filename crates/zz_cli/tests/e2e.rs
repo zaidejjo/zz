@@ -1532,6 +1532,11 @@ e2e_success_test!(
     "stdlib",
     "trait_dispatch_no_traits.zz"
 );
+e2e_success_test!(
+    e2e_stdlib_trait_orphan_allowed,
+    "stdlib",
+    "trait_orphan_allowed.zz"
+);
 e2e_success_test!(e2e_stdlib_local_wildcard, "stdlib", "local_wildcard.zz");
 e2e_success_test!(e2e_stdlib_sqlz_sqlite, "stdlib", "sqlz_sqlite.zz");
 e2e_success_test!(e2e_stdlib_link_gates_test, "stdlib", "link_gates_test.zz");
@@ -1692,6 +1697,9 @@ e2e_error_test!(e2e_err_try_ambiguous_convert, "try_ambiguous_convert.zz");
 e2e_error_test!(e2e_err_try_closure_no_annot, "try_closure_no_annot.zz");
 e2e_error_test!(e2e_err_ext_orphan_dup, "ext_orphan_dup.zz");
 e2e_error_test!(e2e_err_ext_builtin_collision, "ext_builtin_collision.zz");
+e2e_error_test!(e2e_err_trait_overlap, "trait_overlap.zz");
+e2e_error_test!(e2e_err_trait_method_ambiguous, "trait_method_ambiguous.zz");
+e2e_error_test!(e2e_err_trait_bound_chain, "trait_bound_chain.zz");
 e2e_error_test!(e2e_err_main_result_err, "main_result_err.zz");
 e2e_error_test!(e2e_err_try_double_unwrap, "try_double_unwrap.zz");
 e2e_error_test!(e2e_err_spawn_non_closure, "spawn_non_closure.zz");

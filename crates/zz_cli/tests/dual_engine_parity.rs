@@ -1638,6 +1638,11 @@ parity_strict!(
     "trait_dispatch_no_traits.zz"
 );
 parity_strict!(
+    parity_stdlib_trait_orphan_allowed,
+    "stdlib",
+    "trait_orphan_allowed.zz"
+);
+parity_strict!(
     parity_stdlib_alias_module_calls,
     "stdlib",
     "alias_module_calls.zz"
@@ -1878,6 +1883,14 @@ parity_strict_error!(
     parity_err_generic_bound_struct_field,
     "generic_bound_struct_field.zz"
 );
+// Trait coherence / dispatch errors: both engines run the same checker, so
+// overlap, ambiguity, and deferred-bound failures must match natively.
+parity_strict_error!(parity_err_trait_overlap, "trait_overlap.zz");
+parity_strict_error!(
+    parity_err_trait_method_ambiguous,
+    "trait_method_ambiguous.zz"
+);
+parity_strict_error!(parity_err_trait_bound_chain, "trait_bound_chain.zz");
 parity_strict_error!(
     parity_err_concurrency_try_join_consumed,
     "concurrency_try_join_consumed_test.zz"

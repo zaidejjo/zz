@@ -742,7 +742,14 @@ fn check_program_impl(
             // `type_key` is known and before inherent/extension logic since
             // a trait impl is neither.
             if let Some(trait_path) = trait_name {
-                check_trait_impl(&mut checker, &type_key, trait_path, methods, stmt.span());
+                check_trait_impl(
+                    &mut checker,
+                    &type_key,
+                    trait_path,
+                    methods,
+                    stmt.span(),
+                    module_ns,
+                );
                 continue;
             }
             // `impl` on a known enum is inherent, exactly like structs:
@@ -1776,6 +1783,7 @@ fn check_trait_impl(
     trait_path: &[String],
     methods: &[Stmt],
     span: Span,
+    module_ns: &str,
 ) {
     let trait_key = trait_path.join(".");
     let tsig = match checker.traits.get(&trait_key) {
@@ -1788,6 +1796,23 @@ fn check_trait_impl(
             return;
         }
     };
+
+    // Orphan rule (coherence part 1): implementing a foreign trait for a
+    // foreign type is rejected. A trait/type is "local" if it is defined in
+    // the module currently being checked (tracked by local_traits /
+    // local_structs / local_enums); builtin types count as local.
+    let type_foreign = !checker.local_structs.contains(type_key)
+        && !checker.local_enums.contains(type_key)
+        && !is_builtin_type_key(type_key);
+    if !checker.local_traits.contains(&trait_key) && type_foreign {
+        checker.errors.push(zz_diag_core::error_at(
+            format!(
+                "orphan impl: cannot implement foreign trait `{trait_key}` for foreign type `{type_key}`"
+            ),
+            span,
+        ));
+        return;
+    }
 
     // Collect impl method sigs: params[0] = receiver (the implementing type),
     // remaining params + ret from the method declaration.
@@ -1908,6 +1933,23 @@ fn check_trait_impl(
         }
     }
 
+    // Coherence: at most one impl per (trait, type) pair. Report both impl
+    // spans so the user can fix either side. Checked *before* registering
+    // method signatures so a duplicate impl leaves no stale state in `funcs`.
+    let type_key_str = type_key.to_string();
+    let impl_key = (trait_key.clone(), type_key_str.clone());
+    if let Some(prev) = checker.impl_table.get(&impl_key) {
+        checker.errors.push(zz_diag_core::error_at(
+            format!("duplicate implementation of trait `{trait_key}` for type `{type_key_str}`"),
+            span,
+        ));
+        checker.errors.push(zz_diag_core::error_at(
+            format!("previous implementation of `{trait_key}` for `{type_key_str}` here"),
+            prev.span,
+        ));
+        return;
+    }
+
     // Register impl method signatures so `check_stmt_impl` (Pass 2) can
     // look them up and check bodies, and so `item.draw()` resolves.
     for (mname, isig) in &impl_sigs {
@@ -1918,9 +1960,34 @@ fn check_trait_impl(
 
     // Record the impl so bound checking (`implements_trait`) finds it.
     let entry = checker.trait_impls.entry(trait_key.clone()).or_default();
-    if !entry.contains(&type_key.to_string()) {
-        entry.push(type_key.to_string());
+    if !entry.contains(&type_key_str) {
+        entry.push(type_key_str);
     }
+    checker.impl_table.insert(
+        impl_key,
+        ImplEntry {
+            methods: impl_sigs.clone(),
+            span,
+            module: module_ns.to_string(),
+        },
+    );
+}
+
+/// True for builtin/primitive type keys, which count as local for the orphan rule.
+fn is_builtin_type_key(key: &str) -> bool {
+    matches!(
+        key,
+        "int"
+            | "float"
+            | "bool"
+            | "str"
+            | "vec"
+            | "option"
+            | "result"
+            | "Array"
+            | "Option"
+            | "Result"
+    )
 }
 
 /// Result of the check pass: the public [`CheckResult`] plus the typed AST
@@ -2296,4 +2363,206 @@ fn expr_refers_to_name_mod(e: &zz_frontend::ast::Expr, name: &str) -> bool {
 
 fn block_reads_name_mod(b: &zz_frontend::ast::Block, name: &str) -> bool {
     b.stmts.iter().any(|s| stmt_reads_state_name(s, name))
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+    use zz_span_ast::span::Span;
+
+    fn checker_with_draw_trait() -> Checker {
+        let mut checker = Checker::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        checker.traits.insert(
+            "Draw".to_string(),
+            TraitSig {
+                methods: HashMap::new(),
+                deprecated: None,
+            },
+        );
+        checker
+    }
+
+    #[test]
+    fn orphan_rejects_foreign_trait_for_foreign_type() {
+        let mut checker = checker_with_draw_trait();
+        // `Draw` is not in local_traits (foreign); `Circle` is not in
+        // local_structs/local_enums and is not a builtin (foreign).
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "",
+        );
+        assert!(
+            checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "expected an orphan error, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_allows_local_trait_for_local_type() {
+        let mut checker = checker_with_draw_trait();
+        checker.local_traits.insert("Draw".to_string());
+        checker.local_structs.insert("Circle".to_string());
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "",
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "local-local impl should not be orphan, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_allows_foreign_trait_for_local_type() {
+        let mut checker = checker_with_draw_trait();
+        // `Draw` foreign, `Circle` local -> allowed (orphan rule targets
+        // foreign-foreign only).
+        checker.local_structs.insert("Circle".to_string());
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "",
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "foreign-trait-for-local-type should be allowed, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_allows_local_trait_for_foreign_type() {
+        let mut checker = checker_with_draw_trait();
+        checker.local_traits.insert("Draw".to_string());
+        // `Draw` local, `Circle` foreign -> allowed.
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "",
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "local-trait-for-foreign-type should be allowed, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn orphan_builtin_type_counts_as_local() {
+        let mut checker = checker_with_draw_trait();
+        // `Draw` foreign but `int` is a builtin (local) -> allowed.
+        check_trait_impl(
+            &mut checker,
+            "int",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "",
+        );
+        assert!(
+            !checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("orphan impl")),
+            "foreign-trait-for-builtin should be allowed, got: {:?}",
+            checker.errors
+        );
+    }
+
+    #[test]
+    fn overlap_prevents_reregistration() {
+        let mut checker = checker_with_draw_trait();
+        checker.local_traits.insert("Draw".to_string());
+        checker.local_structs.insert("Circle".to_string());
+
+        // First impl registers successfully.
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "mymod",
+        );
+        assert!(
+            checker.errors.is_empty(),
+            "first impl should be clean: {:?}",
+            checker.errors
+        );
+        assert_eq!(
+            checker.impl_table.len(),
+            1,
+            "impl_table should have one entry after first impl"
+        );
+
+        // Second impl for the same (trait, type) must be rejected and must
+        // NOT overwrite the first entry in impl_table or funcs.
+        check_trait_impl(
+            &mut checker,
+            "Circle",
+            &["Draw".to_string()],
+            &[],
+            Span::new(0, 0),
+            "mymod",
+        );
+        assert!(
+            checker
+                .errors
+                .iter()
+                .any(|e| e.message.contains("duplicate implementation")),
+            "expected overlap error, got: {:?}",
+            checker.errors
+        );
+        assert_eq!(
+            checker.impl_table.len(),
+            1,
+            "impl_table should still have exactly one entry after overlap"
+        );
+        assert_eq!(
+            checker
+                .impl_table
+                .get(&("Draw".to_string(), "Circle".to_string()))
+                .unwrap()
+                .module,
+            "mymod",
+            "module plumbing should record the declaring module"
+        );
+    }
 }

@@ -1,0 +1,28 @@
+first module that broke: <path> <path>
+
+error: duplicate implementation of trait `trait_overlap.Draw` for type `trait_overlap.Circle`
+
+--> <path>
+|
+17 | impl Draw for Circle {
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: previous implementation of `trait_overlap.Draw` for `trait_overlap.Circle` here
+
+--> <path>
+|
+11 | impl Draw for Circle {
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused struct field `trait_overlap.Circle.r`
+
+= field is never read
+
+warning: unused struct `trait_overlap.Circle`
+
+= struct is never used
+
+warning: unused trait `trait_overlap.Draw`, consider prefixing with `_trait_overlap.Draw` or removing it
+
+= trait is never used as a bound
+zz: 1 file(s) failed type-check

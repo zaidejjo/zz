@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0077: type `z0077_deferred_bound_violated.Stone` does not satisfy bound `z0077_deferred_bound_violated.Draw` for generic parameter `T`
+error: Z0077: could not prove `z0077_deferred_bound_violated.Stone: z0077_deferred_bound_violated.Draw` for generic parameter `T`
 
 --> <path>
 |

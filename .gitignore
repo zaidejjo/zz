@@ -10,6 +10,9 @@ bench/native/bench_str
 bench/native/_go/main
 target/
 
+# Per-plan SDD execution workspace (executing-plans / subagent-driven-development).
+.superpowers/
+
 # native build artifacts
 bench/add_to_1M
 bench/native/bench_fib
