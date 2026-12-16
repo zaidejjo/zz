@@ -3132,15 +3132,10 @@ impl Vm {
                     };
                     self.stack[cached_base + *dst as usize] = v;
                 }
-                // Read `flat_arr[idx]` (both frame slots) into `dst`,
-                // boxing the scalar on the `Value` boundary without any
-                // per-element refcount bump.
-                Op::FlatGet {
-                    arr,
-                    idx,
-                    dst,
-                    span,
-                } => {
+                // Read `flat_arr[idx]`, boxing the scalar on the `Value`
+                // boundary without any per-element refcount bump. `arr` and
+                // `idx` are frame slots; the result is pushed onto the stack.
+                Op::FlatGet { arr, idx, span } => {
                     let ov = self.stack[cached_base + *arr as usize].clone();
                     let iv = self.stack[cached_base + *idx as usize].clone();
                     let v = match (&ov, &iv) {
@@ -3159,11 +3154,7 @@ impl Vm {
                             ));
                         }
                     };
-                    let dst_idx = cached_base + *dst as usize;
-                    if dst_idx >= self.stack.len() {
-                        self.stack.resize(dst_idx + 1, Value::Unit);
-                    }
-                    self.stack[dst_idx] = v;
+                    self.stack.push(v);
                 }
                 // Write `flat_arr[idx] = value` (all frame slots) in place
                 // when uniquely owned (`Arc::make_mut` clones once when
@@ -3228,8 +3219,8 @@ impl Vm {
                     res?;
                     self.stack[cached_base + *arr as usize] = ov;
                 }
-                // Push the length of `flat_arr` (frame slot) to `dst`.
-                Op::FlatLen { arr, dst, span } => {
+                // Push the length of `flat_arr` (frame slot) onto the stack.
+                Op::FlatLen { arr, span } => {
                     let ov = self.stack[cached_base + *arr as usize].clone();
                     let len = match &ov {
                         Value::FlatArray(fa) => fa.len(),
@@ -3240,11 +3231,7 @@ impl Vm {
                             ));
                         }
                     };
-                    let dst_idx = cached_base + *dst as usize;
-                    if dst_idx >= self.stack.len() {
-                        self.stack.resize(dst_idx + 1, Value::Unit);
-                    }
-                    self.stack[dst_idx] = Value::Int(len as i64);
+                    self.stack.push(Value::Int(len as i64));
                 }
                 // Read `dict[key]` where key is an int: probe DictData with
                 // a precomputed hash + open-addressed table.

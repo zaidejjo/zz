@@ -473,24 +473,21 @@ pub enum Op {
     MakeFlatArray { kind: FlatKind, span: Span },
     /// Pop a tuple/array and push its elements on the stack.
     UnpackTuple(u8),
-    /// Read `flat_arr[idx]` (both slots) into `dst` slot, boxing the scalar
-    /// as `Value::Int/Float/Bool`. No per-element refcount bump.
-    FlatGet {
-        arr: u16,
-        idx: u16,
-        dst: u16,
-        span: Span,
-    },
-    /// Write `flat_arr[idx] = value` (all slots) in place when uniquely
-    /// owned (`Arc::make_mut`); copies once when shared.
+    /// Read `flat_arr[idx]`, boxing the scalar as `Value::Int/Float/Bool`.
+    /// No per-element refcount bump. `arr` and `idx` are stack slots; the
+    /// result is pushed onto the stack (effect +1).
+    FlatGet { arr: u16, idx: u16, span: Span },
+    /// Write `flat_arr[idx] = value` in place when uniquely owned
+    /// (`Arc::make_mut`; copies once when shared). `arr`, `idx`, `value`
+    /// are stack slots; pops all three (effect -3).
     FlatSet {
         arr: u16,
         idx: u16,
         value: u16,
         span: Span,
     },
-    /// Push the length of `flat_arr` (slot) to `dst` slot.
-    FlatLen { arr: u16, dst: u16, span: Span },
+    /// Push the length of `flat_arr` (slot) onto the stack (effect +1).
+    FlatLen { arr: u16, span: Span },
     /// Pop a value and an array; push the array with the value appended.
     ArrayPush(Span),
     /// Pop `2n` values (key, value pairs) and push a dict.

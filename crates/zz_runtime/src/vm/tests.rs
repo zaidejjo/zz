@@ -3722,23 +3722,19 @@ fn vm_flat_array_read_write_len() {
         data: FlatData::Int(vec![10, 20, 30]),
     }));
 
-    // Read index 1 -> 20. Slot 2 must exist before FlatGet writes it (the
-    // compiler pre-allocates frame slots the same way), so push a dummy
-    // first that FlatGet overwrites.
+    // Read index 1 -> 20. FlatGet reads slots 0 and 1, pushes result.
     assert_eq!(
         run_flat(
             vec![
                 Op::PushConst(0), // s0 = array
                 Op::PushConst(1), // s1 = index 1
-                Op::PushConst(2), // s2 = dummy, overwritten by FlatGet
                 Op::FlatGet {
                     arr: 0,
                     idx: 1,
-                    dst: 2,
                     span: Span::default()
-                }, // s2 = 20
+                }, // push buffer[1] = 20
             ],
-            vec![array.clone(), Value::Int(1), Value::Int(0)]
+            vec![array.clone(), Value::Int(1)]
         ),
         Value::Int(20)
     );
@@ -3750,7 +3746,6 @@ fn vm_flat_array_read_write_len() {
                 Op::PushConst(0), // s0 = array
                 Op::PushConst(1), // s1 = index 1
                 Op::PushConst(2), // s2 = value 99
-                Op::PushConst(3), // s3 = dummy, overwritten by read-back
                 Op::FlatSet {
                     arr: 0,
                     idx: 1,
@@ -3760,11 +3755,10 @@ fn vm_flat_array_read_write_len() {
                 Op::FlatGet {
                     arr: 0,
                     idx: 1,
-                    dst: 3,
                     span: Span::default()
-                }, // s3 = buffer[1] = 99
+                }, // push buffer[1] = 99
             ],
-            vec![array.clone(), Value::Int(1), Value::Int(99), Value::Int(0)]
+            vec![array.clone(), Value::Int(1), Value::Int(99)]
         ),
         Value::Int(99)
     );
@@ -3774,14 +3768,12 @@ fn vm_flat_array_read_write_len() {
         run_flat(
             vec![
                 Op::PushConst(0), // s0 = array
-                Op::PushConst(1), // s1 = dummy, overwritten by FlatLen
                 Op::FlatLen {
                     arr: 0,
-                    dst: 1,
                     span: Span::default()
-                }, // s1 = 3
+                }, // push 3
             ],
-            vec![array, Value::Int(0)]
+            vec![array]
         ),
         Value::Int(3)
     );
@@ -3807,7 +3799,6 @@ fn vm_flat_array_clone_is_copy_on_write() {
                 Op::PushConst(1), // s1 = clone
                 Op::PushConst(2), // s2 = index 1
                 Op::PushConst(3), // s3 = value 99
-                Op::PushConst(4), // s4 = dummy, overwritten by read-back
                 Op::FlatSet {
                     arr: 1,
                     idx: 2,
@@ -3817,11 +3808,10 @@ fn vm_flat_array_clone_is_copy_on_write() {
                 Op::FlatGet {
                     arr: 0,
                     idx: 2,
-                    dst: 4,
                     span: Span::default()
-                }, // s4 = orig[1] = 20
+                }, // push orig[1] = 20
             ],
-            vec![orig, clone, Value::Int(1), Value::Int(99), Value::Int(0)]
+            vec![orig, clone, Value::Int(1), Value::Int(99)]
         ),
         Value::Int(20)
     );

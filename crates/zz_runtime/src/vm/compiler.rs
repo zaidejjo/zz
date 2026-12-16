@@ -12,12 +12,28 @@ use zz_frontend::span::Span;
 use super::capture::*;
 use super::chunk::Chunk;
 use super::op::{Op, TakeHome};
-use crate::value::Value;
+use crate::value::{FlatKind, Value};
 
 /// Extract an integer literal from an expression, if it is one.
 fn int_literal(e: &Expr) -> Option<i64> {
     match unparen(e) {
         Expr::Int { value, .. } => Some(*value),
+        _ => None,
+    }
+}
+
+/// Return the [`FlatKind`] for a checked `Array(Int|Float|Bool)` type,
+/// else `None`. Used to decide whether an array literal/declaration can
+/// lower to flat (unboxed) storage.
+fn flat_array_kind(ty: &zz_checker::Type) -> Option<FlatKind> {
+    use zz_checker::Type as T;
+    match ty {
+        T::Array(inner) => match inner.as_ref() {
+            T::Int => Some(FlatKind::Int),
+            T::Float => Some(FlatKind::Float),
+            T::Bool => Some(FlatKind::Bool),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -945,9 +961,11 @@ impl Compiler {
             Op::IndexOp(_) => -1,
             Op::IndexIntSlot { .. } => 0,
             Op::IndexDictInt { .. } => 0,
-            Op::FlatGet { .. } => 0,
+            // FlatGet/FlatLen read from slots and push onto the stack: +1.
+            // FlatSet reads all three operands from slots: net 0.
+            Op::FlatGet { .. } => 1,
             Op::FlatSet { .. } => 0,
-            Op::FlatLen { .. } => 0,
+            Op::FlatLen { .. } => 1,
             Op::StoreIndexOp(_) => -2,
             Op::CompoundIndexOp { .. } => -2,
             Op::SliceOp(_) => -2,
@@ -5992,7 +6010,20 @@ impl Compiler {
             Expr::While { cond, body, span } => {
                 self.compile_while(cond, body, *span, false);
             }
-            Expr::Array { elems, .. } => {
+            Expr::Array { elems, span } => {
+                // Empty flat array literal: `arr: [int] = []` → push the
+                // length (0) and emit `MakeFlatArray` instead of the boxed
+                // `MakeArray(0)`. Elements are zero-initialized; pushes
+                // populate the buffer via `FlatSet` later.
+                if elems.is_empty() {
+                    if let Some(ty) = self.type_of(*span) {
+                        if let Some(kind) = flat_array_kind(ty) {
+                            self.emit_const(Value::Int(0));
+                            self.emit(Op::MakeFlatArray { kind, span: *span });
+                            return;
+                        }
+                    }
+                }
                 for e in elems {
                     self.compile_expr(e);
                 }
@@ -6114,6 +6145,26 @@ impl Compiler {
                 // clone instead of cloning the field array.
                 if self.try_emit_get_field_index(obj, index, *span) {
                     return;
+                }
+                // Flat array read: `arr[k]` where `arr` is `[int]`/`[float]`/`[bool]`
+                // and both operands resolve to stack slots. Reads the element
+                // directly from the flat buffer with no per-element refcount
+                // bump and no `zz_index_get` tag dispatch.
+                if let (Expr::Ident { .. }, _) = (obj.as_ref(), index.as_ref()) {
+                    if let Some(ty) = self.type_of(obj.span()) {
+                        if flat_array_kind(ty).is_some() {
+                            if let (Some(arr_slot), Some(idx_slot)) =
+                                (self.resolve_expr_slot(obj), self.resolve_expr_slot(index))
+                            {
+                                self.emit(Op::FlatGet {
+                                    arr: arr_slot,
+                                    idx: idx_slot,
+                                    span: *span,
+                                });
+                                return;
+                            }
+                        }
+                    }
                 }
                 self.compile_expr(obj);
                 self.compile_expr(index);
