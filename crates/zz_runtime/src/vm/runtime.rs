@@ -3254,6 +3254,10 @@ impl Vm {
                                 FlatData::Bool(d) => Value::Bool(d[ix]),
                             }
                         }
+                        (Value::Array(items), Value::Int(i)) => {
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix].clone()
+                        }
                         _ => {
                             return Err(self.error(
                                 format!("cannot flat-index a value of type `{}`", ov.type_name()),
@@ -3318,6 +3322,26 @@ impl Vm {
                                 )),
                             }
                         }
+                        // Boxed arrays: `vec.push` boxes flat arrays at runtime,
+                        // so `flat_arr[idx] = v` may land on a boxed array.
+                        (Value::Array(items), Value::Int(i), Value::Int(val)) => {
+                            let items = std::sync::Arc::make_mut(items);
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix] = Value::Int(*val);
+                            Ok(())
+                        }
+                        (Value::Array(items), Value::Int(i), Value::Float(val)) => {
+                            let items = std::sync::Arc::make_mut(items);
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix] = Value::Float(*val);
+                            Ok(())
+                        }
+                        (Value::Array(items), Value::Int(i), Value::Bool(val)) => {
+                            let items = std::sync::Arc::make_mut(items);
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix] = Value::Bool(*val);
+                            Ok(())
+                        }
                         _ => Err(self.error(
                             format!("cannot flat-set a value of type `{}`", ov.type_name()),
                             *span,
@@ -3331,6 +3355,7 @@ impl Vm {
                     let ov = self.stack[cached_base + *arr as usize].clone();
                     let len = match &ov {
                         Value::FlatArray(fa) => fa.len(),
+                        Value::Array(items) => items.len(),
                         _ => {
                             return Err(self.error(
                                 format!("expected flat array, found `{}`", ov.type_name()),
@@ -4961,6 +4986,7 @@ impl Vm {
     fn value_len(v: &Value) -> Option<i64> {
         match v {
             Value::Array(vs) => Some(vs.len() as i64),
+            Value::FlatArray(fa) => Some(fa.len() as i64),
             Value::Tuple(vs) => Some(vs.len() as i64),
             Value::Bytes(b) => Some(b.len() as i64),
             Value::Str(st) => Some(if st.is_ascii() {

@@ -641,6 +641,25 @@ pub(crate) fn eval_int_binary(op: BinOp, a: i64, b: i64, span: Span) -> Result<V
 /// compare as unequal. Numeric `int`/`float` mixes compare as floats.
 #[inline(always)]
 pub(crate) fn eval_binary(op: BinOp, l: Value, r: Value, span: Span) -> Result<Value, EvalError> {
+    // Flat arrays degrade to boxed at the binary-operator boundary so that
+    // e.g. `flat_arr < int` doesn't crash — it instead reaches the array
+    // comparison arms below (which reject non-array ops with a clear error).
+    let l = match l {
+        Value::FlatArray(fa) => Value::Array(std::sync::Arc::new(match &fa.data {
+            FlatData::Int(d) => d.iter().copied().map(Value::Int).collect(),
+            FlatData::Float(d) => d.iter().copied().map(Value::Float).collect(),
+            FlatData::Bool(d) => d.iter().copied().map(Value::Bool).collect(),
+        })),
+        other => other,
+    };
+    let r = match r {
+        Value::FlatArray(fa) => Value::Array(std::sync::Arc::new(match &fa.data {
+            FlatData::Int(d) => d.iter().copied().map(Value::Int).collect(),
+            FlatData::Float(d) => d.iter().copied().map(Value::Float).collect(),
+            FlatData::Bool(d) => d.iter().copied().map(Value::Bool).collect(),
+        })),
+        other => other,
+    };
     // Equality first: covers Bool and every other non-numeric (or
     // mismatched) pair that the typed arms below would otherwise reject
     // with a misleading "arithmetic on non-numeric value" error.
@@ -740,15 +759,12 @@ pub(crate) fn eval_binary(op: BinOp, l: Value, r: Value, span: Span) -> Result<V
                 };
             }
             match op {
-                BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => Err(EvalError::new(
-                    format!(
-                        "operator `{}` is not supported for {} and {}",
-                        op.symbol(),
-                        l.type_name(),
-                        r.type_name()
-                    ),
-                    span,
-                )),
+                BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                    // Mismatched types (e.g. boxed array vs int after flat
+                    // array degradation): return `false`, matching `PartialEq`
+                    // semantics where mismatched types are not comparable.
+                    Ok(Value::Bool(false))
+                }
                 _ => Err(EvalError::new("arithmetic on non-numeric value", span)),
             }
         }

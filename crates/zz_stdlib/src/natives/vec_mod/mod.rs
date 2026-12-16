@@ -1,4 +1,5 @@
 use crate::natives::{expect_array, expect_func, expect_int, expect_str};
+use zz_runtime::value::FlatData;
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 pub(crate) fn vec_len(
@@ -46,6 +47,14 @@ fn take_array_arg(args: &mut Vec<Value>, i: usize, name: &str) -> Result<Vec<Val
         // Owned take: reuse the buffer when uniquely owned, copy once
         // otherwise (the copy value semantics always required).
         Value::Array(vs) => Ok(std::sync::Arc::try_unwrap(vs).unwrap_or_else(|a| (*a).clone())),
+        // Flat arrays degrade to boxed at the native boundary: box each
+        // scalar element into a `Value::Array`. Callers that need flat
+        // storage use the `VecPush`/`VecPushMethod` ops instead.
+        Value::FlatArray(fa) => Ok(match &fa.data {
+            FlatData::Int(d) => d.iter().copied().map(Value::Int).collect(),
+            FlatData::Float(d) => d.iter().copied().map(Value::Float).collect(),
+            FlatData::Bool(d) => d.iter().copied().map(Value::Bool).collect(),
+        }),
         other => {
             let msg = format!("`{name}` expects an array, found `{other}`");
             *slot = other;

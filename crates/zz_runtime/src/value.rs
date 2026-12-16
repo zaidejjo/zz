@@ -1825,6 +1825,30 @@ impl fmt::Display for Value {
     }
 }
 
+/// Compare a [`FlatArray`] with a boxed [`Value::Array`] element-by-element.
+fn flat_array_eq_array(fa: &std::sync::Arc<FlatArray>, arr: &std::sync::Arc<Vec<Value>>) -> bool {
+    match &fa.data {
+        FlatData::Int(d) => {
+            d.len() == arr.len()
+                && d.iter()
+                    .zip(arr.iter())
+                    .all(|(a, b)| matches!(b, Value::Int(v) if a == v))
+        }
+        FlatData::Float(d) => {
+            d.len() == arr.len()
+                && d.iter()
+                    .zip(arr.iter())
+                    .all(|(a, b)| matches!(b, Value::Float(v) if a == v))
+        }
+        FlatData::Bool(d) => {
+            d.len() == arr.len()
+                && d.iter()
+                    .zip(arr.iter())
+                    .all(|(a, b)| matches!(b, Value::Bool(v) if a == v))
+        }
+    }
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -1837,6 +1861,9 @@ impl PartialEq for Value {
             (Value::Result(a), Value::Result(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => a == b,
             (Value::FlatArray(a), Value::FlatArray(b)) => a == b,
+            // Flat vs boxed: compare element-by-element for value equality.
+            (Value::FlatArray(fa), Value::Array(arr)) => flat_array_eq_array(fa, arr),
+            (Value::Array(arr), Value::FlatArray(fa)) => flat_array_eq_array(fa, arr),
             (Value::Bytes(a), Value::Bytes(b)) => a.as_slice() == b.as_slice(),
             (Value::Dict(a), Value::Dict(b)) => a == b,
             (Value::Json(a), Value::Json(b)) => a == b,

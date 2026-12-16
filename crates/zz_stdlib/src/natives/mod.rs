@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 
+use zz_runtime::value::FlatData;
 use zz_runtime::{EvalError, NativeEntry, Value};
 
 pub(crate) mod args;
@@ -2500,6 +2501,13 @@ pub(crate) fn expect_array(
 ) -> Result<Vec<Value>, EvalError> {
     match arg(args, i, name)? {
         Value::Array(vs) => Ok((**vs).clone()),
+        // Flat arrays degrade to boxed at the native boundary: box each
+        // scalar element into a `Value::Array`.
+        Value::FlatArray(fa) => Ok(match &fa.data {
+            FlatData::Int(d) => d.iter().copied().map(Value::Int).collect(),
+            FlatData::Float(d) => d.iter().copied().map(Value::Float).collect(),
+            FlatData::Bool(d) => d.iter().copied().map(Value::Bool).collect(),
+        }),
         other => Err(EvalError::new(
             format!("`{name}` expects an array, found `{other}`"),
             zz_runtime::Span::new(0, 0),
