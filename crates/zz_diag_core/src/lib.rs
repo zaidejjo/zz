@@ -4,7 +4,10 @@
 //! no `codespan-reporting` dependency — so every pipeline crate can emit
 //! diagnostics without depending on the frontend renderer.
 
-use zz_span_ast::Span;
+pub use zz_span_ast::Span;
+
+mod kind;
+pub use kind::DiagKind;
 
 /// Diagnostic severity level.
 #[derive(
