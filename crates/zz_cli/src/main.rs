@@ -31,7 +31,8 @@ mod watch;
 use zz_arena::ScopedBump;
 use zz_diag_core::{LevelSet, LintGroup, LintLevel};
 use zz_frontend::diag::{
-    error_at, error_code_lookup, render_to_string, ColorMode, ErrorCode, Files, ALL_ERROR_CODES,
+    error_at, error_code_kind, error_code_lookup, render_to_string, ColorMode, ErrorCode, Files,
+    ALL_ERROR_CODES,
 };
 use zz_frontend::span::Span;
 use zz_runtime::{Interp, Value};
@@ -4103,9 +4104,15 @@ pub(crate) fn check_or_fix_path(
     // failure (same contract as compiler JSON protocols).
     if format_json && !do_fix {
         #[derive(serde::Serialize)]
+        struct CheckJsonDiag<'a> {
+            #[serde(flatten)]
+            diag: &'a zz_frontend::diag::RawDiag,
+            kind: Option<&'static str>,
+        }
+        #[derive(serde::Serialize)]
         struct CheckJsonFile<'a> {
             file: &'a str,
-            diagnostics: &'a [zz_frontend::diag::RawDiag],
+            diagnostics: Vec<CheckJsonDiag<'a>>,
         }
         #[derive(serde::Serialize)]
         struct CheckJson<'a> {
@@ -4116,7 +4123,13 @@ pub(crate) fn check_or_fix_path(
                 .iter()
                 .map(|(file, diagnostics)| CheckJsonFile {
                     file: file.as_str(),
-                    diagnostics: diagnostics.as_slice(),
+                    diagnostics: diagnostics
+                        .iter()
+                        .map(|diag| CheckJsonDiag {
+                            diag,
+                            kind: diag.code.and_then(error_code_kind),
+                        })
+                        .collect(),
                 })
                 .collect(),
         };
