@@ -712,7 +712,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
     ErrorCatalogEntry {
         code: ErrorCode(78),
         title: "heterogeneous literal element types",
-        description: "An array, dict, or list-comprehension literal mixes element types (e.g. `int` and `str`); make all elements the same type or annotate the container and convert the outlier.",
+        description: "An array or dict literal mixes element types (e.g. `int` and `str`); make all elements the same type or annotate the container and convert the outlier.",
         bad_example: "v := [1, \"a\"]",
         fixed_example: "v: [int] = [1, 2]\n// or\nv: [int | str] = [1, \"a\"]",
     },
