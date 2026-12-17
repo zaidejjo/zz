@@ -1560,6 +1560,24 @@ fn dict_union_value_type() {
 }
 
 #[test]
+fn dict_heterogeneous_literal_errors() {
+    let r = check_src("d := {\"a\": 1, \"b\": \"x\"}");
+    assert!(has_errors(&r), "errors: {:?}", r.errors);
+    assert!(
+        !matches!(r.bindings.get("d"), Some(Type::Union(_))),
+        "heterogeneous dict must not bind a union, got: {:?}",
+        r.bindings.get("d")
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("int") && e.message.contains("str")),
+        "error should name both element types, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
 fn dict_key_mismatch_errors() {
     errors_contain("m: {str: int} = {1: 2}", "type mismatch");
 }
