@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: `?` on `Result` cannot propagate through a function returning `int`
+error: Z0065: `?` on `Result` cannot propagate through a function returning `int`
 
 --> <path>
 |

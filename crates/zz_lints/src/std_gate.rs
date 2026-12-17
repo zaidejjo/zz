@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use zz_diag_core::RawDiag;
+use zz_diag_core::{ErrorCode, RawDiag};
 use zz_span_ast::ast::{Expr, Program, Stmt, Ty, TyKind};
 use zz_span_ast::span::Span;
 use zz_span_ast::visitor::{AstVisitor, VisitControl};
@@ -75,6 +75,7 @@ impl Lint {
             .unwrap_or_else(|| "std".to_string());
         self.diags.push(
             zz_diag_core::error_at(format!("`{joined}` requires `import {module}`"), span)
+                .with_code(ErrorCode(73))
                 .with_note(format!(
                     "add `import {module}` at the top of the file to use `{joined}`"
                 )),

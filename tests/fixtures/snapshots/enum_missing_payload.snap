@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: variant `enum_missing_payload.Token.IntLit` holds a value: construct it as `enum_missing_payload.Token.IntLit(...)`
+error: Z0067: variant `enum_missing_payload.Token.IntLit` holds a value: construct it as `enum_missing_payload.Token.IntLit(...)`
 
 --> <path>
 |

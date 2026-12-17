@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: `std.str.len` requires `import std.str`
+error: Z0073: `std.str.len` requires `import std.str`
 
 --> <path>
 |

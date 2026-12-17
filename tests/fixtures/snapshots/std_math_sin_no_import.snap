@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: `std.math.sin` requires `import std.math`
+error: Z0073: `std.math.sin` requires `import std.math`
 
 --> <path>
 |

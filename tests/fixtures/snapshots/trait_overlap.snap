@@ -1,13 +1,13 @@
 first module that broke: <path> <path>
 
-error: duplicate implementation of trait `trait_overlap.Draw` for type `trait_overlap.Circle`
+error: Z0025: duplicate implementation of trait `trait_overlap.Draw` for type `trait_overlap.Circle`
 
 --> <path>
 |
 18 | impl Draw for Circle {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: previous implementation of `trait_overlap.Draw` for `trait_overlap.Circle` here
+error: Z0025: previous implementation of `trait_overlap.Draw` for `trait_overlap.Circle` here
 
 --> <path>
 |

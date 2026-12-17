@@ -3,7 +3,7 @@
 //! Route shape validation and shadow detection live in `zz_http_routes`;
 //! this module wires them into the checker's expression walk.
 
-use zz_diag_core::{error_at, Severity};
+use zz_diag_core::{error_at, ErrorCode, Severity};
 use zz_http_routes::{
     is_param_call, is_route_method, route_call_kind, validate_pattern, HttpLintState, RouteCall,
     HIJACK_METHOD, ROUTE_METHODS,
@@ -117,7 +117,7 @@ impl HttpLintOps for Checker {
                             params.len()
                         ),
                         handler.span(),
-                    ));
+                    ).with_code(ErrorCode(21)));
                 }
             }
         }
@@ -127,7 +127,7 @@ impl HttpLintOps for Checker {
         };
         match validate_pattern(pattern) {
             Err(msg) => {
-                self.errors.push(error_at(msg, path_expr.span()));
+                self.errors.push(error_at(msg, path_expr.span()).with_code(ErrorCode(22)));
             }
             Ok(params) => {
                 let mut diags = Vec::new();
@@ -155,7 +155,7 @@ impl HttpLintOps for Checker {
                          (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
                     ),
                     args[0].span(),
-                ));
+                ).with_code(ErrorCode(20)));
                 return;
             }
             if method.is_empty() {
@@ -191,7 +191,7 @@ impl HttpLintOps for Checker {
                              (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
                         ),
                         args[1].span(),
-                    ));
+                    ).with_code(ErrorCode(20)));
                     return;
                 }
                 if method.is_empty() {
@@ -215,7 +215,7 @@ impl HttpLintOps for Checker {
                          (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
                     ),
                     args[0].span(),
-                ));
+                ).with_code(ErrorCode(20)));
                 return;
             }
             if method.is_empty() {
