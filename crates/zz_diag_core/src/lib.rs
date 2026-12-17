@@ -709,6 +709,13 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         bad_example: "func need<T: Draw>(x: T) -> str { return x.draw() }\nfunc main() { xs := []\n    println(need(xs[0]))\n    xs = [42] }",
         fixed_example: "func need<T: Draw>(x: T) -> str { return x.draw() }\nfunc main() { xs := []\n    println(need(xs[0]))\n    xs = [Circle { r: 1 }]\n    impl Draw for Circle { func draw(self) -> str { return \"circle\" } } }",
     },
+    ErrorCatalogEntry {
+        code: ErrorCode(78),
+        title: "heterogeneous literal element types",
+        description: "An array, dict, or list-comprehension literal mixes element types (e.g. `int` and `str`); make all elements the same type or annotate the container and convert the outlier.",
+        bad_example: "v := [1, \"a\"]",
+        fixed_example: "v: [int] = [1, 2]\n// or\nv: [int | str] = [1, \"a\"]",
+    },
 ];
 
 /// Look up a catalog entry by code. Returns `None` for unknown codes.
@@ -798,6 +805,7 @@ pub fn error_code_kind(code: ErrorCode) -> Option<&'static str> {
         ErrorCode(75) => "ambiguous_trait_method",
         ErrorCode(76) => "discarded_non_unit_function_tail",
         ErrorCode(77) => "deferred_generic_bound_not_satisfied",
+        ErrorCode(78) => "heterogeneous_literal_element_types",
         _ => return None,
     })
 }

@@ -148,7 +148,7 @@ fn check_stmt_decl(
             .with_code(ErrorCode(52)),
         );
     }
-    let vt;
+    let mut vt;
     // D1: `state` is module-level only in v1. At top level the env stack
     // has exactly one entry (the module scope). Inside any function/block
     // it's deeper.
@@ -205,6 +205,26 @@ fn check_stmt_decl(
     } else {
         // Unannotated declaration: infer freely without an expectation.
         vt = checker.check_expr(value);
+        // Phase 6: an inferred heterogeneous literal must not bind a stored
+        // `Type::Union` — reject it here, where there is no expected type to
+        // validate against. Annotated and assigned-to-typed-target literals
+        // are handled by unification + `find_union_violation` at the
+        // expected-type site (they emit "type mismatch" against the
+        // annotation/target instead).
+        if let Some(kinds) = heterogeneous_container_kinds(&vt) {
+            checker.errors.push(
+                error_at(
+                    format!(
+                        "literal mixes element types {} — make all elements the same type, or annotate as `[{}]` and convert the outlier",
+                        kinds.join(" | "),
+                        kinds.first().cloned().unwrap_or_default()
+                    ),
+                    value.span(),
+                )
+                .with_code(ErrorCode(78)),
+            );
+            vt = Type::Error;
+        }
         // Warn about shadowing - value has been checked, probe should be marked
         checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
     }
@@ -837,6 +857,29 @@ pub(crate) fn member_fits(checker: &mut Checker, m: &Type, expected: &Type) -> b
             member_fits(checker, ka, kb) && member_fits(checker, va, vb)
         }
         _ => mm == ee,
+    }
+}
+
+/// If `ty` is an array or dict whose element/value position is a
+/// multi-member union (i.e. a heterogeneous inferred literal), return the
+/// member type names. Returns `None` for homogeneous, single-type, or
+/// annotated containers — those are validated at the expected-type site by
+/// unification + [`find_union_violation`] instead.
+fn heterogeneous_container_kinds(ty: &Type) -> Option<Vec<String>> {
+    match ty {
+        Type::Array(inner) => match &**inner {
+            Type::Union(members) if members.len() > 1 => {
+                Some(members.iter().map(|m| m.to_string()).collect())
+            }
+            _ => None,
+        },
+        Type::Dict(_k, v) => match &**v {
+            Type::Union(members) if members.len() > 1 => {
+                Some(members.iter().map(|m| m.to_string()).collect())
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
