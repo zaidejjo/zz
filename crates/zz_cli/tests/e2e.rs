@@ -1532,6 +1532,11 @@ e2e_success_test!(
     "stdlib",
     "trait_dispatch_no_traits.zz"
 );
+e2e_success_test!(
+    e2e_stdlib_trait_orphan_allowed,
+    "stdlib",
+    "trait_orphan_allowed.zz"
+);
 e2e_success_test!(e2e_stdlib_local_wildcard, "stdlib", "local_wildcard.zz");
 e2e_success_test!(e2e_stdlib_sqlz_sqlite, "stdlib", "sqlz_sqlite.zz");
 e2e_success_test!(e2e_stdlib_link_gates_test, "stdlib", "link_gates_test.zz");
@@ -1593,6 +1598,15 @@ e2e_error_test!(e2e_err_alias_cycle, "alias_cycle.zz");
 e2e_error_test!(e2e_err_alias_dup, "alias_dup.zz");
 e2e_error_test!(e2e_err_alias_arity, "alias_arity.zz");
 e2e_error_test!(e2e_err_enum_nonexhaustive, "enum_nonexhaustive.zz");
+e2e_error_test!(
+    e2e_err_match_guarded_nonexhaustive,
+    "match_guarded_nonexhaustive.zz"
+);
+e2e_error_test!(
+    e2e_err_match_nonexhaustive_witness,
+    "match_nonexhaustive_witness.zz"
+);
+e2e_error_test!(e2e_err_match_scalar_wildcard, "match_scalar_wildcard.zz");
 e2e_error_test!(e2e_err_enum_unknown_variant, "enum_unknown_variant.zz");
 e2e_error_test!(e2e_err_enum_missing_payload, "enum_missing_payload.zz");
 e2e_error_test!(e2e_err_enum_extra_arg, "enum_extra_arg.zz");
@@ -1683,6 +1697,9 @@ e2e_error_test!(e2e_err_try_ambiguous_convert, "try_ambiguous_convert.zz");
 e2e_error_test!(e2e_err_try_closure_no_annot, "try_closure_no_annot.zz");
 e2e_error_test!(e2e_err_ext_orphan_dup, "ext_orphan_dup.zz");
 e2e_error_test!(e2e_err_ext_builtin_collision, "ext_builtin_collision.zz");
+e2e_error_test!(e2e_err_trait_overlap, "trait_overlap.zz");
+e2e_error_test!(e2e_err_trait_method_ambiguous, "trait_method_ambiguous.zz");
+e2e_error_test!(e2e_err_trait_bound_chain, "trait_bound_chain.zz");
 e2e_error_test!(e2e_err_main_result_err, "main_result_err.zz");
 e2e_error_test!(e2e_err_try_double_unwrap, "try_double_unwrap.zz");
 e2e_error_test!(e2e_err_spawn_non_closure, "spawn_non_closure.zz");
@@ -3065,6 +3082,113 @@ fn e2e_fmt_diff_with_check_fails() {
         stderr.contains("--diff"),
         "error should mention --diff:\n{stderr}"
     );
+}
+
+#[test]
+fn lint_flags_are_accepted_and_plumbed() {
+    // `--allow`/`--deny`/`--warn` are accepted check flags and plumbed into
+    // the checker (LevelSet). A clean file checks fine under any combination.
+    let dir = std::env::temp_dir().join(format!("zz-lint-flags-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("clean.zz");
+    std::fs::write(&file, "func main() { println(1) }\n").unwrap();
+    let file_str = file.to_str().unwrap();
+    let arg_sets: Vec<Vec<&str>> = vec![
+        vec!["check", "--allow", "unused", file_str],
+        vec!["check", "--deny", "unused", file_str],
+        vec!["check", "--warn", "style", file_str],
+        vec!["check", "--allow", "unused", "--deny", "naming", file_str],
+    ];
+    for args in arg_sets {
+        let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &args);
+        assert_eq!(
+            exit, 0,
+            "`zz check` with lint flags should succeed on a clean file.\nstderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn lint_unknown_group_is_rejected() {
+    // An unknown lint group is a hard usage error, not a silent pass.
+    let dir = std::env::temp_dir().join(format!("zz-lint-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("clean.zz");
+    std::fs::write(&file, "func main() { println(1) }\n").unwrap();
+    let (exit, _stdout, stderr) =
+        run_zz_in_dir(&dir, &["check", "--allow", "nope", file.to_str().unwrap()]);
+    assert_ne!(
+        exit, 0,
+        "`zz check --allow nope` should fail with a usage error.\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("unknown lint group"),
+        "should name the unknown group:\n{stderr}"
+    );
+}
+
+#[test]
+fn clean_suite_passes() {
+    // False-positive guard: these programs must type-check cleanly (exit 0)
+    // so any regression that rejects valid code is caught immediately.
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("tests/fixtures/clean");
+    for entry in std::fs::read_dir(&fixtures_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("zz") {
+            continue;
+        }
+        let (exit, _stdout, stderr) =
+            run_zz_in_dir(&fixtures_dir, &["check", path.to_str().unwrap()]);
+        assert_eq!(
+            exit,
+            0,
+            "`zz check` should pass on clean fixture {}:\n{}",
+            path.display(),
+            stderr
+        );
+    }
+}
+
+#[test]
+fn differential_suite_sound() {
+    // Soundness guard: programs that type-check must also run in the VM
+    // without a typed trap (e.g. `arithmetic on non-int value`).
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("tests/fixtures/differential");
+    for entry in std::fs::read_dir(&fixtures_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("zz") {
+            continue;
+        }
+        let (check_exit, _check_stdout, check_stderr) =
+            run_zz_in_dir(&fixtures_dir, &["check", path.to_str().unwrap()]);
+        assert_eq!(
+            check_exit,
+            0,
+            "`zz check` should pass on differential fixture {}:\n{}",
+            path.display(),
+            check_stderr
+        );
+        let (run_exit, run_stdout, run_stderr) =
+            run_zz_in_dir(&fixtures_dir, &["run", path.to_str().unwrap()]);
+        assert_eq!(
+            run_exit,
+            0,
+            "`zz run` should pass on differential fixture {}:\n{}",
+            path.display(),
+            run_stderr
+        );
+        assert!(
+            !run_stdout.is_empty(),
+            "`zz run` should produce output for {}",
+            path.display()
+        );
+    }
 }
 
 #[test]

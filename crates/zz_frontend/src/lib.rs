@@ -55,6 +55,6 @@ pub mod diag {
         Severity,
     };
     pub use zz_diag_core::{
-        error_at, error_code_lookup, note, warning_at, ErrorCode, ALL_ERROR_CODES,
+        error_at, error_code_kind, error_code_lookup, note, warning_at, ErrorCode, ALL_ERROR_CODES,
     };
 }

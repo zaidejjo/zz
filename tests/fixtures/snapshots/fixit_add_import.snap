@@ -1,10 +1,10 @@
 first module that broke: <path> <path>
 
-error: `std.str.len` requires `import std.str`
+error: Z0073: `std.str.len` requires `import std.str`
 
 --> <path>
 |
-3 | std.str.len("hello")
+4 | std.str.len("hello")
 | ^^^^^^^^^^^
 = add `import std.str` at the top of the file to use `std.str.len`
 
@@ -12,7 +12,7 @@ error: Z0020: unknown function `std.str.len`
 
 --> <path>
 |
-3 | std.str.len("hello")
+4 | std.str.len("hello")
 | ^^^^^^^^^^^ help: replace with suggested function ``std.str.length``
 
 = did you mean `std.str.length`? — returns the byte length of a string (`std.str.length`, `std.str.ord`, `std.set.len`)

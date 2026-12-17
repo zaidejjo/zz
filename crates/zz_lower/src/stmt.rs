@@ -143,6 +143,7 @@ impl Lowerer {
                         let prefix = Expr::Path {
                             parts: parts[..parts.len() - 1].to_vec(),
                             span: zz_frontend::span::Span { start: 0, end: 0 },
+                            node_id: zz_frontend::ast::NodeId::default(),
                         };
                         let leaf = parts.last().cloned().unwrap_or_default();
                         let tmp_p = names.fresh("_wbpp");
@@ -1912,6 +1913,7 @@ impl Lowerer {
                 op,
                 value,
                 span,
+                ..
             } => {
                 // State variable CompoundAssign: atomic RMW under a single
                 // state lock (separate lock/unlock for read+write would race
@@ -1952,8 +1954,10 @@ impl Lowerer {
                                 left: Box::new(target.clone()),
                                 right: Box::new(value.clone()),
                                 span: *span,
+                                node_id: zz_frontend::ast::NodeId::default(),
                             },
                             span: *span,
+                            node_id: zz_frontend::ast::NodeId::default(),
                         };
                         self.emit_stmt(&synthetic, names, out, is_tail);
                     }
@@ -2040,8 +2044,10 @@ impl Lowerer {
                                 left: Box::new(target.clone()),
                                 right: Box::new(value.clone()),
                                 span: *span,
+                                node_id: zz_frontend::ast::NodeId::default(),
                             },
                             span: *span,
+                            node_id: zz_frontend::ast::NodeId::default(),
                         };
                         self.emit_stmt(&synthetic, names, out, is_tail);
                     }
@@ -2738,6 +2744,7 @@ impl Lowerer {
                             Expr::Int {
                                 value: 0,
                                 span: zz_frontend::span::Span { start: 0, end: 0 },
+                                node_id: zz_frontend::ast::NodeId::default(),
                             },
                             args[0].clone(),
                         )),
@@ -2855,8 +2862,7 @@ impl Lowerer {
             let ptr_store: Option<(String, String)> = if !green && body.stmts.len() == 1 {
                 if let Stmt::Assign {
                     target: Expr::Index { obj, index, .. },
-                    value: _,
-                    span: _,
+                    ..
                 } = &body.stmts[0]
                 {
                     if let Expr::Ident { name: idx_name, .. } = index.as_ref() {

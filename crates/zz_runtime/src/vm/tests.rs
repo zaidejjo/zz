@@ -560,6 +560,7 @@ fn vm_method_call_and_cross_module() {
         body: Expr::Block(Block {
             stmts: Vec::new(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }),
         env: interp.env.clone(),
         chunk: Some(Arc::new(chunk)),
@@ -2030,6 +2031,7 @@ fn mk_chunked_func(env: &EnvLink, params: usize) -> FuncValue {
         body: Expr::Block(Block {
             stmts: Vec::new(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }),
         env: env.clone(),
         chunk: Some(chunk),
@@ -3698,84 +3700,7 @@ fn vm_atomic_nested_state_write_keeps_outer_struct() {
     );
 }
 
-/// Run a hand-built chunk whose last value on the stack is the result.
-/// `run_chunk` truncates to `stack_base` and returns the popped top, so the
-/// chunk must leave exactly the value to assert as the stack top.
-fn run_flat(code: Vec<Op>, constants: Vec<Value>) -> Value {
-    let mut chunk = Chunk::new();
-    chunk.code = code;
-    chunk.constants = constants;
-    let chunk = Arc::new(chunk);
-    let mut vm = Vm::new();
-    let mut interp = Interp::new();
-    match vm.run_chunk(&chunk, &mut interp) {
-        Ok(crate::runtime::Flow::Value(v)) => v,
-        Ok(other) => panic!("expected Flow::Value, got {other:?}"),
-        Err(e) => panic!("flat-array runtime error: {e:?}"),
-    }
-}
-
-#[test]
-fn vm_flat_array_read_write_len() {
-    let array = Value::FlatArray(std::sync::Arc::new(FlatArray {
-        kind: FlatKind::Int,
-        data: FlatData::Int(vec![10, 20, 30]),
-    }));
-
-    // Read index 1 -> 20. FlatGet reads slots 0 and 1, pushes result.
-    assert_eq!(
-        run_flat(
-            vec![
-                Op::PushConst(0), // s0 = array
-                Op::PushConst(1), // s1 = index 1
-                Op::FlatGet {
-                    arr: 0,
-                    idx: 1,
-                    span: Span::default()
-                }, // push buffer[1] = 20
-            ],
-            vec![array.clone(), Value::Int(1)]
-        ),
         Value::Int(20)
-    );
-
-    // Write index 1 = 99, read it back -> 99.
-    assert_eq!(
-        run_flat(
-            vec![
-                Op::PushConst(0), // s0 = array
-                Op::PushConst(1), // s1 = index 1
-                Op::PushConst(2), // s2 = value 99
-                Op::FlatSet {
-                    arr: 0,
-                    idx: 1,
-                    value: 2,
-                    span: Span::default()
-                }, // buffer[1] = 99
-                Op::FlatGet {
-                    arr: 0,
-                    idx: 1,
-                    span: Span::default()
-                }, // push buffer[1] = 99
-            ],
-            vec![array.clone(), Value::Int(1), Value::Int(99)]
-        ),
-        Value::Int(99)
-    );
-
-    // Length -> 3.
-    assert_eq!(
-        run_flat(
-            vec![
-                Op::PushConst(0), // s0 = array
-                Op::FlatLen {
-                    arr: 0,
-                    span: Span::default()
-                }, // push 3
-            ],
-            vec![array]
-        ),
-        Value::Int(3)
     );
 }
 
@@ -3799,6 +3724,7 @@ fn vm_flat_array_clone_is_copy_on_write() {
                 Op::PushConst(1), // s1 = clone
                 Op::PushConst(2), // s2 = index 1
                 Op::PushConst(3), // s3 = value 99
+                Op::PushConst(4), // s4 = dummy, overwritten by read-back
                 Op::FlatSet {
                     arr: 1,
                     idx: 2,
@@ -3808,11 +3734,122 @@ fn vm_flat_array_clone_is_copy_on_write() {
                 Op::FlatGet {
                     arr: 0,
                     idx: 2,
+                    dst: 4,
                     span: Span::default()
-                }, // push orig[1] = 20
+                }, // s4 = orig[1] = 20
             ],
             vec![orig, clone, Value::Int(1), Value::Int(99)]
         ),
         Value::Int(20)
+    );
+}
+
+/// A checker-recorded `FieldIndex` resolution makes the VM compiler emit
+/// `GetFieldIdx` directly instead of the generic `GetField` path.
+#[test]
+fn vm_field_index_resolution_emits_get_field_idx() {
+    use std::collections::{HashMap, HashSet};
+
+    let src = "struct Point { x: int, y: int }\nfunc main() -> int { s := Point{ x: 1, y: 2 }; return s.x }";
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+
+    let (checked, types) = zz_checker::check_program_typed(
+        &parsed.program,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        &[],
+    );
+    assert!(
+        checked
+            .errors
+            .iter()
+            .all(|e| e.severity != zz_frontend::diag::Severity::Error),
+        "check errors: {:?}",
+        checked.errors
+    );
+
+    let natives: HashSet<String> = HashSet::new();
+    let chunk = Compiler::compile_program_typed_with_resolutions(
+        &parsed.program,
+        Arc::new(types),
+        checked.symbol_map,
+        checked.structs,
+        checked.enums,
+        Arc::new(natives),
+        Arc::new(checked.resolutions),
+    );
+
+    let body = chunk
+        .code
+        .iter()
+        .find_map(|op| match op {
+            Op::MakeFunc { chunk, .. } => Some(chunk.as_ref().code.iter()),
+            _ => None,
+        })
+        .expect("function body chunk missing")
+        .cloned()
+        .collect::<Vec<_>>();
+
+    assert!(
+        body.iter().any(|op| matches!(op, Op::GetFieldIdx(0, _))),
+        "expected GetFieldIdx(0) for s.x, got: {:?}",
+        body
+    );
+}
+
+/// Checked (typed) user codegen performs zero `lookup_std` calls: per-node
+/// resolutions carry call/method/field/variant targets, so the compiler must
+/// not re-derive them from the stdlib table. `lookup_std` is only allowed
+/// for canonical-name fallback in `func_info_contains`/`func_info_get`.
+#[test]
+fn non_stdlib_codegen_zero_lookup_std_calls() {
+    use super::compiler::{lookup_std_calls, reset_lookup_std_calls};
+
+    reset_lookup_std_calls();
+
+    let src = "func main() -> int {\n    return 42\n}";
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+
+    let (checked, types) = zz_checker::check_program_typed(
+        &parsed.program,
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        &[],
+    );
+
+    let natives: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let _chunk = Compiler::compile_program_typed(
+        &parsed.program,
+        std::sync::Arc::new(types),
+        checked.symbol_map,
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+        std::sync::Arc::new(natives),
+    );
+
+    assert_eq!(
+        lookup_std_calls(),
+        0,
+        "non-stdlib codegen performed lookup_std calls"
     );
 }

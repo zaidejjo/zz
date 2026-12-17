@@ -426,7 +426,7 @@ fn used_in_expr_scoped(expr: &Expr, out: &mut Vec<String>, bound: &mut Vec<Strin
 /// Names bound by a match pattern (`Some(v)`, `(a, b)`, `x`).
 fn pattern_bindings(pat: &zz_frontend::ast::Pattern, bound: &mut Vec<String>) {
     match pat {
-        zz_frontend::ast::Pattern::Binding { name } => bound.push(name.name.clone()),
+        zz_frontend::ast::Pattern::Binding { name, .. } => bound.push(name.name.clone()),
         zz_frontend::ast::Pattern::Variant { arg: Some(arg), .. } => {
             pattern_bindings(arg, bound);
         }
@@ -1218,7 +1218,7 @@ fn collect_usages_in_stmt(stmt: &Stmt, name: &str, from: u32, out: &mut Vec<Span
 
 fn collect_usages_in_expr(expr: &Expr, name: &str, from: u32, out: &mut Vec<Span>) {
     match expr {
-        Expr::Ident { name: n, span } => {
+        Expr::Ident { name: n, span, .. } => {
             if n == name && span.start >= from {
                 out.push(*span);
             }

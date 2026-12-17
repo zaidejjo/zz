@@ -2055,6 +2055,7 @@ mod snapshot_tests {
         Expr::Str {
             value: s.to_string(),
             span: FSpan::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }
     }
 

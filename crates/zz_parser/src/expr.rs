@@ -3,7 +3,7 @@
 use zz_diag::{error_at, warning_at, FixIt};
 use zz_lexer::token::{Token, TokenKind};
 use zz_span_ast::ast::{
-    BinOp, Block, Expr, FmtPart, Ident, Lit, MatchArm, Param, Pattern, Stmt, UnOp,
+    BinOp, Block, Expr, FmtPart, Ident, Lit, MatchArm, NodeId, Param, Pattern, Stmt, UnOp,
 };
 use zz_span_ast::Span;
 
@@ -45,21 +45,40 @@ impl<'a> Parser<'a> {
                     args,
                     named,
                     span,
+                    node_id: self.node_id(),
                 }
             }
-            Expr::Ident { name, span } => Expr::Call {
-                callee: Box::new(Expr::Ident { name, span }),
+            Expr::Ident {
+                name,
+                span,
+                node_id: _,
+            } => Expr::Call {
+                callee: Box::new(Expr::Ident {
+                    name,
+                    span,
+                    node_id: self.node_id(),
+                }),
                 args: vec![lhs.clone()],
                 named: vec![],
                 // The span must cover the piped operand too, not just the
                 // rhs identifier.
                 span: lhs.span().join(span),
+                node_id: self.node_id(),
             },
-            Expr::Path { parts, span } => Expr::Call {
-                callee: Box::new(Expr::Path { parts, span }),
+            Expr::Path {
+                parts,
+                span,
+                node_id: _,
+            } => Expr::Call {
+                callee: Box::new(Expr::Path {
+                    parts,
+                    span,
+                    node_id: self.node_id(),
+                }),
                 args: vec![lhs.clone()],
                 named: vec![],
                 span: lhs.span().join(span),
+                node_id: self.node_id(),
             },
             other => {
                 self.error_here("right side of `|>` must be a function call or name");
@@ -83,6 +102,7 @@ impl<'a> Parser<'a> {
             start: Box::new(start),
             end: Box::new(end),
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -99,6 +119,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -115,6 +136,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -131,6 +153,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -152,6 +175,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -175,6 +199,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -196,6 +221,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -213,6 +239,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -230,6 +257,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -254,6 +282,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -300,6 +329,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -316,6 +346,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(base),
                 right: Box::new(exp),
                 span,
+                node_id: self.node_id(),
             }
         } else {
             base
@@ -363,6 +394,7 @@ impl<'a> Parser<'a> {
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
+                node_id: self.node_id(),
             };
         }
         left
@@ -381,6 +413,7 @@ impl<'a> Parser<'a> {
             return Expr::Try {
                 expr: Box::new(inner),
                 span,
+                node_id: self.node_id(),
             };
         }
         // `++x` / `--x` are not valid in ZZ — use `x += 1` / `x -= 1`.
@@ -423,6 +456,7 @@ impl<'a> Parser<'a> {
                 return Expr::Int {
                     value: i64::MIN,
                     span,
+                    node_id: self.node_id(),
                 };
             }
         }
@@ -432,6 +466,7 @@ impl<'a> Parser<'a> {
             op,
             expr: Box::new(expr),
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -504,6 +539,7 @@ impl<'a> Parser<'a> {
                         args,
                         named,
                         span,
+                        node_id: self.node_id(),
                     };
                 }
                 TokenKind::Question => {
@@ -512,6 +548,7 @@ impl<'a> Parser<'a> {
                     expr = Expr::Try {
                         expr: Box::new(expr),
                         span,
+                        node_id: self.node_id(),
                     };
                 }
                 // Field access on a non-trivial base: `makePoint().x`. Pure
@@ -529,6 +566,7 @@ impl<'a> Parser<'a> {
                         obj: Box::new(expr),
                         name: member.text.into_owned(),
                         span,
+                        node_id: self.node_id(),
                     };
                 }
                 // Indexing and slicing: `arr[0]`, `dict["k"]`, `s[1:3]`.
@@ -571,12 +609,14 @@ impl<'a> Parser<'a> {
                             start,
                             end,
                             span,
+                            node_id: self.node_id(),
                         }
                     } else {
                         Expr::Index {
                             obj: Box::new(expr),
                             index: Box::new(index.unwrap()),
                             span,
+                            node_id: self.node_id(),
                         }
                     };
                 }
@@ -756,6 +796,7 @@ impl<'a> Parser<'a> {
         Expr::Fmt {
             parts,
             span: string_span,
+            node_id: self.node_id(),
         }
     }
 
@@ -853,11 +894,17 @@ impl<'a> Parser<'a> {
         match tok.kind {
             TokenKind::Break => {
                 self.advance();
-                Expr::Break { span: tok.span }
+                Expr::Break {
+                    span: tok.span,
+                    node_id: self.node_id(),
+                }
             }
             TokenKind::Continue => {
                 self.advance();
-                Expr::Continue { span: tok.span }
+                Expr::Continue {
+                    span: tok.span,
+                    node_id: self.node_id(),
+                }
             }
             TokenKind::Int => {
                 self.advance();
@@ -884,6 +931,7 @@ impl<'a> Parser<'a> {
                     Ok(value) => Expr::Int {
                         value,
                         span: tok.span,
+                        node_id: self.node_id(),
                     },
                     Err(_) => {
                         self.errors
@@ -891,6 +939,7 @@ impl<'a> Parser<'a> {
                         Expr::Int {
                             value: 0,
                             span: tok.span,
+                            node_id: self.node_id(),
                         }
                     }
                 }
@@ -902,6 +951,7 @@ impl<'a> Parser<'a> {
                 Expr::Float {
                     value,
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::Str => {
@@ -909,6 +959,7 @@ impl<'a> Parser<'a> {
                 Expr::Str {
                     value: tok.text.into_owned(),
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::StrFmt => {
@@ -920,6 +971,7 @@ impl<'a> Parser<'a> {
                 Expr::Bool {
                     value: true,
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::False => {
@@ -927,6 +979,7 @@ impl<'a> Parser<'a> {
                 Expr::Bool {
                     value: false,
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::Ident if tok.text == "_" => {
@@ -938,6 +991,7 @@ impl<'a> Parser<'a> {
                     Expr::Ident {
                         name: "_".to_string(),
                         span: tok.span,
+                        node_id: self.node_id(),
                     }
                 } else {
                     self.errors
@@ -1044,11 +1098,13 @@ impl<'a> Parser<'a> {
                     Expr::Ident {
                         name: parts.pop().unwrap(),
                         span: tok.span,
+                        node_id: self.node_id(),
                     }
                 } else {
                     Expr::Path {
                         parts,
                         span: tok.span.join(end),
+                        node_id: self.node_id(),
                     }
                 }
             }
@@ -1073,6 +1129,7 @@ impl<'a> Parser<'a> {
                     return Expr::Tuple {
                         items: vec![],
                         span: tok.span.join(rparen),
+                        node_id: self.node_id(),
                     };
                 }
                 let first = self.parse_expr();
@@ -1103,6 +1160,7 @@ impl<'a> Parser<'a> {
                     return Expr::Tuple {
                         items,
                         span: tok.span.join(end),
+                        node_id: self.node_id(),
                     };
                 }
                 // Grouped expression: `(expr)`
@@ -1124,6 +1182,7 @@ impl<'a> Parser<'a> {
                 Expr::Paren {
                     expr: Box::new(first),
                     span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::LBrace => self.parse_dict_or_block(),
@@ -1140,6 +1199,7 @@ impl<'a> Parser<'a> {
                     cond: Box::new(cond),
                     body,
                     span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::Match => self.parse_match(),
@@ -1251,6 +1311,7 @@ impl<'a> Parser<'a> {
             name: parts.join("."),
             fields,
             span: start.join(end),
+            node_id: self.node_id(),
         }
     }
 
@@ -1292,21 +1353,32 @@ impl<'a> Parser<'a> {
         let span = start.join(end);
         // Desugar: `sqlz!{db, sql}` -> `db.query(sql)`.
         let callee = match db_expr {
-            Expr::Ident { name, span: s } => Expr::Path {
+            Expr::Ident {
+                name,
+                span: s,
+                node_id: _,
+            } => Expr::Path {
                 parts: vec![name, "query".to_string()],
                 span: s.join(span),
+                node_id: self.node_id(),
             },
-            Expr::Path { mut parts, span: s } => {
+            Expr::Path {
+                mut parts,
+                span: s,
+                node_id: _,
+            } => {
                 parts.push("query".to_string());
                 Expr::Path {
                     parts,
                     span: s.join(span),
+                    node_id: self.node_id(),
                 }
             }
             other => Expr::Field {
                 obj: Box::new(other),
                 name: "query".to_string(),
                 span,
+                node_id: self.node_id(),
             },
         };
         Expr::Call {
@@ -1314,6 +1386,7 @@ impl<'a> Parser<'a> {
             args: vec![sql_expr],
             named: vec![],
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1374,6 +1447,7 @@ impl<'a> Parser<'a> {
             ret_ty,
             body: Box::new(body),
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1427,7 +1501,11 @@ impl<'a> Parser<'a> {
         let mut entries = Vec::new();
         if self.eat_close(TokenKind::RBrace) {
             let span = lbrace.span.join(self.previous().span);
-            return Some(Expr::Dict { entries, span });
+            return Some(Expr::Dict {
+                entries,
+                span,
+                node_id: self.node_id(),
+            });
         }
         let key = self.parse_expr();
         if !self.eat(TokenKind::Colon) {
@@ -1464,6 +1542,7 @@ impl<'a> Parser<'a> {
         Some(Expr::Dict {
             entries,
             span: lbrace.span.join(end),
+            node_id: self.node_id(),
         })
     }
 
@@ -1478,6 +1557,7 @@ impl<'a> Parser<'a> {
             return Expr::Array {
                 elems: Vec::new(),
                 span,
+                node_id: self.node_id(),
             };
         }
         // Detect the wrong comprehension order: `[for x in iter: body]`.
@@ -1508,6 +1588,7 @@ impl<'a> Parser<'a> {
             return Expr::Array {
                 elems: Vec::new(),
                 span: lbracket.span.join(end),
+                node_id: self.node_id(),
             };
         }
         // Parse first expression — could be a comprehension body or array element.
@@ -1539,6 +1620,7 @@ impl<'a> Parser<'a> {
         Expr::Array {
             elems,
             span: lbracket.span.join(end),
+            node_id: self.node_id(),
         }
     }
 
@@ -1573,6 +1655,7 @@ impl<'a> Parser<'a> {
             iter: Box::new(iter),
             filter,
             span: lbracket.span.join(end),
+            node_id: self.node_id(),
         }
     }
 
@@ -1593,6 +1676,7 @@ impl<'a> Parser<'a> {
                 expr: Box::new(cond),
                 ty: Box::new(ty),
                 span,
+                node_id: self.node_id(),
             };
         }
         self.check_assign_in_condition();
@@ -1606,6 +1690,7 @@ impl<'a> Parser<'a> {
             then,
             els,
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1627,6 +1712,7 @@ impl<'a> Parser<'a> {
             then,
             els,
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1722,6 +1808,7 @@ impl<'a> Parser<'a> {
                 Expr::Tuple {
                     items: vec![],
                     span: start_span.join(self.peek().span),
+                    node_id: self.node_id(),
                 }
             } else if self.at(TokenKind::LBrace) && self.peek_kind_at(1) == TokenKind::RBrace {
                 // `=> {}` in arm position is an empty block (unit), not an
@@ -1733,13 +1820,20 @@ impl<'a> Parser<'a> {
                 let stmt = self.parse_stmt();
                 match stmt {
                     Stmt::Expr(e) => e,
-                    Stmt::Break { span } => Expr::Break { span },
-                    Stmt::Continue { span } => Expr::Continue { span },
+                    Stmt::Break { span, node_id: _ } => Expr::Break {
+                        span,
+                        node_id: self.node_id(),
+                    },
+                    Stmt::Continue { span, node_id: _ } => Expr::Continue {
+                        span,
+                        node_id: self.node_id(),
+                    },
                     other => {
                         let span = start_span.join(other.span());
                         Expr::Block(Block {
                             stmts: vec![other],
                             span,
+                            node_id: self.node_id(),
                         })
                     }
                 }
@@ -1751,6 +1845,7 @@ impl<'a> Parser<'a> {
                 guard,
                 body,
                 span,
+                node_id: self.node_id(),
             });
             if self.eat(TokenKind::Comma) {
                 continue;
@@ -1813,6 +1908,7 @@ impl<'a> Parser<'a> {
             scrutinee: Box::new(scrutinee),
             arms,
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1843,6 +1939,7 @@ impl<'a> Parser<'a> {
             name: name_tok.text.into_owned(),
             arg: arg.map(|(e, _)| e),
             span,
+            node_id: self.node_id(),
         }
     }
 
@@ -1862,7 +1959,11 @@ impl<'a> Parser<'a> {
             .map(|p| p.span())
             .unwrap_or(self.peek().span)
             .join(pats.last().map(|p| p.span()).unwrap_or(self.peek().span));
-        Pattern::Or { pats, span }
+        Pattern::Or {
+            pats,
+            span,
+            node_id: self.node_id(),
+        }
     }
 
     fn parse_single_pattern(&mut self) -> Pattern {
@@ -1870,7 +1971,10 @@ impl<'a> Parser<'a> {
         match tok.kind {
             TokenKind::Ident if tok.text == "_" => {
                 self.advance();
-                Pattern::Wildcard { span: tok.span }
+                Pattern::Wildcard {
+                    span: tok.span,
+                    node_id: self.node_id(),
+                }
             }
             TokenKind::Ident => {
                 self.advance();
@@ -1879,6 +1983,7 @@ impl<'a> Parser<'a> {
                         name: tok.text.into_owned(),
                         span: tok.span,
                     },
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::Int => {
@@ -1888,6 +1993,7 @@ impl<'a> Parser<'a> {
                 Pattern::Literal {
                     value: Lit::Int(value),
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::Float => {
@@ -1897,6 +2003,7 @@ impl<'a> Parser<'a> {
                 Pattern::Literal {
                     value: Lit::Float(value),
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::Str => {
@@ -1904,6 +2011,7 @@ impl<'a> Parser<'a> {
                 Pattern::Literal {
                     value: Lit::Str(tok.text.into_owned()),
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::True => {
@@ -1911,6 +2019,7 @@ impl<'a> Parser<'a> {
                 Pattern::Literal {
                     value: Lit::Bool(true),
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::False => {
@@ -1918,6 +2027,7 @@ impl<'a> Parser<'a> {
                 Pattern::Literal {
                     value: Lit::Bool(false),
                     span: tok.span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::Dot => {
@@ -1925,7 +2035,10 @@ impl<'a> Parser<'a> {
                 let name_tok = self.peek().clone();
                 if name_tok.kind != TokenKind::Ident {
                     self.error_here("expected variant name after `.`");
-                    return Pattern::Wildcard { span: tok.span };
+                    return Pattern::Wildcard {
+                        span: tok.span,
+                        node_id: self.node_id(),
+                    };
                 }
                 self.advance();
                 let arg = if self.eat(TokenKind::LParen) {
@@ -1950,6 +2063,7 @@ impl<'a> Parser<'a> {
                         Pattern::Tuple {
                             pats,
                             span: first_span.join(end),
+                            node_id: self.node_id(),
                         }
                     } else {
                         let end = if self.eat(TokenKind::RParen) {
@@ -1973,6 +2087,7 @@ impl<'a> Parser<'a> {
                     name: name_tok.text.into_owned(),
                     arg: arg.map(|(p, _)| p),
                     span,
+                    node_id: self.node_id(),
                 }
             }
             TokenKind::LParen => {
@@ -1994,18 +2109,29 @@ impl<'a> Parser<'a> {
                     self.peek().span
                 };
                 let span = tok.span.join(end);
-                Pattern::Tuple { pats, span }
+                Pattern::Tuple {
+                    pats,
+                    span,
+                    node_id: self.node_id(),
+                }
             }
             _ => {
                 self.error_here(format!("expected pattern, found {}", tok.kind.describe()));
-                Pattern::Wildcard { span: tok.span }
+                Pattern::Wildcard {
+                    span: tok.span,
+                    node_id: self.node_id(),
+                }
             }
         }
     }
 }
 
 fn dummy_expr(span: Span) -> Expr {
-    Expr::Int { value: 0, span }
+    Expr::Int {
+        value: 0,
+        span,
+        node_id: NodeId::default(),
+    }
 }
 
 fn dummy_ident(span: Span) -> Ident {

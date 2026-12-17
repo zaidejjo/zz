@@ -2223,6 +2223,7 @@ impl Vm {
                         body: Expr::Block(Block {
                             stmts: Vec::new(),
                             span: Span::new(0, 0),
+                            node_id: zz_frontend::ast::NodeId::default(),
                         }),
                         env: interp.env.clone(),
                         chunk: Some(Arc::clone(fchunk)),
@@ -3727,6 +3728,7 @@ impl Vm {
                         body: Expr::Block(Block {
                             stmts: Vec::new(),
                             span: Span::new(0, 0),
+                            node_id: zz_frontend::ast::NodeId::default(),
                         }),
                         env: interp.env.clone(),
                         chunk: Some(Arc::clone(chunk)),

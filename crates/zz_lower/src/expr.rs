@@ -634,6 +634,7 @@ impl Lowerer {
                 let ident = Expr::Ident {
                     name: name.to_string(),
                     span: zz_frontend::span::Span::new(0, 0),
+                    node_id: zz_frontend::ast::NodeId::default(),
                 };
                 Some(self.emit_boxed_value(&sname, &ident, names, out))
             }
@@ -681,7 +682,7 @@ impl Lowerer {
             Expr::Bool { value, .. } => {
                 format!("zz_bool({})", if *value { "true" } else { "false" })
             }
-            Expr::Str { value, span } => self.emit_str_literal(value, *span, names, out),
+            Expr::Str { value, span, .. } => self.emit_str_literal(value, *span, names, out),
             Expr::Fmt { parts, .. } => {
                 // Full fstring: build with a pre-sized mutable string builder,
                 // then freeze to an immutable ZZ_STR. Avoids the per-part
@@ -890,7 +891,7 @@ impl Lowerer {
                 }
             }
 
-            Expr::Path { parts, span } => {
+            Expr::Path { parts, span, .. } => {
                 // State reads: lock, clone from zz_state_*, unlock.
                 // After namespace rewriting, top-level state bindings are
                 // dotted paths (e.g. `test_state_simple.x`). Match against
@@ -1160,6 +1161,7 @@ impl Lowerer {
                 left,
                 right,
                 span,
+                ..
             } => {
                 // Constant folding: evaluate literal (or const-propagated)
                 // operands at compile time, emitting a single boxed constant
@@ -1184,6 +1186,7 @@ impl Lowerer {
                                 left: Box::new(a),
                                 right: Box::new(b),
                                 span: *span,
+                                node_id: zz_frontend::ast::NodeId::default(),
                             };
                             let base = (**left).clone();
                             let reduced = if *value == 2 {
@@ -1654,7 +1657,19 @@ impl Lowerer {
                 args,
                 named,
                 span,
+                node_id,
             } => {
+                // Enum construction (`Token.IntLit(1)`): consume the checker's
+                // variant resolution when present, then fall back to type /
+                // enum-table inference for unchecked snippets.
+                if let Some(zz_checker::Resolution::VariantId {
+                    enum_name, variant, ..
+                }) = self.tp.resolution(*node_id).cloned()
+                {
+                    return self
+                        .emit_enum_construction(&enum_name, variant, args, named, names, out);
+                }
+                let _ = span;
                 // Enum construction (`Token.IntLit(1)`) builds a boxed
                 // object, not a call. Resolved two ways: precise via the
                 // HIR type when available, else by enum name from the HIR
@@ -1719,7 +1734,7 @@ impl Lowerer {
                 if let Some(inlined) = self.try_inline_user_func(callee, args, named, names) {
                     return inlined;
                 }
-                self.emit_call(callee, args, named, names, out, stmt_direct)
+                self.emit_call(callee, args, named, *node_id, names, out, stmt_direct)
             }
             Expr::While {
                 cond, body, span, ..
@@ -2300,9 +2315,9 @@ impl Lowerer {
                 };
                 format!("zz_call_native3(zz_slice_value, {o}, {s}, {e})")
             }
-            Expr::StructInit { name, fields, span } => {
-                self.emit_struct_init(name, fields, *span, names, out)
-            }
+            Expr::StructInit {
+                name, fields, span, ..
+            } => self.emit_struct_init(name, fields, *span, names, out),
             Expr::Field { obj, name, .. } => {
                 // SROA: if `obj` is a flat struct loop var (`p` in
                 // `for p in pts { sum += p.x }`), rewrite `p.x` to
@@ -2762,6 +2777,7 @@ impl Lowerer {
                     None => Expr::Bool {
                         value: false,
                         span: zz_frontend::span::Span::default(),
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 };
                 let arms = vec![
@@ -2770,14 +2786,17 @@ impl Lowerer {
                         guard: None,
                         body: Expr::Block(then.clone()),
                         span: zz_frontend::span::Span::default(),
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                     MatchArm {
                         pat: Pattern::Wildcard {
                             span: zz_frontend::span::Span::default(),
+                            node_id: zz_frontend::ast::NodeId::default(),
                         },
                         guard: None,
                         body: wildcard_body,
                         span: zz_frontend::span::Span::default(),
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ];
                 self.emit_match(value, &arms, names, out)
@@ -3000,7 +3019,9 @@ impl Lowerer {
                     )
                 }
             }
-            Expr::Try { expr: inner, span } => self.emit_try(inner, *span, names, out),
+            Expr::Try {
+                expr: inner, span, ..
+            } => self.emit_try(inner, *span, names, out),
         }
     }
 
@@ -3926,11 +3947,122 @@ impl Lowerer {
         }
     }
 
+    /// Checker-resolved call target for `call_node`, mapped to the
+    /// `(callee name, optional receiver)` pair codegen expects.
+    fn resolve_call_resolution(
+        &self,
+        call_node: zz_frontend::ast::NodeId,
+        callee: &Expr,
+        names: &NameCtx,
+    ) -> Option<(String, Option<Expr>)> {
+        match self.tp.resolution(call_node)? {
+            zz_checker::Resolution::CallTarget { target, .. } => Some((target.clone(), None)),
+            zz_checker::Resolution::MethodTarget {
+                target, trait_id, ..
+            } => {
+                // Bounded-generic trait calls are dispatched by
+                // `lower_trait_call` before this fast path.
+                if trait_id.is_some() {
+                    return None;
+                }
+                let recv = self.receiver_for_target(target, callee, names)?;
+                Some((target.clone(), Some(recv)))
+            }
+            _ => None,
+        }
+    }
+
+    fn receiver_for_target(&self, target: &str, callee: &Expr, names: &NameCtx) -> Option<Expr> {
+        match callee {
+            Expr::Field { obj, .. } => Some((**obj).clone()),
+            Expr::Path { parts, span, .. } if parts.len() >= 2 => {
+                let mut recv: Option<Expr> = None;
+                for split in (1..parts.len()).rev() {
+                    let recv_parts = &parts[..split];
+                    let joined = recv_parts.join(".");
+                    let tail = recv_parts.last()?.clone();
+                    let joined_hit = names.lookup(&joined).is_some();
+                    let tail_hit = names.lookup(&tail).is_some();
+                    if !joined_hit && !tail_hit {
+                        continue;
+                    }
+                    let base = if split + 1 == parts.len() {
+                        let name = if joined_hit { joined } else { tail };
+                        Expr::Ident {
+                            name,
+                            span: *span,
+                            node_id: zz_frontend::ast::NodeId::default(),
+                        }
+                    } else {
+                        Expr::Path {
+                            parts: parts[..parts.len() - 1].to_vec(),
+                            span: *span,
+                            node_id: zz_frontend::ast::NodeId::default(),
+                        }
+                    };
+                    recv = Some(base);
+                    break;
+                }
+                let mut recv = recv.unwrap_or_else(|| {
+                    if parts.len() == 2 {
+                        Expr::Ident {
+                            name: parts[0].clone(),
+                            span: *span,
+                            node_id: zz_frontend::ast::NodeId::default(),
+                        }
+                    } else {
+                        Expr::Path {
+                            parts: parts[..parts.len() - 1].to_vec(),
+                            span: *span,
+                            node_id: zz_frontend::ast::NodeId::default(),
+                        }
+                    }
+                });
+                // Promoted method: `u.area()` targeting `Base.area` needs the
+                // embedded receiver path `u.Base`.
+                if let Expr::Ident { name: obj_name, .. } = &recv {
+                    if let Some((defining, _)) = target.rsplit_once('.') {
+                        let defining_bare = defining.rsplit('.').next().unwrap_or(defining);
+                        let first_span = zz_frontend::span::Span::new(
+                            span.start,
+                            span.start + obj_name.len() as u32,
+                        );
+                        if let Some(rs) = self.dispatch_struct_name(
+                            names,
+                            names.lookup_type(obj_name),
+                            obj_name,
+                            first_span,
+                        ) {
+                            let rs_bare = rs.rsplit('.').next().unwrap_or(&rs);
+                            if rs_bare != defining_bare {
+                                if let Some(path) = self.embedded_field_path(&rs, defining_bare) {
+                                    if !path.is_empty() {
+                                        let mut p = vec![obj_name.clone()];
+                                        p.extend(path);
+                                        recv = Expr::Path {
+                                            parts: p,
+                                            span: first_span,
+                                            node_id: zz_frontend::ast::NodeId::default(),
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(recv)
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_call(
         &self,
         callee: &Expr,
         args: &[Expr],
         named: &[(Ident, Expr)],
+        call_node: zz_frontend::ast::NodeId,
         names: &mut NameCtx,
         out: &mut String,
         stmt_direct: bool,
@@ -3958,190 +4090,199 @@ impl Lowerer {
             }
         }
 
-        let (cname, method_receiver): (String, Option<Expr>) = match callee {
-            Expr::Ident { name, .. } => {
-                // Selective-import aliases (`rts` from
-                // `import std.fs(read_to_string as rts)`) resolve to their
-                // canonical native — but never shadow a real local binding.
-                let resolved = if names.lookup(name).is_none() {
-                    self.import_fn_aliases
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_else(|| name.clone())
-                } else {
-                    name.clone()
-                };
-                (resolved, None)
-            }
-            Expr::Path { parts, span, .. } if parts.len() == 2 => {
-                // Module-namespace collision: the loader qualifies same-file
-                // calls (`greet_user` in `server.zz` -> `server.greet_user`),
-                // which collides with a local of the same name as the file
-                // stem (`server := http.server()`). An exact function match
-                // is a direct call, never a method on the local.
-                let joined = parts.join(".");
-                if self.reachable_funcs.contains(&joined) || self.tp.funcs.contains_key(&joined) {
-                    // Namespace-alias copies (`f.write` from
-                    // `import std.fs as f`) match here because the loader
-                    // registers them in funcs — but they have no native of
-                    // their own, so the call would lower to a bodyless
-                    // `zz_fn_f__write` stub (silent no-op). Resolve to the
-                    // canonical name (`std.fs.write`) when only it has a
-                    // native impl. User-function aliases are untouched
-                    // (neither spelling has a native), as are shadowed
-                    // locals (exact-match rule above still wins for them).
-                    let obj_name = &parts[0];
-                    let method = &parts[1];
-                    let cname = if names.lookup(obj_name).is_none() {
-                        match self.import_ns_aliases.get(obj_name) {
-                            Some(head) => {
-                                let resolved = format!("{head}.{method}");
-                                // Bodies live under canonical names (seed
-                                // copies under the alias have none): when
-                                // the alias spelling has neither a native
-                                // impl nor a definition but a canonical
-                                // spelling does, call the canonical one.
-                                // The `std.`-stripped form covers stdlib
-                                // definitions (`std.path.join` is defined
-                                // as `path.join`).
-                                let mut cands = vec![resolved.clone()];
-                                if let Some(stripped) = resolved.strip_prefix("std.") {
-                                    cands.push(stripped.to_string());
-                                }
-                                let joined_ok = native_supported(&joined)
-                                    || self.find_func_def(&joined).is_some();
-                                if !joined_ok {
-                                    if let Some(hit) = cands.into_iter().find(|c| {
-                                        native_supported(c) || self.find_func_def(c).is_some()
-                                    }) {
-                                        hit
+        let (cname, method_receiver): (String, Option<Expr>) = if let Some(resolved) =
+            self.resolve_call_resolution(call_node, callee, names)
+        {
+            resolved
+        } else {
+            match callee {
+                Expr::Ident { name, .. } => {
+                    // Selective-import aliases (`rts` from
+                    // `import std.fs(read_to_string as rts)`) resolve to their
+                    // canonical native — but never shadow a real local binding.
+                    let resolved = if names.lookup(name).is_none() {
+                        self.import_fn_aliases
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_else(|| name.clone())
+                    } else {
+                        name.clone()
+                    };
+                    (resolved, None)
+                }
+                Expr::Path { parts, span, .. } if parts.len() == 2 => {
+                    // Module-namespace collision: the loader qualifies same-file
+                    // calls (`greet_user` in `server.zz` -> `server.greet_user`),
+                    // which collides with a local of the same name as the file
+                    // stem (`server := http.server()`). An exact function match
+                    // is a direct call, never a method on the local.
+                    let joined = parts.join(".");
+                    if self.reachable_funcs.contains(&joined) || self.tp.funcs.contains_key(&joined)
+                    {
+                        // Namespace-alias copies (`f.write` from
+                        // `import std.fs as f`) match here because the loader
+                        // registers them in funcs — but they have no native of
+                        // their own, so the call would lower to a bodyless
+                        // `zz_fn_f__write` stub (silent no-op). Resolve to the
+                        // canonical name (`std.fs.write`) when only it has a
+                        // native impl. User-function aliases are untouched
+                        // (neither spelling has a native), as are shadowed
+                        // locals (exact-match rule above still wins for them).
+                        let obj_name = &parts[0];
+                        let method = &parts[1];
+                        let cname = if names.lookup(obj_name).is_none() {
+                            match self.import_ns_aliases.get(obj_name) {
+                                Some(head) => {
+                                    let resolved = format!("{head}.{method}");
+                                    // Bodies live under canonical names (seed
+                                    // copies under the alias have none): when
+                                    // the alias spelling has neither a native
+                                    // impl nor a definition but a canonical
+                                    // spelling does, call the canonical one.
+                                    // The `std.`-stripped form covers stdlib
+                                    // definitions (`std.path.join` is defined
+                                    // as `path.join`).
+                                    let mut cands = vec![resolved.clone()];
+                                    if let Some(stripped) = resolved.strip_prefix("std.") {
+                                        cands.push(stripped.to_string());
+                                    }
+                                    let joined_ok = native_supported(&joined)
+                                        || self.find_func_def(&joined).is_some();
+                                    if !joined_ok {
+                                        if let Some(hit) = cands.into_iter().find(|c| {
+                                            native_supported(c) || self.find_func_def(c).is_some()
+                                        }) {
+                                            hit
+                                        } else {
+                                            joined
+                                        }
                                     } else {
                                         joined
                                     }
-                                } else {
-                                    joined
                                 }
+                                None => joined,
                             }
-                            None => joined,
-                        }
+                        } else {
+                            joined
+                        };
+                        (cname, None)
                     } else {
-                        joined
-                    };
-                    (cname, None)
-                } else {
-                    let obj_name = &parts[0];
-                    let method = &parts[1];
-                    if names.lookup(obj_name).is_some() {
-                        // obj_name is a LOCAL variable — this is a method call.
-                        let first_ident_end = span.start + obj_name.len() as u32;
-                        let first_ident_span =
-                            zz_frontend::span::Span::new(span.start, first_ident_end);
+                        let obj_name = &parts[0];
+                        let method = &parts[1];
+                        if names.lookup(obj_name).is_some() {
+                            // obj_name is a LOCAL variable — this is a method call.
+                            let first_ident_end = span.start + obj_name.len() as u32;
+                            let first_ident_span =
+                                zz_frontend::span::Span::new(span.start, first_ident_end);
 
-                        // Struct method dispatch: if the local's C type is a
-                        // struct (e.g. `zz_struct_mod__Rectangle`), look up
-                        // `<StructType>.<method>` in `reachable_funcs` (impl
-                        // methods are stored as `Type.method` using the
-                        // un-mangled struct name like `mod.Rectangle`). This
-                        // handles `rect.area()` regardless of whether `rect`
-                        // is bare or module-prefixed. Boxed structs (C type
-                        // `zz_value`, e.g. containing strings) resolve through
-                        // the checker's type map instead; embedded promotion
-                        // (`u.area()` → `Base.area`) applies to both shapes.
-                        let struct_dispatch: Option<(String, Expr)> = self
-                            .dispatch_struct_name(
-                                names,
-                                names.lookup_type(obj_name),
-                                obj_name,
-                                first_ident_span,
-                            )
-                            .and_then(|unmangled| {
-                                self.struct_method_target(&unmangled, method).map(
-                                    |(impl_name, path)| {
-                                        let recv = if path.is_empty() {
-                                            Expr::Ident {
-                                                name: obj_name.clone(),
-                                                span: first_ident_span,
-                                            }
-                                        } else {
-                                            let mut parts = vec![obj_name.clone()];
-                                            parts.extend(path);
-                                            Expr::Path {
-                                                parts,
-                                                span: first_ident_span,
-                                            }
+                            // Struct method dispatch: if the local's C type is a
+                            // struct (e.g. `zz_struct_mod__Rectangle`), look up
+                            // `<StructType>.<method>` in `reachable_funcs` (impl
+                            // methods are stored as `Type.method` using the
+                            // un-mangled struct name like `mod.Rectangle`). This
+                            // handles `rect.area()` regardless of whether `rect`
+                            // is bare or module-prefixed. Boxed structs (C type
+                            // `zz_value`, e.g. containing strings) resolve through
+                            // the checker's type map instead; embedded promotion
+                            // (`u.area()` → `Base.area`) applies to both shapes.
+                            let struct_dispatch: Option<(String, Expr)> = self
+                                .dispatch_struct_name(
+                                    names,
+                                    names.lookup_type(obj_name),
+                                    obj_name,
+                                    first_ident_span,
+                                )
+                                .and_then(|unmangled| {
+                                    self.struct_method_target(&unmangled, method).map(
+                                        |(impl_name, path)| {
+                                            let recv = if path.is_empty() {
+                                                Expr::Ident {
+                                                    name: obj_name.clone(),
+                                                    span: first_ident_span,
+                                                    node_id: zz_frontend::ast::NodeId::default(),
+                                                }
+                                            } else {
+                                                let mut parts = vec![obj_name.clone()];
+                                                parts.extend(path);
+                                                Expr::Path {
+                                                    parts,
+                                                    span: first_ident_span,
+                                                    node_id: zz_frontend::ast::NodeId::default(),
+                                                }
+                                            };
+                                            (impl_name, recv)
+                                        },
+                                    )
+                                });
+                            // Enum-typed local (always boxed erasure):
+                            // resolve `Enum.method` the same way.
+                            let enum_dispatch: Option<(String, Expr)> = self
+                                .checker_enum_of(names, obj_name, Some(first_ident_span))
+                                .and_then(|ename| {
+                                    self.enum_method_target(&ename, method).map(|impl_name| {
+                                        let recv = Expr::Ident {
+                                            name: obj_name.clone(),
+                                            span: first_ident_span,
+                                            node_id: zz_frontend::ast::NodeId::default(),
                                         };
                                         (impl_name, recv)
-                                    },
-                                )
-                            });
-                        // Enum-typed local (always boxed erasure):
-                        // resolve `Enum.method` the same way.
-                        let enum_dispatch: Option<(String, Expr)> = self
-                            .checker_enum_of(names, obj_name, Some(first_ident_span))
-                            .and_then(|ename| {
-                                self.enum_method_target(&ename, method).map(|impl_name| {
-                                    let recv = Expr::Ident {
-                                        name: obj_name.clone(),
-                                        span: first_ident_span,
+                                    })
+                                });
+                            if let Some((c, r)) = struct_dispatch {
+                                (c, Some(r))
+                            } else if let Some((c, r)) = enum_dispatch {
+                                (c, Some(r))
+                            } else if self.is_func_field_call(parts, names) {
+                                // Func-typed struct field (`e.run(...)` where
+                                // `run: func...`): not a method — the sentinel
+                                // routes past every resolver to the
+                                // indirect-closure path, which evaluates the
+                                // field read and emits `zz_call_closure`.
+                                (Self::FUNC_FIELD_CNAME.to_string(), None)
+                            } else {
+                                // Use the receiver's type from the type checker to
+                                // select the correct namespace. Without this, the
+                                // generic loop picks "vec" before "str" for methods
+                                // like `.contains()` that exist on multiple types.
+                                let mut found_ns = "";
+                                // Try type-based dispatch: resolve the receiver
+                                // variable's type from every available table
+                                // (checker bindings, NameCtx checker types, the
+                                // module-global list, and the C type string) and
+                                // map it to the matching method namespace.
+                                let recv_type_ns = self.receiver_type_ns(names, obj_name);
+                                // Also check the type checker's span_types map
+                                // using the receiver's source span.
+                                let span_type_ns =
+                                    if let Some(zzty) = self.ty_at(names, first_ident_span) {
+                                        match zzty {
+                                            zz_checker::Type::Str => Some("str"),
+                                            zz_checker::Type::Int => Some("int"),
+                                            zz_checker::Type::Array(_) => Some("vec"),
+                                            zz_checker::Type::Dict(_, _) => Some("dict"),
+                                            zz_checker::Type::Option(_) => Some("option"),
+                                            zz_checker::Type::Result(_, _) => Some("result"),
+                                            zz_checker::Type::Db => Some("sqlz"),
+                                            zz_checker::Type::TcpStream
+                                            | zz_checker::Type::TcpListener => Some("net"),
+                                            zz_checker::Type::HttpServer
+                                            | zz_checker::Type::Response
+                                            | zz_checker::Type::HttpRequest => Some("http"),
+                                            zz_checker::Type::Json => Some("json"),
+                                            zz_checker::Type::Bytes => Some("bytes"),
+                                            zz_checker::Type::Chan => Some("chan"),
+                                            zz_checker::Type::Opaque(tag) => Some(intern_tag(tag)),
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
                                     };
-                                    (impl_name, recv)
-                                })
-                            });
-                        if let Some((c, r)) = struct_dispatch {
-                            (c, Some(r))
-                        } else if let Some((c, r)) = enum_dispatch {
-                            (c, Some(r))
-                        } else if self.is_func_field_call(parts, names) {
-                            // Func-typed struct field (`e.run(...)` where
-                            // `run: func...`): not a method — the sentinel
-                            // routes past every resolver to the
-                            // indirect-closure path, which evaluates the
-                            // field read and emits `zz_call_closure`.
-                            (Self::FUNC_FIELD_CNAME.to_string(), None)
-                        } else {
-                            // Use the receiver's type from the type checker to
-                            // select the correct namespace. Without this, the
-                            // generic loop picks "vec" before "str" for methods
-                            // like `.contains()` that exist on multiple types.
-                            let mut found_ns = "";
-                            // Try type-based dispatch: resolve the receiver
-                            // variable's type from every available table
-                            // (checker bindings, NameCtx checker types, the
-                            // module-global list, and the C type string) and
-                            // map it to the matching method namespace.
-                            let recv_type_ns = self.receiver_type_ns(names, obj_name);
-                            // Also check the type checker's span_types map
-                            // using the receiver's source span.
-                            let span_type_ns =
-                                if let Some(zzty) = self.ty_at(names, first_ident_span) {
-                                    match zzty {
-                                        zz_checker::Type::Str => Some("str"),
-                                        zz_checker::Type::Int => Some("int"),
-                                        zz_checker::Type::Array(_) => Some("vec"),
-                                        zz_checker::Type::Dict(_, _) => Some("dict"),
-                                        zz_checker::Type::Option(_) => Some("option"),
-                                        zz_checker::Type::Result(_, _) => Some("result"),
-                                        zz_checker::Type::Db => Some("sqlz"),
-                                        zz_checker::Type::TcpStream
-                                        | zz_checker::Type::TcpListener => Some("net"),
-                                        zz_checker::Type::HttpServer
-                                        | zz_checker::Type::Response
-                                        | zz_checker::Type::HttpRequest => Some("http"),
-                                        zz_checker::Type::Json => Some("json"),
-                                        zz_checker::Type::Bytes => Some("bytes"),
-                                        zz_checker::Type::Chan => Some("chan"),
-                                        zz_checker::Type::Opaque(tag) => Some(intern_tag(tag)),
-                                        _ => None,
-                                    }
-                                } else {
-                                    None
-                                };
-                            let type_ns = recv_type_ns.or(span_type_ns).unwrap_or("");
-                            if !type_ns.is_empty() {
-                                let candidate = format!("{type_ns}.{method}");
-                                let std_candidate = format!("std.{type_ns}.{method}");
-                                if self.ns_method_usable(type_ns, method)
-                                    && (self.reachable_natives.contains(&candidate)
+                                let type_ns = recv_type_ns.or(span_type_ns).unwrap_or("");
+                                if !type_ns.is_empty() {
+                                    let candidate = format!("{type_ns}.{method}");
+                                    let std_candidate = format!("std.{type_ns}.{method}");
+                                    if self.ns_method_usable(type_ns, method)
+                                        && (self.reachable_natives.contains(&candidate)
                                         || self.reachable_natives.contains(&std_candidate)
                                         || native_supported(&candidate)
                                         // ZZ impl methods on builtins (`impl int { double }`,
@@ -4149,475 +4290,496 @@ impl Lowerer {
                                         // not C natives — accept them too.
                                         || self.tp.funcs.contains_key(&candidate)
                                         || self.tp.funcs.contains_key(&std_candidate))
-                                {
-                                    found_ns = type_ns;
+                                    {
+                                        found_ns = type_ns;
+                                    }
                                 }
-                            }
-                            // Fallback: generic namespace search (untyped
-                            // receivers, e.g. variables without type annotations).
-                            // Arity-aware: among reachable candidates prefer
-                            // the one matching the call's value count
-                            // (receiver + args) — the checker approved exactly
-                            // that many, so a mismatching first hit (e.g.
-                            // 3-value `str.find` for 2-value `ph.find(x)`)
-                            // could never have compiled.
-                            if found_ns.is_empty() {
-                                let namespaces = [
-                                    "vec", "str", "dict", "option", "result", "http", "sqlz", "db",
-                                    "file",
-                                ];
-                                let nvalues = args.len() + 1; // method receiver always prepends here (match-arm dispatch on a local);
-                                let reachable_ns: Vec<&str> = namespaces
-                                    .into_iter()
-                                    .filter(|ns| {
-                                        let candidate = format!("{ns}.{method}");
-                                        let std_candidate = format!("std.{ns}.{method}");
-                                        self.ns_method_usable(ns, method)
-                                            && (self.reachable_natives.contains(&candidate)
-                                                || self.reachable_natives.contains(&std_candidate))
-                                    })
-                                    .collect();
-                                let typed_ns = if reachable_ns.contains(&"option")
-                                    && reachable_ns.contains(&"result")
-                                {
-                                    // `obj_name` is module-qualified for top-level locals
-                                    // (e.g. `unwrap_probe.opt_some`), and `tp.bindings` /
-                                    // `names.checker_types` are keyed by that same qualified
-                                    // name. Stripping to the bare name (`.rsplit('.').next()`)
-                                    // misses the entry, so an `Option` receiver falls through
-                                    // to the `result.*` default below. Use the qualified name.
-                                    let receiver_ty = self
-                                        .tp
-                                        .bindings
-                                        .get(obj_name)
-                                        .or_else(|| names.checker_types.get(obj_name))
-                                        .cloned();
-                                    match receiver_ty {
-                                        Some(zz_checker::Type::Result(_, _)) => Some("result"),
-                                        Some(zz_checker::Type::Option(_)) => Some("option"),
-                                        Some(_) => None,
-                                        None => {
-                                            // Binding table lacks the receiver (e.g. constructor-
-                                            // inferred locals). Consult the span-resolved type
-                                            // before defaulting unwrap-ish methods to "result".
-                                            let span_ty = self
-                                                .ty_at(names, first_ident_span)
-                                                .and_then(|ty| match ty {
-                                                    zz_checker::Type::Option(_) => Some("option"),
-                                                    zz_checker::Type::Result(_, _) => {
-                                                        Some("result")
-                                                    }
-                                                    _ => None,
-                                                });
-                                            match span_ty {
-                                                Some(ns) => Some(ns),
-                                                None => {
-                                                    if method == "unwrap"
-                                                        || method == "unwrap_or"
-                                                        || method == "expect"
-                                                    {
-                                                        Some("result")
-                                                    } else {
-                                                        None
+                                // Fallback: generic namespace search (untyped
+                                // receivers, e.g. variables without type annotations).
+                                // Arity-aware: among reachable candidates prefer
+                                // the one matching the call's value count
+                                // (receiver + args) — the checker approved exactly
+                                // that many, so a mismatching first hit (e.g.
+                                // 3-value `str.find` for 2-value `ph.find(x)`)
+                                // could never have compiled.
+                                if found_ns.is_empty() {
+                                    let namespaces = [
+                                        "vec", "str", "dict", "option", "result", "http", "sqlz",
+                                        "db", "file",
+                                    ];
+                                    let nvalues = args.len() + 1; // method receiver always prepends here (match-arm dispatch on a local);
+                                    let reachable_ns: Vec<&str> = namespaces
+                                        .into_iter()
+                                        .filter(|ns| {
+                                            let candidate = format!("{ns}.{method}");
+                                            let std_candidate = format!("std.{ns}.{method}");
+                                            self.ns_method_usable(ns, method)
+                                                && (self.reachable_natives.contains(&candidate)
+                                                    || self
+                                                        .reachable_natives
+                                                        .contains(&std_candidate))
+                                        })
+                                        .collect();
+                                    let typed_ns = if reachable_ns.contains(&"option")
+                                        && reachable_ns.contains(&"result")
+                                    {
+                                        // `obj_name` is module-qualified for top-level locals
+                                        // (e.g. `unwrap_probe.opt_some`), and `tp.bindings` /
+                                        // `names.checker_types` are keyed by that same qualified
+                                        // name. Stripping to the bare name (`.rsplit('.').next()`)
+                                        // misses the entry, so an `Option` receiver falls through
+                                        // to the `result.*` default below. Use the qualified name.
+                                        let receiver_ty = self
+                                            .tp
+                                            .bindings
+                                            .get(obj_name)
+                                            .or_else(|| names.checker_types.get(obj_name))
+                                            .cloned();
+                                        match receiver_ty {
+                                            Some(zz_checker::Type::Result(_, _)) => Some("result"),
+                                            Some(zz_checker::Type::Option(_)) => Some("option"),
+                                            Some(_) => None,
+                                            None => {
+                                                // Binding table lacks the receiver (e.g. constructor-
+                                                // inferred locals). Consult the span-resolved type
+                                                // before defaulting unwrap-ish methods to "result".
+                                                let span_ty = self
+                                                    .ty_at(names, first_ident_span)
+                                                    .and_then(|ty| match ty {
+                                                        zz_checker::Type::Option(_) => {
+                                                            Some("option")
+                                                        }
+                                                        zz_checker::Type::Result(_, _) => {
+                                                            Some("result")
+                                                        }
+                                                        _ => None,
+                                                    });
+                                                match span_ty {
+                                                    Some(ns) => Some(ns),
+                                                    None => {
+                                                        if method == "unwrap"
+                                                            || method == "unwrap_or"
+                                                            || method == "expect"
+                                                        {
+                                                            Some("result")
+                                                        } else {
+                                                            None
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
-                                } else {
-                                    None
-                                };
-                                if let Some(ns) = typed_ns {
-                                    found_ns = ns;
-                                } else if let Some(ns) =
-                                    crate::pick_arity(reachable_ns, method, nvalues)
-                                {
-                                    found_ns = ns;
-                                }
-                            }
-                            if found_ns.is_empty() {
-                                // Reachable-based dynamic scan FIRST (FFI-module
-                                // namespaces like regexp, uuid, file, … plus any
-                                // embedded namespace): any reachable
-                                // `<ns>.<method>` wins, sorted for determinism.
-                                // This must precede the `native_supported`
-                                // fallback below: global support without
-                                // reachability misroutes (e.g. `f.close()` on a
-                                // file handle would pick `sqlz.close`, which is
-                                // always "supported" but not reachable here).
-                                let suffix = format!(".{method}");
-                                let mut cands: Vec<&str> = self
-                                    .reachable_natives
-                                    .iter()
-                                    .filter_map(|n| {
-                                        n.strip_suffix(suffix.as_str())
-                                            .map(|ns| ns.strip_prefix("std.").unwrap_or(ns))
-                                    })
-                                    .filter(|ns| self.ns_method_usable(ns, method))
-                                    .collect();
-                                cands.sort_unstable();
-                                cands.dedup();
-                                // Prefer the arity-matching candidate; else
-                                // the first with unknown arity; else empty
-                                // (every candidate provably wrong — fall
-                                // through to the last-resort site below).
-                                let nvalues = args.len() + 1; // method receiver always prepends here (match-arm dispatch on a local);
-                                if let Some(ns) = crate::pick_arity(cands, method, nvalues) {
-                                    found_ns = ns;
-                                }
-                                // Last resort: match by native_impl — checks if
-                                // there's a C runtime function registered for
-                                // this method under any namespace, even when
-                                // reachability missed it. Arity-preferring
-                                // (see pick_method_ns); "regexp" covers
-                                // opaque-handle receivers whose match-bound
-                                // type never reached the callgraph.
-                                if found_ns.is_empty() {
-                                    let namespaces = [
-                                        "vec", "str", "dict", "option", "result", "http", "sqlz",
-                                        "db", "file", "regexp",
-                                    ];
-                                    let nvalues = args.len() + 1; // method receiver always prepends here (match-arm dispatch on a local);
-                                    if let Some(ns) =
-                                        crate::pick_method_ns(namespaces, method, nvalues)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(ns) = typed_ns {
+                                        found_ns = ns;
+                                    } else if let Some(ns) =
+                                        crate::pick_arity(reachable_ns, method, nvalues)
                                     {
-                                        // Same once-per-process leak pattern
-                                        // as opaque-tag namespaces above.
-                                        found_ns = intern_tag(&ns);
+                                        found_ns = ns;
                                     }
                                 }
                                 if found_ns.is_empty() {
-                                    // No namespace resolved — the fallthrough
-                                    // below emits a bare call and lets later
-                                    // stages (checker/runtime) report it.
+                                    // Reachable-based dynamic scan FIRST (FFI-module
+                                    // namespaces like regexp, uuid, file, … plus any
+                                    // embedded namespace): any reachable
+                                    // `<ns>.<method>` wins, sorted for determinism.
+                                    // This must precede the `native_supported`
+                                    // fallback below: global support without
+                                    // reachability misroutes (e.g. `f.close()` on a
+                                    // file handle would pick `sqlz.close`, which is
+                                    // always "supported" but not reachable here).
+                                    let suffix = format!(".{method}");
+                                    let mut cands: Vec<&str> = self
+                                        .reachable_natives
+                                        .iter()
+                                        .filter_map(|n| {
+                                            n.strip_suffix(suffix.as_str())
+                                                .map(|ns| ns.strip_prefix("std.").unwrap_or(ns))
+                                        })
+                                        .filter(|ns| self.ns_method_usable(ns, method))
+                                        .collect();
+                                    cands.sort_unstable();
+                                    cands.dedup();
+                                    // Prefer the arity-matching candidate; else
+                                    // the first with unknown arity; else empty
+                                    // (every candidate provably wrong — fall
+                                    // through to the last-resort site below).
+                                    let nvalues = args.len() + 1; // method receiver always prepends here (match-arm dispatch on a local);
+                                    if let Some(ns) = crate::pick_arity(cands, method, nvalues) {
+                                        found_ns = ns;
+                                    }
+                                    // Last resort: match by native_impl — checks if
+                                    // there's a C runtime function registered for
+                                    // this method under any namespace, even when
+                                    // reachability missed it. Arity-preferring
+                                    // (see pick_method_ns); "regexp" covers
+                                    // opaque-handle receivers whose match-bound
+                                    // type never reached the callgraph.
+                                    if found_ns.is_empty() {
+                                        let namespaces = [
+                                            "vec", "str", "dict", "option", "result", "http",
+                                            "sqlz", "db", "file", "regexp",
+                                        ];
+                                        let nvalues = args.len() + 1; // method receiver always prepends here (match-arm dispatch on a local);
+                                        if let Some(ns) =
+                                            crate::pick_method_ns(namespaces, method, nvalues)
+                                        {
+                                            // Same once-per-process leak pattern
+                                            // as opaque-tag namespaces above.
+                                            found_ns = intern_tag(&ns);
+                                        }
+                                    }
+                                    if found_ns.is_empty() {
+                                        // No namespace resolved — the fallthrough
+                                        // below emits a bare call and lets later
+                                        // stages (checker/runtime) report it.
+                                    }
                                 }
-                            }
-                            if found_ns.is_empty() {
-                                // Free-function / bare-native method syntax
-                                // (mirrors the VM's `lookup_method_recv`
-                                // bare-callable-first rule and the checker's
-                                // Path-method `funcs.get(method)` branch):
-                                // `p.bump()` where `bump` is a free function
-                                // resolves to `bump(p)` — the receiver becomes
-                                // the first argument. Without this the call
-                                // lowers to `bump()` with the receiver dropped
-                                // (arity mismatch: the callee reads `args[0]`
-                                // out of bounds — Bug 8's garbage/hang/segfault).
-                                //
-                                // Name resolution has three shapes because the
-                                // loader namespaces top-level items by file
-                                // stem (`bump` → `m1.bump`) while the method
-                                // tail of a true receiver call stays bare
-                                // (locals shadow the namespace rewrite):
-                                //   1. bare `method` (harness/REPL programs),
-                                //   2. `{struct-ns}.{method}` (same-module
-                                //      free function — mirrors the checker's
-                                //      `Struct(sname)` → `{ns}.{method}`
-                                //      fallback),
-                                //   3. unique `*.{method}` suffix (mirrors the
-                                //      callgraph candidates + the bare-Ident
-                                //      `owned_fallback` below).
-                                let receiver = Expr::Ident {
-                                    name: obj_name.clone(),
-                                    span: first_ident_span,
-                                };
-                                let mut target: Option<String> = None;
-                                if self.reachable_funcs.contains(method)
-                                    || self.tp.funcs.contains_key(method)
-                                {
-                                    target = Some(method.clone());
-                                }
-                                if target.is_none() {
-                                    if let Some(unmangled) = self.dispatch_struct_name(
-                                        names,
-                                        names.lookup_type(obj_name),
-                                        obj_name,
-                                        first_ident_span,
-                                    ) {
-                                        if let Some((ns, _)) = unmangled.rsplit_once('.') {
-                                            let cand = format!("{ns}.{method}");
-                                            if self.reachable_funcs.contains(&cand)
-                                                || self.tp.funcs.contains_key(&cand)
-                                            {
-                                                target = Some(cand);
+                                if found_ns.is_empty() {
+                                    // Free-function / bare-native method syntax
+                                    // (mirrors the VM's `lookup_method_recv`
+                                    // bare-callable-first rule and the checker's
+                                    // Path-method `funcs.get(method)` branch):
+                                    // `p.bump()` where `bump` is a free function
+                                    // resolves to `bump(p)` — the receiver becomes
+                                    // the first argument. Without this the call
+                                    // lowers to `bump()` with the receiver dropped
+                                    // (arity mismatch: the callee reads `args[0]`
+                                    // out of bounds — Bug 8's garbage/hang/segfault).
+                                    //
+                                    // Name resolution has three shapes because the
+                                    // loader namespaces top-level items by file
+                                    // stem (`bump` → `m1.bump`) while the method
+                                    // tail of a true receiver call stays bare
+                                    // (locals shadow the namespace rewrite):
+                                    //   1. bare `method` (harness/REPL programs),
+                                    //   2. `{struct-ns}.{method}` (same-module
+                                    //      free function — mirrors the checker's
+                                    //      `Struct(sname)` → `{ns}.{method}`
+                                    //      fallback),
+                                    //   3. unique `*.{method}` suffix (mirrors the
+                                    //      callgraph candidates + the bare-Ident
+                                    //      `owned_fallback` below).
+                                    let receiver = Expr::Ident {
+                                        name: obj_name.clone(),
+                                        span: first_ident_span,
+                                        node_id: zz_frontend::ast::NodeId::default(),
+                                    };
+                                    let mut target: Option<String> = None;
+                                    if self.reachable_funcs.contains(method)
+                                        || self.tp.funcs.contains_key(method)
+                                    {
+                                        target = Some(method.clone());
+                                    }
+                                    if target.is_none() {
+                                        if let Some(unmangled) = self.dispatch_struct_name(
+                                            names,
+                                            names.lookup_type(obj_name),
+                                            obj_name,
+                                            first_ident_span,
+                                        ) {
+                                            if let Some((ns, _)) = unmangled.rsplit_once('.') {
+                                                let cand = format!("{ns}.{method}");
+                                                if self.reachable_funcs.contains(&cand)
+                                                    || self.tp.funcs.contains_key(&cand)
+                                                {
+                                                    target = Some(cand);
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                if target.is_none() {
-                                    let suffix = format!(".{method}");
-                                    let mut hits: Vec<&String> = self
-                                        .reachable_funcs
-                                        .iter()
-                                        .filter(|f| f.ends_with(&suffix))
-                                        .collect();
-                                    for k in self.tp.funcs.keys() {
-                                        if k.ends_with(&suffix) && !hits.contains(&k) {
-                                            hits.push(k);
+                                    if target.is_none() {
+                                        let suffix = format!(".{method}");
+                                        let mut hits: Vec<&String> = self
+                                            .reachable_funcs
+                                            .iter()
+                                            .filter(|f| f.ends_with(&suffix))
+                                            .collect();
+                                        for k in self.tp.funcs.keys() {
+                                            if k.ends_with(&suffix) && !hits.contains(&k) {
+                                                hits.push(k);
+                                            }
+                                        }
+                                        hits.retain(|h| self.is_real_callee(h));
+                                        hits.sort_unstable();
+                                        hits.dedup();
+                                        if hits.len() == 1 {
+                                            target = Some(hits[0].clone());
                                         }
                                     }
-                                    hits.retain(|h| self.is_real_callee(h));
-                                    hits.sort_unstable();
-                                    hits.dedup();
-                                    if hits.len() == 1 {
-                                        target = Some(hits[0].clone());
+                                    if target.is_none()
+                                        && (self.reachable_natives.contains(method)
+                                            || native_supported(method))
+                                    {
+                                        // Bare native with an untyped receiver
+                                        // (`xs.len()` missing type info → `len(xs)`).
+                                        target = Some(method.clone());
                                     }
+                                    match target {
+                                        Some(t) => (t, Some(receiver)),
+                                        None => {
+                                            // Unknown — fall through to unit below.
+                                            (method.clone(), None)
+                                        }
+                                    }
+                                } else {
+                                    let receiver = Expr::Ident {
+                                        name: obj_name.clone(),
+                                        span: first_ident_span,
+                                        node_id: zz_frontend::ast::NodeId::default(),
+                                    };
+                                    (format!("{found_ns}.{method}"), Some(receiver))
                                 }
-                                if target.is_none()
-                                    && (self.reachable_natives.contains(method)
-                                        || native_supported(method))
+                            }
+                        } else {
+                            // obj_name is NOT a local — it's a namespace like `vec`, `io`,
+                            // or a module head alias (`f` from `import std.fs as f`).
+                            let head = self
+                                .import_ns_aliases
+                                .get(obj_name)
+                                .cloned()
+                                .unwrap_or_else(|| obj_name.clone());
+                            (format!("{head}.{method}"), None)
+                        }
+                    }
+                }
+                Expr::Path { parts, .. } => {
+                    // Multi-segment Path call. Try to resolve as a method
+                    // dispatch on a struct/typed receiver. Examples that hit
+                    // this branch:
+                    //   - `mod.rect.area()` — receiver is the namespaced local
+                    //     `mod.rect`; the AOT walks the path from the end
+                    //     (longest matching local first) to find the local
+                    //     and uses its struct type to look up
+                    //     `<StructType>.<method>` in funcs.
+                    //   - `Token.Eof.is_eof()` — receiver is an inline unit
+                    //     variant (no local exists); resolved against the HIR
+                    //     enum table and emitted as a synthetic Path receiver
+                    //     (which lowers to the variant object).
+                    // Inline unit-variant receiver (`Token.Eof.is_eof()`):
+                    // resolved against the HIR enum table; the synthetic Path
+                    // receiver lowers to the variant object via the Path arm.
+                    // `None` falls through to the regular dispatch below.
+                    let inline_enum_recv: Option<(String, Expr)> = if parts.len() >= 3 {
+                        let head2 = parts[..parts.len() - 2].join(".");
+                        let resolved_head: &str =
+                            if let Some(q) = self.import_fn_aliases.get(&head2) {
+                                if self.tp.enums.contains_key(q) {
+                                    q
+                                } else {
+                                    &head2
+                                }
+                            } else {
+                                &head2
+                            };
+                        // Owned copy: `resolved_head` may borrow `head2`.
+                        let resolved_head = resolved_head.to_string();
+                        match self.tp.enums.get(&resolved_head) {
+                            Some(sig)
+                                if sig
+                                    .variants
+                                    .iter()
+                                    .any(|(v, p)| v == &parts[parts.len() - 2] && p.is_none()) =>
+                            {
+                                let target = format!(
+                                    "{resolved_head}.{}",
+                                    parts.last().cloned().unwrap_or_default()
+                                );
+                                if self.reachable_funcs.contains(&target)
+                                    || self.tp.funcs.contains_key(&target)
                                 {
-                                    // Bare native with an untyped receiver
-                                    // (`xs.len()` missing type info → `len(xs)`).
-                                    target = Some(method.clone());
+                                    Some((
+                                        target,
+                                        Expr::Path {
+                                            parts: parts[..parts.len() - 1].to_vec(),
+                                            span: callee.span(),
+                                            node_id: zz_frontend::ast::NodeId::default(),
+                                        },
+                                    ))
+                                } else {
+                                    None
                                 }
-                                match target {
-                                    Some(t) => (t, Some(receiver)),
-                                    None => {
-                                        // Unknown — fall through to unit below.
-                                        (method.clone(), None)
-                                    }
-                                }
-                            } else {
-                                let receiver = Expr::Ident {
-                                    name: obj_name.clone(),
-                                    span: first_ident_span,
-                                };
-                                (format!("{found_ns}.{method}"), Some(receiver))
                             }
+                            _ => None,
                         }
                     } else {
-                        // obj_name is NOT a local — it's a namespace like `vec`, `io`,
-                        // or a module head alias (`f` from `import std.fs as f`).
-                        let head = self
-                            .import_ns_aliases
-                            .get(obj_name)
-                            .cloned()
-                            .unwrap_or_else(|| obj_name.clone());
-                        (format!("{head}.{method}"), None)
-                    }
-                }
-            }
-            Expr::Path { parts, .. } => {
-                // Multi-segment Path call. Try to resolve as a method
-                // dispatch on a struct/typed receiver. Examples that hit
-                // this branch:
-                //   - `mod.rect.area()` — receiver is the namespaced local
-                //     `mod.rect`; the AOT walks the path from the end
-                //     (longest matching local first) to find the local
-                //     and uses its struct type to look up
-                //     `<StructType>.<method>` in funcs.
-                //   - `Token.Eof.is_eof()` — receiver is an inline unit
-                //     variant (no local exists); resolved against the HIR
-                //     enum table and emitted as a synthetic Path receiver
-                //     (which lowers to the variant object).
-                // Inline unit-variant receiver (`Token.Eof.is_eof()`):
-                // resolved against the HIR enum table; the synthetic Path
-                // receiver lowers to the variant object via the Path arm.
-                // `None` falls through to the regular dispatch below.
-                let inline_enum_recv: Option<(String, Expr)> = if parts.len() >= 3 {
-                    let head2 = parts[..parts.len() - 2].join(".");
-                    let resolved_head: &str = if let Some(q) = self.import_fn_aliases.get(&head2) {
-                        if self.tp.enums.contains_key(q) {
-                            q
-                        } else {
-                            &head2
-                        }
-                    } else {
-                        &head2
+                        None
                     };
-                    // Owned copy: `resolved_head` may borrow `head2`.
-                    let resolved_head = resolved_head.to_string();
-                    match self.tp.enums.get(&resolved_head) {
-                        Some(sig)
-                            if sig
-                                .variants
-                                .iter()
-                                .any(|(v, p)| v == &parts[parts.len() - 2] && p.is_none()) =>
+                    if let Some((target, recv_expr)) = inline_enum_recv {
+                        (target, Some(recv_expr))
+                    } else if parts.len() >= 2 {
+                        // Same collision rule as the 2-part arm above: an exact
+                        // user-function match is a direct call even when a local
+                        // shares the head segment.
+                        let joined = parts.join(".");
+                        if self.reachable_funcs.contains(&joined)
+                            || self.tp.funcs.contains_key(&joined)
                         {
-                            let target = format!(
-                                "{resolved_head}.{}",
-                                parts.last().cloned().unwrap_or_default()
-                            );
-                            if self.reachable_funcs.contains(&target)
-                                || self.tp.funcs.contains_key(&target)
-                            {
-                                Some((
-                                    target,
-                                    Expr::Path {
-                                        parts: parts[..parts.len() - 1].to_vec(),
-                                        span: callee.span(),
-                                    },
-                                ))
+                            (joined, None)
+                        } else if let Some((recv_cname, recv_expr)) =
+                            self.resolve_path_receiver(parts, names)
+                        {
+                            (recv_cname, Some(recv_expr))
+                        } else if names.lookup(&parts[0]).is_some() {
+                            // Head is a local but no impl target matched
+                            // (`o.inner.bump()` with free `bump`): the tail is
+                            // a free-function call on the head chain. Resolve
+                            // it and keep the chain as receiver instead of
+                            // emitting a bogus `o.inner.bump` direct call
+                            // (which lowers to unit / reads OOB).
+                            let method = parts.last().cloned().unwrap_or_default();
+                            let recv_expr = Expr::Path {
+                                parts: parts[..parts.len() - 1].to_vec(),
+                                span: callee.span(),
+                                node_id: zz_frontend::ast::NodeId::default(),
+                            };
+                            // Func-typed struct field on a longer path
+                            // (`a.b.run(...)`): same value-call route as the
+                            // 2-part arm (sentinel → indirect closure).
+                            if self.is_func_field_call(parts, names) {
+                                (Self::FUNC_FIELD_CNAME.to_string(), None)
                             } else {
-                                None
-                            }
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                if let Some((target, recv_expr)) = inline_enum_recv {
-                    (target, Some(recv_expr))
-                } else if parts.len() >= 2 {
-                    // Same collision rule as the 2-part arm above: an exact
-                    // user-function match is a direct call even when a local
-                    // shares the head segment.
-                    let joined = parts.join(".");
-                    if self.reachable_funcs.contains(&joined) || self.tp.funcs.contains_key(&joined)
-                    {
-                        (joined, None)
-                    } else if let Some((recv_cname, recv_expr)) =
-                        self.resolve_path_receiver(parts, names)
-                    {
-                        (recv_cname, Some(recv_expr))
-                    } else if names.lookup(&parts[0]).is_some() {
-                        // Head is a local but no impl target matched
-                        // (`o.inner.bump()` with free `bump`): the tail is
-                        // a free-function call on the head chain. Resolve
-                        // it and keep the chain as receiver instead of
-                        // emitting a bogus `o.inner.bump` direct call
-                        // (which lowers to unit / reads OOB).
-                        let method = parts.last().cloned().unwrap_or_default();
-                        let recv_expr = Expr::Path {
-                            parts: parts[..parts.len() - 1].to_vec(),
-                            span: callee.span(),
-                        };
-                        // Func-typed struct field on a longer path
-                        // (`a.b.run(...)`): same value-call route as the
-                        // 2-part arm (sentinel → indirect closure).
-                        if self.is_func_field_call(parts, names) {
-                            (Self::FUNC_FIELD_CNAME.to_string(), None)
-                        } else {
-                            match self.field_free_target(&method, None) {
-                                Some(t) => (t, Some(recv_expr)),
-                                None => {
-                                    let mut fixed = parts.clone();
-                                    if let Some(head) = self.import_ns_aliases.get(&parts[0]) {
-                                        fixed[0] = head.clone();
+                                match self.field_free_target(&method, None) {
+                                    Some(t) => (t, Some(recv_expr)),
+                                    None => {
+                                        let mut fixed = parts.clone();
+                                        if let Some(head) = self.import_ns_aliases.get(&parts[0]) {
+                                            fixed[0] = head.clone();
+                                        }
+                                        (fixed.join("."), None)
                                     }
-                                    (fixed.join("."), None)
                                 }
                             }
+                        } else {
+                            // Module head aliases (`pg` from
+                            // `import std.sqlz.postgres as pg`) rewrite the head.
+                            let mut fixed = parts.clone();
+                            if let Some(head) = self.import_ns_aliases.get(&parts[0]) {
+                                fixed[0] = head.clone();
+                            }
+                            (fixed.join("."), None)
                         }
                     } else {
-                        // Module head aliases (`pg` from
-                        // `import std.sqlz.postgres as pg`) rewrite the head.
-                        let mut fixed = parts.clone();
-                        if let Some(head) = self.import_ns_aliases.get(&parts[0]) {
-                            fixed[0] = head.clone();
-                        }
-                        (fixed.join("."), None)
+                        (parts.join("."), None)
                     }
-                } else {
-                    (parts.join("."), None)
                 }
-            }
-            Expr::Field {
-                obj, name: method, ..
-            } => {
-                // Expr::Field callee — rare since parser consumes ident chains as Path.
-                // Func-typed struct field: value call via the sentinel
-                // (same route as the Path arms above).
-                if self.is_func_field_callee(callee, names) {
-                    (Self::FUNC_FIELD_CNAME.to_string(), None)
-                } else {
-                    let zzty: Option<zz_checker::Type> = self
-                        .ty_at(names, obj.span())
-                        .cloned()
-                        .or_else(|| self.infer_expr_type(obj, names));
-                    match zzty {
-                        Some(zz_checker::Type::Enum(ename, _)) => {
-                            // Enum values erase to boxed objects: methods
-                            // take the boxed receiver (same convention as
-                            // boxed structs — no `&` unboxed form).
-                            let target = format!("{ename}.{method}");
-                            if self.reachable_funcs.contains(&target)
-                                || self.tp.funcs.contains_key(&target)
-                            {
-                                (target, Some(*obj.clone()))
-                            } else if let Some((ns, _)) = ename.rsplit_once('.') {
-                                let target = format!("{ns}.{method}");
+                Expr::Field {
+                    obj, name: method, ..
+                } => {
+                    // Expr::Field callee — rare since parser consumes ident chains as Path.
+                    // Func-typed struct field: value call via the sentinel
+                    // (same route as the Path arms above).
+                    if self.is_func_field_callee(callee, names) {
+                        (Self::FUNC_FIELD_CNAME.to_string(), None)
+                    } else {
+                        let zzty: Option<zz_checker::Type> = self
+                            .ty_at(names, obj.span())
+                            .cloned()
+                            .or_else(|| self.infer_expr_type(obj, names));
+                        match zzty {
+                            Some(zz_checker::Type::Enum(ename, _)) => {
+                                // Enum values erase to boxed objects: methods
+                                // take the boxed receiver (same convention as
+                                // boxed structs — no `&` unboxed form).
+                                let target = format!("{ename}.{method}");
                                 if self.reachable_funcs.contains(&target)
                                     || self.tp.funcs.contains_key(&target)
                                 {
                                     (target, Some(*obj.clone()))
+                                } else if let Some((ns, _)) = ename.rsplit_once('.') {
+                                    let target = format!("{ns}.{method}");
+                                    if self.reachable_funcs.contains(&target)
+                                        || self.tp.funcs.contains_key(&target)
+                                    {
+                                        (target, Some(*obj.clone()))
+                                    } else {
+                                        (method.clone(), None)
+                                    }
                                 } else {
                                     (method.clone(), None)
                                 }
-                            } else {
-                                (method.clone(), None)
                             }
-                        }
-                        Some(zz_checker::Type::Struct(sname, _)) => {
-                            // Impl methods keep the direct-form convention
-                            // (struct-pointer receiver); promotion included
-                            // for embedded methods. The receiver is kept so
-                            // the impl call site can pass `&recv` — including
-                            // non-Ident receivers like `arr[0]` (boxed at
-                            // runtime, unboxed into a temp at the call site).
-                            if let Some((target, _)) = self.struct_method_target(&sname, method) {
-                                (target, Some(*obj.clone()))
-                            } else {
-                                // Free function on a non-Ident receiver
-                                // (`origin().bump()`, `arr[0].bump()`,
-                                // `Pt{..}.bump()`): resolve and KEEP the
-                                // receiver as first arg. Dropping it makes
-                                // the callee read args[0] out of bounds
-                                // (silent zeroed structs/segfaults).
-                                let receiver = *obj.clone();
-                                match self.field_free_target(method, Some(sname.as_str())) {
-                                    Some(t) => (t, Some(receiver)),
-                                    None => (method.clone(), None),
+                            Some(zz_checker::Type::Struct(sname, _)) => {
+                                // Impl methods keep the direct-form convention
+                                // (struct-pointer receiver); promotion included
+                                // for embedded methods. The receiver is kept so
+                                // the impl call site can pass `&recv` — including
+                                // non-Ident receivers like `arr[0]` (boxed at
+                                // runtime, unboxed into a temp at the call site).
+                                if let Some((target, _)) = self.struct_method_target(&sname, method)
+                                {
+                                    (target, Some(*obj.clone()))
+                                } else {
+                                    // Free function on a non-Ident receiver
+                                    // (`origin().bump()`, `arr[0].bump()`,
+                                    // `Pt{..}.bump()`): resolve and KEEP the
+                                    // receiver as first arg. Dropping it makes
+                                    // the callee read args[0] out of bounds
+                                    // (silent zeroed structs/segfaults).
+                                    let receiver = *obj.clone();
+                                    match self.field_free_target(method, Some(sname.as_str())) {
+                                        Some(t) => (t, Some(receiver)),
+                                        None => (method.clone(), None),
+                                    }
                                 }
                             }
-                        }
-                        // Canonical `sqlz.*`; `db.*` alias resolves to the
-                        // same runtime fn via native_impl.
-                        Some(zz_checker::Type::Db) => {
-                            (format!("sqlz.{method}"), Some(*obj.clone()))
-                        }
-                        Some(zzty) => {
-                            // Type-based namespace table. Must mirror the
-                            // Path-callee arm above (TcpStream→net etc.):
-                            // a missing entry drops Typed receivers into
-                            // the free-function fallback, which resolves a
-                            // receiver-less bare name — the wrapper then
-                            // emits without the receiver (silent arg drop;
-                            // observed as `f(...)? .method()` losing the
-                            // receiver natively while the VM dispatches
-                            // on the value).
-                            let ns: &str = match zzty {
-                                zz_checker::Type::Array(_) => "vec",
-                                zz_checker::Type::Int => "int",
-                                zz_checker::Type::Str => "str",
-                                zz_checker::Type::Dict(_, _) => "dict",
-                                zz_checker::Type::Option(_) => "option",
-                                zz_checker::Type::Result(_, _) => "result",
-                                zz_checker::Type::Db => "sqlz",
-                                zz_checker::Type::TcpStream | zz_checker::Type::TcpListener => {
-                                    "net"
+                            // Canonical `sqlz.*`; `db.*` alias resolves to the
+                            // same runtime fn via native_impl.
+                            Some(zz_checker::Type::Db) => {
+                                (format!("sqlz.{method}"), Some(*obj.clone()))
+                            }
+                            Some(zzty) => {
+                                // Type-based namespace table. Must mirror the
+                                // Path-callee arm above (TcpStream→net etc.):
+                                // a missing entry drops Typed receivers into
+                                // the free-function fallback, which resolves a
+                                // receiver-less bare name — the wrapper then
+                                // emits without the receiver (silent arg drop;
+                                // observed as `f(...)? .method()` losing the
+                                // receiver natively while the VM dispatches
+                                // on the value).
+                                let ns: &str = match zzty {
+                                    zz_checker::Type::Array(_) => "vec",
+                                    zz_checker::Type::Int => "int",
+                                    zz_checker::Type::Str => "str",
+                                    zz_checker::Type::Dict(_, _) => "dict",
+                                    zz_checker::Type::Option(_) => "option",
+                                    zz_checker::Type::Result(_, _) => "result",
+                                    zz_checker::Type::Db => "sqlz",
+                                    zz_checker::Type::TcpStream | zz_checker::Type::TcpListener => {
+                                        "net"
+                                    }
+                                    zz_checker::Type::HttpServer
+                                    | zz_checker::Type::Response
+                                    | zz_checker::Type::HttpRequest => "http",
+                                    zz_checker::Type::Json => "json",
+                                    zz_checker::Type::Bytes => "bytes",
+                                    zz_checker::Type::Chan => "chan",
+                                    zz_checker::Type::Opaque(tag) => intern_tag(&tag),
+                                    _ => "",
+                                };
+                                if !ns.is_empty() {
+                                    (
+                                        self.method_spelling(ns, method, args.len() + 1),
+                                        Some(*obj.clone()),
+                                    )
+                                } else {
+                                    // Unknown-type receiver (e.g. a span the
+                                    // checker never recorded): still resolve a
+                                    // free function and keep the receiver —
+                                    // mirrors the VM's bare-callable rule.
+                                    let receiver = *obj.clone();
+                                    match self.field_free_target(method, None) {
+                                        Some(t) => (t, Some(receiver)),
+                                        None => (method.clone(), None),
+                                    }
                                 }
-                                zz_checker::Type::HttpServer
-                                | zz_checker::Type::Response
-                                | zz_checker::Type::HttpRequest => "http",
-                                zz_checker::Type::Json => "json",
-                                zz_checker::Type::Bytes => "bytes",
-                                zz_checker::Type::Chan => "chan",
-                                zz_checker::Type::Opaque(tag) => intern_tag(&tag),
-                                _ => "",
-                            };
-                            if !ns.is_empty() {
-                                (
-                                    self.method_spelling(ns, method, args.len() + 1),
-                                    Some(*obj.clone()),
-                                )
-                            } else {
-                                // Unknown-type receiver (e.g. a span the
-                                // checker never recorded): still resolve a
-                                // free function and keep the receiver —
-                                // mirrors the VM's bare-callable rule.
+                            }
+                            None => {
+                                // No recorded receiver type at all: same
+                                // free-function fallback with the receiver kept.
                                 let receiver = *obj.clone();
                                 match self.field_free_target(method, None) {
                                     Some(t) => (t, Some(receiver)),
@@ -4625,19 +4787,10 @@ impl Lowerer {
                                 }
                             }
                         }
-                        None => {
-                            // No recorded receiver type at all: same
-                            // free-function fallback with the receiver kept.
-                            let receiver = *obj.clone();
-                            match self.field_free_target(method, None) {
-                                Some(t) => (t, Some(receiver)),
-                                None => (method.clone(), None),
-                            }
-                        }
                     }
                 }
+                _ => return "zz_unit()".to_string(),
             }
-            _ => return "zz_unit()".to_string(),
         };
 
         // Peephole: `len(x)` where `x` is a variable bound to an array
@@ -6397,6 +6550,7 @@ impl Lowerer {
                             let leaf = Expr::Ident {
                                 name: parts.last().cloned().unwrap_or_default(),
                                 span: callee.span(),
+                                node_id: zz_frontend::ast::NodeId::default(),
                             };
                             Some(self.emit_expr(&leaf, names, out))
                         } else {
@@ -6530,7 +6684,7 @@ impl Lowerer {
     /// unchanged (they'll be resolved by `emit_expr` against `names`).
     fn substitute_expr(&self, e: &Expr, subst: &std::collections::HashMap<String, Expr>) -> Expr {
         match e {
-            Expr::Ident { name, span: _ } => {
+            Expr::Ident { name, .. } => {
                 if let Some(replacement) = subst.get(name) {
                     (*replacement).clone()
                 } else {
@@ -6542,30 +6696,49 @@ impl Lowerer {
                 left,
                 right,
                 span,
+                node_id,
             } => Expr::Binary {
                 op: *op,
                 left: Box::new(self.substitute_expr(left, subst)),
                 right: Box::new(self.substitute_expr(right, subst)),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Paren { expr, span } => Expr::Paren {
+            Expr::Paren {
+                expr,
+                span,
+                node_id,
+            } => Expr::Paren {
                 expr: Box::new(self.substitute_expr(expr, subst)),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Field { obj, name, span } => Expr::Field {
+            Expr::Field {
+                obj,
+                name,
+                span,
+                node_id,
+            } => Expr::Field {
                 obj: Box::new(self.substitute_expr(obj, subst)),
                 name: name.clone(),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Path { parts, span } => Expr::Path {
+            Expr::Path {
+                parts,
+                span,
+                node_id,
+            } => Expr::Path {
                 parts: parts.clone(),
                 span: *span,
+                node_id: *node_id,
             },
             Expr::Call {
                 callee,
                 args,
                 named,
                 span,
+                node_id,
             } => Expr::Call {
                 callee: Box::new(self.substitute_expr(callee, subst)),
                 args: args
@@ -6577,11 +6750,18 @@ impl Lowerer {
                     .map(|(i, v)| (i.clone(), self.substitute_expr(v, subst)))
                     .collect(),
                 span: *span,
+                node_id: *node_id,
             },
-            Expr::Unary { op, expr, span } => Expr::Unary {
+            Expr::Unary {
+                op,
+                expr,
+                span,
+                node_id,
+            } => Expr::Unary {
                 op: *op,
                 expr: Box::new(self.substitute_expr(expr, subst)),
                 span: *span,
+                node_id: *node_id,
             },
             other => other.clone(),
         }
@@ -7308,6 +7488,7 @@ impl Lowerer {
                 obj: Box::new(value.clone()),
                 name: fname.clone(),
                 span: value.span(),
+                node_id: zz_frontend::ast::NodeId::default(),
             };
             if let zz_checker::Type::Struct(inner, _) = fty {
                 if self.is_unboxed_struct(inner) {
@@ -8113,6 +8294,7 @@ impl Lowerer {
                         Expr::Ident {
                             name: matched_tail,
                             span,
+                            node_id: zz_frontend::ast::NodeId::default(),
                         }
                     } else {
                         let mut rparts = vec![matched_tail];
@@ -8120,6 +8302,7 @@ impl Lowerer {
                         Expr::Path {
                             parts: rparts,
                             span,
+                            node_id: zz_frontend::ast::NodeId::default(),
                         }
                     };
                     return Some((impl_name, recv_expr));
@@ -8133,6 +8316,7 @@ impl Lowerer {
                     let recv_expr = Expr::Ident {
                         name: matched_tail,
                         span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     };
                     return Some((impl_name, recv_expr));
                 }
@@ -8224,6 +8408,7 @@ impl Lowerer {
                     Expr::Path {
                         parts: recv_parts.to_vec(),
                         span,
+                        node_id: zz_frontend::ast::NodeId::default(),
                     },
                 ));
             }
@@ -8242,6 +8427,7 @@ impl Lowerer {
                 let recv_expr = Expr::Ident {
                     name: "self".to_string(),
                     span,
+                    node_id: zz_frontend::ast::NodeId::default(),
                 };
                 return Some((impl_name, recv_expr));
             }
@@ -8857,7 +9043,7 @@ impl Lowerer {
         out: &mut String,
     ) -> usize {
         match pat {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 // Record the checker's type for method dispatch:
                 // destructured/match bindings otherwise lower untyped,
                 // and multi-namespace methods (str/vec.contains)
@@ -9016,7 +9202,7 @@ impl Lowerer {
         if self.green_active() {
             return None;
         }
-        let Pattern::Binding { name } = pat else {
+        let Pattern::Binding { name, .. } = pat else {
             return None;
         };
         // The binding is always declared as `zz_value {cid}`, regardless of
@@ -9169,7 +9355,10 @@ impl Lowerer {
                 if let Some(zz_checker::Type::Tuple(ts)) = payload_types {
                     if let Pattern::Tuple { pats, .. } = arg_pat {
                         for (i, pat) in pats.iter().enumerate() {
-                            if let Pattern::Binding { name: elem_name } = pat {
+                            if let Pattern::Binding {
+                                name: elem_name, ..
+                            } = pat
+                            {
                                 let field_expr = format!("({scrut_tmp}).payload.{member}.f{i}");
                                 let pty = ts.get(i).cloned().unwrap_or(zz_checker::Type::Int);
                                 let boxed = match pty {
@@ -9270,7 +9459,7 @@ impl Lowerer {
         flat_enum: Option<&str>,
     ) -> bool {
         match pat {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 // Binding to the whole scrutinee. For a flat enum the
                 // scrutinee is a C struct, so box it into a zz_value first.
                 let expr = if let Some(ename) = flat_enum {
@@ -9699,6 +9888,7 @@ impl Lowerer {
                     name,
                     arg: Some(a),
                     span,
+                    node_id,
                 } => {
                     let inner = expand_pat(a);
                     if inner.len() <= 1 {
@@ -9710,12 +9900,17 @@ impl Lowerer {
                                 name: name.clone(),
                                 arg: Some(Box::new(e)),
                                 span: *span,
+                                node_id: *node_id,
                             })
                             .collect()
                     }
                 }
                 Pattern::Variant { .. } => vec![pat.clone()],
-                Pattern::Tuple { pats, span } => {
+                Pattern::Tuple {
+                    pats,
+                    span,
+                    node_id,
+                } => {
                     let mut acc: Vec<Vec<Pattern>> = vec![Vec::new()];
                     for p in pats {
                         let exp = expand_pat(p);
@@ -9736,6 +9931,7 @@ impl Lowerer {
                             .map(|v| Pattern::Tuple {
                                 pats: v,
                                 span: *span,
+                                node_id: *node_id,
                             })
                             .collect()
                     }
@@ -9751,6 +9947,7 @@ impl Lowerer {
                     guard: arm.guard.clone(),
                     body: arm.body.clone(),
                     span: arm.span,
+                    node_id: arm.node_id,
                 });
             }
         }
@@ -9948,7 +10145,7 @@ impl Lowerer {
                         out.push_str("    }\n");
                     }
                 }
-                Pattern::Binding { name } => {
+                Pattern::Binding { name, .. } => {
                     // Lexical scope for the arm binding (same
                     // push/pop_scope discipline as value blocks).
                     names.push_scope();
@@ -10134,18 +10331,21 @@ mod tests {
         Expr::Int {
             value: v,
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }
     }
     fn bool_expr(v: bool) -> Expr {
         Expr::Bool {
             value: v,
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }
     }
     fn str_lit(s: &str) -> Expr {
         Expr::Str {
             value: s.to_string(),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         }
     }
 
@@ -10332,6 +10532,7 @@ mod tests {
             left: Box::new(int_expr(3)),
             right: Box::new(int_expr(4)),
             span: Span::new(0, 0),
+            node_id: zz_frontend::ast::NodeId::default(),
         };
         assert_eq!(
             fold_constant_expr(BinOp::Add, &int_expr(2), &inner, &names),
@@ -10376,7 +10577,8 @@ mod tests {
                 BinOp::Add,
                 &Expr::Ident {
                     name: "x".to_string(),
-                    span: Span::new(0, 0)
+                    span: Span::new(0, 0),
+                    node_id: zz_frontend::ast::NodeId::default(),
                 },
                 &int_expr(1),
                 &names,

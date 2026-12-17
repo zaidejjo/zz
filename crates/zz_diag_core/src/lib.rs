@@ -4,7 +4,13 @@
 //! no `codespan-reporting` dependency — so every pipeline crate can emit
 //! diagnostics without depending on the frontend renderer.
 
-use zz_span_ast::Span;
+pub use zz_span_ast::Span;
+
+mod kind;
+pub use kind::DiagKind;
+
+mod level;
+pub use level::{LevelSet, LintGroup, LintLevel};
 
 /// Diagnostic severity level.
 #[derive(
@@ -708,6 +714,92 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
 /// Look up a catalog entry by code. Returns `None` for unknown codes.
 pub fn error_code_lookup(code: ErrorCode) -> Option<&'static ErrorCatalogEntry> {
     ALL_ERROR_CODES.iter().find(|e| e.code == code)
+}
+
+/// Stable diagnostic category for a code, used as the `kind` field in
+/// machine-readable (JSON) output so editors and CI can dedupe and group
+/// diagnostics independently of the code number.
+pub fn error_code_kind(code: ErrorCode) -> Option<&'static str> {
+    Some(match code {
+        ErrorCode(1) => "undefined_variable",
+        ErrorCode(2) => "type_mismatch",
+        ErrorCode(3) => "generic_bound_violation",
+        ErrorCode(4) => "non_exhaustive_match",
+        ErrorCode(5) => "unreachable_match_arm",
+        ErrorCode(6) => "missing_return",
+        ErrorCode(7) => "use_before_initialization",
+        ErrorCode(8) => "index_out_of_bounds",
+        ErrorCode(9) => "division_by_zero",
+        ErrorCode(10) => "unknown_field",
+        ErrorCode(11) => "index_on_incompatible_type",
+        ErrorCode(12) => "unknown_struct",
+        ErrorCode(13) => "unknown_variant",
+        ErrorCode(14) => "control_flow_outside_context",
+        ErrorCode(15) => "expected_boolean",
+        ErrorCode(16) => "http_request_no_field",
+        ErrorCode(17) => "cannot_assign_to_immutable",
+        ErrorCode(18) => "cannot_assign_to_field_of_non_struct",
+        ErrorCode(19) => "unknown_parameter_or_named_argument",
+        ErrorCode(20) => "unknown_function_or_method",
+        ErrorCode(21) => "call_arity_error",
+        ErrorCode(22) => "pattern_argument_error",
+        ErrorCode(23) => "link_directive_error",
+        ErrorCode(24) => "question_mark_on_non_result",
+        ErrorCode(25) => "duplicate_definition",
+        ErrorCode(26) => "generic_bound_violation",
+        ErrorCode(27) => "enum_or_struct_initialization_error",
+        ErrorCode(28) => "type_inference_failed",
+        ErrorCode(29) => "deprecated_trait_bound",
+        ErrorCode(30) => "no_such_member_on_namespace",
+        ErrorCode(31) => "deprecated_api_usage",
+        ErrorCode(32) => "field_access_on_non_struct",
+        ErrorCode(33) => "cannot_slice_value",
+        ErrorCode(34) => "cannot_iterate_value",
+        ErrorCode(35) => "cannot_compare_different_types",
+        ErrorCode(36) => "invalid_operand_for_unary_operator",
+        ErrorCode(37) => "unused_variable",
+        ErrorCode(38) => "unused_import",
+        ErrorCode(39) => "unused_function",
+        ErrorCode(40) => "unreachable_code",
+        ErrorCode(41) => "unused_const",
+        ErrorCode(42) => "unused_struct_field",
+        ErrorCode(43) => "unused_enum_variant",
+        ErrorCode(44) => "unused_type_alias",
+        ErrorCode(45) => "module_not_found",
+        ErrorCode(46) => "circular_import",
+        ErrorCode(47) => "trait_bound_not_satisfied",
+        ErrorCode(48) => "ambiguous_import",
+        ErrorCode(49) => "lifetime_or_borrow_error",
+        ErrorCode(50) => "state_used_outside_module_level",
+        ErrorCode(51) => "state_holds_closure_function_type",
+        ErrorCode(52) => "read_of_state_before_init",
+        ErrorCode(53) => "non_whitelisted_native_in_auto_atomic",
+        ErrorCode(54) => "blocking_call_inside_atomic",
+        ErrorCode(55) => "check_then_act_on_state",
+        ErrorCode(56) => "plain_global_reachable_from_task",
+        ErrorCode(57) => "yield_block_while_atomic_depth",
+        ErrorCode(58) => "state_reads_separated_by_call",
+        ErrorCode(59) => "shadow_declaration",
+        ErrorCode(60) => "cannot_call_a_non_callable_value",
+        ErrorCode(61) => "discarded_non_unit_value",
+        ErrorCode(62) => "match_guard_not_native_evaluable",
+        ErrorCode(63) => "pattern_does_not_match_scrutinee_type",
+        ErrorCode(64) => "cannot_print_a_function_value",
+        ErrorCode(65) => "cannot_use_question_mark_here",
+        ErrorCode(66) => "method_takes_no_arguments",
+        ErrorCode(67) => "enum_variant_holds_a_value",
+        ErrorCode(68) => "enum_variant_argument_count",
+        ErrorCode(69) => "nested_function_not_supported",
+        ErrorCode(70) => "unknown_method",
+        ErrorCode(71) => "inference_hint_from_usage_context",
+        ErrorCode(72) => "primitive_cast_suggestion",
+        ErrorCode(73) => "missing_import",
+        ErrorCode(74) => "method_shadowing_free_function",
+        ErrorCode(75) => "ambiguous_trait_method",
+        ErrorCode(76) => "discarded_non_unit_function_tail",
+        ErrorCode(77) => "deferred_generic_bound_not_satisfied",
+        _ => return None,
+    })
 }
 
 /// Render `Z{:04}` for display.

@@ -1,13 +1,13 @@
 first module that broke: <path> <path>
 
-error: duplicate definition of type alias `alias_dup.Tokens`
+error: Z0025: duplicate definition of type alias `alias_dup.Tokens`
 
 --> <path>
 |
 4 | type Tokens = [int]
 | ^^^^^^^^^^^^^^^^^^^
 
-error: previous definition here
+error: Z0025: previous definition here
 
 --> <path>
 |

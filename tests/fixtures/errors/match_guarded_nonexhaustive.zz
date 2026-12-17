@@ -1,0 +1,9 @@
+// features: comparison, enums, match, print, locals
+// ERROR: a guarded match arm must not satisfy exhaustiveness.
+func main() {
+    o:Option<int> = .some(-1)
+    match o {
+        .some(v) if v > 0 => println("pos")
+        .none => println("none")
+    }
+}

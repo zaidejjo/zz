@@ -287,18 +287,40 @@ impl Interp {
         structs: HashMap<String, zz_checker::StructSig>,
         enums: HashMap<String, zz_checker::EnumSig>,
     ) -> Result<Value, EvalError> {
+        self.run_typed_with_resolutions(
+            program,
+            types,
+            symbol_map,
+            structs,
+            enums,
+            Arc::new(zz_checker::Resolutions::new()),
+        )
+    }
+
+    /// Like [`run_typed`](Self::run_typed), forwarding the checker's
+    /// per-node resolution table to the bytecode compiler.
+    pub fn run_typed_with_resolutions(
+        &mut self,
+        program: &Program,
+        types: Arc<HashMap<zz_checker::SpanKey, zz_checker::Type>>,
+        symbol_map: HashMap<String, u32>,
+        structs: HashMap<String, zz_checker::StructSig>,
+        enums: HashMap<String, zz_checker::EnumSig>,
+        resolutions: Arc<zz_checker::Resolutions>,
+    ) -> Result<Value, EvalError> {
         // Coverage file label for this module (if any): consumed here so it
         // can never leak into a later unattributed run.
         let pending = self.pending_source.take();
         let native_names: Arc<std::collections::HashSet<String>> =
             Arc::new(self.natives.keys().cloned().collect());
-        let mut chunk = crate::vm::Compiler::compile_program_typed(
+        let mut chunk = crate::vm::Compiler::compile_program_typed_with_resolutions(
             program,
             types,
             symbol_map,
             structs,
             enums,
             native_names,
+            resolutions,
         );
         if let Some((label, source)) = pending {
             self.register_coverage_chunk(&label, &source, &mut chunk);

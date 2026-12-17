@@ -21,6 +21,7 @@ use zz_checker::{
     check_program_with_module_ns_typed, AliasSig, CheckResult, EnumSig, FuncSig, SpanKey,
     StructSig, TraitSig, Type,
 };
+pub use zz_diag_core::LevelSet;
 use zz_frontend::ast::{Block, Expr, ImportItem, Program, Stmt, Ty, TyKind};
 use zz_frontend::diag::{error_at, warning_at, ErrorCode, RawDiag};
 use zz_frontend::parse;
@@ -196,6 +197,9 @@ struct Loader {
     /// Only the `zz check` entry point enables it: `run`/`build` need
     /// span types and codegen inputs the cache does not store.
     use_cache: bool,
+    /// Per-group lint levels, threaded from `zz check --allow/--deny/--warn`
+    /// into `Checker.levels` via `finish`.
+    levels: LevelSet,
     /// Per-module check results collected during `finish`: parsed AST +
     /// own-only check result + span types. Used by AOT builds to skip
     /// re-type-checking via `build_program`.
@@ -338,7 +342,14 @@ pub fn load_program_with_features(
     main_path: &Path,
     features: &FeatureSelection,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], false, features.clone(), None)
+    load_program_impl(
+        main_path,
+        &[],
+        false,
+        features.clone(),
+        LevelSet::default(),
+        None,
+    )
 }
 
 /// Load an entry file for `zz check`, with the per-module check cache
@@ -346,8 +357,8 @@ pub fn load_program_with_features(
 /// content-addressed on-disk cache. `run`/`build` must use `load_program`
 /// (they need span types and codegen inputs the cache does not store).
 #[allow(dead_code)] // default-selection wrapper; tests + API parity
-pub fn load_program_check(main_path: &Path) -> Result<LoadResult, String> {
-    load_program_check_with_features(main_path, &FeatureSelection::default())
+pub fn load_program_check(main_path: &Path, levels: LevelSet) -> Result<LoadResult, String> {
+    load_program_check_with_features(main_path, &FeatureSelection::default(), levels)
 }
 
 /// [`load_program_with_features`] with progress notifications (#629).
@@ -356,15 +367,23 @@ pub fn load_program_with_features_sink(
     features: &FeatureSelection,
     sink: std::sync::Arc<dyn LoadSink + Send + Sync>,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], false, features.clone(), Some(sink))
+    load_program_impl(
+        main_path,
+        &[],
+        false,
+        features.clone(),
+        LevelSet::default(),
+        Some(sink),
+    )
 }
 
 /// [`load_program_check`] with an explicit feature selection (#488).
 pub fn load_program_check_with_features(
     main_path: &Path,
     features: &FeatureSelection,
+    levels: LevelSet,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], true, features.clone(), None)
+    load_program_impl(main_path, &[], true, features.clone(), levels, None)
 }
 
 /// [`load_program_check_with_features`] with progress notifications (#629):
@@ -373,9 +392,10 @@ pub fn load_program_check_with_features(
 pub fn load_program_check_with_features_sink(
     main_path: &Path,
     features: &FeatureSelection,
+    levels: LevelSet,
     sink: std::sync::Arc<dyn LoadSink + Send + Sync>,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], true, features.clone(), Some(sink))
+    load_program_impl(main_path, &[], true, features.clone(), levels, Some(sink))
 }
 
 /// Load an entry file and all of its imports, merging additional function
@@ -393,6 +413,7 @@ pub fn load_program_with_plugins(
         plugin_funcs,
         false,
         FeatureSelection::default(),
+        LevelSet::default(),
         None,
     )
 }
@@ -403,7 +424,14 @@ pub fn load_program_with_plugins_and_features(
     plugin_funcs: &[(String, FuncSig)],
     features: &FeatureSelection,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, plugin_funcs, false, features.clone(), None)
+    load_program_impl(
+        main_path,
+        plugin_funcs,
+        false,
+        features.clone(),
+        LevelSet::default(),
+        None,
+    )
 }
 /// Load an entry file and all of its imports, using the per-module check
 /// cache (S1 arena-scale). Unchanged modules skip re-checking via the
@@ -411,7 +439,14 @@ pub fn load_program_with_plugins_and_features(
 /// Safe for `zz run`/`build`/`test` since `CachedModule.types` (span types)
 /// is stored and restored on a hit, preserving codegen inputs.
 pub fn load_program_cached(main_path: &Path) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], true, FeatureSelection::default(), None)
+    load_program_impl(
+        main_path,
+        &[],
+        true,
+        FeatureSelection::default(),
+        LevelSet::default(),
+        None,
+    )
 }
 
 /// [`load_program_with_features`] with the per-module check cache enabled.
@@ -419,7 +454,14 @@ pub fn load_program_cached_with_features(
     main_path: &Path,
     features: &FeatureSelection,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], true, features.clone(), None)
+    load_program_impl(
+        main_path,
+        &[],
+        true,
+        features.clone(),
+        LevelSet::default(),
+        None,
+    )
 }
 
 /// [`load_program_with_plugins_and_features`] with the per-module check cache
@@ -430,7 +472,14 @@ pub fn load_program_cached_with_plugins_and_features(
     plugin_funcs: &[(String, FuncSig)],
     features: &FeatureSelection,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, plugin_funcs, true, features.clone(), None)
+    load_program_impl(
+        main_path,
+        plugin_funcs,
+        true,
+        features.clone(),
+        LevelSet::default(),
+        None,
+    )
 }
 
 /// [`load_program_with_plugins_and_features`] with progress notifications.
@@ -442,7 +491,14 @@ pub fn load_program_with_plugins_and_features_sink(
     features: &FeatureSelection,
     sink: std::sync::Arc<dyn LoadSink + Send + Sync>,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, plugin_funcs, false, features.clone(), Some(sink))
+    load_program_impl(
+        main_path,
+        plugin_funcs,
+        false,
+        features.clone(),
+        LevelSet::default(),
+        Some(sink),
+    )
 }
 
 fn load_program_impl(
@@ -450,6 +506,7 @@ fn load_program_impl(
     plugin_funcs: &[(String, FuncSig)],
     use_cache: bool,
     features: FeatureSelection,
+    levels: LevelSet,
     sink: Option<std::sync::Arc<dyn LoadSink + Send + Sync>>,
 ) -> Result<LoadResult, String> {
     let entry = cache::canon(main_path).map_err(|e| {
@@ -482,6 +539,7 @@ fn load_program_impl(
         parse_errors_by_file: HashMap::new(),
         contributed_seeds: false,
         use_cache,
+        levels,
         pkg_cache: HashMap::new(),
         collections: HashMap::new(),
         invalid_collections: HashSet::new(),
@@ -3288,11 +3346,13 @@ impl Loader {
                                             value: Expr::Path {
                                                 parts,
                                                 span: *item_span,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             },
                                             span: *item_span,
                                             pub_: false,
                                             is_const: false,
                                             is_state: false,
+                                            node_id: zz_frontend::ast::NodeId::default(),
                                         });
                                     }
                                     ImportItem::Wildcard { span: item_span } => {
@@ -3338,11 +3398,13 @@ impl Loader {
                                                 value: Expr::Path {
                                                     parts: vec![ns.to_string(), bare.to_string()],
                                                     span: *item_span,
+                                                    node_id: zz_frontend::ast::NodeId::default(),
                                                 },
                                                 span: *item_span,
                                                 pub_: false,
                                                 is_const: false,
                                                 is_state: false,
+                                                node_id: zz_frontend::ast::NodeId::default(),
                                             });
                                         }
                                     }
@@ -3484,6 +3546,7 @@ impl Loader {
                                     pub_traits: cached.pub_traits.clone().into_owned(),
                                     symbol_map: HashMap::new(),
                                     coercions: Vec::new(),
+                                    resolutions: HashMap::new(),
                                 },
                                 None,
                                 Some(cached.types.into_owned()),
@@ -3505,6 +3568,7 @@ impl Loader {
                                     .get(path)
                                     .map(|v| v.as_slice())
                                     .unwrap_or(&[]),
+                                self.levels.clone(),
                             );
                             (checked, Some(key), Some(st))
                         }
@@ -3527,6 +3591,7 @@ impl Loader {
                                 .get(path)
                                 .map(|v| v.as_slice())
                                 .unwrap_or(&[]),
+                            self.levels.clone(),
                         );
                         (checked, None, Some(st))
                     }
@@ -3547,6 +3612,7 @@ impl Loader {
                         .get(path)
                         .map(|v| v.as_slice())
                         .unwrap_or(&[]),
+                    self.levels.clone(),
                 );
                 (checked, None, Some(st))
             };
@@ -3674,6 +3740,7 @@ impl Loader {
                         trait_impls: checked.trait_impls.clone(),
                         symbol_map: checked.symbol_map.clone(),
                         coercions: Vec::new(),
+                        resolutions: checked.resolutions.clone(),
                     },
                     span_types.unwrap_or_default(),
                 ));
@@ -4544,7 +4611,7 @@ fn hoist_forward_callable_funcs(program: &mut Program, ns: &str) {
     let mut decl_names: HashSet<String> = HashSet::new();
     fn collect_pat_binds(p: &Pattern, out: &mut HashSet<String>) {
         match p {
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 out.insert(name.name.clone());
             }
             Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {

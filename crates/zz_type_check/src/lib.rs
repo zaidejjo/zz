@@ -1,11 +1,13 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
-use zz_checker_core::{Checker, FuncSig, UsageUsage, VarData};
+use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
 use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;
-use zz_span_ast::ast::{BinOp, Block, Expr, FmtPart, Ident, Lit, Param, Pattern, Stmt, Ty, UnOp};
+use zz_span_ast::ast::{
+    BinOp, Block, Expr, FmtPart, Ident, Lit, NodeId, Param, Pattern, Stmt, Ty, UnOp,
+};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::suggest_top3;
@@ -30,6 +32,7 @@ mod check_call_args;
 mod check_stmt;
 pub use check_stmt::check_z0019_in_block;
 mod definite_assignment;
+mod exhaustive;
 
 /// Cheap static sanity check over the literal SQL text: balanced
 /// single/double quotes and parens. Returns an error message when the
@@ -139,13 +142,20 @@ pub struct MethodCall<'a> {
     pub args: &'a [Expr],
     pub named: &'a [(Ident, Expr)],
     pub span: Span,
+    /// Call-expression node for recording the resolution (synthetic calls use
+    /// the default id and record nothing).
+    pub node_id: NodeId,
+    /// Resolved function key in `Checker::funcs`.
+    pub target: Option<&'a str>,
+    pub trait_id: Option<&'a str>,
+    pub impl_id: Option<&'a str>,
 }
 
 /// Every name a pattern binds, in source order (#518).
 pub(crate) fn pattern_bindings(pat: &Pattern) -> Vec<(String, Span)> {
     fn walk(pat: &Pattern, out: &mut Vec<(String, Span)>) {
         match pat {
-            Pattern::Binding { name } => out.push((name.name.clone(), name.span)),
+            Pattern::Binding { name, .. } => out.push((name.name.clone(), name.span)),
             Pattern::Tuple { pats, .. } => pats.iter().for_each(|p| walk(p, out)),
             Pattern::Variant { arg, .. } => {
                 if let Some(a) = arg {
@@ -344,6 +354,7 @@ pub trait TypeCheckOps {
         args: &[Expr],
         named: &[(Ident, Expr)],
         span: Span,
+        node_id: NodeId,
     ) -> Type;
 
     /// Handle a `Field` callee (`obj.method(...)`): resolve the method
@@ -357,6 +368,7 @@ pub trait TypeCheckOps {
         args: &[Expr],
         named: &[(Ident, Expr)],
         span: Span,
+        node_id: NodeId,
     ) -> Option<Type>;
 
     /// Handle `print`/`println` builtin calls. Returns `Some(Unit)` if
@@ -367,6 +379,7 @@ pub trait TypeCheckOps {
         args: &[Expr],
         named: &[(Ident, Expr)],
         span: Span,
+        node_id: NodeId,
     ) -> Option<Type>;
 
     /// Resolve a method signature for a typed receiver by looking up
@@ -490,22 +503,6 @@ pub trait TypeCheckOps {
 
     fn check_exhaustive(&mut self, st: &Type, arms: &[zz_span_ast::ast::MatchArm], span: Span);
 
-    /// True if `pat` matches every value of its type (wildcard / binding /
-    /// catch-all or-pattern / all-catch-all tuple).
-    fn pat_covers_all(&self, pat: &Pattern) -> bool;
-
-    /// Constructors of `ty` not covered by `pats` (Maranget specialization).
-    fn missing_patterns(&self, pats: &[&Pattern], ty: &Type) -> Option<Vec<String>>;
-
-    /// Check missing patterns for an enum type.
-    fn missing_patterns_enum(&self, ename: &str, flat: &[&Pattern]) -> Option<Vec<String>>;
-
-    /// Flatten an `or`-pattern into its alternatives.
-    fn or_alt<'a>(&self, pat: &'a Pattern) -> Vec<&'a Pattern>;
-
-    /// Argument pattern of a variant pattern `.V(arg)`, or wildcard if none.
-    fn variant_arg(&self, pat: &Pattern) -> Pattern;
-
     /// Compute the complement type: `original` minus `narrowed`. Used for
     // else-branch narrowing: `if x is T` where `x: Union(int, str)` narrows
     // `x` to `str` in the else branch. Returns `Never` when nothing remains
@@ -537,7 +534,7 @@ impl TypeCheckOps for Checker {
         let mut diag = warning_at(
             format!("`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"),
             probe.span,
-        )
+        ).with_code(ErrorCode(59))
         .with_note(format!(
             "the declaration is scoped to the surrounding block; each pass re-reads the outer value — `{name} = …` updates it instead"
         ));
@@ -566,7 +563,7 @@ impl TypeCheckOps for Checker {
                         "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
                     ),
                     probe.span,
-                )
+                ).with_code(ErrorCode(59))
                 .with_note(format!(
                     "destructuring binds fresh names in this block: keep the result (`p := …`) and assign the outer binding separately (`{name} = p[1]`)"
                 )),
@@ -614,9 +611,11 @@ impl TypeCheckOps for Checker {
 
     fn check_assign_target(&mut self, target: &Expr) -> Type {
         match target {
-            Expr::Ident { name, span } => self.lookup(name, *span),
-            Expr::Path { parts, span } => self.lookup_path(parts, *span),
-            Expr::Field { obj, name, span } => {
+            Expr::Ident { name, span, .. } => self.lookup(name, *span),
+            Expr::Path { parts, span, .. } => self.lookup_path(parts, *span),
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 match ot {
@@ -644,7 +643,9 @@ impl TypeCheckOps for Checker {
                     }
                 }
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 let it = self.check_expr(index);
@@ -989,7 +990,7 @@ impl TypeCheckOps for Checker {
                 // a non-`Int` expectation, so they bind to the expected type
                 // directly instead of failing unification and requiring
                 // coercion. They default to `int` at module end if unresolved.
-                if let Expr::Int { value: _, span } = e {
+                if let Expr::Int { value: _, span, .. } = e {
                     if !matches!(expected, Type::Int) {
                         let Type::Var(id) = self.unifier.fresh_var_at(*span, "integer literal")
                         else {
@@ -1016,7 +1017,7 @@ impl TypeCheckOps for Checker {
                 }
                 // Propagate array element expectations downward so each
                 // element is checked against the expected element type.
-                if let (Expr::Array { elems, span }, Type::Array(elem_ty)) = (e, expected) {
+                if let (Expr::Array { elems, span, .. }, Type::Array(elem_ty)) = (e, expected) {
                     let ty = check_expr_array(self, elems, *span, Some(elem_ty));
                     if let Err(err) = self.unifier.unify(&ty, expected) {
                         let mut err = err;
@@ -1053,8 +1054,12 @@ impl TypeCheckOps for Checker {
             Expr::Float { .. } => Type::Float,
             Expr::Str { .. } => Type::Str,
             Expr::Bool { .. } => Type::Bool,
-            Expr::Ident { name, span } => self.lookup(name, *span),
-            Expr::Path { parts, span } => {
+            Expr::Ident { name, span, .. } => self.lookup(name, *span),
+            Expr::Path {
+                parts,
+                span,
+                node_id,
+            } => {
                 // Unit-variant value (`Token.Eof`, no parens): a path, not
                 // a call. Resolves against the enum table; payload
                 // variants must use call form (`Token.IntLit(1)`).
@@ -1066,6 +1071,20 @@ impl TypeCheckOps for Checker {
                         && self.lookup_opt(&enum_head).is_none()
                     {
                         let variant = parts.last().cloned().unwrap_or_default();
+                        if let Some(index) = self
+                            .enums
+                            .get(&canonical_head)
+                            .and_then(|sig| sig.variants.iter().position(|(v, _)| v == &variant))
+                        {
+                            self.record_resolution(
+                                *node_id,
+                                Resolution::VariantId {
+                                    enum_name: canonical_head.clone(),
+                                    variant: variant.clone(),
+                                    index,
+                                },
+                            );
+                        }
                         if self
                             .enum_variant_payload(&canonical_head, &variant, *span)
                             .is_some_and(|p| p.is_some())
@@ -1075,7 +1094,7 @@ impl TypeCheckOps for Checker {
                                     "variant `{canonical_head}.{variant}` holds a value: construct it as `{canonical_head}.{variant}(...)`"
                                 ),
                                 *span,
-                            ));
+                            ).with_code(ErrorCode(67)));
                         }
                         if canonical_head.contains('.') {
                             self.used_names.insert(canonical_head.clone());
@@ -1091,14 +1110,74 @@ impl TypeCheckOps for Checker {
                         return Type::Enum(canonical_head, gen_vars);
                     }
                 }
-                self.lookup_path(parts, *span)
+                let ty = self.lookup_path(parts, *span);
+                // Identifier chains (`p.x`, `a.b.c`) parse as paths; record
+                // the struct field slot for the final segment.
+                if parts.len() >= 2 {
+                    let mut cur = self.lookup_opt(&parts[0]);
+                    for (i, field) in parts[1..].iter().enumerate() {
+                        let Some(t) = cur.take() else { break };
+                        let Type::Struct(sname, args) = self.unifier.resolve(&t) else {
+                            break;
+                        };
+                        let Some(sig) = self.structs.get(&sname) else {
+                            break;
+                        };
+                        let Some(index) = sig.fields.iter().position(|(n, _)| n == field) else {
+                            break;
+                        };
+                        let field_ty = sig.fields[index].1.clone();
+                        let generics = sig.generics.clone();
+                        if i + 2 == parts.len() {
+                            self.record_resolution(
+                                *node_id,
+                                Resolution::FieldIndex {
+                                    struct_name: sname,
+                                    field: field.clone(),
+                                    index,
+                                },
+                            );
+                            break;
+                        }
+                        let mut subs = std::collections::HashMap::new();
+                        for (g, a) in generics.iter().zip(args.iter()) {
+                            subs.insert(g.clone(), a.clone());
+                        }
+                        cur = Some(if subs.is_empty() {
+                            field_ty
+                        } else {
+                            zz_infer::subst(&field_ty, &subs)
+                        });
+                    }
+                }
+                ty
             }
-            Expr::Field { obj, name, span } => {
+            Expr::Field {
+                obj,
+                name,
+                span,
+                node_id,
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 match ot {
                     Type::Struct(sname, args) => {
-                        self.struct_field_access(&sname, &args, name, *span)
+                        let ty = self.struct_field_access(&sname, &args, name, *span);
+                        if let Some(index) = self
+                            .structs
+                            .get(&sname)
+                            .and_then(|sig| sig.fields.iter().position(|(n, _)| n == name))
+                        {
+                            self.record_resolution(
+                                *node_id,
+                                Resolution::FieldIndex {
+                                    struct_name: sname.clone(),
+                                    field: name.clone(),
+                                    index,
+                                },
+                            );
+                        }
+                        ty
                     }
                     Type::Dict(k, v) => {
                         // Dict field access: req.body returns the value type
@@ -1321,7 +1400,9 @@ impl TypeCheckOps for Checker {
                 }
                 Type::Range(Box::new(Type::Int))
             }
-            Expr::StructInit { name, fields, span } => {
+            Expr::StructInit {
+                name, fields, span, ..
+            } => {
                 self.used_names.insert(name.clone());
                 // Canonicalize selective imports (`Product` →
                 // `product.Product`) so the constructed type matches the
@@ -1493,7 +1574,9 @@ impl TypeCheckOps for Checker {
                         .collect(),
                 )
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
                 let it = self.check_expr(index);
@@ -1545,6 +1628,7 @@ impl TypeCheckOps for Checker {
                 start,
                 end,
                 span,
+                ..
             } => {
                 let ot = self.check_expr(obj);
                 let ot = self.unifier.resolve(&ot);
@@ -1585,30 +1669,34 @@ impl TypeCheckOps for Checker {
                 Type::Str
             }
             Expr::Paren { expr, .. } => self.check_expr(expr),
-            Expr::Unary { op, expr, span } => self.check_unary(*op, expr, *span),
+            Expr::Unary { op, expr, span, .. } => self.check_unary(*op, expr, *span),
             Expr::Binary {
                 op,
                 left,
                 right,
                 span,
+                ..
             } => self.check_binary(*op, left, right, *span),
             Expr::Call {
                 callee,
                 args,
                 named,
                 span,
-            } => self.check_call(callee, args, named, *span),
+                node_id,
+            } => self.check_call(callee, args, named, *span, *node_id),
             Expr::Closure {
                 params,
                 ret_ty,
                 body,
                 span,
+                ..
             } => self.check_closure(params, ret_ty.as_ref(), body, *span, None),
             Expr::If {
                 cond,
                 then,
                 els,
                 span,
+                ..
             } => {
                 // Flow-sensitive narrowing: `if x is T` narrows `x` (when it
                 // is a variable) to `T` in the then-branch, and to the
@@ -1749,6 +1837,7 @@ impl TypeCheckOps for Checker {
                 scrutinee,
                 arms,
                 span,
+                ..
             } => self.check_match(scrutinee, arms, *span),
             Expr::IfLet {
                 pat,
@@ -1756,6 +1845,7 @@ impl TypeCheckOps for Checker {
                 then,
                 els,
                 span,
+                ..
             } => {
                 let vt = self.check_expr(value);
                 self.push_scope();
@@ -1811,7 +1901,7 @@ impl TypeCheckOps for Checker {
                     }
                 }
             }
-            Expr::Is { expr, ty, span: _ } => {
+            Expr::Is { expr, ty, .. } => {
                 // Type test `expr is T` → `bool`. The written target type is
                 // resolved (errors reported inline) but we do not reject the
                 // test statically — `is` is a runtime check, so a concrete
@@ -1820,9 +1910,9 @@ impl TypeCheckOps for Checker {
                 let _ = self.ast_to_type(ty, &[]);
                 Type::Bool
             }
-            Expr::Try { expr, span } => self.check_try(expr, *span),
+            Expr::Try { expr, span, .. } => self.check_try(expr, *span),
             Expr::Block(b) => self.check_block(b),
-            Expr::Array { elems, span: _ } => {
+            Expr::Array { elems, .. } => {
                 let types: Vec<Type> = elems.iter().map(|e| self.check_expr(e)).collect();
                 let elem_t = self.merge_types(types);
                 Type::Array(Box::new(elem_t))
@@ -1844,6 +1934,7 @@ impl TypeCheckOps for Checker {
                 iter,
                 filter,
                 span,
+                ..
             } => {
                 let it = self.check_expr(iter);
                 let it = self.unifier.resolve(&it);
@@ -1881,7 +1972,7 @@ impl TypeCheckOps for Checker {
                 self.pop_scope();
                 Type::Array(Box::new(body_t))
             }
-            Expr::Dict { entries, span: _ } => {
+            Expr::Dict { entries, .. } => {
                 let mut key_types = Vec::new();
                 let mut val_types = Vec::new();
                 for (k, v) in entries {
@@ -1892,7 +1983,7 @@ impl TypeCheckOps for Checker {
                 let val_t = self.merge_types(val_types);
                 Type::Dict(Box::new(key_t), Box::new(val_t))
             }
-            Expr::Break { span } => {
+            Expr::Break { span, .. } => {
                 if self.loop_depth == 0 {
                     self.errors.push(
                         error_at("`break` outside of a loop", *span)
@@ -1902,7 +1993,7 @@ impl TypeCheckOps for Checker {
                 }
                 Type::Unit
             }
-            Expr::Continue { span } => {
+            Expr::Continue { span, .. } => {
                 if self.loop_depth == 0 {
                     self.errors.push(
                         error_at("`continue` outside of a loop", *span)
@@ -1912,16 +2003,39 @@ impl TypeCheckOps for Checker {
                 }
                 Type::Unit
             }
-            Expr::Variant { name, arg, span } => {
+            Expr::Variant {
+                name,
+                arg,
+                span,
+                node_id,
+            } => {
                 let arg_t = arg.as_ref().map(|a| self.check_expr(a));
+                let recorded_variant = match name.as_str() {
+                    "ok" => Some(("Result", 0)),
+                    "err" => Some(("Result", 1)),
+                    "some" => Some(("Option", 0)),
+                    "none" => Some(("Option", 1)),
+                    _ => None,
+                };
+                if let Some((enum_name, index)) = recorded_variant {
+                    self.record_resolution(
+                        *node_id,
+                        Resolution::VariantId {
+                            enum_name: enum_name.to_string(),
+                            variant: name.clone(),
+                            index,
+                        },
+                    );
+                }
                 match (name.as_str(), arg_t) {
                     ("ok", Some(t)) => Type::Result(
                         Box::new(t),
                         Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
                     ),
                     ("ok", None) => {
-                        self.errors
-                            .push(error_at("`.ok` requires an argument", *span));
+                        self.errors.push(
+                            error_at("`.ok` requires an argument", *span).with_code(ErrorCode(22)),
+                        );
                         Type::Result(
                             Box::new(Type::Unit),
                             Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
@@ -1932,8 +2046,9 @@ impl TypeCheckOps for Checker {
                         Box::new(e),
                     ),
                     ("err", None) => {
-                        self.errors
-                            .push(error_at("`.err` requires an argument", *span));
+                        self.errors.push(
+                            error_at("`.err` requires an argument", *span).with_code(ErrorCode(22)),
+                        );
                         Type::Result(
                             Box::new(self.unifier.fresh_var_at(*span, ".err ok")),
                             Box::new(Type::Unit),
@@ -2314,14 +2429,17 @@ impl TypeCheckOps for Checker {
                 }
             }
             (Type::Named(a), Type::Named(b)) => {
-                self.errors.push(error_at(
-                    format!(
-                        "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
+                self.errors.push(
+                    error_at(
+                        format!(
+                            "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
                          hint: use the same type parameter (`x: T, y: T`) or a concrete type",
-                        op.symbol()
-                    ),
-                    span,
-                ));
+                            op.symbol()
+                        ),
+                        span,
+                    )
+                    .with_code(ErrorCode(2)),
+                );
                 Type::Error
             }
             (Type::Named(n), t) | (t, Type::Named(n))
@@ -2339,7 +2457,7 @@ impl TypeCheckOps for Checker {
                             op.symbol()
                         ),
                         span,
-                    ));
+                    ).with_code(ErrorCode(47)));
                     Type::Error
                 }
             }
@@ -2565,9 +2683,10 @@ impl TypeCheckOps for Checker {
         name: &str,
         args: &[Expr],
         named: &[(Ident, Expr)],
-        _span: Span,
+        span: Span,
+        node_id: NodeId,
     ) -> Option<Type> {
-        check_call::check_call_print_builtin(self, name, args, named, _span)
+        check_call::check_call_print_builtin(self, name, args, named, span, node_id)
     }
 
     /// Handle a `Field` callee (`obj.method(...)`): type-check the receiver,
@@ -2582,8 +2701,9 @@ impl TypeCheckOps for Checker {
         args: &[Expr],
         named: &[(Ident, Expr)],
         span: Span,
+        node_id: NodeId,
     ) -> Option<Type> {
-        check_call::check_call_field_callee(self, obj, method, args, named, span)
+        check_call::check_call_field_callee(self, obj, method, args, named, span, node_id)
     }
 
     /// Resolve a method signature for a typed receiver by looking up
@@ -2591,120 +2711,7 @@ impl TypeCheckOps for Checker {
     /// Array/Bytes, Str, Response, Http*, net, json, sqlz, chan, task,
     /// opaque tags, structs, and enums.
     fn resolve_method_sig(&self, recv_t: &Type, method: &str) -> Option<zz_checker_core::FuncSig> {
-        match recv_t {
-            // A generic parameter resolves methods through its trait bounds:
-            // `func render<T: Draw>(s: T) { s.draw() }` finds `Draw.draw`.
-            // The `Self` placeholder becomes the parameter itself so the
-            // call's receiver unification sees `Named(T)` on both sides.
-            // Ambiguity across bounds is reported by the call site
-            // (`check_call_field_callee`), which can also see the span.
-            Type::Named(gen) => {
-                let mut found: Option<zz_checker_core::FuncSig> = None;
-                for bound in self.current_bounds.get(gen).into_iter().flatten() {
-                    let zz_span_ast::ast::TraitBound::User(tname, _) = bound else {
-                        continue;
-                    };
-                    let Some(msig) = self.traits.get(tname).and_then(|t| t.methods.get(method))
-                    else {
-                        continue;
-                    };
-                    if found.is_some() {
-                        continue;
-                    }
-                    let mut subs = std::collections::HashMap::new();
-                    subs.insert(
-                        zz_checker_core::SELF_TYPE_PARAM.to_string(),
-                        Type::Named(gen.clone()),
-                    );
-                    let mut sig = msig.clone();
-                    for (_, ty) in sig.params.iter_mut() {
-                        *ty = zz_infer::subst(ty, &subs);
-                    }
-                    sig.ret = zz_infer::subst(&sig.ret, &subs);
-                    found = Some(sig);
-                }
-                found
-            }
-            Type::Str => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("str.{method}")).cloned()
-            }
-            Type::Array(_) => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("vec.{method}")).cloned()
-            }
-            Type::Bytes => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("bytes.{method}")).cloned()
-            }
-            Type::Option(_) => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("option.{method}")).cloned()
-            }
-            Type::Result(_, _) => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("result.{method}")).cloned()
-            }
-            Type::Int => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("int.{method}")).cloned()
-            }
-            Type::Float => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("float.{method}")).cloned()
-            }
-            Type::Bool => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("bool.{method}")).cloned()
-            }
-            Type::Response => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("http.{method}")).cloned()
-            }
-            Type::HttpRequest => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("http.{method}")).cloned()
-            }
-            Type::TcpStream => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("net.{method}")).cloned()
-            }
-            Type::TcpListener => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("net.{method}")).cloned()
-            }
-            Type::HttpServer => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("http.{method}")).cloned()
-            }
-            Type::Json => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("json.{method}")).cloned()
-            }
-            Type::Db => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("sqlz.{method}")).cloned()
-            }
-            Type::Chan => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("chan.{method}")).cloned()
-            }
-            Type::TaskJoin => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("task.{method}")).cloned()
-            }
-            Type::Opaque(tag) => {
-                zz_checker_core::lookup_std(&self.funcs, &format!("{tag}.{method}")).cloned()
-            }
-            Type::Struct(sname, _) => {
-                let sig =
-                    zz_checker_core::lookup_std(&self.funcs, &format!("{sname}.{method}")).cloned();
-                if sig.is_some() {
-                    return sig;
-                }
-                if let Some((ns, _)) = sname.rsplit_once('.') {
-                    return zz_checker_core::lookup_std(&self.funcs, &format!("{ns}.{method}"))
-                        .cloned();
-                }
-                None
-            }
-            Type::Enum(ename, _) => {
-                let sig =
-                    zz_checker_core::lookup_std(&self.funcs, &format!("{ename}.{method}")).cloned();
-                if sig.is_some() {
-                    return sig;
-                }
-                if let Some((ns, _)) = ename.rsplit_once('.') {
-                    return zz_checker_core::lookup_std(&self.funcs, &format!("{ns}.{method}"))
-                        .cloned();
-                }
-                None
-            }
-            _ => None,
-        }
+        check_call::lookup_method_sig(self, recv_t, method).map(|(_, sig, _)| sig)
     }
 
     fn check_call(
@@ -2713,44 +2720,9 @@ impl TypeCheckOps for Checker {
         args: &[Expr],
         named: &[(Ident, Expr)],
         span: Span,
+        node_id: NodeId,
     ) -> Type {
-        let callee = check_call::check_call_resolve_alias(self, callee);
-        // Direct call of a named function: bypass `lookup` so generic
-        // functions are instantiated here rather than rejected as values.
-        let direct_name = match &callee {
-            Expr::Ident { name, .. } => Some(name.clone()),
-            Expr::Path { parts, .. } => Some(parts.join(".")),
-            Expr::Field { obj, name, .. } => {
-                match check_call::check_call_field_callee(
-                    self,
-                    obj,
-                    name.clone(),
-                    args,
-                    named,
-                    span,
-                ) {
-                    Some(t) => return t,
-                    None => {
-                        // Try alias-qualified direct name: `f.write` → `std.fs.write`
-                        if let Expr::Ident { name: obj_name, .. } = &**obj {
-                            Some(format!("{obj_name}.{name}"))
-                        } else {
-                            None
-                        }
-                    }
-                }
-            }
-            _ => None,
-        };
-        if let Some(t) =
-            check_call::check_call_direct_name(self, &direct_name, &callee, args, named, span)
-        {
-            return t;
-        }
-        if let Some(t) = check_call::check_call_path_method(self, &callee, args, named, span) {
-            return t;
-        }
-        check_call::check_call_callee_type(self, &callee, args, named, span)
+        check_call::check_call_expr(self, callee, args, named, span, node_id)
     }
 
     /// Check that the given positional and named arguments match the parameter
@@ -2759,10 +2731,13 @@ impl TypeCheckOps for Checker {
     fn check_method_call(&mut self, call: &MethodCall<'_>) -> Type {
         let (ps, ret, subs) = self.instantiate(call.sig);
         if ps.is_empty() {
-            self.errors.push(error_at(
-                format!("method `{}` takes no arguments", call.method),
-                call.span,
-            ));
+            self.errors.push(
+                error_at(
+                    format!("method `{}` takes no arguments", call.method),
+                    call.span,
+                )
+                .with_code(ErrorCode(66)),
+            );
             return Type::Unit;
         }
         if let Some(promoted) = &call.promoted_recv {
@@ -2785,6 +2760,25 @@ impl TypeCheckOps for Checker {
             call.span,
         );
         self.defer_bounds(call.sig, &subs, call.span);
+        if let Some(target) = call.target {
+            if call.node_id.0 != 0 {
+                let type_args = call
+                    .sig
+                    .generics
+                    .iter()
+                    .map(|g| subs.get(g).cloned().unwrap_or(Type::Unit))
+                    .collect();
+                self.record_resolution(
+                    call.node_id,
+                    Resolution::MethodTarget {
+                        target: target.to_string(),
+                        trait_id: call.trait_id.map(str::to_string),
+                        impl_id: call.impl_id.map(str::to_string),
+                        type_args,
+                    },
+                );
+            }
+        }
         ret
     }
 
@@ -2921,14 +2915,15 @@ impl TypeCheckOps for Checker {
                                     "SQL parameter must be int, float, str, or bool, found `{other}`"
                                 ),
                                 e.span(),
-                            ));
+                            ).with_code(ErrorCode(2)));
                         }
                     }
                 }
             }
         }
         if let Some(msg) = check_sql_static(&static_text) {
-            self.errors.push(error_at(msg, span));
+            self.errors
+                .push(error_at(msg, span).with_code(ErrorCode(2)));
         }
     }
 
@@ -2984,10 +2979,13 @@ impl TypeCheckOps for Checker {
         // `try` inside a closure without an explicit `-> Result/Option`
         // annotation is a compile error (innermost enclosing scope rule).
         if ret_ty.is_none() && Self::expr_contains_try(body) {
-            self.errors.push(error_at(
-                "closure must declare `-> Result<T, E>` to use `try`",
-                body.span(),
-            ));
+            self.errors.push(
+                error_at(
+                    "closure must declare `-> Result<T, E>` to use `try`",
+                    body.span(),
+                )
+                .with_code(ErrorCode(65)),
+            );
         }
         let ret_var = self.unifier.fresh_var_at(body.span(), "closure return");
         let prev_ret = self.current_ret.replace(ret_var.clone());
@@ -3061,34 +3059,6 @@ impl TypeCheckOps for Checker {
         let st = self.check_expr(scrutinee);
         let st = self.unifier.resolve(&st);
         self.check_exhaustive(&st, arms, span);
-        // Sherlock: arms after a catch-all arm can never run. A guard
-        // disqualifies the catch-all (it may fail and fall through), so
-        // only guard-free `_`/binding patterns count. Warning, not error:
-        // the program still runs, but the arm is dead code.
-        fn pat_is_catchall(pat: &zz_span_ast::ast::Pattern) -> bool {
-            match pat {
-                zz_span_ast::ast::Pattern::Wildcard { .. } => true,
-                zz_span_ast::ast::Pattern::Binding { .. } => true,
-                zz_span_ast::ast::Pattern::Or { pats, .. } => pats.iter().any(pat_is_catchall),
-                _ => false,
-            }
-        }
-        let mut seen_catchall = false;
-        for arm in arms {
-            if seen_catchall {
-                self.errors.push(
-                    warning_at(
-                        "unreachable match arm — a previous arm matches everything",
-                        arm.pat.span(),
-                    )
-                    .with_code(ErrorCode(5))
-                    .with_note("remove this arm or move it above the catch-all arm"),
-                );
-            }
-            if arm.guard.is_none() && pat_is_catchall(&arm.pat) {
-                seen_catchall = true;
-            }
-        }
         let mut result: Option<Type> = None;
         let mut saw_arm = false;
         for arm in arms {
@@ -3109,7 +3079,7 @@ impl TypeCheckOps for Checker {
                     self.errors.push(error_at(
                         "match guard uses an expression native builds cannot evaluate",
                         bad,
-                    ).with_note(
+                    ).with_code(ErrorCode(62)).with_note(
                         "hint: guards support pattern bindings, literals, and operators only; move calls, strings, or field access into the arm body with if/else",
                     ));
                 }
@@ -3185,7 +3155,7 @@ impl TypeCheckOps for Checker {
                         error_at(
                             format!("`?` on `Option` cannot propagate through a function returning `{other}`"),
                             span,
-                        )
+                        ).with_code(ErrorCode(65))
                         .with_note(format!(
                             "to use `?` here, change the return type to `Option<{t}>`"
                         )),
@@ -3223,7 +3193,7 @@ impl TypeCheckOps for Checker {
                                          hint: add `impl {ein} {{ func convert_to_{eout}(self) -> {eout} {{ ... }} }}`",
                                     ),
                                     span,
-                                ));
+                                ).with_code(ErrorCode(24)));
                             }
                             _ => {
                                 // Defensive: V1 registration rejects a second
@@ -3238,7 +3208,7 @@ impl TypeCheckOps for Checker {
                                         hits.len()
                                     ),
                                     span,
-                                ));
+                                ).with_code(ErrorCode(24)));
                             }
                         }
                     }
@@ -3254,7 +3224,7 @@ impl TypeCheckOps for Checker {
                         error_at(
                             format!("`?` on `Result` cannot propagate through a function returning `{other}`"),
                             span,
-                        )
+                        ).with_code(ErrorCode(65))
                         .with_note(format!(
                             "to use `?` here, change the return type to `Result<{t}, {e}>`"
                         )),
@@ -3263,15 +3233,19 @@ impl TypeCheckOps for Checker {
                 }
             },
             Type::Var(_) => {
-                self.errors.push(error_at(
-                    "cannot use `?` on a value whose type could not be inferred",
-                    span,
-                ));
+                self.errors.push(
+                    error_at(
+                        "cannot use `?` on a value whose type could not be inferred",
+                        span,
+                    )
+                    .with_code(ErrorCode(65)),
+                );
                 Type::Error
             }
             other => {
                 self.errors.push(
                     error_at(format!("cannot use `?` on a value of type `{other}`"), span)
+                        .with_code(ErrorCode(65))
                         .with_note(format!(
                             "`?` unwraps `Result`/`Option`; `{other}` is neither — remove the `?`"
                         )),
@@ -3439,7 +3413,7 @@ impl TypeCheckOps for Checker {
     fn bind_pattern(&mut self, pat: &Pattern, ty: &Type) {
         match pat {
             Pattern::Wildcard { .. } => {}
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 self.define_at(&name.name, ty.clone(), name.span);
                 // Record the binding in the flow-sensitive narrowing map so
                 // lookups inside this scope (match-arm / if-let body) resolve
@@ -3461,7 +3435,7 @@ impl TypeCheckOps for Checker {
                     self.new_bindings.insert(name.name.clone(), ty.clone());
                 }
             }
-            Pattern::Literal { value, span } => {
+            Pattern::Literal { value, span, .. } => {
                 let lit_t = match value {
                     Lit::Int(_) => Type::Int,
                     Lit::Float(_) => Type::Float,
@@ -3472,10 +3446,12 @@ impl TypeCheckOps for Checker {
                     self.report_mismatch(e, *span);
                 }
             }
-            Pattern::Variant { name, arg, span } => {
+            Pattern::Variant {
+                name, arg, span, ..
+            } => {
                 self.bind_pattern_variant(name, arg, *span, ty);
             }
-            Pattern::Or { pats, span } => {
+            Pattern::Or { pats, span, .. } => {
                 if pats.is_empty() {
                     return;
                 }
@@ -3510,10 +3486,10 @@ impl TypeCheckOps for Checker {
                     let alt_names: std::collections::HashSet<String> =
                         alt_map.keys().cloned().collect();
                     if alt_names != first_names {
-                        self.errors.push(error_at(
-                            "or-pattern alternatives must bind the same names",
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at("or-pattern alternatives must bind the same names", *span)
+                                .with_code(ErrorCode(22)),
+                        );
                         continue;
                     }
                     for (name, alt_ty) in alt_map {
@@ -3525,19 +3501,22 @@ impl TypeCheckOps for Checker {
                     }
                 }
             }
-            Pattern::Tuple { pats, span } => {
+            Pattern::Tuple { pats, span, .. } => {
                 let rt = self.unifier.resolve(ty);
                 match rt {
                     Type::Tuple(inner_types) => {
                         if pats.len() != inner_types.len() {
-                            self.errors.push(error_at(
-                                format!(
-                                    "expected tuple with {} elements, found {}",
-                                    inner_types.len(),
-                                    pats.len()
-                                ),
-                                *span,
-                            ));
+                            self.errors.push(
+                                error_at(
+                                    format!(
+                                        "expected tuple with {} elements, found {}",
+                                        inner_types.len(),
+                                        pats.len()
+                                    ),
+                                    *span,
+                                )
+                                .with_code(ErrorCode(22)),
+                            );
                         } else {
                             for (pat, inner_ty) in pats.iter().zip(inner_types.iter()) {
                                 self.bind_pattern(pat, inner_ty);
@@ -3552,12 +3531,15 @@ impl TypeCheckOps for Checker {
                         }
                     }
                     other => {
-                        self.errors.push(error_at(
-                            format!(
+                        self.errors.push(
+                            error_at(
+                                format!(
                                 "cannot destructure a value of type `{other}` into a tuple pattern"
                             ),
-                            *span,
-                        ));
+                                *span,
+                            )
+                            .with_code(ErrorCode(22)),
+                        );
                     }
                 }
             }
@@ -3602,7 +3584,7 @@ impl TypeCheckOps for Checker {
                 Some(p) => Some((p.as_ref().clone(), (**t).clone())),
                 None => {
                     self.errors.push(
-                        error_at("`.ok` pattern requires an argument", span)
+                        error_at("`.ok` pattern requires an argument", span).with_code(ErrorCode(22))
                         .with_note(
                             "`.ok` always carries a value — write `.ok(v)` to use it or `.ok(_)` to ignore it",
                         )
@@ -3620,7 +3602,7 @@ impl TypeCheckOps for Checker {
                 Some(p) => Some((p.as_ref().clone(), (**e).clone())),
                 None => {
                     self.errors.push(
-                        error_at("`.err` pattern requires an argument", span)
+                        error_at("`.err` pattern requires an argument", span).with_code(ErrorCode(22))
                         .with_note(
                             "`.err` always carries a value — write `.err(e)` to use it or `.err(_)` to ignore it",
                         )
@@ -3655,7 +3637,8 @@ impl TypeCheckOps for Checker {
                 let mut diag = error_at(
                     format!("pattern `.{vname}` does not match a value of type `{other}`"),
                     span,
-                );
+                )
+                .with_code(ErrorCode(63));
                 // Sherlock hints: point at the right variant family
                 // for the scrutinee type (#247 follow-up).
                 let hint: Option<String> = match (other, vname) {
@@ -3735,7 +3718,7 @@ impl TypeCheckOps for Checker {
                                 "`.{vname}` pattern requires an argument (variant `{ename}.{vname}` holds a value)"
                             ),
                             span,
-                        ));
+                        ).with_code(ErrorCode(22)));
                         None
                     }
                 }
@@ -3750,7 +3733,7 @@ impl TypeCheckOps for Checker {
                             "`.{vname}` pattern takes no argument (variant `{ename}.{vname}` holds no value)"
                         ),
                         span,
-                    ));
+                    ).with_code(ErrorCode(22)));
                 }
                 None
             }
@@ -3771,7 +3754,7 @@ impl TypeCheckOps for Checker {
             Some(p) => Some((p.as_ref().clone(), (*inner).clone())),
             None => {
                 self.errors.push(
-                    error_at("`.some` pattern requires an argument", span)
+                    error_at("`.some` pattern requires an argument", span).with_code(ErrorCode(22))
                         .with_note(
                             "`.some` always carries a value — write `.some(v)` to use it or `.some(_)` to ignore it",
                         )
@@ -3799,6 +3782,7 @@ impl TypeCheckOps for Checker {
             // in the arm body, so named payloads get the
             // error + notes and the user edits by hand.
             let mut diag = error_at("`.none` pattern takes no argument", span)
+                .with_code(ErrorCode(22))
                 .with_note("`.none` carries no value — write `.none`");
             if matches!(arg.as_deref(), Some(Pattern::Wildcard { .. })) {
                 diag = diag
@@ -3816,381 +3800,69 @@ impl TypeCheckOps for Checker {
         if matches!(self.unifier.resolve(st), Type::Error) {
             return;
         }
-        // A wildcard or binding pattern matches every value, so either makes
-        // the match exhaustive (a binding binds whatever the scrutinee holds).
-        fn pat_is_wildcard(pat: &Pattern) -> bool {
-            match pat {
-                Pattern::Wildcard { .. } | Pattern::Binding { .. } => true,
-                Pattern::Or { pats, .. } => pats.iter().any(pat_is_wildcard),
-                _ => false,
-            }
-        }
-        // A wildcard/binding arm with a guard does not satisfy exhaustiveness:
-        // the guard may reject every value. Only unguarded wildcard/binding
-        // arms certify coverage (Phase 0 item 0.1).
-        if arms
-            .iter()
-            .any(|a| pat_is_wildcard(&a.pat) && a.guard.is_none())
-        {
-            return;
-        }
-        // Enum exhaustiveness needs owned names (the signature table
-        // can't lend `&str`s past the borrow), so enums take a separate
-        // path from the static `&str` tables above.
-        if let Type::Enum(ename, _) = st {
-            let needs: Vec<String> = self
+        let enum_variants: Vec<(String, Option<Type>)> = match st {
+            Type::Enum(ename, _) => self
                 .enums
                 .get(ename)
-                .map(|s| s.variants.iter().map(|(v, _)| v.clone()).collect())
-                .unwrap_or_default();
-            if needs.is_empty() {
-                // Unknown enum (no registered signature): can't verify,
-                // don't cascade.
-                return;
-            }
-            let mut have: Vec<String> = Vec::new();
-            for a in arms {
-                // Guards never contribute coverage: an arm with a guard may
-                // reject every value, so only unguarded arms are counted
-                // (Phase 0 item 0.1).
-                if a.guard.is_none() {
-                    pat_tags(&a.pat, &mut have);
-                }
-            }
-            let missing: Vec<&String> = needs.iter().filter(|n| !have.contains(n)).collect();
-            if !missing.is_empty() {
-                let missing_str = missing
-                    .iter()
-                    .map(|m| format!("`.{m}`"))
-                    .collect::<Vec<_>>()
-                    .join(" or ");
-                let mut diag = error_at(
-                    format!("non-exhaustive match: missing {missing_str} (or add a `_` arm)"),
-                    span,
-                )
-                .with_code(ErrorCode(4));
-                // Add a fixit for each missing arm, plus a wildcard arm.
-                let mut alts: Vec<String> = Vec::new();
-                for m in &missing {
-                    alts.push(format!("`{m} => ()`"));
-                }
-                alts.push("`_ => ()`".to_string());
-                if alts.len() == 1 {
-                    diag = diag.with_fixit(FixIt::safe(
-                        span,
-                        format!("{} => () {{}}", missing[0]),
-                        "add missing arm",
-                    ));
-                } else {
-                    diag = diag.with_fixit(FixIt::ambiguous(
-                        span,
-                        format!("{} => () {{}}", missing[0]),
-                        "add missing arm",
-                        alts,
-                    ));
-                }
-                diag = diag.with_note(format!(
-                    "add arm(s) for {missing_str} or a `_` wildcard arm"
-                ));
-                self.errors.push(diag);
-            }
-            return;
-        }
-        let needs: Option<Vec<&str>> = match st {
-            Type::Option(_) => Some(vec!["some", "none"]),
-            Type::Result(_, _) => Some(vec!["ok", "err"]),
-            Type::Bool => Some(vec!["true", "false"]),
-            Type::Int | Type::Float | Type::Str | Type::Unit => {
-                // Mismatch-first: variant arms on a plain scalar get their
-                // mismatch errors from bind_pattern; skip the wildcard noise
-                // here so the real error leads (#247).
-                let has_variant = arms.iter().any(|a| {
-                    fn has_variant_pat(pat: &Pattern) -> bool {
-                        match pat {
-                            Pattern::Variant { .. } => true,
-                            Pattern::Or { pats, .. } => pats.iter().any(has_variant_pat),
-                            _ => false,
-                        }
-                    }
-                    has_variant_pat(&a.pat)
-                });
-                if !has_variant {
-                    self.errors.push(error_at(
-                        format!("match on `{st}` requires a `_` wildcard arm"),
-                        span,
-                    ));
-                }
-                return;
-            }
-            _ => return,
+                .map(|s| s.variants.clone())
+                .unwrap_or_default(),
+            _ => Vec::new(),
         };
-        let Some(needs) = needs else { return };
-        fn pat_tags(pat: &Pattern, out: &mut Vec<String>) {
-            match pat {
-                Pattern::Variant { name, .. } => out.push(name.clone()),
-                Pattern::Literal {
-                    value: Lit::Bool(b),
-                    ..
-                } => out.push(if *b { "true" } else { "false" }.to_string()),
-                Pattern::Or { pats, .. } => {
-                    for p in pats {
-                        pat_tags(p, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut have: Vec<String> = Vec::new();
-        for a in arms {
-            // Guards never contribute coverage (Phase 0 item 0.1).
-            if a.guard.is_none() {
-                pat_tags(&a.pat, &mut have);
-            }
-        }
-        let missing: Vec<&str> = needs
-            .iter()
-            .filter(|n| !have.iter().any(|h| h == *n))
-            .copied()
-            .collect();
-        if !missing.is_empty() {
-            let missing = missing
+        let analysis = exhaustive::analyze_match(arms, st, &enum_variants);
+
+        // Guards never count as coverage: if the match is exhaustive only
+        // when guarded arms are counted, say so on every missing witness.
+        // The second analysis pass is only needed when there actually are
+        // missing witnesses to annotate.
+        let guard_note = if !analysis.exhaustive && !analysis.missing.is_empty() {
+            let arms_counting_guards: Vec<zz_span_ast::ast::MatchArm> = arms
                 .iter()
-                .map(|m| format!("`.{m}`"))
-                .collect::<Vec<_>>()
-                .join(" or ");
-            self.errors.push(error_at(
-                format!("non-exhaustive match: missing {missing} (or add a `_` arm)"),
-                span,
-            ));
-        }
-
-        // Phase 0 item 0.2: redundant-arm detection.
-        // A later top-level wildcard/binding arm is redundant if an earlier
-        // unguarded arm already covered everything. Payload-carrying patterns
-        // under the same variant (e.g. .some("done"|"yes") then .some(_))
-        // are NOT redundant — they may match different payloads.
-        let mut seen_top_wildcard: bool = false;
-        for a in arms {
-            if a.guard.is_some() {
-                continue;
-            }
-            match &a.pat {
-                Pattern::Wildcard { .. } | Pattern::Binding { .. } => {
-                    if seen_top_wildcard {
-                        self.errors.push(
-                            error_at(
-                                "unreachable pattern: already covered by an earlier arm",
-                                a.pat.span(),
-                            )
-                            .with_code(ErrorCode(5)),
-                        );
-                    }
-                    seen_top_wildcard = true;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// True if `pat` matches every value of its type: a wildcard, a binding,
-    /// or an `or`-pattern containing one, or a tuple whose every element is
-    /// itself a catch-all.
-    fn pat_covers_all(&self, pat: &Pattern) -> bool {
-        match pat {
-            Pattern::Wildcard { .. } | Pattern::Binding { .. } => true,
-            Pattern::Or { pats, .. } => pats.iter().any(|p| self.pat_covers_all(p)),
-            Pattern::Tuple { pats, .. } => pats.iter().all(|p| self.pat_covers_all(p)),
-            _ => false,
-        }
-    }
-
-    /// Determine which top-level constructors of `ty` are NOT covered by
-    /// `pats` (a list of unguarded patterns). Returns `None` when `ty` can't
-    /// be analyzed conservatively (assume covered), or `Some(missing)` when
-    /// constructors are provably absent. Nested constructors are checked
-    /// recursively (Maranget-style specialization).
-    fn missing_patterns(&self, pats: &[&Pattern], ty: &Type) -> Option<Vec<String>> {
-        use zz_span_ast::ast::Lit;
-        // Flatten `or`-patterns: `a | b` covers whatever `a` or `b` covers.
-        let flat: Vec<&Pattern> = pats.iter().copied().flat_map(|p| self.or_alt(p)).collect();
-        // Catch-all present → nothing missing.
-        if flat.iter().any(|p| self.pat_covers_all(p)) {
-            return Some(Vec::new());
-        }
-        match ty {
-            Type::Enum(ename, _) => self.missing_patterns_enum(ename, &flat),
-            Type::Option(inner) => {
-                let has_none = flat
-                    .iter()
-                    .any(|p| matches!(p, Pattern::Variant { name, .. } if name == "none"));
-                let some_sub: Vec<&Pattern> = flat
-                    .iter()
-                    .filter(|p| matches!(p, Pattern::Variant { name, .. } if name == "some"))
-                    .copied()
-                    .collect();
-                let mut missing = Vec::new();
-                if !has_none {
-                    missing.push(".none".to_string());
-                }
-                if !some_sub.is_empty() {
-                    let inner_ty = &**inner;
-                    let args: Vec<Pattern> = some_sub.iter().map(|p| self.variant_arg(p)).collect();
-                    let args: Vec<&Pattern> = args.iter().collect();
-                    if let Some(m) = self.missing_patterns(&args, inner_ty) {
-                        if !m.is_empty() {
-                            missing.push(format!(".some ({})", m.join(", ")));
-                        }
-                    }
-                } else if missing.is_empty() {
-                    // `.none` present but no `.some` at all → missing .some.
-                    missing.push(".some".to_string());
-                }
-                Some(missing)
-            }
-            Type::Result(ok, _err) => {
-                let has_err = flat
-                    .iter()
-                    .any(|p| matches!(p, Pattern::Variant { name, .. } if name == "err"));
-                let ok_sub: Vec<&Pattern> = flat
-                    .iter()
-                    .filter(|p| matches!(p, Pattern::Variant { name, .. } if name == "ok"))
-                    .copied()
-                    .collect();
-                let mut missing = Vec::new();
-                if !has_err {
-                    missing.push(".err".to_string());
-                }
-                if !ok_sub.is_empty() {
-                    let args: Vec<Pattern> = ok_sub.iter().map(|p| self.variant_arg(p)).collect();
-                    let args: Vec<&Pattern> = args.iter().collect();
-                    if let Some(m) = self.missing_patterns(&args, ok) {
-                        if !m.is_empty() {
-                            missing.push(format!(".ok ({})", m.join(", ")));
-                        }
-                    }
-                } else if missing.is_empty() {
-                    missing.push(".ok".to_string());
-                }
-                Some(missing)
-            }
-            Type::Bool => {
-                let has_true = flat.iter().any(|p| {
-                    matches!(
-                        p,
-                        Pattern::Literal {
-                            value: Lit::Bool(b),
-                            ..
-                        } if *b
-                    )
-                });
-                let has_false = flat.iter().any(|p| {
-                    matches!(
-                        p,
-                        Pattern::Literal {
-                            value: Lit::Bool(b),
-                            ..
-                        } if !*b
-                    )
-                });
-                let mut missing = Vec::new();
-                if !has_true {
-                    missing.push("true".to_string());
-                }
-                if !has_false {
-                    missing.push("false".to_string());
-                }
-                Some(missing)
-            }
-            Type::Tuple(_ts) => {
-                // A tuple domain is covered only if a catch-all pattern is
-                // present (handled by `pat_covers_all` above, which returns
-                // early). Without one, literal tuple patterns cover only
-                // finitely many points of an open domain, so the match is
-                // non-exhaustive.
-                Some(vec!["tuple pattern".to_string()])
-            }
-            Type::Int
-            | Type::Float
-            | Type::Str
-            | Type::Unit
-            | Type::Never
-            | Type::Var(_)
-            | Type::Named(_) => {
-                let has_literal = flat.iter().any(|p| matches!(p, Pattern::Literal { .. }));
-                if has_literal {
-                    Some(vec!["`_` wildcard arm".to_string()])
-                } else {
-                    Some(Vec::new())
-                }
-            }
-            _ => Some(Vec::new()), // opaque / function / etc.: assume covered
-        }
-    }
-
-    /// Check missing patterns for an enum type: list variants with no
-    /// matching arm, recursing into payload types.
-    fn missing_patterns_enum(&self, ename: &str, flat: &[&Pattern]) -> Option<Vec<String>> {
-        let variants: Vec<(String, Option<Type>)> = self
-            .enums
-            .get(ename)
-            .map(|s| {
-                s.variants
-                    .iter()
-                    .map(|(v, p)| (v.clone(), p.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if variants.is_empty() {
-            // Unknown enum: can't verify, assume covered.
-            return Some(Vec::new());
-        }
-        let mut missing = Vec::new();
-        for (vname, payload) in &variants {
-            let sub: Vec<&Pattern> = flat
-                .iter()
-                .filter(|p| matches!(p, Pattern::Variant { name, .. } if name == vname))
-                .copied()
+                .map(|a| {
+                    let mut a = a.clone();
+                    a.guard = None;
+                    a
+                })
                 .collect();
-            if sub.is_empty() {
-                missing.push(format!(".{vname}"));
-                continue;
-            }
-            // Recurse: variant arms must cover the payload type.
-            let payload_ty = payload.clone().unwrap_or(Type::Unit);
-            let args: Vec<Pattern> = sub.iter().map(|p| self.variant_arg(p)).collect();
-            let args: Vec<&Pattern> = args.iter().collect();
-            if let Some(m) = self.missing_patterns(&args, &payload_ty) {
-                if !m.is_empty() {
-                    missing.push(format!(".{vname} ({})", m.join(", ")));
-                }
-            }
-        }
-        Some(missing)
-    }
+            let counting_guards =
+                exhaustive::analyze_match(&arms_counting_guards, st, &enum_variants);
+            counting_guards.exhaustive
+        } else {
+            false
+        };
 
-    /// Flatten an `or`-pattern into its alternatives (non-or patterns pass
-    /// through unchanged).
-    fn or_alt<'a>(&self, pat: &'a Pattern) -> Vec<&'a Pattern> {
-        match pat {
-            Pattern::Or { pats, .. } => {
-                let mut out = Vec::new();
-                for p in pats {
-                    out.extend(self.or_alt(p));
-                }
-                out
+        // Non-exhaustive: report each missing constructor as a named witness.
+        for w in analysis.missing.iter() {
+            let snippet = exhaustive::pat_snippet(w);
+            let mut diag = error_at(
+                format!("non-exhaustive match: pattern `{snippet}` not covered"),
+                span,
+            )
+            .with_code(ErrorCode(4))
+            .with_note(format!("add arm(s) for {snippet} or a `_` wildcard arm"));
+            if guard_note {
+                diag = diag.with_note(format!(
+                    "the arm covering `{snippet}` is guarded, so it does not count toward exhaustiveness"
+                ));
             }
-            p => vec![p],
+            if analysis.missing.len() == 1 {
+                diag = diag.with_fixit(FixIt::safe(
+                    span,
+                    format!("{snippet} => () {{}}"),
+                    "add missing arm",
+                ));
+            }
+            self.errors.push(diag);
         }
-    }
 
-    /// Extract the argument pattern of a variant pattern `.V(arg)`, or a
-    /// wildcard if the variant has no payload.
-    fn variant_arg(&self, pat: &Pattern) -> Pattern {
-        match pat {
-            Pattern::Variant { arg: Some(a), .. } => (**a).clone(),
-            _ => Pattern::Wildcard {
-                span: Span::new(0, 0),
-            },
+        // Redundant arms: each unreachable arm reported exactly once.
+        for &i in &analysis.redundant {
+            self.errors.push(
+                warning_at(
+                    "unreachable match arm: already covered by an earlier arm",
+                    arms[i].pat.span(),
+                )
+                .with_code(ErrorCode(5)),
+            );
         }
     }
 
@@ -4231,6 +3903,7 @@ impl TypeCheckOps for Checker {
                     ),
                     span,
                 )
+                .with_code(ErrorCode(13))
                 .with_code(ErrorCode(13)),
             );
             return Some(Type::Enum(
@@ -4269,6 +3942,7 @@ impl TypeCheckOps for Checker {
                             ),
                                 span,
                             )
+                            .with_code(ErrorCode(68))
                             .with_code(ErrorCode(68)),
                         );
                         for arg in args {
@@ -4292,6 +3966,7 @@ impl TypeCheckOps for Checker {
                             ),
                             span,
                         )
+                        .with_code(ErrorCode(68))
                         .with_code(ErrorCode(68)),
                     );
                     for arg in args {
@@ -4315,6 +3990,7 @@ impl TypeCheckOps for Checker {
                             ),
                             span,
                         )
+                        .with_code(ErrorCode(68))
                         .with_code(ErrorCode(68)),
                     );
                 }
@@ -4401,7 +4077,12 @@ impl TypeCheckOps for Checker {
         // Dead-mutation lint (#278): value-typed params mutated without
         // ever being observed. Runs on the AST after the body checks so
         // it sees the final program even when type errors exist.
-        zz_lints::value_lint::lint_dead_param_mutation(&sig.params, body, &mut self.errors);
+        zz_lints::value_lint::lint_dead_param_mutation(
+            &sig.params,
+            body,
+            &mut self.errors,
+            &self.levels,
+        );
         // D4 R1: check-then-act on state variables within this function body.
         crate::check_stmt::check_r1_in_block(self, body);
         let z19 = crate::check_stmt::check_z0019_in_block(self, body);

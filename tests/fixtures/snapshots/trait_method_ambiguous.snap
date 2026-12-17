@@ -1,0 +1,13 @@
+first module that broke: <path> <path>
+
+error: Z0020: method `draw` is ambiguous for type parameter `T`: provided by `trait_method_ambiguous.Draw` and `trait_method_ambiguous.Paint`
+
+--> <path>
+|
+14 | return x.draw()
+| ^^^^^^^^
+
+warning: unused private function `trait_method_ambiguous.total`, consider prefixing with `_trait_method_ambiguous.total` or removing it
+
+= function is never called or referenced
+zz: 1 file(s) failed type-check

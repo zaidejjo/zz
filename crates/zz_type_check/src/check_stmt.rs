@@ -27,19 +27,20 @@ pub(crate) fn check_stmt(checker: &mut Checker, stmt: &Stmt) -> Type {
             pub_: _,
             is_const,
             is_state,
+            ..
         } => check_stmt_decl(checker, name, ty, value, *span, *is_const, *is_state),
         Stmt::Import {
             path,
             alias,
             items,
             span,
-            pub_: _,
+            ..
         } => check_stmt_import(checker, path, alias, items, *span),
         Stmt::Func { span, .. } => check_stmt_func(checker, stmt, *span),
         Stmt::ExternBlock { .. } => Type::Unit,
-        Stmt::Link { lib, span } => check_stmt_link(checker, lib, *span),
+        Stmt::Link { lib, span, .. } => check_stmt_link(checker, lib, *span),
         Stmt::Impl { name, methods, .. } => check_stmt_impl(checker, name, methods),
-        Stmt::Return { value, span } => check_stmt_return(checker, value, *span),
+        Stmt::Return { value, span, .. } => check_stmt_return(checker, value, *span),
         Stmt::Expr(e) => check_stmt_expr(checker, e),
         Stmt::Struct { .. } => Type::Unit,
         Stmt::TypeAlias { .. } => Type::Unit,
@@ -52,27 +53,26 @@ pub(crate) fn check_stmt(checker: &mut Checker, stmt: &Stmt) -> Type {
             iter,
             body,
             span,
+            ..
         } => check_stmt_for(checker, vars, iter, body, *span),
-        Stmt::Break { span } => check_stmt_break(checker, *span),
-        Stmt::Continue { span } => check_stmt_continue(checker, *span),
-        Stmt::Defer { expr, span } => check_stmt_defer(checker, expr, *span),
-        Stmt::Destructure {
-            pat,
-            value,
-            span: _,
-        } => check_stmt_destructure(checker, pat, value),
+        Stmt::Break { span, .. } => check_stmt_break(checker, *span),
+        Stmt::Continue { span, .. } => check_stmt_continue(checker, *span),
+        Stmt::Defer { expr, span, .. } => check_stmt_defer(checker, expr, *span),
+        Stmt::Destructure { pat, value, .. } => check_stmt_destructure(checker, pat, value),
         Stmt::Assign {
             target,
             value,
             span,
+            ..
         } => check_stmt_assign(checker, target, value, *span),
         Stmt::CompoundAssign {
             target,
             op,
             value,
             span,
+            ..
         } => check_stmt_compound_assign(checker, target, *op, value, *span),
-        Stmt::Atomic { body, span: _ } => {
+        Stmt::Atomic { body, .. } => {
             // D3: entering an `atomic { }` block increments the depth
             // counter. Blocking natives are rejected inside.
             // Propagate the body's type so a `return`/`break`/`continue`
@@ -462,8 +462,10 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
             let vt = checker.check_expr_impl(v);
             if let Err(mut e) = checker.unifier.unify(&vt, &ret) {
                 if !checker.report_result_return_hint(&vt, &ret, v.span()) {
-                    // Point at the declared return type as a secondary label;
-                    // the primary caret already covers the value.
+                    // Point at the value ("found str here") and at the
+                    // declared return type ("expected int here") so both
+                    // ends of the mismatch are visible (probe 7).
+                    e.left_span = Some(v.span());
                     e.right_span = checker.current_ret_span;
                     checker.report_mismatch(e, v.span());
                 }
@@ -661,6 +663,7 @@ fn check_stmt_assign(checker: &mut Checker, target: &Expr, value: &Expr, span: S
                 // statement) and name the target, so `p.x = "s"` reads
                 // "expected `int` for `field `x``, found `str`".
                 e.context = assignment_context(target);
+                e.left_span = Some(value.span());
                 e.right_span = Some(target.span());
                 checker.report_mismatch(e, value.span());
             } else {

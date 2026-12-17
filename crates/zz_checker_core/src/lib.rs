@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use zz_arena::Interner;
-use zz_diag_core::{error_at, ErrorCode, RawDiag, SecondaryLabel};
-use zz_span_ast::ast::{Stmt, Ty};
+use zz_diag_core::{error_at, ErrorCode, LevelSet, RawDiag, SecondaryLabel};
+use zz_span_ast::ast::{NodeId, Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
 use zz_unify::{Snapshot, Unifier, UnifyError, VarOrigin};
@@ -241,6 +241,26 @@ pub fn trait_type_key(ty: &Type) -> Option<String> {
     }
 }
 
+/// Canonical registry key for a concrete trait impl: the trait key and the
+/// implementing type's key (see [`trait_type_key`]).
+pub type ImplKey = (String, String);
+
+/// One registered `impl Trait for Type`: the implemented method signatures,
+/// the declaration span (for overlap/orphan diagnostics), and the module that
+/// owns the impl (for the orphan rule).
+#[derive(Debug, Clone, Default)]
+pub struct ImplEntry {
+    /// Method name → signature, with `Self` substituted to the implementing
+    /// type. Registered so `recv.method()` resolves and bodies type-check.
+    pub methods: HashMap<String, FuncSig>,
+    /// Span of the `impl` declaration, used to point diagnostics at both
+    /// sides of an overlap/orphan conflict.
+    pub span: Span,
+    /// Module that declares the impl. Empty until the checker plumbs current
+    /// module through Pass 1b (filled in by the orphan-rule task).
+    pub module: String,
+}
+
 /// A registered type alias: type parameters and the target type with
 /// parameters as `Type::Named` (e.g. `type Pair<T> = (T, T)` stores
 /// `Tuple([Named("T"), Named("T")])`). Uses resolve to the target, so
@@ -295,6 +315,69 @@ pub struct ShadowProbe {
     pub referenced: bool,
 }
 
+/// One decision the checker made for an AST node, carried to consumers so
+/// they never re-resolve it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    /// Direct call or qualified path call resolved to `target`.
+    CallTarget {
+        target: String,
+        /// Resolved type arguments for a generic instantiation (empty if
+        /// non-generic).
+        type_args: Vec<Type>,
+    },
+    /// Dot/field-receiver call resolved to a method. `trait_id` is set for a
+    /// generic receiver dispatched through a trait bound; `impl_id` names
+    /// the concrete impl target when known.
+    MethodTarget {
+        target: String,
+        trait_id: Option<String>,
+        impl_id: Option<String>,
+        type_args: Vec<Type>,
+    },
+    /// Struct field access resolved to a field slot.
+    FieldIndex {
+        struct_name: String,
+        field: String,
+        index: usize,
+    },
+    /// Enum variant construction or unit-variant value.
+    VariantId {
+        enum_name: String,
+        variant: String,
+        index: usize,
+    },
+    /// Generic function/method instantiation recorded at the callee node.
+    Instantiation {
+        target: String,
+        type_args: Vec<Type>,
+    },
+    /// Primitive coercion inserted on an argument expression.
+    Coercion { arg_span: Span, param: String },
+}
+
+/// Per-node resolution table produced by the checker.
+pub type Resolutions = HashMap<NodeId, Resolution>;
+
+/// The actual key a [`lookup_std`] hit matched in `map`: the as-written
+/// spelling first, then canonical `std.*`, then the `std.`-stripped key.
+pub fn lookup_std_key<V>(map: &HashMap<String, V>, name: &str) -> Option<String> {
+    if map.contains_key(name) {
+        return Some(name.to_string());
+    }
+    if let Some(canon) = canonical_std_name(name) {
+        if map.contains_key(&canon) {
+            return Some(canon);
+        }
+    }
+    if let Some(stripped) = name.strip_prefix("std.") {
+        if map.contains_key(stripped) {
+            return Some(stripped.to_string());
+        }
+    }
+    None
+}
+
 /// A primitive coercion recorded while checking call arguments.
 #[derive(Debug, Clone)]
 pub enum Coercion {
@@ -324,6 +407,8 @@ pub struct CheckResult {
     /// Top-level user trait declarations.
     pub traits: HashMap<String, TraitSig>,
     /// Trait name → implementing type keys (all impls in this program).
+    /// Kept in sync with the checker's `impl_table`; the persisted form
+    /// mirrored into `TypedProgram` and consumed by downstream passes.
     pub trait_impls: HashMap<String, Vec<String>>,
     /// `try` site span → conversion impl span (`None` = identity).
     pub try_resolutions: HashMap<Span, Option<Span>>,
@@ -357,6 +442,8 @@ pub struct CheckResult {
     /// (currently only Int→Float). Consumed by downstream passes (HIR,
     /// native codegen) to insert casts without re-deriving them.
     pub coercions: Vec<Coercion>,
+    /// Per-node resolutions (calls, methods, fields, variants, coercions).
+    pub resolutions: Resolutions,
 }
 
 /// One binding recorded for unused-variable warnings.
@@ -447,6 +534,10 @@ pub struct Checker {
     /// to build method dispatch tables. Appended in declaration order and
     /// deduplicated by the checker.
     pub trait_impls: HashMap<String, Vec<String>>,
+    /// Trait impl registry keyed by `(trait_key, type_key)` → `ImplEntry`.
+    /// Authoritative source for `implements_trait`, overlap/coherence, and the
+    /// orphan rule; carries the impl's span and owning module.
+    pub impl_table: HashMap<ImplKey, ImplEntry>,
     /// Extension methods (separate table): (TypeName, method) → (sig, def span).
     /// Holds `impl` on builtins and cross-type extensions. Lookup priority:
     /// inherent (`funcs`) → extension (here) → stdlib namespace.
@@ -622,7 +713,13 @@ pub struct Checker {
     /// Used by the HIR builder to attach a resolved `Type` to every AST node.
     /// Keyed by [`SpanKey`] (function + span): bare spans collide across
     /// modules since every file restarts offsets at 0.
+    ///
+    /// Deprecated: prefer [`resolutions`](Self::resolutions) for call/method/
+    /// field/variant targets; `span_types` is kept as a compatibility shim
+    /// and will be removed in a future release.
     pub span_types: std::collections::HashMap<SpanKey, Type>,
+    /// Per-node resolution table produced during checking.
+    pub resolutions: Resolutions,
     /// Native libraries requested via `@link`, in source order, deduped.
     pub link_libs: Vec<String>,
     /// Extern `extern "C"` symbols declared this run: C symbol → defining span.
@@ -635,6 +732,9 @@ pub struct Checker {
     pub extern_symbols: std::collections::HashMap<String, Span>,
     /// Per-domain state (route lints, future lints), keyed by type.
     pub domain: DomainState,
+    /// Per-group lint levels, threaded from the CLI (`--allow`/`--deny`/`--warn`)
+    /// into lint emission sites. Defaults every group to `Warn`.
+    pub levels: LevelSet,
     /// Enclosing-item scope stack for [`SpanKey`] recording. Holds the
     /// top-level function (or `Type.method`) whose body is being checked;
     /// empty at top level (keys then use [`TOP_SCOPE`]).
@@ -691,13 +791,10 @@ impl Checker {
     /// `trait_name`? Bound checking for `<T: Draw>` funnels through here so
     /// every call site agrees with codegen about what counts as an impl.
     pub fn implements_trait(&self, ty: &Type, trait_name: &str) -> bool {
-        match trait_type_key(ty) {
-            Some(key) => self
-                .trait_impls
-                .get(trait_name)
-                .is_some_and(|types| types.iter().any(|t| t == &key)),
-            None => false,
-        }
+        let Some(key) = trait_type_key(ty) else {
+            return false;
+        };
+        self.impl_table.contains_key(&(trait_name.to_string(), key))
     }
 
     /// Scope-qualified key for an expression span under the item currently
@@ -761,6 +858,24 @@ impl Checker {
             alias_expanding: Vec::new(),
             enums,
             traits: initial_traits,
+            // Seed the authoritative impl_table from the seeded pub impls so
+            // `implements_trait` finds cross-module impls too. `trait_impls`
+            // is kept as the downstream-mirrored persisted form.
+            impl_table: initial_trait_impls
+                .iter()
+                .flat_map(|(trait_name, types)| {
+                    types.iter().map(move |type_key| {
+                        (
+                            (trait_name.clone(), type_key.clone()),
+                            ImplEntry {
+                                methods: HashMap::new(),
+                                span: Span::new(0, 0),
+                                module: String::new(),
+                            },
+                        )
+                    })
+                })
+                .collect(),
             trait_impls: initial_trait_impls,
             ext_methods: HashMap::new(),
             convert_impls: HashMap::new(),
@@ -802,6 +917,7 @@ impl Checker {
             import_aliases: HashMap::new(),
             module_aliases: HashMap::new(),
             span_types: std::collections::HashMap::new(),
+            resolutions: HashMap::new(),
             scope: Vec::new(),
             func_interner: Interner::new(),
             narrowing: vec![std::collections::HashMap::new()],
@@ -820,10 +936,31 @@ impl Checker {
             link_libs: Vec::new(),
             extern_symbols: std::collections::HashMap::new(),
             domain: DomainState::default(),
+            levels: LevelSet::default(),
             type_annotation_cache: std::collections::HashMap::new(),
             state_names: std::collections::HashSet::new(),
             atomic_depth: 0,
         }
+    }
+
+    /// Record a checker decision for an AST node. Synthetic nodes
+    /// (`NodeId(0)`) are ignored so they cannot clobber a real node's slot.
+    pub fn record_resolution(&mut self, node_id: NodeId, res: Resolution) {
+        if node_id.0 != 0 {
+            self.resolutions.insert(node_id, res);
+        }
+    }
+
+    /// Record a call target if `target` is a known function, along with
+    /// its instantiated generic type arguments.
+    pub fn record_call_target(&mut self, node_id: NodeId, target: &str, type_args: Vec<Type>) {
+        self.record_resolution(
+            node_id,
+            Resolution::CallTarget {
+                target: target.to_string(),
+                type_args,
+            },
+        );
     }
 
     /// Get the full name of a function statement.
@@ -1511,4 +1648,39 @@ pub fn state_safe_natives() -> HashSet<String> {
     s.insert("std.args.was_help".into());
 
     s
+}
+
+#[cfg(test)]
+mod impl_table_tests {
+    use super::*;
+
+    #[test]
+    fn impl_table_lookup_by_trait_and_type() {
+        let mut checker = Checker::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        let entry = ImplEntry {
+            methods: HashMap::new(),
+            span: Span::new(0, 0),
+            module: "m".to_string(),
+        };
+        checker
+            .impl_table
+            .insert(("Draw".to_string(), "Circle".to_string()), entry);
+        assert!(checker.implements_trait(&Type::Struct("Circle".to_string(), Vec::new()), "Draw",));
+        assert!(!checker.implements_trait(&Type::Struct("Rect".to_string(), Vec::new()), "Draw",));
+        assert!(checker
+            .impl_table
+            .contains_key(&("Draw".to_string(), "Circle".to_string())));
+        assert!(!checker
+            .impl_table
+            .contains_key(&("Draw".to_string(), "Rect".to_string())));
+    }
 }

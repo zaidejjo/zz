@@ -301,9 +301,9 @@ impl Interp {
                     )),
                 }
             }
-            Stmt::Break { span } => Ok(Flow::Break(*span)),
-            Stmt::Continue { span } => Ok(Flow::Continue(*span)),
-            Stmt::Defer { expr, span } => {
+            Stmt::Break { span, .. } => Ok(Flow::Break(*span)),
+            Stmt::Continue { span, .. } => Ok(Flow::Continue(*span)),
+            Stmt::Defer { expr, span, .. } => {
                 let closure = FuncValue {
                     params: vec![],
                     body: expr.as_ref().clone(),
@@ -360,7 +360,9 @@ impl Interp {
                     return Ok(Flow::Value(Value::Unit));
                 }
                 match target {
-                    Expr::Index { obj, index, span } => {
+                    Expr::Index {
+                        obj, index, span, ..
+                    } => {
                         let mut objv = self.eval(obj)?.into_value()?;
                         let iv = self.eval(index)?.into_value()?;
                         let v = self.eval(value)?.into_value()?;
@@ -368,7 +370,9 @@ impl Interp {
                         self.write_back(obj, objv)?;
                         Ok(Flow::Value(Value::Unit))
                     }
-                    Expr::Field { obj, name, span } => {
+                    Expr::Field {
+                        obj, name, span, ..
+                    } => {
                         let mut objv = self.eval(obj)?.into_value()?;
                         let v = self.eval(value)?.into_value()?;
                         set_object_field(&mut objv, name, v, *span)?;
@@ -389,6 +393,7 @@ impl Interp {
                 op,
                 value,
                 span,
+                ..
             } => {
                 // Receiver first (read current), then the RHS — matching
                 // the `tmp = recv; tmp = tmp OP rhs` lowering in the spec.
@@ -413,7 +418,10 @@ impl Interp {
                         &["push", "pop", "insert", "remove", "reverse", "sort"];
 
                     // Handle `arr.push(x)` — parsed as Path { parts: ["arr", "push"] }
-                    if let Expr::Path { parts, span: pspan } = callee.as_ref() {
+                    if let Expr::Path {
+                        parts, span: pspan, ..
+                    } = callee.as_ref()
+                    {
                         if parts.len() == 2 {
                             let method_name = &parts[1];
                             // A dotted stdlib native (`fs.append`,
@@ -540,7 +548,7 @@ impl Interp {
                                     return Ok(Flow::Value(Value::Unit));
                                 }
                             }
-                            if let Expr::Ident { name, span } = field_obj.as_ref() {
+                            if let Expr::Ident { name, span, .. } = field_obj.as_ref() {
                                 let recv = self.eval(field_obj)?.into_value()?;
                                 let f = self.lookup_method(&recv, method_name, *span)?;
                                 let mut arg_vals = vec![recv];
@@ -571,7 +579,7 @@ impl Interp {
 
     fn assign_target(&mut self, target: &Expr, value: Value) -> Result<(), EvalError> {
         match target {
-            Expr::Ident { name, span } => {
+            Expr::Ident { name, span, .. } => {
                 if !self.env.assign(name, value) {
                     return Err(EvalError::new(
                         format!("undefined variable `{name}`"),
@@ -580,8 +588,10 @@ impl Interp {
                 }
                 Ok(())
             }
-            Expr::Path { parts, span } => self.assign_path(parts, value, *span),
-            Expr::Field { obj, name, span } => {
+            Expr::Path { parts, span, .. } => self.assign_path(parts, value, *span),
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 // Source order: base, then value (spec §7).
                 let mut objv = self.eval(obj)?.into_value()?;
                 let v = value;
@@ -591,7 +601,9 @@ impl Interp {
                 }
                 Ok(())
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 // Source order: base, index, then value (spec §7).
                 let mut objv = self.eval(obj)?.into_value()?;
                 let iv = self.eval(index)?.into_value()?;
@@ -625,7 +637,9 @@ impl Interp {
         span: Span,
     ) -> Result<(), EvalError> {
         match target {
-            Expr::Ident { name, span: tspan } => {
+            Expr::Ident {
+                name, span: tspan, ..
+            } => {
                 let cur = self.env.get(name).ok_or_else(|| {
                     EvalError::new(format!("undefined variable `{name}`"), *tspan)
                 })?;
@@ -639,7 +653,9 @@ impl Interp {
                 }
                 Ok(())
             }
-            Expr::Path { parts, span: pspan } => {
+            Expr::Path {
+                parts, span: pspan, ..
+            } => {
                 let cur = self.resolve_path_value(parts, *pspan)?;
                 let rhs = self.eval(rhs_expr)?.into_value()?;
                 let new = eval_binary(op, cur, rhs, span)?;
@@ -649,6 +665,7 @@ impl Interp {
                 obj,
                 name,
                 span: fspan,
+                ..
             } => {
                 let mut objv = self.eval(obj)?.into_value()?;
                 let cur = object_field(&objv, name, *fspan)?;
@@ -664,6 +681,7 @@ impl Interp {
                 obj,
                 index,
                 span: ispan,
+                ..
             } => {
                 let mut objv = self.eval(obj)?.into_value()?;
                 let iv = self.eval(index)?.into_value()?;
@@ -1100,7 +1118,7 @@ impl Interp {
 
     fn write_back(&mut self, target: &Expr, new_value: Value) -> Result<(), EvalError> {
         match target {
-            Expr::Ident { name, span } => {
+            Expr::Ident { name, span, .. } => {
                 if !self.env.assign(name, new_value) {
                     return Err(EvalError::new(
                         format!("undefined variable `{name}`"),
@@ -1109,7 +1127,7 @@ impl Interp {
                 }
                 Ok(())
             }
-            Expr::Path { parts, span } => {
+            Expr::Path { parts, span, .. } => {
                 let joined = parts.join(".");
                 if self.env.get(&joined).is_some() {
                     self.env.assign(&joined, new_value);
@@ -1132,12 +1150,16 @@ impl Interp {
                 self.env.assign(root, chain[0].clone());
                 Ok(())
             }
-            Expr::Field { obj, name, span } => {
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 let mut objv = self.eval(obj)?.into_value()?;
                 set_object_field(&mut objv, name, new_value, *span)?;
                 self.write_back(obj, objv)
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 // Chained index store (`m[0][0] = v`): store the mutated
                 // inner container back into its home and recurse to the
                 // root binding. Re-evaluates index/obj, mirroring the
@@ -1192,7 +1214,7 @@ impl Interp {
             Expr::Float { value, .. } => Ok(Flow::Value(Value::Float(*value))),
             Expr::Str { value, .. } => Ok(Flow::Value(Value::Str(value.clone().into()))),
             Expr::Bool { value, .. } => Ok(Flow::Value(Value::Bool(*value))),
-            Expr::Ident { name, span } => {
+            Expr::Ident { name, span, .. } => {
                 if let Some(v) = self.env.get(name) {
                     return Ok(Flow::Value(v));
                 }
@@ -1250,7 +1272,7 @@ impl Interp {
                 }
                 Ok(Flow::Value(Value::Str(out.into())))
             }
-            Expr::Path { parts, span } => {
+            Expr::Path { parts, span, .. } => {
                 // Unit-variant value (`Token.Eof`): resolve against the
                 // enum table before the value lookup (which would report
                 // "undefined variable" for a type name).
@@ -1270,7 +1292,7 @@ impl Interp {
                 self.resolve_path_value(parts, *span).map(Flow::Value)
             }
             Expr::Paren { expr, .. } => self.eval(expr),
-            Expr::Unary { op, expr, span } => {
+            Expr::Unary { op, expr, span, .. } => {
                 let v = self.eval(expr)?.into_value()?;
                 eval_unary(*op, v, *span).map(Flow::Value)
             }
@@ -1279,6 +1301,7 @@ impl Interp {
                 left,
                 right,
                 span,
+                ..
             } => {
                 match op {
                     BinOp::And => {
@@ -1326,8 +1349,12 @@ impl Interp {
                 args,
                 named,
                 span,
+                ..
             } => {
-                if let Expr::Path { parts, span: pspan } = callee.as_ref() {
+                if let Expr::Path {
+                    parts, span: pspan, ..
+                } = callee.as_ref()
+                {
                     if parts.len() >= 2 {
                         let joined = parts.join(".");
                         let is_direct = self.env.get(&joined).is_some()
@@ -1415,6 +1442,7 @@ impl Interp {
                     obj,
                     name,
                     span: fspan,
+                    ..
                 } = callee.as_ref()
                 {
                     let recv = self.eval(obj)?.into_value()?;
@@ -1482,6 +1510,7 @@ impl Interp {
                 then,
                 els,
                 span,
+                ..
             } => {
                 let c = self.eval(cond)?.into_value()?;
                 if !matches!(c, Value::Bool(_)) {
@@ -1496,7 +1525,7 @@ impl Interp {
                     }
                 }
             }
-            Expr::Is { expr, ty, span: _ } => {
+            Expr::Is { expr, ty, .. } => {
                 // `expr is T` → `Bool`: compare the value's dynamic type name
                 // with the expected type-name spelling (flow-sensitive
                 // narrowing is a checker concern; the VM just evaluates).
@@ -1548,7 +1577,9 @@ impl Interp {
                 };
                 Ok(Flow::Value(Value::Bool(actual == expected)))
             }
-            Expr::While { cond, body, span } => {
+            Expr::While {
+                cond, body, span, ..
+            } => {
                 let mut result = Value::Unit;
                 loop {
                     let c = self.eval(cond)?.into_value()?;
@@ -1572,6 +1603,7 @@ impl Interp {
                 scrutinee,
                 arms,
                 span,
+                ..
             } => {
                 let sv = self.eval(scrutinee)?.into_value()?;
                 for arm in arms {
@@ -1604,7 +1636,7 @@ impl Interp {
                 value,
                 then,
                 els,
-                span: _,
+                ..
             } => {
                 let v = self.eval(value)?.into_value()?;
                 let mut scope = Env::with_parent(&self.env);
@@ -1620,7 +1652,7 @@ impl Interp {
                     }
                 }
             }
-            Expr::Try { expr, span } => {
+            Expr::Try { expr, span, .. } => {
                 let v = self.eval(expr)?.into_value()?;
                 match v {
                     Value::Option(Some(inner)) => Ok(Flow::Value(*inner)),
@@ -1645,8 +1677,8 @@ impl Interp {
                 }
             }
             Expr::Block(b) => self.eval_block(b),
-            Expr::Break { span } => Ok(Flow::Break(*span)),
-            Expr::Continue { span } => Ok(Flow::Continue(*span)),
+            Expr::Break { span, .. } => Ok(Flow::Break(*span)),
+            Expr::Continue { span, .. } => Ok(Flow::Continue(*span)),
             Expr::Array { elems, .. } => {
                 let mut vs = Vec::with_capacity(elems.len());
                 for e in elems {
@@ -1752,7 +1784,9 @@ impl Interp {
                     crate::value::DictData::from_entries(pairs),
                 ))))
             }
-            Expr::Variant { name, arg, span } => {
+            Expr::Variant {
+                name, arg, span, ..
+            } => {
                 let av = match arg {
                     Some(a) => Some(self.eval(a)?.into_value()?),
                     None => None,
@@ -1772,11 +1806,15 @@ impl Interp {
                     )),
                 }
             }
-            Expr::Field { obj, name, span } => {
+            Expr::Field {
+                obj, name, span, ..
+            } => {
                 let v = self.eval(obj)?.into_value()?;
                 object_field(&v, name, *span).map(Flow::Value)
             }
-            Expr::Range { start, end, span } => {
+            Expr::Range {
+                start, end, span, ..
+            } => {
                 let s = self.eval(start)?.into_value()?;
                 let e = self.eval(end)?.into_value()?;
                 match (s, e) {
@@ -1790,11 +1828,15 @@ impl Interp {
                     _ => Err(EvalError::new("range bounds must be integers", *span)),
                 }
             }
-            Expr::StructInit { name, fields, span } => {
+            Expr::StructInit {
+                name, fields, span, ..
+            } => {
                 let obj = self.build_struct_value(name, fields, *span, 0)?;
                 Ok(Flow::Value(Value::Object(std::sync::Arc::new(obj))))
             }
-            Expr::Index { obj, index, span } => {
+            Expr::Index {
+                obj, index, span, ..
+            } => {
                 // Move fusion (#242): indexed field reads take the
                 // container, clone one element, and restore — O(1)
                 // instead of cloning the field array. Falls back for
@@ -1811,6 +1853,7 @@ impl Interp {
                 start,
                 end,
                 span,
+                ..
             } => {
                 let ov = self.eval(obj)?.into_value()?;
                 let s = match start {
@@ -1859,7 +1902,7 @@ impl Interp {
     pub(crate) fn match_pattern(pat: &Pattern, value: &Value, scope: &mut EnvLink) -> bool {
         match pat {
             Pattern::Wildcard { .. } => true,
-            Pattern::Binding { name } => {
+            Pattern::Binding { name, .. } => {
                 scope.define(&name.name, value.clone());
                 true
             }

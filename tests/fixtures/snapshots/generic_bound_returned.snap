@@ -8,6 +8,10 @@ error: Z0002: type mismatch: expected `T`, found `str`
 | ^^^^^^
 --> <path>
 
+5 | return "nope"
+| ------ found `str` here
+--> <path>
+
 4 | func make_bad<T: Num>() -> T {
 | - expected `T` here
 

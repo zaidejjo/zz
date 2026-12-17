@@ -8,6 +8,10 @@ error: Z0002: type mismatch: expected `int`, found `str`
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 --> <path>
 
+5 | return if c {
+| ------------------------------------------------------- found `str` here
+--> <path>
+
 4 | func f(c: bool) -> int {
 | --- expected `int` here
 

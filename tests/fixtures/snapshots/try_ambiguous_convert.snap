@@ -1,13 +1,13 @@
 first module that broke: <path> <path>
 
-error: ambiguous conversion from `try_ambiguous_convert.ErrA`: already converts to `ErrB`
+error: Z0024: ambiguous conversion from `try_ambiguous_convert.ErrA`: already converts to `ErrB`
 
 --> <path>
 |
 10 | func convert_to_ErrB2(self) -> ErrB {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: previous conversion here
+error: Z0025: previous conversion here
 
 --> <path>
 |

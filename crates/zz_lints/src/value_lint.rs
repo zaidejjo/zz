@@ -20,10 +20,12 @@
 
 use std::collections::HashMap;
 
-use zz_diag_core::RawDiag;
+use zz_diag_core::{RawDiag, Severity};
 use zz_span_ast::ast::{Block, Expr, FmtPart, Pattern, Stmt};
 use zz_span_ast::span::Span;
 use zz_types::Type;
+
+use crate::level::{LevelSet, LintGroup, LintLevel};
 
 /// Value types whose in-place mutation a caller can never observe.
 fn is_value_type(ty: &zz_types::Type) -> bool {
@@ -358,7 +360,7 @@ impl Walk {
 
 fn declare_pattern(pat: &Pattern, declare: &mut impl FnMut(&str)) {
     match pat {
-        Pattern::Binding { name } => declare(&name.name),
+        Pattern::Binding { name, .. } => declare(&name.name),
         Pattern::Variant { arg: Some(a), .. } => declare_pattern(a, declare),
         Pattern::Tuple { pats, .. } | Pattern::Or { pats, .. } => {
             for p in pats {
@@ -375,7 +377,11 @@ pub fn lint_dead_param_mutation(
     params: &[(String, zz_types::Type)],
     body: &Block,
     errors: &mut Vec<RawDiag>,
+    levels: &LevelSet,
 ) {
+    if !levels.is_enabled(LintGroup::Unused) {
+        return;
+    }
     let mut walk = Walk::new(params);
     walk.push();
     for s in &body.stmts {
@@ -383,16 +389,23 @@ pub fn lint_dead_param_mutation(
     }
     walk.pop();
     for (name, span) in walk.finish() {
+        let severity = if levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
         errors.push(
-            zz_diag_core::warning_at(
-                format!(
+            zz_diag_core::RawDiag {
+                severity,
+                code: None,
+                message: format!(
                     "mutating parameter `{name}` which is never returned — the mutation is lost (parameters are values)"
                 ),
-                span,
-            )
-            .with_note(
-                "return the parameter (or a value derived from it), or remove the mutation",
-            ),
+                span: Some(span),
+                notes: vec!["return the parameter (or a value derived from it), or remove the mutation".into()],
+                fixits: Vec::new(),
+                secondary: Vec::new(),
+            },
         );
     }
 }

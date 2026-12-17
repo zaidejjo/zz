@@ -676,3 +676,83 @@ mod tests {
         assert!(matches!(fixit.safety, FixSafety::Ambiguous));
     }
 }
+
+// --- Task 7: render parity (text vs JSON) and DiagKind render coverage ---
+
+#[cfg(test)]
+mod diag_render_parity_tests {
+    use super::*;
+    use serde_json::to_string as to_json_string;
+
+    /// Every `DiagKind` renders to text carrying its stable error code, so
+    /// diagnostic quality is enforceable (Task 7b).
+    #[test]
+    fn every_diag_kind_renders_with_its_code() {
+        for kind in DiagKind::all_variants() {
+            let kind_debug = format!("{kind:?}");
+            let raw = kind.into_raw();
+            let code_str = raw.code.map(|c| c.to_string()).unwrap_or_default();
+            let rendered = render_to_string(
+                &Files::new(),
+                0,
+                std::slice::from_ref(&raw),
+                ColorMode::Never,
+            );
+            assert!(
+                rendered.contains(&code_str),
+                "kind {kind_debug} text render missing code {code_str}: {rendered}"
+            );
+            assert!(
+                rendered.contains(&raw.message),
+                "kind {kind_debug} text render missing its own message: {rendered}"
+            );
+        }
+    }
+
+    /// Text rendering and JSON serialization carry the same `message`, `code`
+    /// and `span` for a diagnostic, so editors/CI can rely on either format
+    /// (Task 7a).
+    #[test]
+    fn text_and_json_parity() {
+        let mut files = Files::new();
+        let file_id = files.add("test.zz".to_string(), "x := 1\n".to_string());
+        let span = Span::new(0, 3);
+
+        let diags = [
+            error_at("undefined variable `nope`", span)
+                .with_code(ErrorCode(1))
+                .with_secondary(SecondaryLabel {
+                    span,
+                    message: "expected a declared variable here".into(),
+                }),
+            warning_at("unused variable `x`", span).with_code(ErrorCode(37)),
+        ];
+
+        for raw in &diags {
+            let text =
+                render_to_string(&files, file_id, std::slice::from_ref(raw), ColorMode::Never);
+            let json = to_json_string(raw).expect("RawDiag serializes to JSON");
+
+            let code_str = raw.code.map(|c| c.to_string()).unwrap_or_default();
+            assert!(
+                text.contains(&code_str),
+                "text render missing code {code_str}: {text}"
+            );
+            assert!(
+                text.contains(&raw.message),
+                "text render missing message: {text}"
+            );
+            assert!(
+                json.contains(&code_str),
+                "JSON missing code {code_str}: {json}"
+            );
+            assert!(json.contains(&raw.message), "JSON missing message: {json}");
+            // `kind` is a pure function of `code`; both formats agree.
+            let kind = raw.code.and_then(error_code_kind).unwrap_or("");
+            assert!(
+                !kind.is_empty() || raw.code.is_none(),
+                "kind should be present for coded diagnostics"
+            );
+        }
+    }
+}

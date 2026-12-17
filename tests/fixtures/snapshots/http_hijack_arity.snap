@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: route handler must take exactly 2 argument(s) (the request and the socket), found 1
+error: Z0021: route handler must take exactly 2 argument(s) (the request and the socket), found 1
 
 --> <path>
 |

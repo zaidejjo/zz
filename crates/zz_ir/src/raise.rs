@@ -13,7 +13,8 @@
 use std::sync::Arc;
 
 use zz_frontend::ast::{
-    BinOp as AstBinOp, Ident, Lit, Param as AstParam, Pattern as AstPattern, UnOp as AstUnOp,
+    BinOp as AstBinOp, Ident, Lit, NodeId, Param as AstParam, Pattern as AstPattern,
+    UnOp as AstUnOp,
 };
 use zz_frontend::span::Span as VmSpan;
 use zz_runtime::vm::{Chunk as VmChunk, Op as VmOp, TakeHome};
@@ -125,12 +126,14 @@ impl<'a> Raiser<'a> {
         match pat {
             Pattern::Wildcard => Ok(AstPattern::Wildcard {
                 span: VmSpan::default(),
+                node_id: NodeId::default(),
             }),
             Pattern::Binding(id) => Ok(AstPattern::Binding {
                 name: Ident {
                     name: self.str(*id)?,
                     span: VmSpan::default(),
                 },
+                node_id: NodeId::default(),
             }),
             Pattern::Lit(id) => {
                 let lit = match self.const_lit(*id)? {
@@ -142,6 +145,7 @@ impl<'a> Raiser<'a> {
                 Ok(AstPattern::Literal {
                     value: lit,
                     span: VmSpan::default(),
+                    node_id: NodeId::default(),
                 })
             }
             Pattern::Variant { name, arg } => Ok(AstPattern::Variant {
@@ -151,6 +155,7 @@ impl<'a> Raiser<'a> {
                     None => None,
                 },
                 span: VmSpan::default(),
+                node_id: NodeId::default(),
             }),
             Pattern::Tuple(pats) => {
                 let mut out = Vec::with_capacity(pats.len());
@@ -160,6 +165,7 @@ impl<'a> Raiser<'a> {
                 Ok(AstPattern::Tuple {
                     pats: out,
                     span: VmSpan::default(),
+                    node_id: NodeId::default(),
                 })
             }
             Pattern::Or(pats) => {
@@ -170,6 +176,7 @@ impl<'a> Raiser<'a> {
                 Ok(AstPattern::Or {
                     pats: out,
                     span: VmSpan::default(),
+                    node_id: NodeId::default(),
                 })
             }
         }

@@ -152,7 +152,7 @@ fn analyze_expr(
     locals: &HashSet<String>,
 ) {
     match expr {
-        Expr::Ident { name, span } => {
+        Expr::Ident { name, span, .. } => {
             report_use_before_init(checker, name, *span, init, locals);
         }
         Expr::Block(b) => {

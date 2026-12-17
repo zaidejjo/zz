@@ -1,0 +1,7 @@
+func pair<T>(a: T, _b: T) -> T {
+    return a
+}
+
+func main() {
+    println(pair(1, 2))
+}

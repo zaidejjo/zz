@@ -282,7 +282,7 @@ fn generic_multi_bound_ok() {
 fn generic_call_site_bound_violation() {
     errors_contain(
         "func min<T: Ord>(a: T, b: T) -> T { return if a < b { a } else { b } }\nmin(true, false)",
-        "does not satisfy bound `Ord`",
+        "could not prove `bool: Ord` for generic parameter `T`",
     );
 }
 
@@ -1045,7 +1045,7 @@ fn guarded_catchall_does_not_kill_next_arm() {
     assert!(
         !r.errors
             .iter()
-            .any(|d| d.message.contains("unreachable pattern")),
+            .any(|d| d.message.contains("unreachable match arm")),
         "guarded catch-all must not mark next arm dead, got: {:?}",
         r.errors
     );
@@ -1092,7 +1092,7 @@ fn match_nonexhaustive_errors() {
 
 #[test]
 fn match_on_int_requires_wildcard() {
-    errors_contain("match 5 { 1 => 1 }", "requires a `_` wildcard arm");
+    errors_contain("match 5 { 1 => 1 }", "not covered");
 }
 
 #[test]
@@ -6512,7 +6512,7 @@ func main() {
     assert!(
         r.errors
             .iter()
-            .any(|e| e.message.contains("does not satisfy bound")),
+            .any(|e| e.message.contains("could not prove `Stone: Draw`")),
         "concrete argument outside the bound must still be rejected, got: {:?}",
         r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
     );
@@ -6610,5 +6610,168 @@ fn int_arg_to_float_param_records_coercion() {
         ),
         "expected an IntToFloat coercion for param `x`, got: {:?}",
         r.coercions
+    );
+}
+
+// --- Phase 2: checker resolution table ------------------------------------
+
+#[test]
+fn records_call_method_field_variant_and_coercion_resolutions() {
+    use zz_checker_core::Resolution;
+    let src = r#"
+struct Point { x: int, y: int }
+impl Point {
+    func sum(self) -> int { return self.x + self.y }
+}
+enum Token { Eof, IntLit(int) }
+func double(n: int) -> int { return n * 2 }
+func takes_float(f: float) -> float { return f }
+func main() {
+    p := Point{ x: 3, y: 4 }
+    n := double(p.x)
+    s := p.sum()
+    t := Token.IntLit(n)
+    e := Token.Eof
+    f := takes_float(n)
+}
+"#;
+    let r = check_src(src);
+    assert!(
+        !has_errors(&r),
+        "unexpected errors: {:?}",
+        r.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+    let has = |pred: &dyn Fn(&Resolution) -> bool| r.resolutions.values().any(pred);
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::CallTarget { target, .. } if target == "double"
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::MethodTarget { target, .. } if target == "Point.sum"
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::FieldIndex { struct_name, field, index }
+            if struct_name == "Point" && field == "x" && *index == 0
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::VariantId { enum_name, variant, index }
+            if enum_name == "Token" && variant == "IntLit" && *index == 1
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::VariantId { enum_name, variant, index }
+            if enum_name == "Token" && variant == "Eof" && *index == 0
+    )));
+    assert!(has(&|res| matches!(
+        res,
+        Resolution::Coercion { param, .. } if param == "f"
+    )));
+}
+
+#[test]
+fn match_bool_exhaustive_no_errors() {
+    let r = check_src("func main() { match true { true => 1, false => 0 } }");
+    assert!(!has_errors(&r), "errors: {:?}", r.errors);
+}
+
+#[test]
+fn match_bool_non_exhaustive_reports_witness() {
+    // Old code said "missing `.false`"; the Maranget core names a witness:
+    // "pattern `false` not covered".
+    let r = check_src("func main() { match true { true => 1 } }");
+    assert!(
+        has_errors(&r),
+        "expected non-exhaustive error, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("not covered") && e.message.contains("`false`")),
+        "expected witness `false`, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn match_guarded_does_not_certify_exhaustiveness() {
+    // A guarded arm never counts as coverage, so `true` is still missing.
+    let r = check_src("func main() { match true { true if false => 1, false => 0 } }");
+    assert!(
+        has_errors(&r),
+        "guarded arm must not certify coverage, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors.iter().any(|e| e.message.contains("not covered")),
+        "expected missing witness, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn match_redundant_arm_reported_once() {
+    // Duplicate `true` arm: exactly one unreachable-pattern warning, and it
+    // is a warning (redundancy is not non-exhaustiveness).
+    let r = check_src("func main() { match true { true => 1, true => 2, false => 0 } }");
+    let n = r
+        .errors
+        .iter()
+        .filter(|e| e.message.contains("unreachable match arm"))
+        .count();
+    assert_eq!(
+        n, 1,
+        "expected exactly one unreachable-pattern warning, got {:?}",
+        r.errors
+    );
+    assert!(
+        !has_errors(&r),
+        "redundancy is a warning, not an error: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn match_guarded_note_on_every_missing_witness() {
+    // Every constructor is covered only by a guarded arm, so excluding guards
+    // the match is non-exhaustive with two missing witnesses (.some and
+    // .none), but counting guards it is exhaustive -> every witness must get
+    // the "is guarded" note, not just the first one.
+    let r = check_src(
+        "func main() { o := .some(1); match o { .some(v) if v > 0 => 0, .none if true => 0 } }",
+    );
+    assert!(
+        has_errors(&r),
+        "expected non-exhaustive error, got: {:?}",
+        r.errors
+    );
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    let guard_notes: Vec<&str> = notes
+        .iter()
+        .map(|n| n.as_str())
+        .filter(|n| n.contains("is guarded, so it does not count toward exhaustiveness"))
+        .collect();
+    assert_eq!(
+        guard_notes.len(),
+        2,
+        "expected a guard note on every missing witness, got: {guard_notes:?}"
+    );
+}
+
+#[test]
+fn match_int_requires_wildcard() {
+    let r = check_src("func main() { x := 1; match x { 1 => 0 } }");
+    assert!(
+        has_errors(&r),
+        "expected non-exhaustive error for int, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors.iter().any(|e| e.message.contains("not covered")),
+        "expected missing wildcard witness, got: {:?}",
+        r.errors
     );
 }

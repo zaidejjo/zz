@@ -1638,6 +1638,11 @@ parity_strict!(
     "trait_dispatch_no_traits.zz"
 );
 parity_strict!(
+    parity_stdlib_trait_orphan_allowed,
+    "stdlib",
+    "trait_orphan_allowed.zz"
+);
+parity_strict!(
     parity_stdlib_alias_module_calls,
     "stdlib",
     "alias_module_calls.zz"
@@ -1824,6 +1829,15 @@ parity_strict_error!(parity_err_alias_cycle, "alias_cycle.zz");
 parity_strict_error!(parity_err_alias_dup, "alias_dup.zz");
 parity_strict_error!(parity_err_alias_arity, "alias_arity.zz");
 parity_strict_error!(parity_err_enum_nonexhaustive, "enum_nonexhaustive.zz");
+parity_strict_error!(
+    parity_err_match_guarded_nonexhaustive,
+    "match_guarded_nonexhaustive.zz"
+);
+parity_strict_error!(
+    parity_err_match_nonexhaustive_witness,
+    "match_nonexhaustive_witness.zz"
+);
+parity_strict_error!(parity_err_match_scalar_wildcard, "match_scalar_wildcard.zz");
 parity_strict_error!(parity_err_enum_unknown_variant, "enum_unknown_variant.zz");
 parity_strict_error!(parity_err_enum_missing_payload, "enum_missing_payload.zz");
 parity_strict_error!(parity_err_enum_extra_arg, "enum_extra_arg.zz");
@@ -1869,6 +1883,14 @@ parity_strict_error!(
     parity_err_generic_bound_struct_field,
     "generic_bound_struct_field.zz"
 );
+// Trait coherence / dispatch errors: both engines run the same checker, so
+// overlap, ambiguity, and deferred-bound failures must match natively.
+parity_strict_error!(parity_err_trait_overlap, "trait_overlap.zz");
+parity_strict_error!(
+    parity_err_trait_method_ambiguous,
+    "trait_method_ambiguous.zz"
+);
+parity_strict_error!(parity_err_trait_bound_chain, "trait_bound_chain.zz");
 parity_strict_error!(
     parity_err_concurrency_try_join_consumed,
     "concurrency_try_join_consumed_test.zz"

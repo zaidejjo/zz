@@ -6,7 +6,7 @@ hint: wrap both in `atomic { }`
 
 --> <path>
 |
-6 | n = 1
+7 | n = 1
 | ^^^^^
 = wrap the read at statement 0 and write at statement 1 in `atomic { }`
 

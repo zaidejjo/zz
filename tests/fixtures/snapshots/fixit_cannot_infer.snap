@@ -4,11 +4,11 @@ error: Z0002: cannot infer the type of `fixit_cannot_infer.f`; add a type annota
 
 --> <path>
 |
-3 | f := |x| x
+4 | f := |x| x
 | ^^^^^^^^^^
 --> <path>
 
-3 | f := |x| x
+4 | f := |x| x
 | - the type of this closure parameter is never inferred
 
 
@@ -16,7 +16,7 @@ warning: Z0037: unused variable `f` is never read, consider prefixing with `_f`
 
 --> <path>
 |
-3 | f := |x| x
+4 | f := |x| x
 | ^ help: rename to ``_f``
 
 zz: 1 file(s) failed type-check

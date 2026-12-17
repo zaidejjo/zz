@@ -547,7 +547,9 @@ impl Interp {
             },
         }
         let store = match target {
-            Expr::Field { obj, name, span } => match obj.as_ref() {
+            Expr::Field {
+                obj, name, span, ..
+            } => match obj.as_ref() {
                 Expr::Ident { name: o, .. } => StoreTarget::Field {
                     obj: o,
                     field: name,
@@ -555,7 +557,9 @@ impl Interp {
                 },
                 _ => return Ok(false),
             },
-            Expr::Index { obj, index, span } => match obj.as_ref() {
+            Expr::Index {
+                obj, index, span, ..
+            } => match obj.as_ref() {
                 Expr::Ident { name: o, .. } => StoreTarget::Index {
                     obj: o,
                     index,

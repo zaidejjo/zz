@@ -1,0 +1,19 @@
+// features: error-case, func-call, generics, methods, print, string-literal, trait
+// E2E: two in-scope traits providing the same method make a generic
+// method call ambiguous. The checker must report both traits instead of
+// silently picking the first bound's method.
+trait Draw {
+    func draw(self) -> str
+}
+
+trait Paint {
+    func draw(self) -> str
+}
+
+func total<T: Draw + Paint>(x: T) -> str {
+    return x.draw()
+}
+
+func main() {
+    println("trait_method_ambiguous_ok")
+}

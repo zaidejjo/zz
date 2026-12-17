@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: cannot use `?` on a value of type `int`
+error: Z0065: cannot use `?` on a value of type `int`
 
 --> <path>
 |

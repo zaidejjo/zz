@@ -1,7 +1,7 @@
 //! Call-argument checking helpers extracted from `check_args_against`.
 //! Free functions following the `definite_assignment.rs` pattern.
 
-use zz_checker_core::{Checker, Coercion};
+use zz_checker_core::{Checker, Coercion, Resolution};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Expr, Ident};
@@ -181,6 +181,7 @@ pub(crate) fn check_filled_slots(
                 ret_ty,
                 body,
                 span,
+                node_id: _,
             } = arg
             {
                 let expected = checker.unifier.resolve(&ps[i]);
@@ -265,6 +266,16 @@ pub(crate) fn check_filled_slots(
                         // Int→Float coercion: codegen inserts a `(double)` cast
                         // at the call site. Record it so downstream passes can
                         // emit the cast without re-deriving it.
+                        checker.record_resolution(
+                            arg.node_id(),
+                            Resolution::Coercion {
+                                arg_span: arg.span(),
+                                param: param_names
+                                    .get(i)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("arg[{i}]")),
+                            },
+                        );
                         checker.coercions.push(Coercion::IntToFloat {
                             arg_span: arg.span(),
                             param: param_names

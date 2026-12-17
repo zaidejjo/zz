@@ -325,7 +325,7 @@ fn collect_expr_defs(expr: &Expr, source: &str, defs: &mut HashMap<u32, Definiti
 
 fn collect_pattern_defs(pat: &Pattern, defs: &mut HashMap<u32, Definition>) {
     match pat {
-        Pattern::Binding { name } => {
+        Pattern::Binding { name, .. } => {
             defs.insert(
                 name.span.start,
                 Definition {
@@ -535,7 +535,7 @@ fn walk_pattern<'a>(pat: &'a Pattern, _source: &str, offset: u32, result: &mut N
         return;
     }
     match pat {
-        Pattern::Binding { name } => {
+        Pattern::Binding { name, .. } => {
             result.name = Some(name.name.clone());
             result.name_span = Some(name.span);
         }
@@ -556,11 +556,11 @@ fn walk_expr<'a>(expr: &'a Expr, _source: &str, offset: u32, result: &mut NodeAt
     result.expr = Some(expr);
 
     match expr {
-        Expr::Ident { name, span } => {
+        Expr::Ident { name, span, .. } => {
             result.name = Some(name.clone());
             result.name_span = Some(*span);
         }
-        Expr::Path { parts, span } => {
+        Expr::Path { parts, span, .. } => {
             // Cursor might be on any part of the path.
             let name = pick_path_part(parts, *span, offset);
             result.name = Some(name);
@@ -608,7 +608,9 @@ fn walk_expr<'a>(expr: &'a Expr, _source: &str, offset: u32, result: &mut NodeAt
             }
         }
         Expr::Try { expr, .. } => walk_expr(expr, _source, offset, result),
-        Expr::Field { obj, name, span } => {
+        Expr::Field {
+            obj, name, span, ..
+        } => {
             // Check if cursor is on the field name (after the dot).
             // The field name starts after the dot, which is the last part of the span.
             // Try to find the field name in source near the dot.
@@ -1022,7 +1024,9 @@ fn collect_field_refs_in_expr(
     refs: &mut Vec<Reference>,
 ) {
     match expr {
-        Expr::Field { obj, name, span } => {
+        Expr::Field {
+            obj, name, span, ..
+        } => {
             if name == field {
                 if let Expr::Ident { name: obj_name, .. } = obj.as_ref() {
                     if resolve_obj(obj_name).as_deref() == Some(struct_name) {
@@ -1037,7 +1041,7 @@ fn collect_field_refs_in_expr(
             }
             collect_field_refs_in_expr(obj, source, struct_name, field, resolve_obj, refs);
         }
-        Expr::Path { parts, span } => {
+        Expr::Path { parts, span, .. } => {
             if parts.len() >= 2
                 && parts.last().is_some_and(|last| last == field)
                 && resolve_obj(&parts[0]).as_deref() == Some(struct_name)
@@ -1230,7 +1234,7 @@ fn collect_name_refs_in_block(block: &Block, name: &str, refs: &mut Vec<Referenc
 
 fn collect_name_refs_in_expr(expr: &Expr, name: &str, refs: &mut Vec<Reference>) {
     match expr {
-        Expr::Ident { name: n, span } => {
+        Expr::Ident { name: n, span, .. } => {
             if n == name {
                 let already = refs.iter().any(|r| r.span == *span);
                 if !already {
@@ -1241,7 +1245,7 @@ fn collect_name_refs_in_expr(expr: &Expr, name: &str, refs: &mut Vec<Reference>)
                 }
             }
         }
-        Expr::Path { parts, span } => {
+        Expr::Path { parts, span, .. } => {
             let joined = parts.join(".");
             if joined == name || parts.last().map(|s| s.as_str()) == Some(name) {
                 let already = refs.iter().any(|r| r.span == *span);
@@ -1509,7 +1513,7 @@ fn collect_hl_block(block: &Block, name: &str, source: &str, out: &mut Vec<Highl
 
 fn collect_hl_expr(expr: &Expr, name: &str, out: &mut Vec<Highlight>) {
     match expr {
-        Expr::Ident { name: n, span } => {
+        Expr::Ident { name: n, span, .. } => {
             if n == name {
                 out.push(Highlight {
                     span: *span,
@@ -1517,7 +1521,7 @@ fn collect_hl_expr(expr: &Expr, name: &str, out: &mut Vec<Highlight>) {
                 });
             }
         }
-        Expr::Path { parts, span } => {
+        Expr::Path { parts, span, .. } => {
             let joined = parts.join(".");
             if joined == name || parts.last().map(|s| s.as_str()) == Some(name) {
                 out.push(Highlight {
@@ -1623,7 +1627,7 @@ fn collect_hl_expr(expr: &Expr, name: &str, out: &mut Vec<Highlight>) {
 
 fn collect_hl_write(expr: &Expr, name: &str, out: &mut Vec<Highlight>) {
     match expr {
-        Expr::Ident { name: n, span } => {
+        Expr::Ident { name: n, span, .. } => {
             if n == name {
                 out.push(Highlight {
                     span: *span,

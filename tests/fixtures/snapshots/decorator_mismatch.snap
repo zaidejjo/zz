@@ -34,6 +34,10 @@ error: Z0002: type mismatch: expected `str`, found `int`
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 --> <path>
 
+7 | @bad
+| ----------------------------------------------------- found `int` here
+--> <path>
+
 8 | func hello(name: str) -> str {
 | --- expected `str` here
 

@@ -29,8 +29,10 @@ mod vm_disasm;
 mod watch;
 
 use zz_arena::ScopedBump;
+use zz_diag_core::{LevelSet, LintGroup, LintLevel};
 use zz_frontend::diag::{
-    error_at, error_code_lookup, render_to_string, ColorMode, ErrorCode, Files, ALL_ERROR_CODES,
+    error_at, error_code_kind, error_code_lookup, render_to_string, ColorMode, ErrorCode, Files,
+    ALL_ERROR_CODES,
 };
 use zz_frontend::span::Span;
 use zz_runtime::{Interp, Value};
@@ -518,10 +520,38 @@ fn main_inner() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // Lint levels: `--allow <group>`, `--deny <group>`, `--warn <group>`
+            // (group in {unused, match, naming, style}). Defaults every group to Warn.
+            let mut levels = LevelSet::default();
             let mut rest_filtered: Vec<String> = Vec::with_capacity(rest_colorless.len());
             let mut rest_iter = rest_colorless.iter().peekable();
             let mut format_value: Option<String> = None;
             while let Some(a) = rest_iter.next() {
+                if a == "--allow" || a == "--deny" || a == "--warn" {
+                    let level = match a.as_str() {
+                        "--allow" => LintLevel::Allow,
+                        "--deny" => LintLevel::Deny,
+                        _ => LintLevel::Warn,
+                    };
+                    let Some(group_str) = rest_iter.next() else {
+                        eprintln!("zz: `{a}` requires a lint group (unused, match, naming, style)");
+                        return ExitCode::FAILURE;
+                    };
+                    let group = match group_str.as_str() {
+                        "unused" => LintGroup::Unused,
+                        "match" => LintGroup::Match,
+                        "naming" => LintGroup::Naming,
+                        "style" => LintGroup::Style,
+                        other => {
+                            eprintln!(
+                                "zz: unknown lint group `{other}` (expected unused, match, naming, style)"
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    levels.set(group, level);
+                    continue;
+                }
                 if a == "--format" {
                     if let Some(v) = rest_iter.next() {
                         format_value = Some(v.clone());
@@ -601,6 +631,7 @@ fn main_inner() -> ExitCode {
                     format_json,
                     color_mode,
                     &features,
+                    levels,
                 ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(msg) => {
@@ -629,6 +660,7 @@ fn main_inner() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let levels = LevelSet::default();
             match check_or_fix_path(
                 &path,
                 true,
@@ -638,6 +670,7 @@ fn main_inner() -> ExitCode {
                 false,
                 color_mode,
                 &zz_pm::manifest::FeatureSelection::default(),
+                levels,
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(msg) => {
@@ -1227,6 +1260,9 @@ pub(crate) struct PreparedRun {
     pub(crate) symbol_map: std::collections::HashMap<String, u32>,
     pub(crate) structs: std::collections::HashMap<String, zz_checker::StructSig>,
     pub(crate) enums: std::collections::HashMap<String, zz_checker::EnumSig>,
+    /// Checker per-node resolutions from the merge check, threaded to the VM
+    /// compiler and `run_typed`.
+    pub(crate) resolutions: std::sync::Arc<zz_checker::Resolutions>,
     /// func name → interned Symbol id, so `Compiler::type_of` can resolve a
     /// call's span to its resolved type (drives `sqlz.query` struct mapping
     /// and any other type-at-span lookups during VM execution).
@@ -1340,12 +1376,13 @@ fn setup_interp(
     for idx in wanted {
         match zz_stdlib::zz_stdlib_program_at(idx) {
             Ok(zz_prog) => {
-                if let Err(e) = interp.run_typed(
+                if let Err(e) = interp.run_typed_with_resolutions(
                     &zz_prog.program,
                     std::sync::Arc::new(zz_prog.types.clone()),
                     zz_prog.symbol_map.clone(),
                     zz_prog.structs.clone(),
                     zz_prog.enums.clone(),
+                    std::sync::Arc::new(zz_prog.resolutions.clone()),
                 ) {
                     eprintln!("zz: pure-ZZ stdlib error: {e:?}");
                     return Err("stdlib initialization failed".to_string());
@@ -1534,6 +1571,7 @@ pub(crate) fn prepare_run_with_features(
         symbol_map: typed.program.symbol_map,
         structs: typed.program.structs,
         enums: typed.program.enums,
+        resolutions: std::sync::Arc::new(typed.program.resolutions),
         funcs: typed.program.funcs,
         entry_path: path.to_string(),
         consts,
@@ -1556,13 +1594,14 @@ fn compile_prep(prep: &PreparedRun) -> Option<Vec<Vec<u8>>> {
         std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
     let mut modules: Vec<Vec<u8>> = Vec::with_capacity(prep.programs.len());
     for program in &prep.programs {
-        let chunk = zz_runtime::vm::Compiler::compile_program_typed(
+        let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
             program,
             prep.types.clone(),
             prep.symbol_map.clone(),
             prep.structs.clone(),
             prep.enums.clone(),
             native_names.clone(),
+            prep.resolutions.clone(),
         );
         match zz_ir::lower::lower_typed(&chunk, &prep.funcs) {
             Ok(module) => modules.push(zz_ir::codec::encode(&module)),
@@ -1754,14 +1793,17 @@ fn run_bytecode_zz(
     for (i, program) in prep.programs.iter().enumerate() {
         let native_names: std::sync::Arc<std::collections::HashSet<String>> =
             std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
-        let chunk = std::sync::Arc::new(zz_runtime::vm::Compiler::compile_program_typed(
-            program,
-            prep.types.clone(),
-            HashMap::new(),
-            prep.structs.clone(),
-            prep.enums.clone(),
-            native_names,
-        ));
+        let chunk = std::sync::Arc::new(
+            zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
+                program,
+                prep.types.clone(),
+                HashMap::new(),
+                prep.structs.clone(),
+                prep.enums.clone(),
+                native_names,
+                prep.resolutions.clone(),
+            ),
+        );
         // Serialize, then drop every AST-derived structure: from here on
         // only bytes-derived data may flow into execution.
         let module = zz_ir::lower::lower_typed(&chunk, &prep.funcs)
@@ -1876,13 +1918,14 @@ fn dis_file(path: Option<&String>, vm: bool, summary: bool) -> Result<(), String
     for (i, program) in prep.programs.iter().enumerate() {
         let native_names: std::sync::Arc<std::collections::HashSet<String>> =
             std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
-        let chunk = zz_runtime::vm::Compiler::compile_program_typed(
+        let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
             program,
             prep.types.clone(),
             HashMap::new(),
             prep.structs.clone(),
             prep.enums.clone(),
             native_names,
+            prep.resolutions.clone(),
         );
         let name = prep
             .files
@@ -1965,13 +2008,14 @@ fn emit_ir_cmd(args: &[String]) -> Result<(), String> {
     }
     let native_names: std::sync::Arc<std::collections::HashSet<String>> =
         std::sync::Arc::new(prep.interp.natives.keys().cloned().collect());
-    let chunk = zz_runtime::vm::Compiler::compile_program_typed(
+    let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
         &prep.programs[0],
         prep.types.clone(),
         HashMap::new(),
         prep.structs.clone(),
         prep.enums.clone(),
         native_names,
+        prep.resolutions.clone(),
     );
     let module = zz_ir::lower::lower_typed(&chunk, &prep.funcs)
         .map_err(|e| format!("zz: ir lower failed: {e}"))?;
@@ -2082,12 +2126,13 @@ fn run_file(
         // (shared with install-time prewarming below).
         let cached_modules = compile_prep(&prep);
         for (i, program) in prep.programs.iter().enumerate() {
-            match prep.interp.run_typed(
+            match prep.interp.run_typed_with_resolutions(
                 program,
                 prep.types.clone(),
                 prep.symbol_map.clone(),
                 prep.structs.clone(),
                 prep.enums.clone(),
+                prep.resolutions.clone(),
             ) {
                 Ok(v) => last = v,
                 Err(e) => {
@@ -2116,12 +2161,13 @@ fn run_file(
     let mut prep = prepare_run_with_features(path, script_args, embed, features)?;
     let mut last = Value::Unit;
     for (i, program) in prep.programs.iter().enumerate() {
-        match prep.interp.run_typed(
+        match prep.interp.run_typed_with_resolutions(
             program,
             prep.types.clone(),
             prep.symbol_map.clone(),
             prep.structs.clone(),
             prep.enums.clone(),
+            prep.resolutions.clone(),
         ) {
             Ok(v) => last = v,
             Err(e) => {
@@ -3679,6 +3725,7 @@ pub(crate) fn check_or_fix_path(
     format_json: bool,
     color_mode: ColorMode,
     features: &zz_pm::manifest::FeatureSelection,
+    levels: LevelSet,
 ) -> Result<(), String> {
     use zz_frontend::diag::{FixSafety, Severity};
 
@@ -3744,7 +3791,7 @@ pub(crate) fn check_or_fix_path(
 
         let file_start = std::time::Instant::now();
         zz_loader::validate_feature_selection(path, features)?;
-        let loaded = zz_loader::load_program_check_with_features(path, features)?;
+        let loaded = zz_loader::load_program_check_with_features(path, features, levels.clone())?;
         let file_ms = file_start.elapsed().as_secs_f64() * 1000.0;
         if show_stats {
             stat_files += 1;
@@ -4045,8 +4092,9 @@ pub(crate) fn check_or_fix_path(
             // Re-check the modified file to discover any new fixits produced
             // by the previous round (e.g. a rename that now leaves a dangling
             // reference which itself has a fixit).
-            let reloaded = zz_loader::load_program_check_with_features(path, features)
-                .map_err(|e| format!("cannot re-check `{path_str}`: {e}"))?;
+            let reloaded =
+                zz_loader::load_program_check_with_features(path, features, levels.clone())
+                    .map_err(|e| format!("cannot re-check `{path_str}`: {e}"))?;
             loaded = reloaded;
         }
     }
@@ -4056,9 +4104,15 @@ pub(crate) fn check_or_fix_path(
     // failure (same contract as compiler JSON protocols).
     if format_json && !do_fix {
         #[derive(serde::Serialize)]
+        struct CheckJsonDiag<'a> {
+            #[serde(flatten)]
+            diag: &'a zz_frontend::diag::RawDiag,
+            kind: Option<&'static str>,
+        }
+        #[derive(serde::Serialize)]
         struct CheckJsonFile<'a> {
             file: &'a str,
-            diagnostics: &'a [zz_frontend::diag::RawDiag],
+            diagnostics: Vec<CheckJsonDiag<'a>>,
         }
         #[derive(serde::Serialize)]
         struct CheckJson<'a> {
@@ -4069,7 +4123,13 @@ pub(crate) fn check_or_fix_path(
                 .iter()
                 .map(|(file, diagnostics)| CheckJsonFile {
                     file: file.as_str(),
-                    diagnostics: diagnostics.as_slice(),
+                    diagnostics: diagnostics
+                        .iter()
+                        .map(|diag| CheckJsonDiag {
+                            diag,
+                            kind: diag.code.and_then(error_code_kind),
+                        })
+                        .collect(),
                 })
                 .collect(),
         };
@@ -4121,7 +4181,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{check_or_fix_path, CheckDedupe};
+    use super::{check_or_fix_path, CheckDedupe, LevelSet};
     use zz_frontend::diag::{warning_at, ColorMode};
     use zz_frontend::span::Span;
 
@@ -4152,6 +4212,7 @@ mod tests {
                 false,
                 color_mode,
                 &zz_pm::manifest::FeatureSelection::default(),
+                LevelSet::default(),
             )
         })
     }
@@ -4168,6 +4229,7 @@ mod tests {
                 false,
                 color_mode,
                 &zz_pm::manifest::FeatureSelection::default(),
+                LevelSet::default(),
             )
         })
     }
