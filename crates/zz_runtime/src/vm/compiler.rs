@@ -5976,38 +5976,40 @@ impl Compiler {
                     } else if has_named_or_defaults {
                         self.compile_reordered_args(info_key.as_deref().unwrap(), args, named);
                     } else {
+                        // `len(flat_arr)` on a flat array: emit `FlatLen` instead
+                        // of `CallNative("len")`, since the `len` native has no
+                        // `Value::FlatArray` arm. Only safe when the argument is a
+                        // name known to hold a flat array (empty typed literal
+                        // declaration); other `Array`-typed values are boxed at
+                        // runtime. Must be checked BEFORE compiling args, because
+                        // `FlatLen` reads from a slot directly and does not
+                        // consume the compiled argument from the stack.
+                        if direct_native.as_deref() == Some("len")
+                            && args.len() == 1
+                            && flat_array_kind(
+                                self.type_of(args[0].span())
+                                    .unwrap_or(&zz_checker::Type::Unit),
+                            )
+                            .is_some()
+                        {
+                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                if self.flat_vars.contains(arr_name) {
+                                    if let Some(arr_slot) = self.resolve_expr_slot(&args[0]) {
+                                        self.emit(Op::FlatLen {
+                                            arr: arr_slot,
+                                            span: *span,
+                                        });
+                                        return;
+                                    }
+                                }
+                            }
+                        }
                         for a in args {
                             self.compile_expr(a);
                         }
                     }
                     if is_input {
                         self.emit_const(Value::Str(String::new().into()));
-                    }
-                    // `len(flat_arr)` on a flat array: emit `FlatLen` instead
-                    // of `CallNative("len")`, since the `len` native has no
-                    // `Value::FlatArray` arm. Only safe when the argument is a
-                    // name known to hold a flat array (empty typed literal
-                    // declaration); other `Array`-typed values are boxed at
-                    // runtime.
-                    if direct_native.as_deref() == Some("len")
-                        && args.len() == 1
-                        && flat_array_kind(
-                            self.type_of(args[0].span())
-                                .unwrap_or(&zz_checker::Type::Unit),
-                        )
-                        .is_some()
-                    {
-                        if let Expr::Ident { name: arr_name, .. } = &args[0] {
-                            if self.flat_vars.contains(arr_name) {
-                                if let Some(arr_slot) = self.resolve_expr_slot(&args[0]) {
-                                    self.emit(Op::FlatLen {
-                                        arr: arr_slot,
-                                        span: *span,
-                                    });
-                                    return;
-                                }
-                            }
-                        }
                     }
                     match direct_native {
                         Some(name) => self.emit(Op::CallNative {
