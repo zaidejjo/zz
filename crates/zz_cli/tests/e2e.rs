@@ -3128,6 +3128,70 @@ fn lint_unknown_group_is_rejected() {
 }
 
 #[test]
+fn clean_suite_passes() {
+    // False-positive guard: these programs must type-check cleanly (exit 0)
+    // so any regression that rejects valid code is caught immediately.
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("tests/fixtures/clean");
+    for entry in std::fs::read_dir(&fixtures_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("zz") {
+            continue;
+        }
+        let (exit, _stdout, stderr) =
+            run_zz_in_dir(&fixtures_dir, &["check", path.to_str().unwrap()]);
+        assert_eq!(
+            exit,
+            0,
+            "`zz check` should pass on clean fixture {}:\n{}",
+            path.display(),
+            stderr
+        );
+    }
+}
+
+#[test]
+fn differential_suite_sound() {
+    // Soundness guard: programs that type-check must also run in the VM
+    // without a typed trap (e.g. `arithmetic on non-int value`).
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("tests/fixtures/differential");
+    for entry in std::fs::read_dir(&fixtures_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("zz") {
+            continue;
+        }
+        let (check_exit, _check_stdout, check_stderr) =
+            run_zz_in_dir(&fixtures_dir, &["check", path.to_str().unwrap()]);
+        assert_eq!(
+            check_exit,
+            0,
+            "`zz check` should pass on differential fixture {}:\n{}",
+            path.display(),
+            check_stderr
+        );
+        let (run_exit, run_stdout, run_stderr) =
+            run_zz_in_dir(&fixtures_dir, &["run", path.to_str().unwrap()]);
+        assert_eq!(
+            run_exit,
+            0,
+            "`zz run` should pass on differential fixture {}:\n{}",
+            path.display(),
+            run_stderr
+        );
+        assert!(
+            !run_stdout.is_empty(),
+            "`zz run` should produce output for {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
 fn e2e_fix_report_uses_real_line_numbers() {
     // The fix report used to print the byte offset where a line number was
     // expected (`two.zz:56` for an 8-line file) — misleading when reviewing
