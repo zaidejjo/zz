@@ -1,0 +1,17 @@
+first module that broke: <path> <path>
+
+error: Z0078: literal mixes element types int | str — make all elements the same type, or annotate as `[int]` and convert the outlier
+
+--> <path>
+|
+3 | v := [1, "a"]
+| ^^^^^^^^
+
+warning: Z0037: unused variable `v` is never read, consider prefixing with `_v`
+
+--> <path>
+|
+3 | v := [1, "a"]
+| ^ help: rename to ``_v``
+
+zz: 1 file(s) failed type-check
