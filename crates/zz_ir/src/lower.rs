@@ -547,6 +547,42 @@ impl<'a> Lowerer<'a> {
                 // correct — the chunk VM executes `VmOp::VecInsert` directly.
                 Err(IrError::new("VecInsert cannot be lowered to IR"))
             }
+            VmOp::MakeFlatArray { .. } => {
+                // Lower to boxed equivalent: discard the length, push an empty boxed array.
+                // VM keeps the flat storage (fast); IR/AOT degrades gracefully to boxed.
+                Ok(vec![Op::Pop, Op::MakeArray(0)])
+            }
+            VmOp::FlatGet { arr, idx, .. } => {
+                // Lower to boxed equivalent: load arr slot, load idx slot, index.
+                Ok(vec![Op::LoadSlot(*arr), Op::LoadSlot(*idx), Op::IndexOp])
+            }
+            VmOp::FlatSet {
+                arr,
+                idx,
+                value,
+                span: _,
+            } => {
+                // Lower to boxed equivalent: load idx, load value, store-index-take
+                // into arr slot (StoreIndexTake reads arr from the slot itself).
+                Ok(vec![
+                    Op::LoadSlot(*idx),
+                    Op::LoadSlot(*value),
+                    Op::StoreIndexTake {
+                        home_slot: Some(*arr),
+                        home_var: None,
+                    },
+                ])
+            }
+            VmOp::FlatLen { arr, .. } => {
+                // Lower to boxed equivalent: load arr slot, call zz_len native.
+                Ok(vec![
+                    Op::LoadSlot(*arr),
+                    Op::CallNative {
+                        name: self.intern("zz_len"),
+                        argc: 1,
+                    },
+                ])
+            }
             VmOp::VecPushField { home, field, .. } => {
                 let (home_slot, home_var) = self.lower_home(home);
                 Ok(vec![Op::VecPushField {

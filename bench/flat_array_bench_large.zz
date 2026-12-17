@@ -1,0 +1,32 @@
+func main() {
+    import std.vec
+    n := 500000
+    arr:[int] = []
+    i := 0
+    while i < n {
+        arr = vec.push(arr, i)
+        i = i + 1
+    }
+    total := 0
+    j := 0
+    while j < n {
+        total = total + arr[j]
+        j = j + 1
+    }
+    k := 0
+    while k < n {
+        arr[k] = arr[k] * 2
+        k = k + 1
+    }
+    l := 0
+    m := 0
+    while m < 1000 {
+        l = l + len(arr)
+        m = m + 1
+    }
+    sum := 0
+    for x in arr {
+        sum = sum + x
+    }
+    println("done total={total} sum={sum} len_sum={l}")
+}

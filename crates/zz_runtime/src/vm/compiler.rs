@@ -2,7 +2,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use zz_frontend::ast::{BinOp, Block, Expr, FmtPart, NodeId, Param, Pattern, Program, Stmt};
+use zz_frontend::ast::{
+    BinOp, Block, Expr, FmtPart, NodeId, Param, Pattern, Program, Stmt, TyKind,
+};
 use zz_frontend::move_elide::{
     classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
     has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_callee,
@@ -13,7 +15,7 @@ use zz_frontend::span::Span;
 use super::capture::*;
 use super::chunk::Chunk;
 use super::op::{Op, TakeHome};
-use crate::value::Value;
+use crate::value::{FlatKind, Value};
 
 // Counter for [`zz_checker::lookup_std`] calls made from the VM compiler.
 //
@@ -46,6 +48,22 @@ pub(crate) fn reset_lookup_std_calls() {
 fn int_literal(e: &Expr) -> Option<i64> {
     match unparen(e) {
         Expr::Int { value, .. } => Some(*value),
+        _ => None,
+    }
+}
+
+/// Return the [`FlatKind`] for a checked `Array(Int|Float|Bool)` type,
+/// else `None`. Used to decide whether an array literal/declaration can
+/// lower to flat (unboxed) storage.
+fn flat_array_kind(ty: &zz_checker::Type) -> Option<FlatKind> {
+    use zz_checker::Type as T;
+    match ty {
+        T::Array(inner) => match inner.as_ref() {
+            T::Int => Some(FlatKind::Int),
+            T::Float => Some(FlatKind::Float),
+            T::Bool => Some(FlatKind::Bool),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -181,6 +199,11 @@ pub struct Compiler {
     /// Module-level `state` binding names. State bindings live in the
     /// shared registry, not in frame slots or the env chain.
     state_names: std::collections::HashSet<String>,
+    /// Names known to hold a flat (unboxed) array at runtime: empty typed
+    /// literal declarations (`arr: [int] = []`) lowered by the `Stmt::Decl`
+    /// fast path. Only these are safe to read with `FlatGet`/`FlatLen`;
+    /// other `Array`-typed variables are boxed at runtime.
+    flat_vars: std::collections::HashSet<String>,
     /// `Type.method` names defined by an `impl` block in this compilation
     /// unit. A struct-typed receiver can then be resolved at compile time
     /// (see `resolved_method`) instead of through the dynamic call op.
@@ -256,6 +279,7 @@ impl Compiler {
             move_take: None,
             top_globals: std::collections::HashSet::new(),
             state_names: std::collections::HashSet::new(),
+            flat_vars: std::collections::HashSet::new(),
             impl_methods: std::collections::HashSet::new(),
             in_atomic_depth: 0,
             in_batch_depth: 0,
@@ -994,12 +1018,19 @@ impl Compiler {
             Op::SetLoopResult => -1,
             Op::Safepoint => 0,
             Op::MakeArray(n) => 1 - *n as i64,
+            // Pops the length (`Int`), pushes the flat array: net 0.
+            Op::MakeFlatArray { .. } => 0,
             Op::UnpackTuple(n) => *n as i64 - 1,
             Op::ArrayPush(_) => -1,
             Op::MakeDict(n) => 1 - 2 * *n as i64,
             Op::IndexOp(_) => -1,
             Op::IndexIntSlot { .. } => 0,
             Op::IndexDictInt { .. } => 0,
+            // FlatGet/FlatLen read from slots and push onto the stack: +1.
+            // FlatSet reads all three operands from slots: net 0.
+            Op::FlatGet { .. } => 1,
+            Op::FlatSet { .. } => 0,
+            Op::FlatLen { .. } => 1,
             Op::StoreIndexOp(_) => -2,
             Op::CompoundIndexOp { .. } => -2,
             Op::SliceOp(_) => -2,
@@ -2665,16 +2696,35 @@ impl Compiler {
 
     fn resolve_expr_slot(&self, e: &Expr) -> Option<u16> {
         match e {
-            Expr::Ident { name, .. } => match self.resolve(name) {
-                Resolved::Slot(slot) => Some(slot as u16),
-                Resolved::Env | Resolved::State => None,
-            },
+            Expr::Ident { name, .. } => {
+                // Frame locals (functions/blocks) take precedence; top-level
+                // promoted slots are module globals.
+                for local in self.locals.iter().rev() {
+                    if local.name == *name {
+                        return if local.in_env {
+                            None
+                        } else {
+                            Some(local.slot as u16)
+                        };
+                    }
+                }
+                self.promoted_slots.get(name).copied().map(|s| s as u16)
+            }
             // Namespaced top-level slot: `ns.var` resolves to a slot when the
             // full dotted name is a promoted local.
-            Expr::Path { parts, .. } => match self.resolve(&parts.join(".")) {
-                Resolved::Slot(slot) => Some(slot as u16),
-                Resolved::Env | Resolved::State => None,
-            },
+            Expr::Path { parts, .. } => {
+                let full = parts.join(".");
+                for local in self.locals.iter().rev() {
+                    if local.name == full {
+                        return if local.in_env {
+                            None
+                        } else {
+                            Some(local.slot as u16)
+                        };
+                    }
+                }
+                self.promoted_slots.get(&full).copied().map(|s| s as u16)
+            }
             _ => None,
         }
     }
@@ -3454,6 +3504,7 @@ impl Compiler {
         match stmt {
             Stmt::Decl {
                 name,
+                ty,
                 value,
                 is_state,
                 ..
@@ -3463,8 +3514,50 @@ impl Compiler {
                 // stores emit `LoadState`/`StoreState`.
                 if *is_state {
                     self.state_names.insert(name.name.clone());
+                    self.compile_expr(value);
+                } else {
+                    // Fast path: empty flat array literal `arr: [int] = []`.
+                    // Detect from the declaration annotation: the checker does
+                    // not record `span_types` for empty array literals in
+                    // annotated decls, so `type_of` returns `None` here and the
+                    // literal would otherwise lower to a boxed `MakeArray(0)`
+                    // while `arr[i]` reads emit `FlatGet`, a boxed/flat
+                    // mismatch at runtime (flat_arrays.zz #74).
+                    let is_flat_empty = matches!(
+                        (ty, value),
+                        (Some(ann), Expr::Array { elems, .. })
+                            if elems.is_empty()
+                                && matches!(
+                                    &ann.kind,
+                                    TyKind::Array(inner) if matches!(
+                                        &inner.kind,
+                                        TyKind::Int | TyKind::Float | TyKind::Bool
+                                    )
+                                )
+                    );
+                    if is_flat_empty {
+                        let ann = ty.as_ref().unwrap();
+                        let kind = match &ann.kind {
+                            TyKind::Array(inner) => match &inner.kind {
+                                TyKind::Int => FlatKind::Int,
+                                TyKind::Float => FlatKind::Float,
+                                TyKind::Bool => FlatKind::Bool,
+                                _ => unreachable!(),
+                            },
+                            _ => unreachable!(),
+                        };
+                        self.emit_const(Value::Int(0));
+                        self.emit(Op::MakeFlatArray {
+                            kind,
+                            span: value.span(),
+                        });
+                        // Record that this name holds a flat array at runtime,
+                        // so `FlatGet`/`FlatLen` emission is safe for it.
+                        self.flat_vars.insert(name.name.clone());
+                    } else {
+                        self.compile_expr(value);
+                    }
                 }
-                self.compile_expr(value);
                 if *is_state {
                     // `state name := expr` — store the initializer into the
                     // state registry. No slot allocation.
@@ -6014,6 +6107,34 @@ impl Compiler {
                     } else if has_named_or_defaults {
                         self.compile_reordered_args(info_key.as_deref().unwrap(), args, named);
                     } else {
+                        // `len(flat_arr)` on a flat array: emit `FlatLen` instead
+                        // of `CallNative("len")`, since the `len` native has no
+                        // `Value::FlatArray` arm. Only safe when the argument is a
+                        // name known to hold a flat array (empty typed literal
+                        // declaration); other `Array`-typed values are boxed at
+                        // runtime. Must be checked BEFORE compiling args, because
+                        // `FlatLen` reads from a slot directly and does not
+                        // consume the compiled argument from the stack.
+                        if direct_native.as_deref() == Some("len")
+                            && args.len() == 1
+                            && flat_array_kind(
+                                self.type_of(args[0].span())
+                                    .unwrap_or(&zz_checker::Type::Unit),
+                            )
+                            .is_some()
+                        {
+                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                if self.flat_vars.contains(arr_name) {
+                                    if let Some(arr_slot) = self.resolve_expr_slot(&args[0]) {
+                                        self.emit(Op::FlatLen {
+                                            arr: arr_slot,
+                                            span: *span,
+                                        });
+                                        return;
+                                    }
+                                }
+                            }
+                        }
                         for a in args {
                             self.compile_expr(a);
                         }
@@ -6119,7 +6240,11 @@ impl Compiler {
             } => {
                 self.compile_while(cond, body, *span, false);
             }
-            Expr::Array { elems, .. } => {
+            Expr::Array { elems, span: _ } => {
+                // Empty array literals lower to boxed `MakeArray(0)` here.
+                // Flat storage is only emitted in `Stmt::Decl` (which also
+                // records the name in `flat_vars`); flat arrays cannot live
+                // in struct fields, call arguments, return positions, etc.
                 for e in elems {
                     self.compile_expr(e);
                 }
@@ -6262,6 +6387,29 @@ impl Compiler {
                 // clone instead of cloning the field array.
                 if self.try_emit_get_field_index(obj, index, *span) {
                     return;
+                }
+                // Flat array read: `arr[k]` where `arr` is known flat (empty
+                // typed literal `arr: [int] = []`) and both operands resolve
+                // to stack slots. Reads directly from the flat buffer with no
+                // per-element refcount bump and no `zz_index_get` dispatch.
+                if let Expr::Ident { name: arr_name, .. } = obj.as_ref() {
+                    if self.flat_vars.contains(arr_name)
+                        && flat_array_kind(
+                            self.type_of(obj.span()).unwrap_or(&zz_checker::Type::Unit),
+                        )
+                        .is_some()
+                    {
+                        if let (Some(arr_slot), Some(idx_slot)) =
+                            (self.resolve_expr_slot(obj), self.resolve_expr_slot(index))
+                        {
+                            self.emit(Op::FlatGet {
+                                arr: arr_slot,
+                                idx: idx_slot,
+                                span: *span,
+                            });
+                            return;
+                        }
+                    }
                 }
                 self.compile_expr(obj);
                 self.compile_expr(index);

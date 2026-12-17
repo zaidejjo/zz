@@ -820,7 +820,7 @@ impl Checker {
 
     /// Print inference variables and deferred obligations for `--explain-inference`.
     /// Called after all bodies are checked, once per module.
-    pub fn explain_inference(&self) {
+    pub fn explain_inference(&mut self) {
         eprintln!("zz: inference variables:");
         self.unifier.dump_inference();
         if !self.deferred_bounds.is_empty() {

@@ -39,6 +39,8 @@ pub(crate) fn len(
 ) -> Result<Value, EvalError> {
     match args.first() {
         Some(Value::Array(vs)) => Ok(Value::Int(vs.len() as i64)),
+        // Flat arrays degrade to boxed at the native boundary.
+        Some(Value::FlatArray(fa)) => Ok(Value::Int(fa.len() as i64)),
         // Tuples share the array representation (AOT lowers them to
         // arrays, where `zz_len` already counts them).
         Some(Value::Tuple(vs)) => Ok(Value::Int(vs.len() as i64)),

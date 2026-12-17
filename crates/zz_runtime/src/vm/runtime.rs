@@ -15,7 +15,7 @@ use crate::runtime::ops::{
     object_field, object_field_opt, set_index, set_object_field, slice_value,
 };
 use crate::runtime::Flow;
-use crate::value::{FuncValue, NativeFunc, RangeValue, Value};
+use crate::value::{FlatArray, FlatData, FlatKind, FuncValue, NativeFunc, RangeValue, Value};
 
 /// Safepoint budget: iterations between timeslice clock reads. One counter
 /// decrement + branch per iteration; the clock (`Instant::now`, ~20ns) runs
@@ -1394,9 +1394,47 @@ impl Vm {
                             *span,
                         ));
                     };
-                    let mut vs = match taken {
+                    match taken {
                         Value::Array(b) => {
-                            std::sync::Arc::try_unwrap(b).unwrap_or_else(|a| (*a).clone())
+                            let mut vs =
+                                std::sync::Arc::try_unwrap(b).unwrap_or_else(|a| (*a).clone());
+                            vs.push(elem);
+                            Self::restore_home(
+                                self,
+                                interp,
+                                home,
+                                Value::Array(std::sync::Arc::new(vs)),
+                            );
+                        }
+                        Value::FlatArray(fa) => {
+                            let mut fa =
+                                std::sync::Arc::try_unwrap(fa).unwrap_or_else(|a| (*a).clone());
+                            match (&mut fa.data, &elem) {
+                                (FlatData::Int(d), Value::Int(v)) => d.push(*v),
+                                (FlatData::Float(d), Value::Float(v)) => d.push(*v),
+                                (FlatData::Bool(d), Value::Bool(v)) => d.push(*v),
+                                (_, other) => {
+                                    let msg = format!(
+                                        "cannot push `{}` into a flat array of {:?}",
+                                        other.type_name(),
+                                        fa.kind
+                                    );
+                                    Self::restore_home(
+                                        self,
+                                        interp,
+                                        home,
+                                        Value::FlatArray(std::sync::Arc::new(fa)),
+                                    );
+                                    self.stack.push(elem);
+                                    return Err(self.error(msg, *span));
+                                }
+                            }
+                            Self::restore_home(
+                                self,
+                                interp,
+                                home,
+                                Value::FlatArray(std::sync::Arc::new(fa)),
+                            );
                         }
                         other => {
                             let msg = format!("`vec.push` expects an array, found `{other}`");
@@ -1404,9 +1442,7 @@ impl Vm {
                             self.stack.push(elem);
                             return Err(self.error(msg, *span));
                         }
-                    };
-                    vs.push(elem);
-                    Self::restore_home(self, interp, home, Value::Array(std::sync::Arc::new(vs)));
+                    }
                 }
                 Op::VecInsert { home, span } => {
                     let elem = self.stack.pop().unwrap();
@@ -1522,6 +1558,39 @@ impl Vm {
                                 interp,
                                 home,
                                 Value::Array(std::sync::Arc::new(vs)),
+                            );
+                        }
+                        Value::FlatArray(fa) => {
+                            // `flat_arr.push(x)` appends to the flat buffer
+                            // in place when uniquely owned (copy-on-write
+                            // otherwise), mirroring `VecPush`.
+                            let mut fa =
+                                std::sync::Arc::try_unwrap(fa).unwrap_or_else(|a| (*a).clone());
+                            match (&mut fa.data, &elem) {
+                                (FlatData::Int(d), Value::Int(v)) => d.push(*v),
+                                (FlatData::Float(d), Value::Float(v)) => d.push(*v),
+                                (FlatData::Bool(d), Value::Bool(v)) => d.push(*v),
+                                (_, other) => {
+                                    let msg = format!(
+                                        "cannot push `{}` into a flat array of {:?}",
+                                        other.type_name(),
+                                        fa.kind
+                                    );
+                                    Self::restore_home(
+                                        self,
+                                        interp,
+                                        home,
+                                        Value::FlatArray(std::sync::Arc::new(fa)),
+                                    );
+                                    self.stack.push(elem);
+                                    return Err(self.error(msg, *span));
+                                }
+                            }
+                            Self::restore_home(
+                                self,
+                                interp,
+                                home,
+                                Value::FlatArray(std::sync::Arc::new(fa)),
                             );
                         }
                         other => {
@@ -2538,6 +2607,7 @@ impl Vm {
                     let it = self.stack.pop().unwrap();
                     let (iterable, idx) = match it.clone() {
                         Value::Array(_) => (it, Value::Int(0)),
+                        Value::FlatArray(_) => (it, Value::Int(0)),
                         Value::Bytes(_) => (it, Value::Int(0)),
                         Value::Range(r) => (it, Value::Int(r.start)),
                         Value::Dict(_) => (it, Value::Int(0)),
@@ -2632,6 +2702,31 @@ impl Vm {
                                             // Clone while the entry borrows
                                             // the front of the window.
                                             tail[1] = arr[i as usize].clone();
+                                            // SAFETY: `tail[0]` was matched
+                                            // as `Int` above.
+                                            unsafe {
+                                                overwrite_scalar(
+                                                    &mut tail[0],
+                                                    Value::Int(i.wrapping_add(1)),
+                                                )
+                                            };
+                                            Some(false)
+                                        }
+                                    }
+                                    Value::FlatArray(fa) => {
+                                        let exhausted = match &fa.data {
+                                            FlatData::Int(d) => i >= d.len() as i64,
+                                            FlatData::Float(d) => i >= d.len() as i64,
+                                            FlatData::Bool(d) => i >= d.len() as i64,
+                                        };
+                                        if exhausted {
+                                            Some(true)
+                                        } else {
+                                            tail[1] = match &fa.data {
+                                                FlatData::Int(d) => Value::Int(d[i as usize]),
+                                                FlatData::Float(d) => Value::Float(d[i as usize]),
+                                                FlatData::Bool(d) => Value::Bool(d[i as usize]),
+                                            };
                                             // SAFETY: `tail[0]` was matched
                                             // as `Int` above.
                                             unsafe {
@@ -2970,6 +3065,31 @@ impl Vm {
                     items.reverse();
                     self.stack.push(Value::Array(std::sync::Arc::new(items)));
                 }
+                Op::MakeFlatArray { kind, span } => {
+                    let len = self.stack.pop().unwrap();
+                    let n = match len {
+                        Value::Int(n) => n,
+                        other => {
+                            return Err(self.error(
+                                format!("MakeFlatArray: expected int length, found `{other}`"),
+                                *span,
+                            ));
+                        }
+                    };
+                    if n < 0 {
+                        return Err(self.error("MakeFlatArray: negative length".to_string(), *span));
+                    }
+                    let data = match kind {
+                        FlatKind::Int => FlatData::Int(vec![0; n as usize]),
+                        FlatKind::Float => FlatData::Float(vec![0.0; n as usize]),
+                        FlatKind::Bool => FlatData::Bool(vec![false; n as usize]),
+                    };
+                    self.stack
+                        .push(Value::FlatArray(std::sync::Arc::new(FlatArray {
+                            kind: *kind,
+                            data,
+                        })));
+                }
                 Op::UnpackTuple(n) => {
                     let val = self.stack.pop().unwrap();
                     match val {
@@ -3055,6 +3175,18 @@ impl Vm {
                             };
                             items[ix].clone()
                         }
+                        (Value::FlatArray(fa), Value::Int(i)) => {
+                            let ix = if *safe {
+                                *i as usize
+                            } else {
+                                normalize_index(*i, fa.len(), *span)?
+                            };
+                            match &fa.data {
+                                FlatData::Int(d) => Value::Int(d[ix]),
+                                FlatData::Float(d) => Value::Float(d[ix]),
+                                FlatData::Bool(d) => Value::Bool(d[ix]),
+                            }
+                        }
                         (Value::Tuple(items), Value::Int(i)) => {
                             let ix = if *safe {
                                 *i as usize
@@ -3107,6 +3239,132 @@ impl Vm {
                         }
                     };
                     self.stack[cached_base + *dst as usize] = v;
+                }
+                // Read `flat_arr[idx]`, boxing the scalar on the `Value`
+                // boundary without any per-element refcount bump. `arr` and
+                // `idx` are frame slots; the result is pushed onto the stack.
+                Op::FlatGet { arr, idx, span } => {
+                    let ov = self.stack[cached_base + *arr as usize].clone();
+                    let iv = self.stack[cached_base + *idx as usize].clone();
+                    let v = match (&ov, &iv) {
+                        (Value::FlatArray(fa), Value::Int(i)) => {
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &fa.data {
+                                FlatData::Int(d) => Value::Int(d[ix]),
+                                FlatData::Float(d) => Value::Float(d[ix]),
+                                FlatData::Bool(d) => Value::Bool(d[ix]),
+                            }
+                        }
+                        (Value::Array(items), Value::Int(i)) => {
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix].clone()
+                        }
+                        _ => {
+                            return Err(self.error(
+                                format!("cannot flat-index a value of type `{}`", ov.type_name()),
+                                *span,
+                            ));
+                        }
+                    };
+                    self.stack.push(v);
+                }
+                // Write `flat_arr[idx] = value` (all frame slots) in place
+                // when uniquely owned (`Arc::make_mut` clones once when
+                // shared). The taken buffer is restored on error.
+                Op::FlatSet {
+                    arr,
+                    idx,
+                    value,
+                    span,
+                } => {
+                    let iv = self.stack[cached_base + *idx as usize].clone();
+                    let vv = self.stack[cached_base + *value as usize].clone();
+                    let mut ov = self.stack[cached_base + *arr as usize].clone();
+                    let res = match (&mut ov, &iv, &vv) {
+                        (Value::FlatArray(fa), Value::Int(i), Value::Int(val)) => {
+                            let fa = std::sync::Arc::make_mut(fa);
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &mut fa.data {
+                                FlatData::Int(d) => {
+                                    d[ix] = *val;
+                                    Ok(())
+                                }
+                                _ => Err(self.error(
+                                    "cannot set int into a non-int flat array".to_string(),
+                                    *span,
+                                )),
+                            }
+                        }
+                        (Value::FlatArray(fa), Value::Int(i), Value::Float(val)) => {
+                            let fa = std::sync::Arc::make_mut(fa);
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &mut fa.data {
+                                FlatData::Float(d) => {
+                                    d[ix] = *val;
+                                    Ok(())
+                                }
+                                _ => Err(self.error(
+                                    "cannot set float into a non-float flat array".to_string(),
+                                    *span,
+                                )),
+                            }
+                        }
+                        (Value::FlatArray(fa), Value::Int(i), Value::Bool(val)) => {
+                            let fa = std::sync::Arc::make_mut(fa);
+                            let ix = normalize_index(*i, fa.len(), *span)?;
+                            match &mut fa.data {
+                                FlatData::Bool(d) => {
+                                    d[ix] = *val;
+                                    Ok(())
+                                }
+                                _ => Err(self.error(
+                                    "cannot set bool into a non-bool flat array".to_string(),
+                                    *span,
+                                )),
+                            }
+                        }
+                        // Boxed arrays: `vec.push` boxes flat arrays at runtime,
+                        // so `flat_arr[idx] = v` may land on a boxed array.
+                        (Value::Array(items), Value::Int(i), Value::Int(val)) => {
+                            let items = std::sync::Arc::make_mut(items);
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix] = Value::Int(*val);
+                            Ok(())
+                        }
+                        (Value::Array(items), Value::Int(i), Value::Float(val)) => {
+                            let items = std::sync::Arc::make_mut(items);
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix] = Value::Float(*val);
+                            Ok(())
+                        }
+                        (Value::Array(items), Value::Int(i), Value::Bool(val)) => {
+                            let items = std::sync::Arc::make_mut(items);
+                            let ix = normalize_index(*i, items.len(), *span)?;
+                            items[ix] = Value::Bool(*val);
+                            Ok(())
+                        }
+                        _ => Err(self.error(
+                            format!("cannot flat-set a value of type `{}`", ov.type_name()),
+                            *span,
+                        )),
+                    };
+                    res?;
+                    self.stack[cached_base + *arr as usize] = ov;
+                }
+                // Push the length of `flat_arr` (frame slot) onto the stack.
+                Op::FlatLen { arr, span } => {
+                    let ov = self.stack[cached_base + *arr as usize].clone();
+                    let len = match &ov {
+                        Value::FlatArray(fa) => fa.len(),
+                        Value::Array(items) => items.len(),
+                        _ => {
+                            return Err(self.error(
+                                format!("expected flat array, found `{}`", ov.type_name()),
+                                *span,
+                            ));
+                        }
+                    };
+                    self.stack.push(Value::Int(len as i64));
                 }
                 // Read `dict[key]` where key is an int: probe DictData with
                 // a precomputed hash + open-addressed table.
@@ -4730,6 +4988,7 @@ impl Vm {
     fn value_len(v: &Value) -> Option<i64> {
         match v {
             Value::Array(vs) => Some(vs.len() as i64),
+            Value::FlatArray(fa) => Some(fa.len() as i64),
             Value::Tuple(vs) => Some(vs.len() as i64),
             Value::Bytes(b) => Some(b.len() as i64),
             Value::Str(st) => Some(if st.is_ascii() {

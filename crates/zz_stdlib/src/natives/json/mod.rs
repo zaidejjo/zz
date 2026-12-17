@@ -356,6 +356,27 @@ pub(crate) fn value_to_json(v: &Value) -> Result<JsonValue, EvalError> {
             }
             Ok(JsonValue::Arr(items))
         }
+        Value::FlatArray(fa) => {
+            let mut items = Vec::with_capacity(fa.len());
+            match &fa.data {
+                zz_runtime::value::FlatData::Int(d) => {
+                    for x in d {
+                        items.push(JsonValue::Num(*x as f64));
+                    }
+                }
+                zz_runtime::value::FlatData::Float(d) => {
+                    for x in d {
+                        items.push(JsonValue::Num(*x));
+                    }
+                }
+                zz_runtime::value::FlatData::Bool(d) => {
+                    for x in d {
+                        items.push(JsonValue::Bool(*x));
+                    }
+                }
+            }
+            Ok(JsonValue::Arr(items))
+        }
         // Byte buffers serialize as int arrays (same as the old boxed
         // representation, so existing JSON output is unchanged).
         Value::Bytes(b) => Ok(JsonValue::Arr(

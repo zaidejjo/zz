@@ -39,6 +39,9 @@ pub struct Snapshot {
 #[derive(Debug, Default, Clone)]
 pub struct Unifier {
     vars: HashMap<u32, Type>,
+    /// Union-by-rank: tree depth heuristic, only meaningful for bound vars.
+    /// Keeps the resolve chain shallow so path compression + rank give O(α(n)).
+    rank: HashMap<u32, u32>,
     /// Origin of every allocated variable, keyed by id.
     origins: HashMap<u32, VarOrigin>,
     next_var: u32,
@@ -157,11 +160,11 @@ impl Unifier {
 
     /// Print all inference variables (id, origin span/reason, resolved value)
     /// for `--explain-inference` debugging. Called after all bodies are checked.
-    pub fn dump_inference(&self) {
+    pub fn dump_inference(&mut self) {
         let mut ids: Vec<u32> = self.vars.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
-            let origin = self.origins.get(&id);
+            let origin = self.origins.get(&id).cloned();
             let resolved = self.resolve(&Type::Var(id));
             eprintln!(
                 "  var #{}: origin={:?} resolved={}",
@@ -208,13 +211,37 @@ impl Unifier {
     }
 
     /// Directly bind a variable to a type (no occurs check — use when the
-    /// type cannot contain the variable).
+    /// type cannot contain the variable). Uses union-by-rank when `ty`
+    /// resolves to a var root, keeping trees shallow.
     pub fn bind(&mut self, id: u32, ty: Type) {
-        if self.snapshot_marks.is_empty() {
-            self.vars.insert(id, ty);
+        let root_ty = self.resolve(&ty);
+        if let Type::Var(root_id) = &root_ty {
+            if *root_id == id {
+                return; // binding a var to itself is a no-op
+            }
+            let id_rank = self.rank.get(&id).copied().unwrap_or(0);
+            let root_rank = self.rank.get(root_id).copied().unwrap_or(0);
+            let (under, over) = if id_rank < root_rank {
+                (id, *root_id)
+            } else {
+                (*root_id, id)
+            };
+            if id_rank == root_rank {
+                self.rank.insert(over, id_rank + 1);
+            }
+            if self.snapshot_marks.is_empty() {
+                self.vars.insert(under, root_ty);
+            } else {
+                self.journal.push((under, self.vars.get(&under).cloned()));
+                self.vars.insert(under, root_ty);
+            }
         } else {
-            self.journal.push((id, self.vars.get(&id).cloned()));
-            self.vars.insert(id, ty);
+            if self.snapshot_marks.is_empty() {
+                self.vars.insert(id, root_ty);
+            } else {
+                self.journal.push((id, self.vars.get(&id).cloned()));
+                self.vars.insert(id, root_ty);
+            }
         }
     }
 
@@ -250,15 +277,34 @@ impl Unifier {
         }
     }
 
-    /// Follow variable chains to a concrete (or outermost var) type.
-    pub fn resolve(&self, t: &Type) -> Type {
-        match t {
-            Type::Var(id) => match self.vars.get(id) {
-                Some(inner) => self.resolve(inner),
-                None => Type::Var(*id),
-            },
-            _ => t.clone(),
+    /// Follow variable chains to a concrete (or outermost var) type,
+    /// compressing the path so future resolves are O(α(n)).
+    pub fn resolve(&mut self, t: &Type) -> Type {
+        // Phase 1: walk the chain collecting var ids (shared borrows only).
+        let mut path: Vec<u32> = Vec::new();
+        let mut cur = t.clone();
+        loop {
+            let next = match &cur {
+                Type::Var(id) => self.vars.get(id).map(|inner| (*id, inner.clone())),
+                _ => None,
+            };
+            match next {
+                Some((id, inner)) => {
+                    path.push(id);
+                    cur = inner;
+                }
+                None => break,
+            }
         }
+        // Phase 2: compress — point every var on the path directly at the root.
+        // Skip when a snapshot is live so rollback stays exact (journaled
+        // bindings are the only ones undo_to can revert).
+        if !path.is_empty() && self.snapshot_marks.is_empty() {
+            for id in path {
+                self.vars.insert(id, cur.clone());
+            }
+        }
+        cur
     }
 
     /// Deep-resolve all type variables in `t` recursively.
