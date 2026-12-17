@@ -425,35 +425,45 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if checker.structs.contains_key(&full_name) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!(
-                        "duplicate definition of `{}` (a struct with the same name exists)",
-                        full_name
-                    ),
-                    *span,
-                ).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!(
+                            "duplicate definition of `{}` (a struct with the same name exists)",
+                            full_name
+                        ),
+                        *span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
             }
             if let Some(prev) = seen_aliases.insert(full_name.clone(), *span) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!("duplicate definition of type alias `{}`", full_name),
-                    *span,
-                ).with_code(ErrorCode(25)));
-                checker
-                    .errors
-                    .push(zz_diag_core::error_at("previous definition here", prev).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!("duplicate definition of type alias `{}`", full_name),
+                        *span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
+                checker.errors.push(
+                    zz_diag_core::error_at("previous definition here", prev)
+                        .with_code(ErrorCode(25)),
+                );
             }
             // Reject duplicate type parameters (`type P[T, T] = ...`).
             let mut seen = std::collections::HashSet::new();
             let mut gen_names = Vec::new();
             for g in generics {
                 if !seen.insert(g.name.clone()) {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!(
-                            "duplicate type parameter `{}` in alias `{}`",
-                            g.name, full_name
-                        ),
-                        g.span,
-                    ).with_code(ErrorCode(25)));
+                    checker.errors.push(
+                        zz_diag_core::error_at(
+                            format!(
+                                "duplicate type parameter `{}` in alias `{}`",
+                                g.name, full_name
+                            ),
+                            g.span,
+                        )
+                        .with_code(ErrorCode(25)),
+                    );
                 } else {
                     gen_names.push(g.name.clone());
                 }
@@ -481,13 +491,17 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if let Some(prev) = seen_structs.insert(full_name.clone(), *span) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!("duplicate definition of struct `{}`", full_name),
-                    *span,
-                ).with_code(ErrorCode(25)));
-                checker
-                    .errors
-                    .push(zz_diag_core::error_at("previous definition here", prev).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!("duplicate definition of struct `{}`", full_name),
+                        *span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
+                checker.errors.push(
+                    zz_diag_core::error_at("previous definition here", prev)
+                        .with_code(ErrorCode(25)),
+                );
             }
             checker.collect_struct(stmt);
             if *pub_ {
@@ -520,44 +534,57 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if checker.structs.contains_key(&full_name) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!(
-                        "duplicate definition of `{}` (a struct with the same name exists)",
-                        full_name
-                    ),
-                    *span,
-                ).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!(
+                            "duplicate definition of `{}` (a struct with the same name exists)",
+                            full_name
+                        ),
+                        *span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
             }
             if checker.alias_asts.contains_key(&full_name) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!(
-                        "duplicate definition of `{}` (a type alias with the same name exists)",
-                        full_name
-                    ),
-                    *span,
-                ).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!(
+                            "duplicate definition of `{}` (a type alias with the same name exists)",
+                            full_name
+                        ),
+                        *span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
             }
             if let Some(prev) = seen_enums.insert(full_name.clone(), *span) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!("duplicate definition of enum `{}`", full_name),
-                    *span,
-                ).with_code(ErrorCode(25)));
-                checker
-                    .errors
-                    .push(zz_diag_core::error_at("previous definition here", prev).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!("duplicate definition of enum `{}`", full_name),
+                        *span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
+                checker.errors.push(
+                    zz_diag_core::error_at("previous definition here", prev)
+                        .with_code(ErrorCode(25)),
+                );
             }
             // Reject duplicate type parameters (`enum P[T, T]`).
             let mut seen_params = std::collections::HashSet::new();
             let mut gen_names = Vec::new();
             for g in generics {
                 if !seen_params.insert(g.name.clone()) {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!(
-                            "duplicate type parameter `{}` in enum `{}`",
-                            g.name, full_name
-                        ),
-                        g.span,
-                    ).with_code(ErrorCode(25)));
+                    checker.errors.push(
+                        zz_diag_core::error_at(
+                            format!(
+                                "duplicate type parameter `{}` in enum `{}`",
+                                g.name, full_name
+                            ),
+                            g.span,
+                        )
+                        .with_code(ErrorCode(25)),
+                    );
                 } else {
                     gen_names.push(g.name.clone());
                 }
@@ -623,13 +650,17 @@ fn check_program_impl(
         let mut spans: HashMap<String, Span> = HashMap::new();
         for m in methods {
             if let Some(prev) = spans.get(&m.name) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!("duplicate method `{}` in trait `{tname}`", m.name),
-                    m.span,
-                ).with_code(ErrorCode(25)));
-                checker
-                    .errors
-                    .push(zz_diag_core::error_at("previous definition here", *prev).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!("duplicate method `{}` in trait `{tname}`", m.name),
+                        m.span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
+                checker.errors.push(
+                    zz_diag_core::error_at("previous definition here", *prev)
+                        .with_code(ErrorCode(25)),
+                );
                 continue;
             }
             // Every trait method takes `self` first (static dispatch needs
@@ -637,39 +668,48 @@ fn check_program_impl(
             match m.params.first() {
                 Some(p) if p.name.name == "self" => {}
                 Some(p) => {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!(
-                            "trait method `{}` must take `self` as its first parameter",
-                            m.name
-                        ),
-                        p.name.span,
-                    ).with_code(ErrorCode(3)));
+                    checker.errors.push(
+                        zz_diag_core::error_at(
+                            format!(
+                                "trait method `{}` must take `self` as its first parameter",
+                                m.name
+                            ),
+                            p.name.span,
+                        )
+                        .with_code(ErrorCode(3)),
+                    );
                     continue;
                 }
                 None => {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!(
-                            "trait method `{}` must take `self` as its first parameter",
-                            m.name
-                        ),
-                        m.span,
-                    ).with_code(ErrorCode(3)));
+                    checker.errors.push(
+                        zz_diag_core::error_at(
+                            format!(
+                                "trait method `{}` must take `self` as its first parameter",
+                                m.name
+                            ),
+                            m.span,
+                        )
+                        .with_code(ErrorCode(3)),
+                    );
                     continue;
                 }
             }
             if let Some(p) = m.params.first() {
                 if p.ty.is_some() {
-                    checker.errors.push(zz_diag_core::error_at(
-                        "`self` takes no type annotation in a trait method",
-                        p.name.span,
-                    ).with_code(ErrorCode(3)));
+                    checker.errors.push(
+                        zz_diag_core::error_at(
+                            "`self` takes no type annotation in a trait method",
+                            p.name.span,
+                        )
+                        .with_code(ErrorCode(3)),
+                    );
                 }
             }
             if let Some(dup) = m.params.iter().skip(1).find(|p| p.name.name == "self") {
-                checker.errors.push(zz_diag_core::error_at(
-                    "`self` may only be the first parameter",
-                    dup.name.span,
-                ).with_code(ErrorCode(3)));
+                checker.errors.push(
+                    zz_diag_core::error_at("`self` may only be the first parameter", dup.name.span)
+                        .with_code(ErrorCode(3)),
+                );
             }
             let params: Vec<(String, Type)> = m
                 .params
@@ -788,12 +828,15 @@ fn check_program_impl(
                 impl_generics.iter().map(|g| g.name.clone()).collect();
             if is_extension {
                 if !impl_gen_names.is_empty() {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!(
+                    checker.errors.push(
+                        zz_diag_core::error_at(
+                            format!(
                             "generic `impl` requires a generic struct (`{type_name}` is not one)"
                         ),
-                        stmt.span(),
-                    ).with_code(ErrorCode(3)));
+                            stmt.span(),
+                        )
+                        .with_code(ErrorCode(3)),
+                    );
                 }
             } else if struct_generics.len() != impl_gen_names.len() {
                 // Name the item kind correctly (struct vs enum).
@@ -826,10 +869,13 @@ fn check_program_impl(
                 let mut seen_gen = std::collections::HashSet::new();
                 for g in &impl_gen_names {
                     if !seen_gen.insert(g.clone()) {
-                        checker.errors.push(zz_diag_core::error_at(
-                            format!("duplicate type parameter `{g}` in `impl {type_name}`"),
-                            stmt.span(),
-                        ).with_code(ErrorCode(25)));
+                        checker.errors.push(
+                            zz_diag_core::error_at(
+                                format!("duplicate type parameter `{g}` in `impl {type_name}`"),
+                                stmt.span(),
+                            )
+                            .with_code(ErrorCode(25)),
+                        );
                     }
                 }
             }
@@ -944,25 +990,31 @@ fn check_program_impl(
                                 method.span(),
                             ).with_code(ErrorCode(24)));
                         } else if matches!(sig_ret, Type::Var(_)) {
-                            checker.errors.push(zz_diag_core::error_at(
-                                "conversion method must declare an explicit return type",
-                                method.span(),
-                            ).with_code(ErrorCode(24)));
+                            checker.errors.push(
+                                zz_diag_core::error_at(
+                                    "conversion method must declare an explicit return type",
+                                    method.span(),
+                                )
+                                .with_code(ErrorCode(24)),
+                            );
                         } else if let Some(prev) = checker.convert_impls.get(&type_key) {
                             // V1: one conversion per source type (covers the
                             // spec's same-pair ambiguity and keeps runtime
                             // single-candidate dispatch sound).
-                            checker.errors.push(zz_diag_core::error_at(
-                                format!(
-                                    "ambiguous conversion from `{}`: already converts to `{}`",
-                                    type_key, prev.to_name
-                                ),
-                                method.span(),
-                            ).with_code(ErrorCode(24)));
-                            checker.errors.push(zz_diag_core::error_at(
-                                "previous conversion here",
-                                prev.span,
-                            ).with_code(ErrorCode(25)));
+                            checker.errors.push(
+                                zz_diag_core::error_at(
+                                    format!(
+                                        "ambiguous conversion from `{}`: already converts to `{}`",
+                                        type_key, prev.to_name
+                                    ),
+                                    method.span(),
+                                )
+                                .with_code(ErrorCode(24)),
+                            );
+                            checker.errors.push(
+                                zz_diag_core::error_at("previous conversion here", prev.span)
+                                    .with_code(ErrorCode(25)),
+                            );
                         } else {
                             checker.convert_impls.insert(
                                 type_key.clone(),
@@ -978,13 +1030,17 @@ fn check_program_impl(
                         }
                     }
                     if let Some(prev) = seen.insert(full_name.clone(), method.span()) {
-                        checker.errors.push(zz_diag_core::error_at(
-                            format!("duplicate definition of method `{}`", full_name),
-                            method.span(),
-                        ).with_code(ErrorCode(25)));
-                        checker
-                            .errors
-                            .push(zz_diag_core::error_at("previous definition here", prev).with_code(ErrorCode(25)));
+                        checker.errors.push(
+                            zz_diag_core::error_at(
+                                format!("duplicate definition of method `{}`", full_name),
+                                method.span(),
+                            )
+                            .with_code(ErrorCode(25)),
+                        );
+                        checker.errors.push(
+                            zz_diag_core::error_at("previous definition here", prev)
+                                .with_code(ErrorCode(25)),
+                        );
                         continue;
                     }
                     if !is_extension {
@@ -1008,27 +1064,36 @@ fn check_program_impl(
                             } else {
                                 "already defined in another module (orphan rule: same (Type, method) in two modules)"
                             };
-                            checker.errors.push(zz_diag_core::error_at(
-                                format!(
+                            checker.errors.push(
+                                zz_diag_core::error_at(
+                                    format!(
                                     "extension method `{}` conflicts with an existing method {}",
                                     full_name, origin
                                 ),
-                                method.span(),
-                            ).with_code(ErrorCode(25)));
+                                    method.span(),
+                                )
+                                .with_code(ErrorCode(25)),
+                            );
                             continue;
                         }
                         if let Some((_, prev_span)) = checker
                             .ext_methods
                             .get(&(type_key.clone(), method_name.clone()))
                         {
-                            checker.errors.push(zz_diag_core::error_at(
-                                format!("duplicate extension method `{}` (orphan rule)", full_name),
-                                method.span(),
-                            ).with_code(ErrorCode(25)));
-                            checker.errors.push(zz_diag_core::error_at(
-                                "previous definition here",
-                                *prev_span,
-                            ).with_code(ErrorCode(25)));
+                            checker.errors.push(
+                                zz_diag_core::error_at(
+                                    format!(
+                                        "duplicate extension method `{}` (orphan rule)",
+                                        full_name
+                                    ),
+                                    method.span(),
+                                )
+                                .with_code(ErrorCode(25)),
+                            );
+                            checker.errors.push(
+                                zz_diag_core::error_at("previous definition here", *prev_span)
+                                    .with_code(ErrorCode(25)),
+                            );
                             continue;
                         }
                         checker.ext_methods.insert(
@@ -1061,13 +1126,17 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if let Some(prev) = seen.insert(full_name.clone(), *span) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!("duplicate definition of function `{}`", full_name),
-                    *span,
-                ).with_code(ErrorCode(25)));
-                checker
-                    .errors
-                    .push(zz_diag_core::error_at("previous definition here", prev).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!("duplicate definition of function `{}`", full_name),
+                        *span,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
+                checker.errors.push(
+                    zz_diag_core::error_at("previous definition here", prev)
+                        .with_code(ErrorCode(25)),
+                );
             }
             checker.collect_func(stmt);
             if *pub_ {
@@ -1087,13 +1156,17 @@ fn check_program_impl(
         if let Stmt::ExternBlock { items, .. } = stmt {
             for item in items {
                 if let Some(prev) = seen.insert(item.name.name.clone(), item.span) {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!("duplicate definition of function `{}`", item.name.name),
-                        item.span,
-                    ).with_code(ErrorCode(25)));
-                    checker
-                        .errors
-                        .push(zz_diag_core::error_at("previous definition here", prev).with_code(ErrorCode(25)));
+                    checker.errors.push(
+                        zz_diag_core::error_at(
+                            format!("duplicate definition of function `{}`", item.name.name),
+                            item.span,
+                        )
+                        .with_code(ErrorCode(25)),
+                    );
+                    checker.errors.push(
+                        zz_diag_core::error_at("previous definition here", prev)
+                            .with_code(ErrorCode(25)),
+                    );
                 }
                 checker.collect_extern(&item.name, &item.params, &item.ret, item.c_symbol.clone());
             }
@@ -1799,10 +1872,10 @@ fn check_trait_impl(
     let tsig = match checker.traits.get(&trait_key) {
         Some(s) => s.clone(),
         None => {
-            checker.errors.push(zz_diag_core::error_at(
-                format!("unknown trait `{trait_key}` in `impl`"),
-                span,
-            ).with_code(ErrorCode(3)));
+            checker.errors.push(
+                zz_diag_core::error_at(format!("unknown trait `{trait_key}` in `impl`"), span)
+                    .with_code(ErrorCode(3)),
+            );
             return;
         }
     };
@@ -1839,13 +1912,17 @@ fn check_trait_impl(
         {
             let mname = name.join(".");
             if let Some(prev) = impl_names.insert(mname.clone(), *mspan) {
-                checker.errors.push(zz_diag_core::error_at(
-                    format!("duplicate method `{mname}` in `impl {trait_key} for {type_key}`"),
-                    *mspan,
-                ).with_code(ErrorCode(25)));
-                checker
-                    .errors
-                    .push(zz_diag_core::error_at("previous definition here", prev).with_code(ErrorCode(25)));
+                checker.errors.push(
+                    zz_diag_core::error_at(
+                        format!("duplicate method `{mname}` in `impl {trait_key} for {type_key}`"),
+                        *mspan,
+                    )
+                    .with_code(ErrorCode(25)),
+                );
+                checker.errors.push(
+                    zz_diag_core::error_at("previous definition here", prev)
+                        .with_code(ErrorCode(25)),
+                );
                 continue;
             }
             let mut sig_params: Vec<(String, Type)> = Vec::new();
@@ -1936,10 +2013,13 @@ fn check_trait_impl(
     // No extra methods beyond the trait's.
     for mname in impl_sigs.keys() {
         if !tsig.methods.contains_key(mname.as_str()) {
-            checker.errors.push(zz_diag_core::error_at(
-                format!("method `{mname}` is not declared in trait `{trait_key}`",),
-                span,
-            ).with_code(ErrorCode(3)));
+            checker.errors.push(
+                zz_diag_core::error_at(
+                    format!("method `{mname}` is not declared in trait `{trait_key}`",),
+                    span,
+                )
+                .with_code(ErrorCode(3)),
+            );
         }
     }
 
@@ -1949,14 +2029,22 @@ fn check_trait_impl(
     let type_key_str = type_key.to_string();
     let impl_key = (trait_key.clone(), type_key_str.clone());
     if let Some(prev) = checker.impl_table.get(&impl_key) {
-        checker.errors.push(zz_diag_core::error_at(
-            format!("duplicate implementation of trait `{trait_key}` for type `{type_key_str}`"),
-            span,
-        ).with_code(ErrorCode(25)));
-        checker.errors.push(zz_diag_core::error_at(
-            format!("previous implementation of `{trait_key}` for `{type_key_str}` here"),
-            prev.span,
-        ).with_code(ErrorCode(25)));
+        checker.errors.push(
+            zz_diag_core::error_at(
+                format!(
+                    "duplicate implementation of trait `{trait_key}` for type `{type_key_str}`"
+                ),
+                span,
+            )
+            .with_code(ErrorCode(25)),
+        );
+        checker.errors.push(
+            zz_diag_core::error_at(
+                format!("previous implementation of `{trait_key}` for `{type_key_str}` here"),
+                prev.span,
+            )
+            .with_code(ErrorCode(25)),
+        );
         return;
     }
 
