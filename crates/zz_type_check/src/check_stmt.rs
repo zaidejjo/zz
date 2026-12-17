@@ -462,8 +462,10 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
             let vt = checker.check_expr_impl(v);
             if let Err(mut e) = checker.unifier.unify(&vt, &ret) {
                 if !checker.report_result_return_hint(&vt, &ret, v.span()) {
-                    // Point at the declared return type as a secondary label;
-                    // the primary caret already covers the value.
+                    // Point at the value ("found str here") and at the
+                    // declared return type ("expected int here") so both
+                    // ends of the mismatch are visible (probe 7).
+                    e.left_span = Some(v.span());
                     e.right_span = checker.current_ret_span;
                     checker.report_mismatch(e, v.span());
                 }
@@ -661,6 +663,7 @@ fn check_stmt_assign(checker: &mut Checker, target: &Expr, value: &Expr, span: S
                 // statement) and name the target, so `p.x = "s"` reads
                 // "expected `int` for `field `x``, found `str`".
                 e.context = assignment_context(target);
+                e.left_span = Some(value.span());
                 e.right_span = Some(target.span());
                 checker.report_mismatch(e, value.span());
             } else {
