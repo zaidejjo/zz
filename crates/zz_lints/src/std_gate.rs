@@ -9,10 +9,12 @@
 
 use std::collections::HashSet;
 
-use zz_diag_core::RawDiag;
+use zz_diag_core::{ErrorCode, RawDiag};
 use zz_span_ast::ast::{Expr, Program, Stmt, Ty, TyKind};
 use zz_span_ast::span::Span;
 use zz_span_ast::visitor::{AstVisitor, VisitControl};
+
+use crate::level::{LevelSet, LintGroup};
 
 /// Collect `std.*` import paths declared by the module: the full dotted
 /// path (`import std.sqlz.postgres` → `[std, sqlz, postgres]`), whatever
@@ -73,6 +75,7 @@ impl Lint {
             .unwrap_or_else(|| "std".to_string());
         self.diags.push(
             zz_diag_core::error_at(format!("`{joined}` requires `import {module}`"), span)
+                .with_code(ErrorCode(73))
                 .with_note(format!(
                     "add `import {module}` at the top of the file to use `{joined}`"
                 )),
@@ -128,10 +131,15 @@ impl AstVisitor for Lint {
 /// the matching import (#227). No-op when `module_ns` is empty (stdlib
 /// internals, REPL, merged programs). Returns diagnostics to merge into
 /// the check result.
-pub fn lint_std_imports(program: &Program, module_ns: &str) -> Vec<RawDiag> {
+pub fn lint_std_imports(program: &Program, module_ns: &str, levels: &LevelSet) -> Vec<RawDiag> {
     if module_ns.is_empty() {
         return Vec::new();
     }
+    if !levels.is_enabled(LintGroup::Style) {
+        return Vec::new();
+    }
+    // Import hygiene is a hard error (it names a missing import), so it is
+    // always emitted at Error severity when the Style group is enabled.
     let mut lint = Lint {
         imports: imported_std_paths(program),
         imported_heads: imported_std_paths(program)

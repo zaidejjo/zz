@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use zz_arena::Interner;
-use zz_diag_core::{error_at, ErrorCode, RawDiag, SecondaryLabel};
+use zz_diag_core::{error_at, ErrorCode, LevelSet, RawDiag, SecondaryLabel};
 use zz_span_ast::ast::{NodeId, Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
@@ -732,6 +732,9 @@ pub struct Checker {
     pub extern_symbols: std::collections::HashMap<String, Span>,
     /// Per-domain state (route lints, future lints), keyed by type.
     pub domain: DomainState,
+    /// Per-group lint levels, threaded from the CLI (`--allow`/`--deny`/`--warn`)
+    /// into lint emission sites. Defaults every group to `Warn`.
+    pub levels: LevelSet,
     /// Enclosing-item scope stack for [`SpanKey`] recording. Holds the
     /// top-level function (or `Type.method`) whose body is being checked;
     /// empty at top level (keys then use [`TOP_SCOPE`]).
@@ -933,6 +936,7 @@ impl Checker {
             link_libs: Vec::new(),
             extern_symbols: std::collections::HashMap::new(),
             domain: DomainState::default(),
+            levels: LevelSet::default(),
             type_annotation_cache: std::collections::HashMap::new(),
             state_names: std::collections::HashSet::new(),
             atomic_depth: 0,

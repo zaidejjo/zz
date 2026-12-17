@@ -3993,6 +3993,7 @@ dependencies = [
  "zz_build",
  "zz_checker",
  "zz_codegen",
+ "zz_diag_core",
  "zz_fmt",
  "zz_frontend",
  "zz_hir",
@@ -4064,6 +4065,7 @@ version = "0.4.0"
 dependencies = [
  "codespan-reporting",
  "colored",
+ "serde_json",
  "zz_diag_core",
  "zz_span_ast",
 ]

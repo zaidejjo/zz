@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: closure must declare `-> Result<T, E>` to use `try`
+error: Z0065: closure must declare `-> Result<T, E>` to use `try`
 
 --> <path>
 |

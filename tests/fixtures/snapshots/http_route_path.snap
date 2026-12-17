@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: route path <path> greedy `:name...` must be the last segment
+error: Z0022: route path <path> greedy `:name...` must be the last segment
 
 --> <path>
 |

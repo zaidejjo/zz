@@ -3,7 +3,7 @@
 //! Route shape validation and shadow detection live in `zz_http_routes`;
 //! this module wires them into the checker's expression walk.
 
-use zz_diag_core::{error_at, warning_at};
+use zz_diag_core::{error_at, ErrorCode, Severity};
 use zz_http_routes::{
     is_param_call, is_route_method, route_call_kind, validate_pattern, HttpLintState, RouteCall,
     HIJACK_METHOD, ROUTE_METHODS,
@@ -14,6 +14,7 @@ use zz_span_ast::span::Span;
 use zz_suggest::suggest_all;
 use zz_types::Type;
 
+use crate::level::{LintGroup, LintLevel};
 use zz_checker_core::Checker;
 
 // ── Checker hooks ────────────────────────────────────────────────────────
@@ -116,7 +117,7 @@ impl HttpLintOps for Checker {
                             params.len()
                         ),
                         handler.span(),
-                    ));
+                    ).with_code(ErrorCode(21)));
                 }
             }
         }
@@ -126,7 +127,8 @@ impl HttpLintOps for Checker {
         };
         match validate_pattern(pattern) {
             Err(msg) => {
-                self.errors.push(error_at(msg, path_expr.span()));
+                self.errors
+                    .push(error_at(msg, path_expr.span()).with_code(ErrorCode(22)));
             }
             Ok(params) => {
                 let mut diags = Vec::new();
@@ -148,13 +150,16 @@ impl HttpLintOps for Checker {
         if method_name == "route" {
             let method = args.first().and_then(str_lit).unwrap_or("");
             if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                self.errors.push(error_at(
-                    format!(
-                        "`std.http.route`: unknown method `{method}` \
+                self.errors.push(
+                    error_at(
+                        format!(
+                            "`std.http.route`: unknown method `{method}` \
                          (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                    ),
-                    args[0].span(),
-                ));
+                        ),
+                        args[0].span(),
+                    )
+                    .with_code(ErrorCode(20)),
+                );
                 return;
             }
             if method.is_empty() {
@@ -184,13 +189,16 @@ impl HttpLintOps for Checker {
             RouteCall::Generic => {
                 let method = args.get(1).and_then(str_lit).unwrap_or("");
                 if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                    self.errors.push(error_at(
-                        format!(
-                            "`std.http.route`: unknown method `{method}` \
+                    self.errors.push(
+                        error_at(
+                            format!(
+                                "`std.http.route`: unknown method `{method}` \
                              (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                        ),
-                        args[1].span(),
-                    ));
+                            ),
+                            args[1].span(),
+                        )
+                        .with_code(ErrorCode(20)),
+                    );
                     return;
                 }
                 if method.is_empty() {
@@ -208,13 +216,16 @@ impl HttpLintOps for Checker {
         if short == "route" {
             let method = args.first().and_then(str_lit).unwrap_or("");
             if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                self.errors.push(error_at(
-                    format!(
-                        "`std.http.route`: unknown method `{method}` \
+                self.errors.push(
+                    error_at(
+                        format!(
+                            "`std.http.route`: unknown method `{method}` \
                          (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                    ),
-                    args[0].span(),
-                ));
+                        ),
+                        args[0].span(),
+                    )
+                    .with_code(ErrorCode(20)),
+                );
                 return;
             }
             if method.is_empty() {
@@ -304,7 +315,22 @@ impl HttpLintOps for Checker {
         if let Some((suggestion, _)) = suggest_all(name, &refs).first() {
             msg.push_str(&format!("; did you mean `{suggestion}`?"));
         }
-        self.errors.push(warning_at(msg, name_expr.span()));
+        if self.levels.is_enabled(LintGroup::Style) {
+            let severity = if self.levels.level_for(LintGroup::Style) == LintLevel::Deny {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            self.errors.push(zz_diag_core::RawDiag {
+                severity,
+                code: None,
+                message: msg,
+                span: Some(name_expr.span()),
+                notes: Vec::new(),
+                fixits: Vec::new(),
+                secondary: Vec::new(),
+            });
+        }
     }
 
     /// Inherit route tables across `name := <route call>` / `name = <route

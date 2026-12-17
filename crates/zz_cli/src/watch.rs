@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use zz_diag_core::LevelSet;
 use zz_frontend::diag::ColorMode;
 use zz_loader::find_project_root;
 
@@ -670,6 +671,7 @@ pub fn check_watch(
         format_json,
         color_mode,
         features,
+        LevelSet::default(),
     )?;
 
     let mut snapshot = scan()?;
@@ -712,6 +714,7 @@ pub fn check_watch(
             format_json,
             color_mode,
             features,
+            LevelSet::default(),
         )?;
         snapshot = scan()?;
         eprintln!("zz: [watch] rechecked");

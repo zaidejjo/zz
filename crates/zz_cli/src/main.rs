@@ -29,8 +29,10 @@ mod vm_disasm;
 mod watch;
 
 use zz_arena::ScopedBump;
+use zz_diag_core::{LevelSet, LintGroup, LintLevel};
 use zz_frontend::diag::{
-    error_at, error_code_lookup, render_to_string, ColorMode, ErrorCode, Files, ALL_ERROR_CODES,
+    error_at, error_code_kind, error_code_lookup, render_to_string, ColorMode, ErrorCode, Files,
+    ALL_ERROR_CODES,
 };
 use zz_frontend::span::Span;
 use zz_runtime::{Interp, Value};
@@ -518,10 +520,38 @@ fn main_inner() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // Lint levels: `--allow <group>`, `--deny <group>`, `--warn <group>`
+            // (group in {unused, match, naming, style}). Defaults every group to Warn.
+            let mut levels = LevelSet::default();
             let mut rest_filtered: Vec<String> = Vec::with_capacity(rest_colorless.len());
             let mut rest_iter = rest_colorless.iter().peekable();
             let mut format_value: Option<String> = None;
             while let Some(a) = rest_iter.next() {
+                if a == "--allow" || a == "--deny" || a == "--warn" {
+                    let level = match a.as_str() {
+                        "--allow" => LintLevel::Allow,
+                        "--deny" => LintLevel::Deny,
+                        _ => LintLevel::Warn,
+                    };
+                    let Some(group_str) = rest_iter.next() else {
+                        eprintln!("zz: `{a}` requires a lint group (unused, match, naming, style)");
+                        return ExitCode::FAILURE;
+                    };
+                    let group = match group_str.as_str() {
+                        "unused" => LintGroup::Unused,
+                        "match" => LintGroup::Match,
+                        "naming" => LintGroup::Naming,
+                        "style" => LintGroup::Style,
+                        other => {
+                            eprintln!(
+                                "zz: unknown lint group `{other}` (expected unused, match, naming, style)"
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    levels.set(group, level);
+                    continue;
+                }
                 if a == "--format" {
                     if let Some(v) = rest_iter.next() {
                         format_value = Some(v.clone());
@@ -601,6 +631,7 @@ fn main_inner() -> ExitCode {
                     format_json,
                     color_mode,
                     &features,
+                    levels,
                 ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(msg) => {
@@ -629,6 +660,7 @@ fn main_inner() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let levels = LevelSet::default();
             match check_or_fix_path(
                 &path,
                 true,
@@ -638,6 +670,7 @@ fn main_inner() -> ExitCode {
                 false,
                 color_mode,
                 &zz_pm::manifest::FeatureSelection::default(),
+                levels,
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(msg) => {
@@ -3692,6 +3725,7 @@ pub(crate) fn check_or_fix_path(
     format_json: bool,
     color_mode: ColorMode,
     features: &zz_pm::manifest::FeatureSelection,
+    levels: LevelSet,
 ) -> Result<(), String> {
     use zz_frontend::diag::{FixSafety, Severity};
 
@@ -3757,7 +3791,7 @@ pub(crate) fn check_or_fix_path(
 
         let file_start = std::time::Instant::now();
         zz_loader::validate_feature_selection(path, features)?;
-        let loaded = zz_loader::load_program_check_with_features(path, features)?;
+        let loaded = zz_loader::load_program_check_with_features(path, features, levels.clone())?;
         let file_ms = file_start.elapsed().as_secs_f64() * 1000.0;
         if show_stats {
             stat_files += 1;
@@ -4058,8 +4092,9 @@ pub(crate) fn check_or_fix_path(
             // Re-check the modified file to discover any new fixits produced
             // by the previous round (e.g. a rename that now leaves a dangling
             // reference which itself has a fixit).
-            let reloaded = zz_loader::load_program_check_with_features(path, features)
-                .map_err(|e| format!("cannot re-check `{path_str}`: {e}"))?;
+            let reloaded =
+                zz_loader::load_program_check_with_features(path, features, levels.clone())
+                    .map_err(|e| format!("cannot re-check `{path_str}`: {e}"))?;
             loaded = reloaded;
         }
     }
@@ -4069,9 +4104,15 @@ pub(crate) fn check_or_fix_path(
     // failure (same contract as compiler JSON protocols).
     if format_json && !do_fix {
         #[derive(serde::Serialize)]
+        struct CheckJsonDiag<'a> {
+            #[serde(flatten)]
+            diag: &'a zz_frontend::diag::RawDiag,
+            kind: Option<&'static str>,
+        }
+        #[derive(serde::Serialize)]
         struct CheckJsonFile<'a> {
             file: &'a str,
-            diagnostics: &'a [zz_frontend::diag::RawDiag],
+            diagnostics: Vec<CheckJsonDiag<'a>>,
         }
         #[derive(serde::Serialize)]
         struct CheckJson<'a> {
@@ -4082,7 +4123,13 @@ pub(crate) fn check_or_fix_path(
                 .iter()
                 .map(|(file, diagnostics)| CheckJsonFile {
                     file: file.as_str(),
-                    diagnostics: diagnostics.as_slice(),
+                    diagnostics: diagnostics
+                        .iter()
+                        .map(|diag| CheckJsonDiag {
+                            diag,
+                            kind: diag.code.and_then(error_code_kind),
+                        })
+                        .collect(),
                 })
                 .collect(),
         };
@@ -4134,7 +4181,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{check_or_fix_path, CheckDedupe};
+    use super::{check_or_fix_path, CheckDedupe, LevelSet};
     use zz_frontend::diag::{warning_at, ColorMode};
     use zz_frontend::span::Span;
 
@@ -4165,6 +4212,7 @@ mod tests {
                 false,
                 color_mode,
                 &zz_pm::manifest::FeatureSelection::default(),
+                LevelSet::default(),
             )
         })
     }
@@ -4181,6 +4229,7 @@ mod tests {
                 false,
                 color_mode,
                 &zz_pm::manifest::FeatureSelection::default(),
+                LevelSet::default(),
             )
         })
     }

@@ -534,7 +534,7 @@ impl TypeCheckOps for Checker {
         let mut diag = warning_at(
             format!("`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"),
             probe.span,
-        )
+        ).with_code(ErrorCode(59))
         .with_note(format!(
             "the declaration is scoped to the surrounding block; each pass re-reads the outer value — `{name} = …` updates it instead"
         ));
@@ -563,7 +563,7 @@ impl TypeCheckOps for Checker {
                         "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
                     ),
                     probe.span,
-                )
+                ).with_code(ErrorCode(59))
                 .with_note(format!(
                     "destructuring binds fresh names in this block: keep the result (`p := …`) and assign the outer binding separately (`{name} = p[1]`)"
                 )),
@@ -1094,7 +1094,7 @@ impl TypeCheckOps for Checker {
                                     "variant `{canonical_head}.{variant}` holds a value: construct it as `{canonical_head}.{variant}(...)`"
                                 ),
                                 *span,
-                            ));
+                            ).with_code(ErrorCode(67)));
                         }
                         if canonical_head.contains('.') {
                             self.used_names.insert(canonical_head.clone());
@@ -2033,8 +2033,9 @@ impl TypeCheckOps for Checker {
                         Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
                     ),
                     ("ok", None) => {
-                        self.errors
-                            .push(error_at("`.ok` requires an argument", *span));
+                        self.errors.push(
+                            error_at("`.ok` requires an argument", *span).with_code(ErrorCode(22)),
+                        );
                         Type::Result(
                             Box::new(Type::Unit),
                             Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
@@ -2045,8 +2046,9 @@ impl TypeCheckOps for Checker {
                         Box::new(e),
                     ),
                     ("err", None) => {
-                        self.errors
-                            .push(error_at("`.err` requires an argument", *span));
+                        self.errors.push(
+                            error_at("`.err` requires an argument", *span).with_code(ErrorCode(22)),
+                        );
                         Type::Result(
                             Box::new(self.unifier.fresh_var_at(*span, ".err ok")),
                             Box::new(Type::Unit),
@@ -2427,14 +2429,17 @@ impl TypeCheckOps for Checker {
                 }
             }
             (Type::Named(a), Type::Named(b)) => {
-                self.errors.push(error_at(
-                    format!(
-                        "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
+                self.errors.push(
+                    error_at(
+                        format!(
+                            "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
                          hint: use the same type parameter (`x: T, y: T`) or a concrete type",
-                        op.symbol()
-                    ),
-                    span,
-                ));
+                            op.symbol()
+                        ),
+                        span,
+                    )
+                    .with_code(ErrorCode(2)),
+                );
                 Type::Error
             }
             (Type::Named(n), t) | (t, Type::Named(n))
@@ -2452,7 +2457,7 @@ impl TypeCheckOps for Checker {
                             op.symbol()
                         ),
                         span,
-                    ));
+                    ).with_code(ErrorCode(47)));
                     Type::Error
                 }
             }
@@ -2726,10 +2731,13 @@ impl TypeCheckOps for Checker {
     fn check_method_call(&mut self, call: &MethodCall<'_>) -> Type {
         let (ps, ret, subs) = self.instantiate(call.sig);
         if ps.is_empty() {
-            self.errors.push(error_at(
-                format!("method `{}` takes no arguments", call.method),
-                call.span,
-            ));
+            self.errors.push(
+                error_at(
+                    format!("method `{}` takes no arguments", call.method),
+                    call.span,
+                )
+                .with_code(ErrorCode(66)),
+            );
             return Type::Unit;
         }
         if let Some(promoted) = &call.promoted_recv {
@@ -2907,14 +2915,15 @@ impl TypeCheckOps for Checker {
                                     "SQL parameter must be int, float, str, or bool, found `{other}`"
                                 ),
                                 e.span(),
-                            ));
+                            ).with_code(ErrorCode(2)));
                         }
                     }
                 }
             }
         }
         if let Some(msg) = check_sql_static(&static_text) {
-            self.errors.push(error_at(msg, span));
+            self.errors
+                .push(error_at(msg, span).with_code(ErrorCode(2)));
         }
     }
 
@@ -2970,10 +2979,13 @@ impl TypeCheckOps for Checker {
         // `try` inside a closure without an explicit `-> Result/Option`
         // annotation is a compile error (innermost enclosing scope rule).
         if ret_ty.is_none() && Self::expr_contains_try(body) {
-            self.errors.push(error_at(
-                "closure must declare `-> Result<T, E>` to use `try`",
-                body.span(),
-            ));
+            self.errors.push(
+                error_at(
+                    "closure must declare `-> Result<T, E>` to use `try`",
+                    body.span(),
+                )
+                .with_code(ErrorCode(65)),
+            );
         }
         let ret_var = self.unifier.fresh_var_at(body.span(), "closure return");
         let prev_ret = self.current_ret.replace(ret_var.clone());
@@ -3067,7 +3079,7 @@ impl TypeCheckOps for Checker {
                     self.errors.push(error_at(
                         "match guard uses an expression native builds cannot evaluate",
                         bad,
-                    ).with_note(
+                    ).with_code(ErrorCode(62)).with_note(
                         "hint: guards support pattern bindings, literals, and operators only; move calls, strings, or field access into the arm body with if/else",
                     ));
                 }
@@ -3143,7 +3155,7 @@ impl TypeCheckOps for Checker {
                         error_at(
                             format!("`?` on `Option` cannot propagate through a function returning `{other}`"),
                             span,
-                        )
+                        ).with_code(ErrorCode(65))
                         .with_note(format!(
                             "to use `?` here, change the return type to `Option<{t}>`"
                         )),
@@ -3181,7 +3193,7 @@ impl TypeCheckOps for Checker {
                                          hint: add `impl {ein} {{ func convert_to_{eout}(self) -> {eout} {{ ... }} }}`",
                                     ),
                                     span,
-                                ));
+                                ).with_code(ErrorCode(24)));
                             }
                             _ => {
                                 // Defensive: V1 registration rejects a second
@@ -3196,7 +3208,7 @@ impl TypeCheckOps for Checker {
                                         hits.len()
                                     ),
                                     span,
-                                ));
+                                ).with_code(ErrorCode(24)));
                             }
                         }
                     }
@@ -3212,7 +3224,7 @@ impl TypeCheckOps for Checker {
                         error_at(
                             format!("`?` on `Result` cannot propagate through a function returning `{other}`"),
                             span,
-                        )
+                        ).with_code(ErrorCode(65))
                         .with_note(format!(
                             "to use `?` here, change the return type to `Result<{t}, {e}>`"
                         )),
@@ -3221,15 +3233,19 @@ impl TypeCheckOps for Checker {
                 }
             },
             Type::Var(_) => {
-                self.errors.push(error_at(
-                    "cannot use `?` on a value whose type could not be inferred",
-                    span,
-                ));
+                self.errors.push(
+                    error_at(
+                        "cannot use `?` on a value whose type could not be inferred",
+                        span,
+                    )
+                    .with_code(ErrorCode(65)),
+                );
                 Type::Error
             }
             other => {
                 self.errors.push(
                     error_at(format!("cannot use `?` on a value of type `{other}`"), span)
+                        .with_code(ErrorCode(65))
                         .with_note(format!(
                             "`?` unwraps `Result`/`Option`; `{other}` is neither — remove the `?`"
                         )),
@@ -3470,10 +3486,10 @@ impl TypeCheckOps for Checker {
                     let alt_names: std::collections::HashSet<String> =
                         alt_map.keys().cloned().collect();
                     if alt_names != first_names {
-                        self.errors.push(error_at(
-                            "or-pattern alternatives must bind the same names",
-                            *span,
-                        ));
+                        self.errors.push(
+                            error_at("or-pattern alternatives must bind the same names", *span)
+                                .with_code(ErrorCode(22)),
+                        );
                         continue;
                     }
                     for (name, alt_ty) in alt_map {
@@ -3490,14 +3506,17 @@ impl TypeCheckOps for Checker {
                 match rt {
                     Type::Tuple(inner_types) => {
                         if pats.len() != inner_types.len() {
-                            self.errors.push(error_at(
-                                format!(
-                                    "expected tuple with {} elements, found {}",
-                                    inner_types.len(),
-                                    pats.len()
-                                ),
-                                *span,
-                            ));
+                            self.errors.push(
+                                error_at(
+                                    format!(
+                                        "expected tuple with {} elements, found {}",
+                                        inner_types.len(),
+                                        pats.len()
+                                    ),
+                                    *span,
+                                )
+                                .with_code(ErrorCode(22)),
+                            );
                         } else {
                             for (pat, inner_ty) in pats.iter().zip(inner_types.iter()) {
                                 self.bind_pattern(pat, inner_ty);
@@ -3512,12 +3531,15 @@ impl TypeCheckOps for Checker {
                         }
                     }
                     other => {
-                        self.errors.push(error_at(
-                            format!(
+                        self.errors.push(
+                            error_at(
+                                format!(
                                 "cannot destructure a value of type `{other}` into a tuple pattern"
                             ),
-                            *span,
-                        ));
+                                *span,
+                            )
+                            .with_code(ErrorCode(22)),
+                        );
                     }
                 }
             }
@@ -3562,7 +3584,7 @@ impl TypeCheckOps for Checker {
                 Some(p) => Some((p.as_ref().clone(), (**t).clone())),
                 None => {
                     self.errors.push(
-                        error_at("`.ok` pattern requires an argument", span)
+                        error_at("`.ok` pattern requires an argument", span).with_code(ErrorCode(22))
                         .with_note(
                             "`.ok` always carries a value — write `.ok(v)` to use it or `.ok(_)` to ignore it",
                         )
@@ -3580,7 +3602,7 @@ impl TypeCheckOps for Checker {
                 Some(p) => Some((p.as_ref().clone(), (**e).clone())),
                 None => {
                     self.errors.push(
-                        error_at("`.err` pattern requires an argument", span)
+                        error_at("`.err` pattern requires an argument", span).with_code(ErrorCode(22))
                         .with_note(
                             "`.err` always carries a value — write `.err(e)` to use it or `.err(_)` to ignore it",
                         )
@@ -3615,7 +3637,8 @@ impl TypeCheckOps for Checker {
                 let mut diag = error_at(
                     format!("pattern `.{vname}` does not match a value of type `{other}`"),
                     span,
-                );
+                )
+                .with_code(ErrorCode(63));
                 // Sherlock hints: point at the right variant family
                 // for the scrutinee type (#247 follow-up).
                 let hint: Option<String> = match (other, vname) {
@@ -3695,7 +3718,7 @@ impl TypeCheckOps for Checker {
                                 "`.{vname}` pattern requires an argument (variant `{ename}.{vname}` holds a value)"
                             ),
                             span,
-                        ));
+                        ).with_code(ErrorCode(22)));
                         None
                     }
                 }
@@ -3710,7 +3733,7 @@ impl TypeCheckOps for Checker {
                             "`.{vname}` pattern takes no argument (variant `{ename}.{vname}` holds no value)"
                         ),
                         span,
-                    ));
+                    ).with_code(ErrorCode(22)));
                 }
                 None
             }
@@ -3731,7 +3754,7 @@ impl TypeCheckOps for Checker {
             Some(p) => Some((p.as_ref().clone(), (*inner).clone())),
             None => {
                 self.errors.push(
-                    error_at("`.some` pattern requires an argument", span)
+                    error_at("`.some` pattern requires an argument", span).with_code(ErrorCode(22))
                         .with_note(
                             "`.some` always carries a value — write `.some(v)` to use it or `.some(_)` to ignore it",
                         )
@@ -3759,6 +3782,7 @@ impl TypeCheckOps for Checker {
             // in the arm body, so named payloads get the
             // error + notes and the user edits by hand.
             let mut diag = error_at("`.none` pattern takes no argument", span)
+                .with_code(ErrorCode(22))
                 .with_note("`.none` carries no value — write `.none`");
             if matches!(arg.as_deref(), Some(Pattern::Wildcard { .. })) {
                 diag = diag
@@ -3879,6 +3903,7 @@ impl TypeCheckOps for Checker {
                     ),
                     span,
                 )
+                .with_code(ErrorCode(13))
                 .with_code(ErrorCode(13)),
             );
             return Some(Type::Enum(
@@ -3917,6 +3942,7 @@ impl TypeCheckOps for Checker {
                             ),
                                 span,
                             )
+                            .with_code(ErrorCode(68))
                             .with_code(ErrorCode(68)),
                         );
                         for arg in args {
@@ -3940,6 +3966,7 @@ impl TypeCheckOps for Checker {
                             ),
                             span,
                         )
+                        .with_code(ErrorCode(68))
                         .with_code(ErrorCode(68)),
                     );
                     for arg in args {
@@ -3963,6 +3990,7 @@ impl TypeCheckOps for Checker {
                             ),
                             span,
                         )
+                        .with_code(ErrorCode(68))
                         .with_code(ErrorCode(68)),
                     );
                 }
@@ -4049,7 +4077,12 @@ impl TypeCheckOps for Checker {
         // Dead-mutation lint (#278): value-typed params mutated without
         // ever being observed. Runs on the AST after the body checks so
         // it sees the final program even when type errors exist.
-        zz_lints::value_lint::lint_dead_param_mutation(&sig.params, body, &mut self.errors);
+        zz_lints::value_lint::lint_dead_param_mutation(
+            &sig.params,
+            body,
+            &mut self.errors,
+            &self.levels,
+        );
         // D4 R1: check-then-act on state variables within this function body.
         crate::check_stmt::check_r1_in_block(self, body);
         let z19 = crate::check_stmt::check_z0019_in_block(self, body);
