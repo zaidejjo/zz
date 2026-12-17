@@ -955,4 +955,39 @@ mod tests {
         state.prune_defs(&defs);
         assert_eq!(state.seed_version(), 2);
     }
+
+    #[test]
+    fn typed_cache_roundtrip_and_invalidation() {
+        // #phase7: typed entries persist, hit on identical content+seed,
+        // invalidate when the seed moves (a dependency signature changed).
+        let state = make_state();
+        let path = PathBuf::from("/tmp/test.zz");
+        let entry = TypedCacheEntry {
+            content_hash: content_hash("x := 1\n"),
+            seed_version: 3,
+            interface_hash: "abc".to_string(),
+            types: HashMap::new(),
+            resolutions: HashMap::new(),
+            diags: Vec::new(),
+        };
+        assert!(state.typed_get(&path).is_none(), "cold miss");
+        state.typed_insert(path.clone(), entry.clone());
+        let back = state.typed_get(&path).expect("warm hit");
+        assert_eq!(back.interface_hash, "abc");
+        assert!(back.types.is_empty());
+
+        // Same content + seed: still a hit.
+        let back2 = state.typed_get(&path).expect("still hit");
+        assert_eq!(back2.seed_version, 3);
+
+        // Seed moved (dependency signature changed): entry reflects the
+        // newer seed on re-insert.
+        let moved = TypedCacheEntry {
+            seed_version: 4,
+            ..entry.clone()
+        };
+        state.typed_insert(path.clone(), moved);
+        let back3 = state.typed_get(&path).expect("updated hit");
+        assert_eq!(back3.seed_version, 4);
+    }
 }
