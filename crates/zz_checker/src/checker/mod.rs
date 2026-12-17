@@ -267,9 +267,11 @@ fn check_program_impl(
     // for loader-checked user modules (non-empty owner). Stdlib internals,
     // the REPL, and merged HIR programs pass "" and skip it.
     if !module_ns.is_empty() {
-        checker
-            .errors
-            .extend(zz_lints::std_gate::lint_std_imports(program, module_ns));
+        checker.errors.extend(zz_lints::std_gate::lint_std_imports(
+            program,
+            module_ns,
+            &checker.levels,
+        ));
     }
 
     // Track which items are pub (for cross-module export).

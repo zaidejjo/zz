@@ -4049,7 +4049,12 @@ impl TypeCheckOps for Checker {
         // Dead-mutation lint (#278): value-typed params mutated without
         // ever being observed. Runs on the AST after the body checks so
         // it sees the final program even when type errors exist.
-        zz_lints::value_lint::lint_dead_param_mutation(&sig.params, body, &mut self.errors);
+        zz_lints::value_lint::lint_dead_param_mutation(
+            &sig.params,
+            body,
+            &mut self.errors,
+            &self.levels,
+        );
         // D4 R1: check-then-act on state variables within this function body.
         crate::check_stmt::check_r1_in_block(self, body);
         let z19 = crate::check_stmt::check_z0019_in_block(self, body);

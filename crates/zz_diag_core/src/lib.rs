@@ -9,6 +9,9 @@ pub use zz_span_ast::Span;
 mod kind;
 pub use kind::DiagKind;
 
+mod level;
+pub use level::{LevelSet, LintGroup, LintLevel};
+
 /// Diagnostic severity level.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,

@@ -3,7 +3,7 @@
 //! Route shape validation and shadow detection live in `zz_http_routes`;
 //! this module wires them into the checker's expression walk.
 
-use zz_diag_core::{error_at, warning_at};
+use zz_diag_core::{error_at, Severity};
 use zz_http_routes::{
     is_param_call, is_route_method, route_call_kind, validate_pattern, HttpLintState, RouteCall,
     HIJACK_METHOD, ROUTE_METHODS,
@@ -14,6 +14,7 @@ use zz_span_ast::span::Span;
 use zz_suggest::suggest_all;
 use zz_types::Type;
 
+use crate::level::{LintGroup, LintLevel};
 use zz_checker_core::Checker;
 
 // ── Checker hooks ────────────────────────────────────────────────────────
@@ -304,7 +305,22 @@ impl HttpLintOps for Checker {
         if let Some((suggestion, _)) = suggest_all(name, &refs).first() {
             msg.push_str(&format!("; did you mean `{suggestion}`?"));
         }
-        self.errors.push(warning_at(msg, name_expr.span()));
+        if self.levels.is_enabled(LintGroup::Style) {
+            let severity = if self.levels.level_for(LintGroup::Style) == LintLevel::Deny {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            self.errors.push(zz_diag_core::RawDiag {
+                severity,
+                code: None,
+                message: msg,
+                span: Some(name_expr.span()),
+                notes: Vec::new(),
+                fixits: Vec::new(),
+                secondary: Vec::new(),
+            });
+        }
     }
 
     /// Inherit route tables across `name := <route call>` / `name = <route
