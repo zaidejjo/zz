@@ -1825,6 +1825,7 @@ parity_strict_error!(
     parity_err_array_literal_type_mismatch,
     "array_literal_type_mismatch.zz"
 );
+parity_strict_error!(parity_err_heterogeneous_literal, "heterogeneous_literal.zz");
 parity_strict_error!(parity_err_alias_cycle, "alias_cycle.zz");
 parity_strict_error!(parity_err_alias_dup, "alias_dup.zz");
 parity_strict_error!(parity_err_alias_arity, "alias_arity.zz");

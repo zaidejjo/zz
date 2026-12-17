@@ -111,3 +111,17 @@ Any VM-vs-native divergence on capture (read or write visibility) is a **P0 bug*
 **Reasoning:** `docs/checker/traits-design.md` defers user-defined traits entirely, and the language roadmap has not confirmed supertraits/associated types. Adding them would require a trait solver (super-trait traversal), associated-type projection in bounds, and coherence changes across the checker, HIR, and all three backends — a large, unrequested feature. If the roadmap later confirms them, they can be added as `TraitSig.supertraits` + `TraitSig.associated_types` with a solver in `zz_infer`.
 
 **Cost if wrong:** User traits remain single-level; programs needing supertrait bounds must restate bounds explicitly (e.g. `<T: Draw, T: Render>` instead of `<T: Render>` where `Render: Draw`).
+
+---
+
+## Decision: Phase 6 — Union is diagnostic-only, never inferred (Option 2 now + Option 3 for messages)
+
+**Status:** Decided & implemented in this phase.
+
+**Decision:** The checker stops synthesizing inferred `Type::Union` values. `merge_types` (used for array, dict, and list-comprehension element types) now errors when element types disagree — heterogeneous literals are rejected with a diagnostic and a safe fixit ("make all elements the same type" or "annotate as `[T]` and convert the outlier"), and the binding is `Type::Error` rather than `Array(Union(...))`. User-written `T | U` annotations keep producing `Type::Union` via `ast_to_type_inner`, so annotation positions (`v: [int | str] = ...`, function params/returns, struct fields) are unchanged. `Union` therefore survives only as (a) a user annotation and (b) a diagnostic/message artefact; it is never stored in `span_types`/`bindings` as an inferred type. The IR/codegen already support `IrType::Union` for user annotations, so nothing downstream is removed.
+
+**Rationale:** Three options were considered. Option 1 (real structural union with narrowing via `is`/match) is a language feature requiring tag erasure and runtime work across the VM, native, and C backends — not a checker fix. The current hybrid (unify silently narrows unions on assignment, but call sites and struct literals post-hoc rescan) is the worst of both worlds: it accepts programs that trap at run time (probe 2) and rejects valid ones via eager arm unification (probe 9). Option 2 removes the whole bug family at lowest cost; Option 3 keeps `Union` useful in error messages (e.g. "found `int | str`") without storing it. Option 2 now + Option 3 for messages is chosen.
+
+**Files:** `crates/zz_infer/src/lib.rs` (`merge_types`), `docs/checker/decisions.md` (this section), `crates/zz_checker/tests/type_check_tests.rs` (new + regression tests).
+
+**Cost if wrong:** Heterogeneous literals that today silently infer `int | str` become errors. Existing ZZ programs relying on that convenience must add an annotation or convert elements. That is the intended break — it closes the soundness hole where a `str` could occupy an `int` field via an inferred union.

@@ -1681,6 +1681,7 @@ e2e_error_test!(
     e2e_err_array_literal_type_mismatch,
     "array_literal_type_mismatch.zz"
 );
+e2e_error_test!(e2e_err_heterogeneous_literal, "heterogeneous_literal.zz");
 e2e_error_test!(e2e_err_compound_chain, "compound_chain.zz");
 e2e_error_test!(
     e2e_err_generic_struct_mismatch,

@@ -102,6 +102,11 @@ impl InferOps for Checker {
     /// one; differing types form a union. Divergent (`Never`) elements
     /// vanish from the join — an array whose every element diverges is
     /// itself `Never`.
+    ///
+    /// `merge_types` never rejects a heterogeneous literal itself — that
+    /// decision is made at the binding site (`check_stmt_decl` for `x := ...`
+    /// and `check_stmt_assign` for `x = ...`), which has the expected type
+    /// context to emit a precise "type mismatch" against the annotation.
     fn merge_types(&mut self, types: Vec<Type>) -> Type {
         if types.is_empty() {
             // Empty literal (`[]`, `{}`): the element type is a placeholder

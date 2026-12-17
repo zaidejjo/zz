@@ -1381,11 +1381,37 @@ fn array_explicit_decl() {
 
 #[test]
 fn array_mixed_types_form_union() {
+    // Heterogeneous literals no longer infer a union — they error (Phase 6).
     let r = check_src("v := [1, \"a\"]");
-    assert!(!has_errors(&r), "errors: {:?}", r.errors);
-    assert_eq!(
-        r.bindings["v"],
-        Type::Array(Box::new(Type::Union(vec![Type::Int, Type::Str])))
+    assert!(
+        has_errors(&r),
+        "mixed array literal should error, got bindings: {:?}",
+        r.bindings
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("int") && e.message.contains("str")),
+        "error should name both element types, got: {:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn array_heterogeneous_literal_errors() {
+    let r = check_src("v := [1, \"a\"]");
+    assert!(has_errors(&r), "errors: {:?}", r.errors);
+    assert!(
+        !matches!(r.bindings.get("v"), Some(Type::Union(_))),
+        "heterogeneous literal must not bind a union, got: {:?}",
+        r.bindings.get("v")
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("int") && e.message.contains("str")),
+        "error should name both element types, got: {:?}",
+        r.errors
     );
 }
 
@@ -1530,6 +1556,24 @@ fn dict_union_value_type() {
             Box::new(Type::Str),
             Box::new(Type::Union(vec![Type::Str, Type::Int]))
         )
+    );
+}
+
+#[test]
+fn dict_heterogeneous_literal_errors() {
+    let r = check_src("d := {\"a\": 1, \"b\": \"x\"}");
+    assert!(has_errors(&r), "errors: {:?}", r.errors);
+    assert!(
+        !matches!(r.bindings.get("d"), Some(Type::Union(_))),
+        "heterogeneous dict must not bind a union, got: {:?}",
+        r.bindings.get("d")
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("int") && e.message.contains("str")),
+        "error should name both element types, got: {:?}",
+        r.errors
     );
 }
 
@@ -4669,11 +4713,11 @@ fn span_types_of(src: &str) -> Vec<Type> {
 
 #[test]
 fn if_is_narrows_variable_in_then_branch() {
-    // `x` is `Array<Union<int, str>>`; `x + 1` would error without narrowing.
-    // `if x is int` narrows `x` to `int` in the then-branch, so `y := x + 1`
-    // type-checks there (narrowing overrides the env binding for lookups).
+    // `x: int | str` (union via annotation, not inference); `if x is int`
+    // narrows `x` to `int` in the then-branch, so `y := x + 1` type-checks
+    // there (narrowing overrides the env binding for lookups).
     let span_types =
-        span_types_of("func main() {\n    x := [1, \"hi\"]\n    if x is int { y := x + 1 }\n}\n");
+        span_types_of("func main() {\n    x: int | str = 1\n    if x is int { y := x + 1 }\n}\n");
     assert!(
         !span_types.iter().any(|t| matches!(t, Type::Error)),
         "narrowed `x` must type `y := x + 1` as int without error, got {span_types:?}"
@@ -5291,11 +5335,24 @@ fn array_literal_merges_repeated_element_types() {
 
 #[test]
 fn array_literal_merges_distinct_into_union() {
+    // Phase 6: heterogeneous inferred literals now error instead of binding a union.
     let r = check_src("x := [1, 2.5]");
-    assert!(!has_errors(&r), "errors: {:?}", r.errors);
-    assert_eq!(
-        r.bindings["x"],
-        Type::Array(Box::new(Type::Union(vec![Type::Int, Type::Float])))
+    assert!(
+        has_errors(&r),
+        "heterogeneous literal should error, got bindings: {:?}",
+        r.bindings
+    );
+    assert!(
+        !matches!(r.bindings.get("x"), Some(Type::Union(_))),
+        "heterogeneous literal must not bind a union, got: {:?}",
+        r.bindings.get("x")
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("int") && e.message.contains("float")),
+        "error should name both element types, got: {:?}",
+        r.errors
     );
 }
 
@@ -6454,10 +6511,13 @@ fn unknown_method_lists_available_methods() {
 
 #[test]
 fn struct_literal_field_rejects_escaping_union_member() {
-    // unify(Union, concrete) now fails — not every union member fits the
-    // concrete type (Phase 0 item 0.4). The struct-literal path rejects
-    // the escaping member at unification time.
-    let r = check_src("struct Box { v: int }\nxs := [1, \"s\"]\nb := Box { v: xs[1] }\n");
+    // Phase 6: inferred heterogeneous literals error before reaching a struct
+    // literal, so a struct-field union rejection must use a union sourced from
+    // an annotation (a function returning `int | str`). The struct-literal path
+    // still rejects the escaping member at unification time.
+    let r = check_src(
+        "struct Box { v: int }\nfunc pick() -> int | str { return 1 }\nb := Box { v: pick() }\n",
+    );
     assert!(
         r.errors.iter().any(|e| e
             .message

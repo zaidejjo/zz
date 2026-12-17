@@ -1,0 +1,3 @@
+// features: error-case, array-literal
+// E2E: heterogeneous inferred array literal rejected (Phase 6: no inferred unions)
+v := [1, "a"]
