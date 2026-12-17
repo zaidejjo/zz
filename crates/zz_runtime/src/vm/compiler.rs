@@ -6240,7 +6240,7 @@ impl Compiler {
             } => {
                 self.compile_while(cond, body, *span, false);
             }
-            Expr::Array { elems, span: _ } => {
+            Expr::Array { elems, .. } => {
                 // Empty array literals lower to boxed `MakeArray(0)` here.
                 // Flat storage is only emitted in `Stmt::Decl` (which also
                 // records the name in `flat_vars`); flat arrays cannot live
