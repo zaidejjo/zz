@@ -741,6 +741,15 @@ pub(crate) fn eval_binary(op: BinOp, l: Value, r: Value, span: Span) -> Result<V
             )),
         },
         (l, r) => {
+            // Ordering on bools (or bool vs anything) is not a valid
+            // operation: report the operator instead of silently returning
+            // `false` (which would mask type errors as generic arithmetic).
+            if matches!(l, Value::Bool(_)) || matches!(r, Value::Bool(_)) {
+                return Err(EvalError::new(
+                    format!("operator `{}` is not supported for bools", op.symbol()),
+                    span,
+                ));
+            }
             if let (Some(a), Some(b)) = (l.to_float(), r.to_float()) {
                 return match op {
                     BinOp::Add => Ok(Value::Float(a + b)),
