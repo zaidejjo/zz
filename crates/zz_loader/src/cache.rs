@@ -79,6 +79,11 @@ pub struct CachedModule<'a> {
     /// but rare; same behavior as `merge_typed_programs`.
     #[serde(borrow)]
     pub try_converts: std::borrow::Cow<'a, HashMap<Span, Option<String>>>,
+    /// Hash of this module's exported signatures (pub funcs/structs/enums/
+    /// aliases/traits). Dependents key their cache on this, not on the
+    /// module's full key, so a body-only edit of a dependency does not
+    /// cascade to importers while a signature edit does.
+    pub interface_hash: String,
 }
 
 /// Genesis material: anything that changes checker semantics globally.
@@ -175,6 +180,46 @@ fn hex_of(h: Sha256) -> String {
         s.push(char::from_digit((b & 0xf) as u32, 16).unwrap_or('0'));
     }
     s
+}
+
+/// Hash of one module's exported signatures, used as the dependency
+/// contribution in cache keys. Only exported surface matters: a body-only
+/// edit leaves this unchanged, so importers keep their cache hit; a
+/// signature edit changes it, so importers miss and recheck.
+pub fn interface_hash_from_pubs(
+    pub_funcs: &HashMap<String, FuncSig>,
+    pub_structs: &HashMap<String, StructSig>,
+    pub_enums: &HashMap<String, EnumSig>,
+    pub_aliases: &HashMap<String, AliasSig>,
+    pub_traits: &HashMap<String, TraitSig>,
+    pub_bindings: &HashMap<String, Type>,
+) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    for (name, sig) in pub_funcs {
+        entries.push(format!("F {name} = {sig:?}"));
+    }
+    for (name, sig) in pub_structs {
+        entries.push(format!("S {name} = {sig:?}"));
+    }
+    for (name, sig) in pub_enums {
+        entries.push(format!("E {name} = {sig:?}"));
+    }
+    for (name, sig) in pub_aliases {
+        entries.push(format!("A {name} = {sig:?}"));
+    }
+    for (name, sig) in pub_traits {
+        entries.push(format!("T {name} = {sig:?}"));
+    }
+    for (name, ty) in pub_bindings {
+        entries.push(format!("B {name} = {ty:?}"));
+    }
+    entries.sort();
+    let mut h = Sha256::new();
+    for e in &entries {
+        h.update(e.as_bytes());
+        h.update(b"\0");
+    }
+    hex_of(h)
 }
 
 /// Cache directory: `$XDG_CACHE/zz/check/v1`, tempdir fallback (never fail
@@ -673,6 +718,7 @@ impl<'a> CachedModule<'a> {
             diags: self.diags,
             types: std::borrow::Cow::Owned(self.types.into_owned()),
             try_converts: std::borrow::Cow::Owned(self.try_converts.into_owned()),
+            interface_hash: self.interface_hash,
         }
     }
 }
@@ -798,6 +844,7 @@ mod tests {
                 diags: Vec::new(),
                 types: Cow::Owned(HashMap::new()),
                 try_converts: Cow::Owned(HashMap::new()),
+                interface_hash: String::new(),
             };
             write_cached(&key, &m);
             let back = read_cached(&key);
@@ -823,6 +870,7 @@ mod tests {
             diags: Vec::new(),
             types: Cow::Owned(HashMap::new()),
             try_converts: Cow::Owned(HashMap::new()),
+            interface_hash: String::new(),
         }
     }
 

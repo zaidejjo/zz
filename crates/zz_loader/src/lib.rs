@@ -1068,39 +1068,29 @@ fn push_private_note(d: &mut RawDiag, name: &str, template: &str) {
 /// `H(genesis, namespace, source, sorted(dep path, dep key)...)`, memoized.
 /// Returns `None` when unresolvable (missing source, cycle) — the caller
 /// treats it as a cache miss and checks normally.
-fn resolve_module_key(
+/// Lazy dep-aware key computed just before a module is checked, using the
+/// already-computed interface hashes of its dependencies (checked first,
+/// dependency-first order). Returns None when a dependency hasn't been
+/// checked yet (cycle) — the module checks without storing. Only direct
+/// dependencies' interface hashes are used; each of those already folds in
+/// its own dependencies' interfaces, so the contribution is compositional.
+fn module_key_lazy(
     genesis: &str,
-    sources: &HashMap<PathBuf, String>,
+    source: &str,
     edges: &HashMap<PathBuf, Vec<PathBuf>>,
     namespaces: &HashMap<PathBuf, String>,
+    interface_hashes: &HashMap<PathBuf, String>,
     path: &Path,
-    memo: &mut HashMap<PathBuf, String>,
-    stack: &mut Vec<PathBuf>,
 ) -> Option<String> {
-    if let Some(key) = memo.get(path) {
-        return Some(key.clone());
-    }
-    if stack.contains(&path.to_path_buf()) {
-        return None;
-    }
-    let source = sources.get(path)?;
-    stack.push(path.to_path_buf());
+    let ns: &str = namespaces.get(path).map(String::as_str).unwrap_or("");
     let mut deps = Vec::new();
     if let Some(edge_list) = edges.get(path) {
         for dep in edge_list {
-            let dep_key =
-                resolve_module_key(genesis, sources, edges, namespaces, dep, memo, stack)?;
-            deps.push((dep.display().to_string(), dep_key));
+            let dep_interface = interface_hashes.get(dep)?;
+            deps.push((dep.display().to_string(), dep_interface.clone()));
         }
     }
-    stack.pop();
-    // #290: the importing namespace is part of the key — cached pubs are
-    // stored already-namespaced, so sharing one entry across namespaces
-    // restores the wrong qualifier set.
-    let ns: &str = namespaces.get(path).map(String::as_str).unwrap_or("");
-    let key = cache::module_key(genesis, source, &deps, ns);
-    memo.insert(path.to_path_buf(), key.clone());
-    Some(key)
+    Some(cache::module_key(genesis, source, &deps, ns))
 }
 
 /// True when `name` is usable as a ZZ identifier (and hence a C
@@ -2868,27 +2858,17 @@ impl Loader {
     fn finish(mut self) -> LoadResult {
         let mut files = Vec::with_capacity(self.order.len());
         let mut programs = Vec::with_capacity(self.order.len());
-        // S1 dep-aware check-cache keys, resolved up front (sources still
-        // intact): each module's key covers its source plus its transitive
-        // deps' keys. Only true dependents recheck on an edit; anything
-        // unresolvable (deleted file, cycle) misses and checks normally.
+        // S1 dep-aware check-cache keys, computed lazily just before each
+        // module is checked (dependency-first order means every dependency's
+        // interface hash is already known). A module's key covers its own
+        // source plus its direct dependencies' interface hashes — not their
+        // full keys — so a body-only edit of a dependency does not cascade
+        // to importers while a signature edit does. Anything unresolvable
+        // (deleted file, cycle) misses and checks without storing.
         let genesis = cache::genesis_key(&self.plugin_names);
-        let mut key_memo: HashMap<PathBuf, String> = HashMap::new();
-        let mut module_keys: HashMap<PathBuf, String> = HashMap::new();
-        for path in &self.order {
-            let mut stack = Vec::new();
-            if let Some(key) = resolve_module_key(
-                &genesis,
-                &self.sources,
-                &self.dep_edges,
-                &self.ns_of,
-                path,
-                &mut key_memo,
-                &mut stack,
-            ) {
-                module_keys.insert(path.clone(), key);
-            }
-        }
+        // Canonical path → interface hash, filled as each module is checked
+        // (or read from cache on a hit). Used by module_key_lazy below.
+        let mut interface_hashes: HashMap<PathBuf, String> = HashMap::new();
 
         // Namespaces of modules that failed to check (#274): `order` is
         // dependency-first, so a failed dependency is recorded before its
@@ -3494,12 +3474,20 @@ impl Loader {
             ) = if self.use_cache {
                 // Dep-aware hit: the precomputed key covers source + true
                 // transitive deps. Absent key (unresolvable) misses.
-                let pending = module_keys.get(path).cloned();
+                let pending = module_key_lazy(
+                    &genesis,
+                    &source,
+                    &self.dep_edges,
+                    &self.ns_of,
+                    &interface_hashes,
+                    path,
+                );
                 match pending {
                     Some(key) => match cache::read_cached(&key) {
                         Some(cached) => {
                             self.cache_hits += 1;
                             from_cache = true;
+                            interface_hashes.insert(path.clone(), cached.interface_hash.clone());
                             let mut funcs = std::mem::take(&mut self.funcs);
                             funcs.extend(cached.funcs.into_owned());
                             let mut structs = std::mem::take(&mut self.structs);
@@ -3620,6 +3608,21 @@ impl Loader {
                 .errors
                 .iter()
                 .any(|e| e.severity == zz_frontend::diag::Severity::Error);
+            // Interface hash of this module's exported surface, used by
+            // dependents' cache keys. Only successful modules contribute:
+            // a failed module's pubs are never propagated, so dependents
+            // won't find it in `interface_hashes` and will miss (sound).
+            let interface_hash = cache::interface_hash_from_pubs(
+                &checked.pub_funcs,
+                &checked.pub_structs,
+                &checked.pub_enums,
+                &checked.pub_aliases,
+                &checked.pub_traits,
+                &checked.pub_bindings,
+            );
+            if !has_errors {
+                interface_hashes.insert(path.clone(), interface_hash.clone());
+            }
             // Report the module to the build progress ticker before the
             // post-processing tail (which can `continue` on re-export
             // errors — a module must still be counted exactly once).
@@ -3709,6 +3712,7 @@ impl Loader {
                             span_types.as_ref().unwrap_or(&HashMap::new()),
                         ),
                         try_converts: std::borrow::Cow::Borrowed(&checked.try_converts),
+                        interface_hash: interface_hash.clone(),
                     },
                 );
             }
