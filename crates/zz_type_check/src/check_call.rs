@@ -1574,20 +1574,20 @@ pub(crate) fn check_call_callee_type(
         },
         Type::Var(_) => {
             if !checker.had_undefined_var {
-                checker.errors.push(error_at(
-                    "cannot call a value whose type could not be inferred",
-                    span,
-                ).with_code(ErrorCode(60)));
+                checker.errors.push(
+                    error_at("cannot call a value whose type could not be inferred", span)
+                        .with_code(ErrorCode(60)),
+                );
             }
             Type::Error
         }
         Type::Error => Type::Error,
         other => {
             if !checker.had_undefined_var {
-                checker.errors.push(error_at(
-                    format!("cannot call a value of type `{other}`"),
-                    span,
-                ).with_code(ErrorCode(60)));
+                checker.errors.push(
+                    error_at(format!("cannot call a value of type `{other}`"), span)
+                        .with_code(ErrorCode(60)),
+                );
             }
             Type::Error
         }

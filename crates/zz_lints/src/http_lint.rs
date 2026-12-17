@@ -127,7 +127,8 @@ impl HttpLintOps for Checker {
         };
         match validate_pattern(pattern) {
             Err(msg) => {
-                self.errors.push(error_at(msg, path_expr.span()).with_code(ErrorCode(22)));
+                self.errors
+                    .push(error_at(msg, path_expr.span()).with_code(ErrorCode(22)));
             }
             Ok(params) => {
                 let mut diags = Vec::new();
@@ -149,13 +150,16 @@ impl HttpLintOps for Checker {
         if method_name == "route" {
             let method = args.first().and_then(str_lit).unwrap_or("");
             if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                self.errors.push(error_at(
-                    format!(
-                        "`std.http.route`: unknown method `{method}` \
+                self.errors.push(
+                    error_at(
+                        format!(
+                            "`std.http.route`: unknown method `{method}` \
                          (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                    ),
-                    args[0].span(),
-                ).with_code(ErrorCode(20)));
+                        ),
+                        args[0].span(),
+                    )
+                    .with_code(ErrorCode(20)),
+                );
                 return;
             }
             if method.is_empty() {
@@ -185,13 +189,16 @@ impl HttpLintOps for Checker {
             RouteCall::Generic => {
                 let method = args.get(1).and_then(str_lit).unwrap_or("");
                 if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                    self.errors.push(error_at(
-                        format!(
-                            "`std.http.route`: unknown method `{method}` \
+                    self.errors.push(
+                        error_at(
+                            format!(
+                                "`std.http.route`: unknown method `{method}` \
                              (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                        ),
-                        args[1].span(),
-                    ).with_code(ErrorCode(20)));
+                            ),
+                            args[1].span(),
+                        )
+                        .with_code(ErrorCode(20)),
+                    );
                     return;
                 }
                 if method.is_empty() {
@@ -209,13 +216,16 @@ impl HttpLintOps for Checker {
         if short == "route" {
             let method = args.first().and_then(str_lit).unwrap_or("");
             if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                self.errors.push(error_at(
-                    format!(
-                        "`std.http.route`: unknown method `{method}` \
+                self.errors.push(
+                    error_at(
+                        format!(
+                            "`std.http.route`: unknown method `{method}` \
                          (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                    ),
-                    args[0].span(),
-                ).with_code(ErrorCode(20)));
+                        ),
+                        args[0].span(),
+                    )
+                    .with_code(ErrorCode(20)),
+                );
                 return;
             }
             if method.is_empty() {
