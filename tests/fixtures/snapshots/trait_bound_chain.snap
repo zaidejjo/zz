@@ -4,6 +4,6 @@ error: Z0077: could not prove `int: trait_bound_chain.Draw` for generic paramete
 
 --> <path>
 |
-13 | render(42)
+14 | render(42)
 | ^^^^^^^^^^
 zz: 1 file(s) failed type-check

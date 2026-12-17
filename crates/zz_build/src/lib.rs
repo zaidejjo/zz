@@ -28,7 +28,7 @@ use zz_hir::{callgraph, merge_typed_programs, ReachableSet, TypedProgram};
 use zz_loader::{
     find_project_root, load_program_check_with_features, load_program_check_with_features_sink,
     load_program_with_features, load_program_with_features_sink,
-    load_program_with_plugins_and_features, load_program_with_plugins_and_features_sink,
+    load_program_with_plugins_and_features, load_program_with_plugins_and_features_sink, LevelSet,
 };
 use zz_plugin::load_manifest;
 use zz_pm::manifest::FeatureSelection;
@@ -1254,8 +1254,10 @@ pub fn typed_program_for_phased(
         // on-disk cache. Span types and try_converts are stored in the
         // cache, so AOT lowering has everything it needs.
         match load_sink {
-            Some(sink) => load_program_check_with_features_sink(path, features, sink),
-            None => load_program_check_with_features(path, features),
+            Some(sink) => {
+                load_program_check_with_features_sink(path, features, LevelSet::default(), sink)
+            }
+            None => load_program_check_with_features(path, features, LevelSet::default()),
         }
     } else {
         match load_sink {

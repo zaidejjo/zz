@@ -4,7 +4,7 @@ error: Z0020: method `draw` is ambiguous for type parameter `T`: provided by `tr
 
 --> <path>
 |
-13 | return x.draw()
+14 | return x.draw()
 | ^^^^^^^^
 
 warning: unused private function `trait_method_ambiguous.total`, consider prefixing with `_trait_method_ambiguous.total` or removing it

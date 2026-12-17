@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use zz_diag_core::LevelSet;
 
 /// Create a unique temp dir with the given (relative path → contents).
 ///
@@ -1580,7 +1581,7 @@ fn method_call_not_rewritten_when_free_fn_collides() {
 // --- S1 check-cache tests -------------------------------------------------
 
 fn load_check(path: &std::path::Path) -> LoadResult {
-    super::load_program_check(path).expect("load_program_check")
+    super::load_program_check(path, LevelSet::default()).expect("load_program_check")
 }
 
 fn cache_key_lines(result: &LoadResult) -> Vec<String> {
@@ -2774,6 +2775,7 @@ fn load_sink_reports_every_module_with_exact_total() {
         let cold = super::load_program_check_with_features_sink(
             &dir.join("main.zz"),
             &features,
+            LevelSet::default(),
             rec.clone(),
         )
         .unwrap();
@@ -2805,6 +2807,7 @@ fn load_sink_reports_every_module_with_exact_total() {
         let warm = super::load_program_check_with_features_sink(
             &dir.join("main.zz"),
             &features,
+            LevelSet::default(),
             rec.clone(),
         )
         .unwrap();

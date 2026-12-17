@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
-use zz_diag_core::{ErrorCode, FixIt, SecondaryLabel};
+use zz_diag_core::{ErrorCode, FixIt, LevelSet, SecondaryLabel};
 use zz_scope::ScopeOps;
 
 use zz_span_ast::ast::{Program, Stmt};
@@ -45,6 +45,7 @@ pub fn check_program(
         HashMap::new(),
         "",
         parse_errors,
+        LevelSet::default(),
     )
     .result
 }
@@ -74,6 +75,7 @@ pub fn check_program_with_consts(
         initial_consts,
         "",
         parse_errors,
+        LevelSet::default(),
     )
     .result
 }
@@ -108,6 +110,7 @@ pub fn check_program_typed(
         HashMap::new(),
         "",
         parse_errors,
+        LevelSet::default(),
     );
     (out.result, out.span_types)
 }
@@ -140,6 +143,7 @@ pub fn check_program_with_module_ns(
         HashMap::new(),
         module_ns,
         parse_errors,
+        LevelSet::default(),
     )
     .result
 }
@@ -160,6 +164,7 @@ pub fn check_program_with_module_ns_typed(
     initial_trait_impls: HashMap<String, Vec<String>>,
     module_ns: &str,
     parse_errors: &[zz_diag_core::RawDiag],
+    levels: LevelSet,
 ) -> (CheckResult, HashMap<SpanKey, Type>) {
     let outcome = check_program_impl(
         program,
@@ -173,6 +178,7 @@ pub fn check_program_with_module_ns_typed(
         HashMap::new(),
         module_ns,
         parse_errors,
+        levels,
     );
     (outcome.result, outcome.span_types)
 }
@@ -194,6 +200,7 @@ fn check_program_impl(
     initial_consts: HashMap<String, Span>,
     module_ns: &str,
     parse_errors: &[zz_diag_core::RawDiag],
+    levels: zz_diag_core::LevelSet,
 ) -> CheckerOutcome {
     // Resolve explicit decorators first: `@dec func f` becomes `f__inner` +
     // a same-signature wrapper, so all downstream passes see ordinary
@@ -222,6 +229,7 @@ fn check_program_impl(
         initial_trait_impls,
         initial_consts,
     );
+    checker.levels = levels;
     // Seed parse/lex errors so the checker can suppress spurious follow-on
     // warnings (e.g. unused variable on a declaration whose initializer had
     // a lex error like `f := 3.`).
