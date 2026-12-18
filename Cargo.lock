@@ -3910,6 +3910,7 @@ version = "0.4.0"
 name = "zz_build"
 version = "0.4.0"
 dependencies = [
+ "sha2",
  "toml",
  "zz_checker",
  "zz_codegen",
@@ -3920,6 +3921,7 @@ dependencies = [
  "zz_paths",
  "zz_plugin",
  "zz_pm",
+ "zz_run_cache",
  "zz_runtime",
  "zz_stdlib",
 ]

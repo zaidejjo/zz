@@ -1,0 +1,706 @@
+//! Unified backend trait and implementations for the VM and AOT compilers.
+//!
+//! The compiler frontend runs exactly once (`compile_frontend_once`) and
+//! produces a [`CompiledProgram`]. Pluggable backends then turn it into an
+//! [`Artifact`] and execute it:
+//!
+//! - [`VmBackend`]: compile each module to IR bytes, store `Artifact::Vm`,
+//!   run by seeding an interpreter and executing chunks in-process.
+//! - [`NativeBackend`]: delegate to the existing Clang pipeline
+//!   (`build_release`), store `Artifact::Native`, run by staging + exec.
+//! - [`NoopBackend`]: test-only, compiles nothing and returns success.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use zz_checker::FuncSig;
+use zz_codegen::BuildError as CodegenBuildError;
+use zz_frontend::ast::Program;
+use zz_frontend::diag::{self, ColorMode, Files};
+use zz_frontend::span::Span;
+use zz_hir::{merge_typed_programs, ReachableSet, TypedProgram};
+use zz_ir::lower::lower_typed;
+use zz_loader::{
+    load_program_check_with_features, load_program_with_plugins_and_features, LevelSet, LoadResult,
+};
+use zz_run_cache::StdlibSelectives;
+use zz_runtime::vm::Compiler;
+use zz_runtime::{Interp, NativeEntry, Value};
+use zz_stdlib::{stdlib_consts, zz_stdlib_programs};
+
+use crate::{
+    discover_plugin_manifests, BuildMode, BuildObserver, ReleaseOptions, StepDetail, STEP_CHECKING,
+    STEP_OPTIMIZING,
+};
+
+// ---------------------------------------------------------------------------
+// CompiledProgram: the single frontend artifact handed to backends.
+// ---------------------------------------------------------------------------
+
+/// The output of the shared frontend: everything a backend needs to compile
+/// or run a program, with no AST leakage beyond what the backend chooses.
+#[derive(Debug, Clone)]
+pub struct CompiledProgram {
+    /// Typed HIR (Clone + Send + Sync).
+    pub tp: TypedProgram,
+    /// DCE-reachable funcs/natives from entry `main`.
+    pub reach: ReachableSet,
+    /// Dotted entry key, e.g. `"main.main"`.
+    pub main_key: String,
+    /// Content hash of the whole source closure, used as the cache fingerprint.
+    pub source_digest: [u8; 32],
+    /// Original module ASTs in dependency order (kept for VM side effects /
+    /// import order / error rendering).
+    pub modules: Vec<LoadedModule>,
+    /// Native implementations (stdlib + namespaced copies), for the interpreter.
+    pub natives: HashMap<String, NativeEntry>,
+    /// Static constant values resolved through selective imports.
+    pub consts: HashMap<String, f64>,
+    /// Bare name → qualified `ns.sym` for generic calls.
+    pub import_aliases: HashMap<String, String>,
+    /// `import std.X as alias` renames.
+    pub stdlib_aliases: Vec<(String, String)>,
+    /// Sorted union of every stdlib module imported anywhere in the closure.
+    pub stdlib_modules: Vec<String>,
+    /// Selective imports replayed for bare-name natives.
+    pub stdlib_selectives: StdlibSelectives,
+    /// Wildcard imports replayed for bare-name natives.
+    pub stdlib_wildcards: Vec<String>,
+    /// Plugin function signatures discovered from `.zzi` manifests.
+    pub plugin_funcs: Vec<(String, FuncSig)>,
+    /// Entry file path (for error rendering and `run_entry_main`).
+    pub entry_path: String,
+    /// Parallel to `modules`: (display name, source) for error rendering.
+    pub files: Vec<(String, String)>,
+    /// Top-level floats in the user program (drives float-fmt native rt feature).
+    pub user_float: bool,
+}
+
+// All field types are Send + Sync: TypedProgram (unsafe impl below),
+// ReachableSet (HashSets of String), String, [u8; 32], HashMap<String, NativeEntry>
+// (NativeFn is a raw fn pointer), HashMap<String, f64>, HashMap<String, String>,
+// Vec, StdlibSelectives (Vec<(String, Vec<(String, Option<String>)>)>), FuncSig,
+// Program/Stmt/Span (all derive Clone, no interior mutability).
+unsafe impl Send for CompiledProgram {}
+unsafe impl Sync for CompiledProgram {}
+
+/// One loaded module in dependency order.
+#[derive(Debug, Clone)]
+pub struct LoadedModule {
+    /// Module display name (namespace).
+    pub name: String,
+    /// Original source text.
+    pub source: String,
+    /// Parsed AST (post-namespace rewrite).
+    pub program: Program,
+}
+
+/// Content hash of a whole program closure: every module's name + source.
+fn source_digest_of(modules: &[LoadedModule]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for m in modules {
+        h.update(m.name.as_bytes());
+        h.update(b"\0");
+        h.update(m.source.as_bytes());
+        h.update(b"\0");
+    }
+    h.finalize().into()
+}
+
+// ---------------------------------------------------------------------------
+// BuildError: errors from backend compile/run.
+// ---------------------------------------------------------------------------
+
+/// Errors produced by a [`Backend`] compile or run step.
+#[derive(Debug)]
+pub enum BuildError {
+    Frontend(String),
+    Io(String),
+    Codegen(CodegenBuildError),
+    Vm(String),
+    Native(String),
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BuildError::Frontend(msg) => write!(f, "frontend error: {msg}"),
+            BuildError::Io(msg) => write!(f, "io error: {msg}"),
+            BuildError::Codegen(e) => write!(f, "codegen error: {e}"),
+            BuildError::Vm(msg) => write!(f, "vm error: {msg}"),
+            BuildError::Native(msg) => write!(f, "native error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+impl From<CodegenBuildError> for BuildError {
+    fn from(e: CodegenBuildError) -> Self {
+        BuildError::Codegen(e)
+    }
+}
+
+impl From<std::io::Error> for BuildError {
+    fn from(e: std::io::Error) -> Self {
+        BuildError::Io(e.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Artifact: what a backend produces.
+// ---------------------------------------------------------------------------
+
+/// A compiled artifact: either an in-process handle (VM IR bytes) or a
+/// path to a standalone native binary.
+#[derive(Debug, Clone)]
+pub enum Artifact {
+    /// Encoded `.zzc` IR modules for the chunk VM, in execution order.
+    Vm(Vec<Vec<u8>>),
+    /// Path to the clang-produced binary.
+    Native(PathBuf),
+}
+
+// ---------------------------------------------------------------------------
+// Backend trait.
+// ---------------------------------------------------------------------------
+
+/// A pluggable compilation/execution backend. The frontend runs once and
+/// hands a [`CompiledProgram`] to `compile`; `run` executes the resulting
+/// [`Artifact`] with the given script args.
+pub trait Backend: Send + Sync {
+    /// Backend name, e.g. `"vm"` or `"native"`. Used in cache keys.
+    fn name(&self) -> &'static str;
+
+    /// Compile a [`CompiledProgram`] into an [`Artifact`].
+    fn compile(&self, prog: &CompiledProgram) -> Result<Artifact, BuildError>;
+
+    /// Run an [`Artifact`] with `args`, returning the process exit code.
+    /// `prog` is the frontend artifact needed to seed the interpreter (VM)
+    /// or resolve native symbols; backends that don't need it may ignore it.
+    fn run(
+        &self,
+        prog: &CompiledProgram,
+        artifact: &Artifact,
+        args: &[String],
+    ) -> Result<i32, BuildError>;
+
+    /// Whether this backend supports caching (`true` for VM and native).
+    fn supports_caching(&self) -> bool {
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// compile_frontend_once: the single shared frontend entry point.
+// ---------------------------------------------------------------------------
+
+/// Render load/check diagnostics exactly as the existing paths do.
+fn render_load_errors(loaded: &LoadResult) -> bool {
+    let mut has_errors = false;
+    for e in &loaded.errors {
+        let mut files = Files::new();
+        let id = files.add(e.name.clone(), e.source.clone());
+        eprint!(
+            "{}",
+            diag::render_to_string(&files, id, &e.diags, ColorMode::Auto)
+        );
+        if e.diags
+            .iter()
+            .any(|d| d.severity == zz_frontend::diag::Severity::Error)
+        {
+            has_errors = true;
+        }
+    }
+    has_errors
+}
+
+/// Build the typed HIR from a loaded result, mirroring
+/// `typed_program_for_phased` (user HIR + stdlib merge + DCE).
+fn build_typed_from_loaded(
+    loaded: &LoadResult,
+    entry_ns: &str,
+    obs: &dyn BuildObserver,
+) -> Result<(TypedProgram, ReachableSet, String, bool), BuildError> {
+    let has_errors = render_load_errors(loaded);
+    if has_errors {
+        return Err(BuildError::Frontend("program failed to type-check".into()));
+    }
+
+    let mut user_stmts: Vec<zz_frontend::ast::Stmt> = Vec::new();
+    let mut user_span = Span::new(0, 0);
+    for p in &loaded.programs {
+        user_stmts.extend(p.stmts.iter().cloned());
+        if p.span.end > user_span.end {
+            user_span = p.span;
+        }
+    }
+    let user_program = zz_frontend::ast::Program {
+        stmts: user_stmts,
+        span: user_span,
+    };
+    let mut user_tp = zz_hir::build_program(
+        &user_program,
+        HashMap::new(),
+        loaded.funcs.clone(),
+        loaded.structs.clone(),
+        loaded.aliases.clone(),
+        loaded.enums.clone(),
+        loaded.traits.clone(),
+        loaded.trait_impls.clone(),
+    );
+    user_tp.program.module_origins = loaded.module_origins.clone();
+
+    let user_float = user_tp.program.needs_float_fmt_all();
+    if !user_tp.diagnostics.is_empty() {
+        for d in &user_tp.diagnostics {
+            if d.severity == zz_frontend::diag::Severity::Error {
+                eprintln!("zz: {}", d.message);
+            }
+        }
+    }
+
+    let mut stdlib_tps: Vec<TypedProgram> = Vec::new();
+    for zz_prog in zz_stdlib_programs() {
+        match zz_prog {
+            Ok(p) => stdlib_tps.push(p.clone()),
+            Err(e) => {
+                let msg = format!("stdlib init error: {e:?}");
+                obs.failed(STEP_OPTIMIZING, &msg);
+                return Err(BuildError::Frontend(msg));
+            }
+        }
+    }
+
+    let mut all_tps: Vec<TypedProgram> = stdlib_tps;
+    all_tps.push(user_tp.program);
+    let merged = merge_typed_programs(all_tps);
+    let main_key = format!("{entry_ns}.main");
+    let (pruned, reach) = zz_hir::dce(&merged, &main_key);
+    Ok((pruned, reach, main_key, user_float))
+}
+
+/// Run the shared frontend once: load → check → HIR build → DCE.
+///
+/// Both VM and AOT backends call this; `typed_program_for_phased` is the
+/// legacy path still used by AOT during the transition.
+pub fn compile_frontend_once(
+    path: &Path,
+    entry_ns: &str,
+    features: &zz_pm::manifest::FeatureSelection,
+    obs: &dyn BuildObserver,
+) -> Result<CompiledProgram, BuildError> {
+    obs.start(STEP_CHECKING);
+
+    let plugin_funcs = discover_plugin_manifests(path);
+    let loaded = if plugin_funcs.is_empty() {
+        load_program_check_with_features(path, features, LevelSet::default())
+    } else {
+        load_program_with_plugins_and_features(path, &plugin_funcs, features)
+    }
+    .map_err(BuildError::Frontend)?;
+
+    let has_errors = render_load_errors(&loaded);
+    obs.done(
+        STEP_CHECKING,
+        StepDetail::Checked {
+            modules: loaded.stats.modules,
+            cached: loaded.stats.cache_hits,
+        },
+    );
+    if has_errors {
+        obs.failed(STEP_CHECKING, "program failed to type-check");
+        return Err(BuildError::Frontend("program failed to type-check".into()));
+    }
+
+    let (tp, reach, main_key, user_float) = build_typed_from_loaded(&loaded, entry_ns, obs)?;
+
+    let modules: Vec<LoadedModule> = loaded
+        .programs
+        .into_iter()
+        .zip(loaded.files.clone())
+        .map(|(program, (name, source))| LoadedModule {
+            name,
+            source,
+            program,
+        })
+        .collect();
+
+    let files_clone = loaded.files.clone();
+    let source_digest = source_digest_of(&modules);
+
+    Ok(CompiledProgram {
+        tp,
+        reach,
+        main_key,
+        source_digest,
+        modules,
+        natives: loaded.natives,
+        consts: loaded.consts,
+        import_aliases: loaded.import_aliases,
+        stdlib_aliases: loaded.stdlib_aliases,
+        stdlib_modules: loaded.stdlib_modules,
+        stdlib_selectives: loaded.stdlib_selectives,
+        stdlib_wildcards: loaded.stdlib_wildcards,
+        plugin_funcs,
+        entry_path: path.to_string_lossy().into_owned(),
+        files: files_clone,
+        user_float,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// VmBackend.
+// ---------------------------------------------------------------------------
+
+/// Compile a [`CompiledProgram`] into IR bytes for the chunk VM.
+fn compile_vm_modules(
+    prog: &CompiledProgram,
+    func_sigs: &HashMap<String, zz_checker::FuncSig>,
+) -> Result<Vec<Vec<u8>>, BuildError> {
+    let native_names: Arc<HashSet<String>> = Arc::new(prog.natives.keys().cloned().collect());
+    let mut modules: Vec<Vec<u8>> = Vec::with_capacity(prog.modules.len());
+    for module in &prog.modules {
+        let chunk = Compiler::compile_program_typed_with_resolutions(
+            &module.program,
+            Arc::new(prog.tp.types.clone()),
+            prog.tp.symbol_map.clone(),
+            prog.tp.structs.clone(),
+            prog.tp.enums.clone(),
+            native_names.clone(),
+            Arc::new(zz_checker::Resolutions::new()),
+        );
+        let mod_ = lower_typed(&chunk, func_sigs)
+            .map_err(|e| BuildError::Vm(format!("lower failed for {}: {e}", module.name)))?;
+        modules.push(zz_ir::codec::encode(&mod_));
+    }
+    Ok(modules)
+}
+
+/// Seed an interpreter from a [`CompiledProgram`] (mirrors
+/// `zz_cli::setup_interp` but lives here so the VM backend can run without
+/// depending on the `zz` binary crate).
+fn seed_interp(prog: &CompiledProgram, script_args: &[String]) -> Result<Interp, BuildError> {
+    let natives = prog.natives.clone();
+    let mut interp = Interp::with_natives(natives);
+    interp.args = script_args.to_vec();
+    interp.import_aliases = prog.import_aliases.clone();
+
+    // Inject math constants as static float values in the runtime env.
+    for (key, val) in stdlib_consts() {
+        interp.env.define(&key, Value::Float(val));
+        if let Some(rest) = key.strip_prefix("std.") {
+            interp.env.define(rest, Value::Float(val));
+        }
+        if let Some(bare) = key.rsplit('.').next() {
+            interp.env.define(bare, Value::Float(val));
+        }
+    }
+    for (name, val) in &prog.consts {
+        interp.env.define(name, Value::Float(*val));
+    }
+
+    // Run the needed pure-ZZ stdlib programs (scoped by imports).
+    let wanted: Vec<usize> = zz_stdlib::stdlib_program_closure(&prog.stdlib_modules);
+    for idx in wanted {
+        match zz_stdlib::zz_stdlib_program_at(idx) {
+            Ok(zz_prog) => {
+                if let Err(e) = interp.run_typed_with_resolutions(
+                    &zz_prog.program,
+                    std::sync::Arc::new(zz_prog.types.clone()),
+                    zz_prog.symbol_map.clone(),
+                    zz_prog.structs.clone(),
+                    zz_prog.enums.clone(),
+                    std::sync::Arc::new(zz_prog.resolutions.clone()),
+                ) {
+                    eprintln!("zz: pure-ZZ stdlib error: {e:?}");
+                    return Err(BuildError::Vm("stdlib initialization failed".into()));
+                }
+            }
+            Err(e) => {
+                eprintln!("zz: pure-ZZ stdlib module {idx} failed to compile: {e}");
+                return Err(BuildError::Vm("stdlib initialization failed".into()));
+            }
+        }
+    }
+
+    // Mirror pure-ZZ Env bindings for `import std.X as alias` renames.
+    {
+        let snap = interp.env.flatten();
+        for (module, ns) in &prog.stdlib_aliases {
+            let src_prefix = module.rsplit('.').next().unwrap_or(module);
+            if ns == src_prefix {
+                continue;
+            }
+            for (k, v) in &snap {
+                if k == src_prefix || k.starts_with(&format!("{src_prefix}.")) {
+                    let alias_key = if k == src_prefix {
+                        ns.clone()
+                    } else {
+                        format!("{ns}{}", &k[src_prefix.len()..])
+                    };
+                    interp.env.define(&alias_key, v.clone());
+                }
+            }
+        }
+    }
+
+    Ok(interp)
+}
+
+pub struct VmBackend;
+
+impl Backend for VmBackend {
+    fn name(&self) -> &'static str {
+        "vm"
+    }
+
+    fn compile(&self, prog: &CompiledProgram) -> Result<Artifact, BuildError> {
+        let func_sigs: HashMap<String, zz_checker::FuncSig> = prog
+            .tp
+            .funcs
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let modules = compile_vm_modules(prog, &func_sigs)?;
+        Ok(Artifact::Vm(modules))
+    }
+
+    fn run(
+        &self,
+        prog: &CompiledProgram,
+        artifact: &Artifact,
+        args: &[String],
+    ) -> Result<i32, BuildError> {
+        let Artifact::Vm(_modules) = artifact else {
+            return Err(BuildError::Vm("VmBackend.run got a Native artifact".into()));
+        };
+        let mut interp = seed_interp(prog, args)?;
+        let _func_sigs: HashMap<String, zz_checker::FuncSig> = prog
+            .tp
+            .funcs
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let native_names: Arc<HashSet<String>> = Arc::new(prog.natives.keys().cloned().collect());
+        let mut last = Value::Unit;
+        for (i, module) in prog.modules.iter().enumerate() {
+            let chunk = Compiler::compile_program_typed_with_resolutions(
+                &module.program,
+                Arc::new(prog.tp.types.clone()),
+                prog.tp.symbol_map.clone(),
+                prog.tp.structs.clone(),
+                prog.tp.enums.clone(),
+                native_names.clone(),
+                Arc::new(zz_checker::Resolutions::new()),
+            );
+            let chunk = Arc::new(chunk);
+            match interp.run_loaded_chunk(&chunk) {
+                Ok(v) => last = v,
+                Err(e) => {
+                    let (name, source) = prog
+                        .files
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| (prog.entry_path.clone(), String::new()));
+                    return Err(BuildError::Vm(render_eval_error(&e, &name, &source)));
+                }
+            }
+        }
+        run_entry_main(&mut interp, last, &prog.entry_path, args, &prog.files)
+            .map_err(BuildError::Vm)
+    }
+
+    fn supports_caching(&self) -> bool {
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NativeBackend.
+// ---------------------------------------------------------------------------
+
+pub struct NativeBackend {
+    mode: BuildMode,
+    rel: ReleaseOptions,
+}
+
+impl NativeBackend {
+    pub fn new(mode: BuildMode, rel: ReleaseOptions) -> Self {
+        Self { mode, rel }
+    }
+}
+
+impl Backend for NativeBackend {
+    fn name(&self) -> &'static str {
+        "native"
+    }
+
+    fn compile(&self, prog: &CompiledProgram) -> Result<Artifact, BuildError> {
+        let path = Path::new(&prog.entry_path);
+        let built = crate::build_release_prechecked(
+            path,
+            self.mode,
+            &self.rel,
+            Some((
+                prog.tp.clone(),
+                prog.reach.clone(),
+                prog.main_key.clone(),
+                prog.user_float,
+            )),
+        )
+        .map_err(BuildError::Native)?;
+        Ok(Artifact::Native(built))
+    }
+
+    fn run(
+        &self,
+        _prog: &CompiledProgram,
+        artifact: &Artifact,
+        args: &[String],
+    ) -> Result<i32, BuildError> {
+        let Artifact::Native(bin) = artifact else {
+            return Err(BuildError::Native(
+                "NativeBackend.run got a Vm artifact".into(),
+            ));
+        };
+        crate::exec_binary(bin, args).map_err(BuildError::Native)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NoopBackend (test-only).
+// ---------------------------------------------------------------------------
+
+pub struct NoopBackend;
+
+impl Backend for NoopBackend {
+    fn name(&self) -> &'static str {
+        "noop"
+    }
+
+    fn compile(&self, _prog: &CompiledProgram) -> Result<Artifact, BuildError> {
+        Ok(Artifact::Vm(Vec::new()))
+    }
+
+    fn run(
+        &self,
+        _prog: &CompiledProgram,
+        _artifact: &Artifact,
+        _args: &[String],
+    ) -> Result<i32, BuildError> {
+        Ok(0)
+    }
+}
+
+/// Render an eval error against the entry file's real source (mirrors
+/// `zz_cli::render_eval_error`).
+fn render_eval_error(e: &zz_runtime::EvalError, name: &str, source: &str) -> String {
+    if source.is_empty() {
+        let mut s = format!(
+            "error: {} (bytecode span {}..{})",
+            e.message, e.span.start, e.span.end
+        );
+        for (fname, _) in &e.backtrace {
+            if !fname.is_empty() {
+                s.push_str(&format!("\n  at {fname}"));
+            }
+        }
+        for note in &e.notes {
+            s.push_str(&format!("\n  note: {note}"));
+        }
+        s
+    } else {
+        let mut files = Files::new();
+        let id = files.add(name.to_string(), source.to_string());
+        let mut diag = diag::error_at(e.message.clone(), e.span);
+        for (fname, _span) in &e.backtrace {
+            if !fname.is_empty() {
+                diag = diag.with_note(format!("  at {fname}"));
+            }
+        }
+        for note in &e.notes {
+            diag = diag.with_note(note.clone());
+        }
+        let diags = vec![diag];
+        diag::render_to_string(&files, id, &diags, ColorMode::Auto)
+    }
+}
+
+/// Print a non-unit program result, then auto-call `main()` when the
+/// entry namespace defines it (mirrors `zz_cli::run_entry_main`).
+fn run_entry_main(
+    interp: &mut Interp,
+    last: Value,
+    entry_path: &str,
+    script_args: &[String],
+    files: &[(String, String)],
+) -> Result<i32, String> {
+    if last != Value::Unit {
+        println!("{last}");
+    }
+
+    let entry_ns = std::path::Path::new(entry_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let main_key = format!("{entry_ns}.main");
+    if let Some(fv) = interp.funcs.get(&main_key).cloned() {
+        let span = Span::new(0, 0);
+        let call_args = if fv.params.is_empty() {
+            vec![]
+        } else {
+            vec![Value::Array(std::sync::Arc::new(
+                script_args
+                    .iter()
+                    .map(|a| Value::Str(a.clone().into()))
+                    .collect(),
+            ))]
+        };
+        match interp.call(Value::Func(fv), call_args, span) {
+            Ok(v) => {
+                if let Value::Result(r) = v {
+                    if let Err(e) = &*r {
+                        eprintln!("{e}");
+                        return Err(format!("main() returned an error: {e}"));
+                    }
+                }
+            }
+            Err(e) => {
+                let (name, source) = files
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| (entry_path.to_string(), String::new()));
+                return Err(render_eval_error(&e, &name, &source));
+            }
+        }
+    }
+
+    Ok(0)
+}
+
+// ---------------------------------------------------------------------------
+// Re-exports for tests.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_digest_is_deterministic() {
+        let m = LoadedModule {
+            name: "main".into(),
+            source: "func main() := 1".into(),
+            program: Program {
+                stmts: vec![],
+                span: Span::new(0, 0),
+            },
+        };
+        let a = source_digest_of(std::slice::from_ref(&m));
+        let b = source_digest_of(&[m]);
+        assert_eq!(a, b);
+    }
+}

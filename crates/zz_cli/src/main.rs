@@ -37,6 +37,9 @@ use zz_frontend::diag::{
 use zz_frontend::span::Span;
 use zz_runtime::{Interp, Value};
 
+use zz_build::backend::compile_frontend_once;
+use zz_build::backend::{Backend, VmBackend};
+use zz_build::NoopObserver;
 use zz_session::Session;
 use zz_test_runner::{enforce_project_zz, load_vm_plugins};
 
@@ -2119,42 +2122,37 @@ fn run_file(
                 zz_run_cache::log_miss(&slug);
             }
         }
-        // Miss: full pipeline, then store the compiled IR for next time.
-        let mut prep = prepare_run_with_features(path, script_args, embed.clone(), features)?;
-        let mut last = Value::Unit;
-        // Compile each module to IR bytes alongside the typed execution
-        // (shared with install-time prewarming below).
-        let cached_modules = compile_prep(&prep);
-        for (i, program) in prep.programs.iter().enumerate() {
-            match prep.interp.run_typed_with_resolutions(
-                program,
-                prep.types.clone(),
-                prep.symbol_map.clone(),
-                prep.structs.clone(),
-                prep.enums.clone(),
-                prep.resolutions.clone(),
-            ) {
-                Ok(v) => last = v,
-                Err(e) => {
-                    let (name, source) = prep
-                        .files
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| (prep.entry_path.clone(), String::new()));
-                    return Err(render_eval_error(&e, &name, &source));
-                }
-            }
+        // Miss: full pipeline via the shared frontend + VM backend, then
+        // store the compiled IR for next time.
+        let obs = NoopObserver;
+        let prog =
+            compile_frontend_once(entry_path, path, features, &obs).map_err(|e| e.to_string())?;
+        let vm = VmBackend;
+        let artifact = vm.compile(&prog).map_err(|e| e.to_string())?;
+        let code = vm
+            .run(&prog, &artifact, script_args)
+            .map_err(|e| e.to_string())?;
+        if code != 0 {
+            return Err(format!("program exited with code {code}"));
         }
+        // Store compiled IR for next time (shared with the cache key path).
+        let cached_modules = vm.compile(&prog).ok().and_then(|a| match a {
+            zz_build::backend::Artifact::Vm(modules) => Some(modules),
+            _ => None,
+        });
         if let Some(modules) = cached_modules {
-            zz_run_cache::store(&slug, &modules, &meta_from_prep(&prep));
+            // Build meta from prog fields the run cache needs.
+            let meta = zz_run_cache::RunMeta {
+                consts: prog.consts.clone(),
+                import_aliases: prog.import_aliases.clone(),
+                stdlib_aliases: prog.stdlib_aliases.clone(),
+                stdlib_modules: prog.stdlib_modules.clone(),
+                stdlib_selectives: prog.stdlib_selectives.clone(),
+                stdlib_wildcards: prog.stdlib_wildcards.clone(),
+            };
+            zz_run_cache::store(&slug, &modules, &meta);
         }
-        return run_entry_main(
-            &mut prep.interp,
-            last,
-            &prep.entry_path,
-            script_args,
-            &prep.files,
-        );
+        return Ok(());
     }
 
     // Key computation failed (unreadable entry): today's behavior exactly.
@@ -2336,8 +2334,15 @@ fn run_native(
     // Publish through the normal destination, then execute a private
     // staged copy: concurrent same-named publishes can never swap the
     // binary mid-exec.
-    let built = zz_build::build_release(p, mode, &rel)?;
-    let (bin, cleanup) = zz_build::stage_exec_copy(&built)?;
+    let obs = zz_build::NoopObserver;
+    let prog =
+        zz_build::compile_frontend_once(p, path, features, &obs).map_err(|e| e.to_string())?;
+    let backend = zz_build::backend::NativeBackend::new(mode, rel);
+    let artifact = backend.compile(&prog).map_err(|e| e.to_string())?;
+    let (bin, cleanup) = zz_build::stage_exec_copy(match &artifact {
+        zz_build::backend::Artifact::Native(path) => path,
+        _ => unreachable!("native backend produces a Native artifact"),
+    })?;
     let code = match zz_build::exec_binary(&bin, script_args) {
         Ok(code) => code,
         Err(e) => {
@@ -2683,7 +2688,15 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
         observer: zz_build::ObserverSlot::new(progress.clone()),
         ..rel
     };
-    let dest = zz_build::build_release(p, mode, &rel)?;
+    let obs = zz_build::NoopObserver;
+    let prog =
+        zz_build::compile_frontend_once(p, path, &features, &obs).map_err(|e| e.to_string())?;
+    let backend = zz_build::backend::NativeBackend::new(mode, rel);
+    let artifact = backend.compile(&prog).map_err(|e| e.to_string())?;
+    let dest = match &artifact {
+        zz_build::backend::Artifact::Native(path) => path.clone(),
+        _ => unreachable!("native backend produces a Native artifact"),
+    };
     let meta = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     // A cache short-circuit never ran the pipeline: close step 5
     // explicitly so the output still names the published binary.
