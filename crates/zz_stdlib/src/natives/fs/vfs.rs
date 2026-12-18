@@ -328,13 +328,12 @@ pub fn set_embed(files: HashMap<String, Vec<u8>>) {
     *embed_map().lock().unwrap() = files;
 }
 
+#[allow(dead_code)]
 fn snapshot_embed() -> TreeFs {
     let mut tree = TreeFs::default();
     for (k, v) in embed_map().lock().unwrap().iter() {
         let key = vfs_key(k);
-        if tree.insert(key.clone(), v.clone()).is_err() {
-            continue;
-        }
+        let _ = tree.insert(key.clone(), v.clone());
         // File-only registration: materialize implied parent dirs so
         // predicates and listings agree with Mem/Tar providers.
         let mut cur = String::new();
@@ -382,11 +381,23 @@ pub(crate) fn fs_tarfs(
 }
 
 pub(crate) fn fs_embedfs(
-    _interp: &mut Interp,
+    interp: &mut Interp,
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(vfs_value(vfs_alloc(Provider::Embed(snapshot_embed()))))
+    let tree = interp
+        .embed
+        .as_ref()
+        .map(|files| {
+            let mut tree = TreeFs::default();
+            for (k, v) in files.iter() {
+                let key = vfs_key(k);
+                let _ = tree.insert(key.clone(), v.clone());
+            }
+            tree
+        })
+        .unwrap_or_default();
+    Ok(vfs_value(vfs_alloc(Provider::Embed(tree))))
 }
 
 // ── `*_at` operations ────────────────────────────────────────────────────────
