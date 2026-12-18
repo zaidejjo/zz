@@ -689,11 +689,17 @@ pub fn seed_interp(inputs: SeedInputs) -> Result<Interp, BuildError> {
     interp.args = script_args;
     interp.import_aliases = import_aliases;
 
-    // `--embed <dir>`: serve the asset tree to `fs.embedfs()` for this run.
-    if let Some(dir) = embed.as_deref() {
-        let files = crate::collect_embed(dir).map_err(|e| BuildError::Vm(VmError::Embed(e)))?;
-        zz_stdlib::natives::fs::vfs::set_embed(files.into_iter().collect::<HashMap<_, _>>());
-    }
+    // `--embed <dir>`: serve the asset tree via interpreter-scoped `interp.embed`
+    // instead of the process-wide `EMBED_MAP` global.
+    let embed_files = match embed {
+        Some(dir) => {
+            let files =
+                crate::collect_embed(&dir).map_err(|e| BuildError::Vm(VmError::Embed(e)))?;
+            Some(files.into_iter().collect::<HashMap<_, _>>())
+        }
+        None => None,
+    };
+    interp.embed = embed_files;
 
     // Inject math constants as static float values in the runtime env.
     for (key, val) in stdlib_consts() {

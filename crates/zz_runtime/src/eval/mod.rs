@@ -22,6 +22,12 @@ pub struct Interp {
     /// body). Method dispatch resolves through this table on every call, so
     /// cloning here used to cost ~1 µs per `.method()`.
     pub funcs: HashMap<String, std::rc::Rc<FuncValue>>,
+    /// `--embed` asset tree, scoped to this interpreter. Replaces the
+    /// process-wide `EMBED_MAP` global so concurrent `--embed` directories
+    /// don't clobber each other. Populated by `seed_interp` via
+    /// `SeedInputs::embed`; consumed by `fs.embedfs()` at chunk execution
+    /// time.
+    pub embed: Option<HashMap<String, Vec<u8>>>,
     /// Native registry, reference-counted: registrations happen at load
     /// time, after which the map is effectively frozen and freely shared
     /// with worker threads (`task.spawn` clones the `Arc`, not the 400+
@@ -141,6 +147,7 @@ impl Interp {
             coverage: None,
             pending_source: None,
             state_registry: Some(Arc::new(crate::state::StateRegistry::default())),
+            embed: None,
         }
     }
 
@@ -162,6 +169,7 @@ impl Interp {
             coverage: None,
             pending_source: None,
             state_registry: Some(Arc::new(crate::state::StateRegistry::default())),
+            embed: None,
         }
     }
 
@@ -186,6 +194,7 @@ impl Interp {
             coverage: None,
             pending_source: None,
             state_registry: Some(Arc::new(crate::state::StateRegistry::default())),
+            embed: None,
         }
     }
 
