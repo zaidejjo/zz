@@ -1,0 +1,8 @@
+// Phase 8 differential fixture: exhaustive Option match must check and run clean.
+func main() {
+    o:Option<int> = .some(1)
+    match o {
+        .some(v) => println(v)
+        .none => println(0)
+    }
+}
