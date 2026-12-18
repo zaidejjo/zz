@@ -17,3 +17,5 @@ zz_pm = { path = "../zz_pm" }
 zz_runtime = { path = "../zz_runtime" }
 zz_stdlib = { path = "../zz_stdlib" }
 toml = "0.8"
+sha2 = { workspace = true }
+zz_run_cache = { path = "../zz_run_cache" }

@@ -33,6 +33,9 @@ use zz_loader::{
 use zz_plugin::load_manifest;
 use zz_pm::manifest::FeatureSelection;
 
+pub mod backend;
+pub use backend::compile_frontend_once;
+
 /// Build mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildMode {
