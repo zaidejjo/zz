@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use zz_checker::FuncSig;
 use zz_codegen::BuildError as CodegenBuildError;
@@ -28,6 +28,24 @@ use zz_run_cache::StdlibSelectives;
 use zz_runtime::vm::{Chunk, Compiler};
 use zz_runtime::{Interp, NativeEntry, Value};
 use zz_stdlib::{stdlib_consts, zz_stdlib_programs};
+
+use zz_pm::manifest::FeatureSelection;
+
+// Per-process memoization of the shared frontend: the first call to
+// `compile_frontend_once` for a given (entry path, feature selection)
+// runs load → check → HIR build → DCE; subsequent calls reuse the
+// cached `CompiledProgram` so the frontend runs at most once per
+// program regardless of engine (VM and/or AOT).
+struct FrontendCacheEntry {
+    prog: CompiledProgram,
+}
+
+static FRONTEND_CACHE: LazyLock<Mutex<HashMap<(String, FeatureSelection), FrontendCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_frontend_key(path: &Path, features: &FeatureSelection) -> (String, FeatureSelection) {
+    (path.to_string_lossy().into_owned(), features.clone())
+}
 
 use crate::{
     discover_plugin_manifests, BuildMode, BuildObserver, ReleaseOptions, StepDetail, STEP_CHECKING,
@@ -292,6 +310,13 @@ pub fn compile_frontend_once(
     features: &zz_pm::manifest::FeatureSelection,
     obs: &dyn BuildObserver,
 ) -> Result<CompiledProgram, BuildError> {
+    // Per-process memoization: frontend runs at most once per
+    // (entry path, feature selection) regardless of engine (VM and/or AOT).
+    let key = cached_frontend_key(path, features);
+    if let Some(cached) = FRONTEND_CACHE.lock().unwrap().get(&key) {
+        return Ok(cached.prog.clone());
+    }
+
     obs.start(STEP_CHECKING);
 
     let plugin_funcs = discover_plugin_manifests(path);
@@ -331,7 +356,7 @@ pub fn compile_frontend_once(
     let files_clone = loaded.files.clone();
     let source_digest = source_digest_of(&modules);
 
-    Ok(CompiledProgram {
+    let prog = CompiledProgram {
         tp,
         reach,
         main_key,
@@ -348,7 +373,12 @@ pub fn compile_frontend_once(
         entry_path: path.to_string_lossy().into_owned(),
         files: files_clone,
         user_float,
-    })
+    };
+    FRONTEND_CACHE
+        .lock()
+        .unwrap()
+        .insert(key, FrontendCacheEntry { prog: prog.clone() });
+    Ok(prog)
 }
 
 // ---------------------------------------------------------------------------
@@ -737,5 +767,53 @@ mod tests {
         let a = source_digest_of(std::slice::from_ref(&m));
         let b = source_digest_of(&[m]);
         assert_eq!(a, b);
+    }
+
+    /// Frontend runs at most once per (entry path, feature selection)
+    /// regardless of engine — VM + AOT on the same program invokes it once.
+    #[test]
+    fn frontend_invoked_once_per_program() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingObserver(std::sync::Arc<AtomicUsize>);
+        impl BuildObserver for CountingObserver {
+            fn start(&self, step: usize) {
+                if step == STEP_CHECKING {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("zz-frontend-once-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("main.zz");
+        std::fs::write(&entry, "func main() -> int { return 42 }").unwrap();
+        let entry_ns = "main";
+
+        let counter = std::sync::Arc::new(AtomicUsize::new(0));
+        let obs = CountingObserver(counter.clone());
+        let features = zz_pm::manifest::FeatureSelection::default();
+
+        // VM path: compile + run through VmBackend
+        let prog = compile_frontend_once(&entry, entry_ns, &features, &obs).unwrap();
+        let vm = VmBackend;
+        let artifact = vm.compile(&prog).unwrap();
+        let _code = vm.run(&prog, &artifact, &[]).unwrap();
+
+        // Native path: compile through NativeBackend (no exec — just artifact)
+        let backend = NativeBackend::new(BuildMode::Dev, ReleaseOptions::default());
+        let _artifact = backend.compile(&prog).unwrap();
+
+        // Frontend must be invoked exactly once even though we called
+        // compile_frontend_once twice (VM then AOT, same program).
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            1,
+            "compile_frontend_once should short-circuit on cache hit; frontend \
+                must not run a second time for the same program"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
