@@ -1039,4 +1039,62 @@ mod tests {
             prop_assert_eq!(u.resolve_deep(&v), before);
         }
     }
+
+    // --- additional unifier laws (Phase 8) ----------------------------------
+
+    /// `unify(a, b)` succeeds iff `unify(b, a)` succeeds, and yields the same
+    /// resolved type. Unification must not depend on argument order.
+    #[test]
+    fn unify_is_symmetric_prop() {
+        let cases: &[(Type, Type)] = &[
+            (Type::Int, Type::Float),
+            (
+                Type::Array(Box::new(Type::Int)),
+                Type::Array(Box::new(Type::Int)),
+            ),
+            (
+                Type::Option(Box::new(Type::Int)),
+                Type::Option(Box::new(Type::Int)),
+            ),
+            (Type::Int, Type::Int),
+        ];
+        for (a, b) in cases {
+            let mut ua = Unifier::new();
+            let mut ub = Unifier::new();
+            let ok_ab = ua.unify(a, b).is_ok();
+            let ok_ba = ub.unify(b, a).is_ok();
+            assert_eq!(ok_ab, ok_ba, "unify order must agree: {:?} vs {:?}", a, b);
+            if ok_ab && ok_ba {
+                assert_eq!(
+                    ua.resolve_deep(a),
+                    ub.resolve_deep(b),
+                    "symmetric unify must resolve equal"
+                );
+            }
+        }
+    }
+
+    /// The occurs check must reject a variable unified with a type that
+    /// contains itself (e.g. `X = [X]`), otherwise inference diverges.
+    #[test]
+    fn unify_occurs_check_rejects_self_containing() {
+        let mut u = Unifier::new();
+        let v = u.fresh_var_at(Span::new(1, 2), "recursive");
+        let err = u.unify(&v, &Type::Array(Box::new(v.clone())));
+        assert!(
+            err.is_err(),
+            "unify of a variable with a self-containing type must fail: {:?}",
+            err
+        );
+    }
+
+    /// `unify` must never panic on well-formed types; it reports failure as
+    /// an `Err` instead.
+    proptest! {
+        #[test]
+        fn unify_never_panics(t in ty_strategy(), u in ty_strategy()) {
+            let mut unifier = Unifier::new();
+            let _ = unifier.unify(&t, &u);
+        }
+    }
 }
