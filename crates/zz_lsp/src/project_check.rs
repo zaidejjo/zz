@@ -146,11 +146,11 @@ fn check_one(
         &[],
     );
     let interface_hash = crate::state::interface_hash_from_check_result(&checked);
-    let entry_diags = checked.errors.clone();
     let entry_resolutions = checked.resolutions.clone();
     let mut raw = parse_errors;
     raw.extend(crate::import_seed::unknown_import_diags(&program));
     raw.extend(checked.errors);
+    let entry_diags = raw.clone();
     let diags: Vec<Diagnostic> = raw
         .iter()
         .filter(|e| e.span.is_some())
@@ -446,6 +446,65 @@ mod tests {
             .find(|(u, _)| u.path().ends_with("dep.zz"))
             .expect("dep reported");
         assert_eq!(dep_first.1, dep_second.1, "identical diagnostics reused");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typed_cache_hit_keeps_parse_errors() {
+        // #phase7 bug: a typed-cache hit must not drop parse errors or
+        // unknown-import diagnostics that were present on the first check.
+        // entry.diags must carry ALL diagnostics (not just checker errors),
+        // otherwise a second identical check silently loses them.
+        let state = GlobalState::new();
+        let dir = project_tmp("parseerr");
+        let dep_path = dir.join("dep.zz");
+        // Unterminated string literal -> parse error.
+        std::fs::write(&dep_path, "func main() {\n    println(\"unterminated\n}").unwrap();
+
+        // First check: parse error is surfaced.
+        let (first, _) = check_project_files(&state, &dir, 0, None);
+        let dep_first = first
+            .iter()
+            .find(|(u, _)| u.path().ends_with("dep.zz"))
+            .expect("dep reported");
+        assert!(
+            dep_first
+                .1
+                .iter()
+                .any(|d| d.message.contains("unterminated")),
+            "first check must report parse error: {:?}",
+            dep_first.1.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+
+        // Typed result persisted (even with parse errors).
+        let entry = {
+            let guard = state.typed_cache.read().unwrap();
+            guard
+                .get(&dep_path)
+                .expect("typed cache entry populated")
+                .clone()
+        };
+        assert!(
+            !entry.diags.is_empty(),
+            "typed cache entry must carry diagnostics"
+        );
+
+        // Second identical check: typed-cache hit. Parse error must still
+        // be present - it must not be silently dropped.
+        let (second, _) = check_project_files(&state, &dir, 0, None);
+        let dep_second = second
+            .iter()
+            .find(|(u, _)| u.path().ends_with("dep.zz"))
+            .expect("dep reported");
+        assert!(
+            dep_second
+                .1
+                .iter()
+                .any(|d| d.message.contains("unterminated")),
+            "typed-cache hit must not drop parse error: {:?}",
+            dep_second.1.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
