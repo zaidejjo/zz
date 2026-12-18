@@ -77,6 +77,14 @@ pub struct CompiledProgram {
     pub user_float: bool,
 }
 
+// All field types are Send + Sync: TypedProgram (unsafe impl below),
+// ReachableSet (HashSets of String), String, [u8; 32], HashMap<String, NativeEntry>
+// (NativeFn is a raw fn pointer), HashMap<String, f64>, HashMap<String, String>,
+// Vec, StdlibSelectives (Vec<(String, Vec<(String, Option<String>)>)>), FuncSig,
+// Program/Stmt/Span (all derive Clone, no interior mutability).
+unsafe impl Send for CompiledProgram {}
+unsafe impl Sync for CompiledProgram {}
+
 /// One loaded module in dependency order.
 #[derive(Debug, Clone)]
 pub struct LoadedModule {
