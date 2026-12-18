@@ -111,6 +111,7 @@ pub const VOCABULARY: &[&str] = &[
     "struct-literal",
     "struct-methods",
     "structs",
+    "trait",
     "try-question",
     "tuple",
     "tuples",

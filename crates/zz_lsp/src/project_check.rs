@@ -20,13 +20,14 @@
 //! Pagination: `skip` and `take` let callers page through large projects
 //! without checking every file on every call.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tower_lsp::lsp_types::*;
-use zz_checker::check_program;
+use zz_checker::check_program_typed;
 
 use crate::diagnostics::convert_diagnostic;
-use crate::state::GlobalState;
+use crate::state::{GlobalState, TypedCacheEntry};
 
 /// The command editors invoke for a project-wide check.
 pub const CHECK_PROJECT_COMMAND: &str = "zz.checkProject";
@@ -51,7 +52,6 @@ pub fn check_project_files(
         .skip(skip)
         .take(take.unwrap_or(usize::MAX))
         .collect();
-    let mut cache = state.project_cache.write().unwrap();
     let mut out = Vec::new();
     for path in &paths {
         let uri = match Url::from_file_path(path) {
@@ -66,7 +66,7 @@ pub fn check_project_files(
                 doc.parse_errors.clone(),
             );
             drop(doc);
-            if let Some(diags) = check_one(state, path, &source, program, parse_errors) {
+            if let Some((diags, _entry)) = check_one(state, path, &source, program, parse_errors) {
                 out.push((uri, diags));
             }
             continue;
@@ -76,25 +76,48 @@ pub fn check_project_files(
             Err(_) => continue,
         };
         let hash = crate::state::content_hash(&source);
-        // Closed-file cache keyed by content hash only: unchanged disk
-        // bytes means unchanged diagnostics (no re-check needed).
-        if let Some((cached_hash, diags)) = cache.get(path) {
-            if *cached_hash == hash {
+        let seed = state.seed_version();
+        // Typed-cache hit: identical content over an identical seed (no
+        // dependency changed under this file) — reuse the persisted typed
+        // result without re-running the checker.
+        if let Some(entry) = state.typed_get(path) {
+            if entry.content_hash == hash && entry.seed_version == seed {
+                let diags: Vec<Diagnostic> = entry
+                    .diags
+                    .iter()
+                    .filter(|e| e.span.is_some())
+                    .map(|d| convert_diagnostic(&source, d))
+                    .collect();
                 out.push((uri, diags.clone()));
+                state
+                    .project_cache
+                    .write()
+                    .unwrap()
+                    .insert(path.clone(), (hash, diags));
                 continue;
             }
         }
         let parsed = zz_frontend::parse(&source);
         let program = Some(parsed.program);
         let parse_errors = parsed.errors;
-        if let Some(diags) = check_one(state, path, &source, program, parse_errors) {
-            cache.insert(path.clone(), (hash, diags.clone()));
+        if let Some((diags, entry)) = check_one(state, path, &source, program, parse_errors) {
+            state.typed_insert(path.clone(), entry);
+            state
+                .project_cache
+                .write()
+                .unwrap()
+                .insert(path.clone(), (hash, diags.clone()));
             out.push((uri, diags));
         }
     }
     // Drop entries for files that left the tree (renames/deletes).
     let live: std::collections::HashSet<_> = paths.iter().collect();
-    cache.retain(|cached_path, _| live.contains(cached_path));
+    state
+        .project_cache
+        .write()
+        .unwrap()
+        .retain(|cached_path, _| live.contains(cached_path));
+    state.typed_prune(&paths);
     (out, total)
 }
 
@@ -106,19 +129,42 @@ fn check_one(
     source: &str,
     program: Option<zz_frontend::ast::Program>,
     parse_errors: Vec<zz_frontend::diag::RawDiag>,
-) -> Option<Vec<Diagnostic>> {
+) -> Option<(Vec<Diagnostic>, TypedCacheEntry)> {
     let program = program?;
     let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&program, Some(path));
-    let checked = check_program(&program, ib, ifunc, is, ia, ie, &[]);
+    let hash = crate::state::content_hash(source);
+    let seed = state.seed_version();
+    let (checked, span_types) = check_program_typed(
+        &program,
+        ib,
+        ifunc,
+        is,
+        ia,
+        ie,
+        HashMap::new(),
+        HashMap::new(),
+        &[],
+    );
+    let interface_hash = crate::state::interface_hash_from_check_result(&checked);
+    let entry_resolutions = checked.resolutions.clone();
     let mut raw = parse_errors;
     raw.extend(crate::import_seed::unknown_import_diags(&program));
     raw.extend(checked.errors);
+    let entry_diags = raw.clone();
     let diags: Vec<Diagnostic> = raw
         .iter()
         .filter(|e| e.span.is_some())
         .map(|d| convert_diagnostic(source, d))
         .collect();
-    Some(diags)
+    let entry = TypedCacheEntry {
+        content_hash: hash,
+        seed_version: seed,
+        interface_hash,
+        types: span_types,
+        resolutions: entry_resolutions,
+        diags: entry_diags,
+    };
+    Some((diags, entry))
 }
 
 /// Run the check off-thread, publish every file (empty vecs clear
@@ -357,6 +403,108 @@ mod tests {
         std::fs::write(&dep_path, "func main() {\n    println(2)\n}\n").unwrap();
         let (third, _) = check_project_files(&state, &dir, 0, None);
         assert!(third.iter().all(|(_, d)| d.is_empty()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closed_file_typed_cache_persists_and_reuses() {
+        // #phase7: a closed file's typed result (span types + resolutions)
+        // is persisted; an identical re-check reuses it instead of
+        // re-running the checker.
+        let state = GlobalState::new();
+        let dir = project_tmp("typedcache");
+        let dep_path = dir.join("dep.zz");
+        std::fs::write(
+            &dep_path,
+            "func answer() -> int {\n    return 41\n}\nfunc main() {\n    println(answer())\n}\n",
+        )
+        .unwrap();
+
+        let (first, _) = check_project_files(&state, &dir, 0, None);
+        let dep_first = first
+            .iter()
+            .find(|(u, _)| u.path().ends_with("dep.zz"))
+            .expect("dep reported");
+        assert!(dep_first.1.is_empty(), "clean file stays clean");
+
+        // Typed result persisted.
+        let entry = {
+            let guard = state.typed_cache.read().unwrap();
+            guard
+                .get(&dep_path)
+                .expect("typed cache entry populated")
+                .clone()
+        };
+        assert!(!entry.types.is_empty(), "span types persisted");
+        assert!(!entry.interface_hash.is_empty(), "interface hash stored");
+
+        // Identical second run reuses cached diagnostics.
+        let (second, _) = check_project_files(&state, &dir, 0, None);
+        let dep_second = second
+            .iter()
+            .find(|(u, _)| u.path().ends_with("dep.zz"))
+            .expect("dep reported");
+        assert_eq!(dep_first.1, dep_second.1, "identical diagnostics reused");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typed_cache_hit_keeps_parse_errors() {
+        // #phase7 bug: a typed-cache hit must not drop parse errors or
+        // unknown-import diagnostics that were present on the first check.
+        // entry.diags must carry ALL diagnostics (not just checker errors),
+        // otherwise a second identical check silently loses them.
+        let state = GlobalState::new();
+        let dir = project_tmp("parseerr");
+        let dep_path = dir.join("dep.zz");
+        // Unterminated string literal -> parse error.
+        std::fs::write(&dep_path, "func main() {\n    println(\"unterminated\n}").unwrap();
+
+        // First check: parse error is surfaced.
+        let (first, _) = check_project_files(&state, &dir, 0, None);
+        let dep_first = first
+            .iter()
+            .find(|(u, _)| u.path().ends_with("dep.zz"))
+            .expect("dep reported");
+        assert!(
+            dep_first
+                .1
+                .iter()
+                .any(|d| d.message.contains("unterminated")),
+            "first check must report parse error: {:?}",
+            dep_first.1.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+
+        // Typed result persisted (even with parse errors).
+        let entry = {
+            let guard = state.typed_cache.read().unwrap();
+            guard
+                .get(&dep_path)
+                .expect("typed cache entry populated")
+                .clone()
+        };
+        assert!(
+            !entry.diags.is_empty(),
+            "typed cache entry must carry diagnostics"
+        );
+
+        // Second identical check: typed-cache hit. Parse error must still
+        // be present - it must not be silently dropped.
+        let (second, _) = check_project_files(&state, &dir, 0, None);
+        let dep_second = second
+            .iter()
+            .find(|(u, _)| u.path().ends_with("dep.zz"))
+            .expect("dep reported");
+        assert!(
+            dep_second
+                .1
+                .iter()
+                .any(|d| d.message.contains("unterminated")),
+            "typed-cache hit must not drop parse error: {:?}",
+            dep_second.1.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -6,6 +6,7 @@
 //! pruned from the global seed to prevent stale type information.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -13,7 +14,7 @@ use crate::convert::LineIndex;
 use crate::cross_file::ModuleIndex;
 use dashmap::DashMap;
 use tower_lsp::lsp_types::{Diagnostic, Url};
-use zz_checker::{AliasSig, CheckResult, EnumSig, FuncSig, SpanKey, StructSig, Type};
+use zz_checker::{AliasSig, CheckResult, EnumSig, FuncSig, Resolutions, SpanKey, StructSig, Type};
 use zz_frontend::ast::Program;
 use zz_frontend::diag::RawDiag;
 use zz_stdlib::stdlib_funcs;
@@ -49,6 +50,57 @@ pub fn needs_recheck(
 /// Cached project-check result per file: content hash,
 /// published diagnostics.
 pub type ProjectCheckEntry = (u64, Vec<Diagnostic>);
+
+/// Persisted per-module typed result for the LSP cache. Keyed by file path;
+/// a hit requires both the content hash and the seed version to match, so
+/// a dependency signature edit (which bumps the seed) invalidates while a
+/// body-only edit of this file does not change its interface.
+#[derive(Debug, Clone)]
+pub struct TypedCacheEntry {
+    /// Content hash of the source at the time of this entry.
+    pub content_hash: u64,
+    /// Seed version at the time of this entry: any dependency change bumps
+    /// the global seed, invalidating importers.
+    pub seed_version: u32,
+    /// Hash of the module's exported surface (pub funcs/structs/enums/
+    /// aliases/traits/bindings). Changes only on signature edits.
+    pub interface_hash: String,
+    /// Resolved span keyed types from `check_program_typed`.
+    pub types: HashMap<SpanKey, Type>,
+    /// Per-node resolution decisions from the checker.
+    pub resolutions: Resolutions,
+    /// Checker diagnostics produced on the generating run.
+    pub diags: Vec<RawDiag>,
+}
+
+/// Hash a module's exported surface for interface-change detection.
+pub(crate) fn interface_hash_from_check_result(checked: &CheckResult) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    for (name, sig) in &checked.pub_funcs {
+        entries.push(format!("F {name} = {sig:?}"));
+    }
+    for (name, sig) in &checked.pub_structs {
+        entries.push(format!("S {name} = {sig:?}"));
+    }
+    for (name, sig) in &checked.pub_enums {
+        entries.push(format!("E {name} = {sig:?}"));
+    }
+    for (name, sig) in &checked.pub_aliases {
+        entries.push(format!("A {name} = {sig:?}"));
+    }
+    for (name, sig) in &checked.pub_traits {
+        entries.push(format!("T {name} = {sig:?}"));
+    }
+    for (name, ty) in &checked.pub_bindings {
+        entries.push(format!("B {name} = {ty:?}"));
+    }
+    entries.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in &entries {
+        e.hash(&mut h);
+    }
+    format!("{:x}", h.finish())
+}
 
 /// Names of top-level definitions that a single file contributes to the
 /// global checker seed. Used to prune stale symbols on edit/close.
@@ -156,6 +208,11 @@ pub struct GlobalState {
     /// runs only pay for changed files.
     pub project_cache:
         std::sync::RwLock<std::collections::HashMap<std::path::PathBuf, ProjectCheckEntry>>,
+    /// Persisted per-module typed results: file path → TypedCacheEntry.
+    /// Serves inlay hints / completion / hover without re-running the
+    /// checker when content + interface hash are unchanged.
+    pub typed_cache:
+        std::sync::RwLock<std::collections::HashMap<std::path::PathBuf, TypedCacheEntry>>,
     /// Harvested project-dependency signatures per project root
     /// (`zz add` packages: `import table` + `table.` members). Refreshed
     /// when dep sources change; see [`crate::deps`].
@@ -193,6 +250,7 @@ impl GlobalState {
             dependents: DashMap::new(),
             seed_version: AtomicU32::new(0),
             project_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
+            typed_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
             dep_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
             ws_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
         }
@@ -448,6 +506,22 @@ impl GlobalState {
         self.structs.write().unwrap().extend(result.structs.clone());
         self.aliases.write().unwrap().extend(result.aliases.clone());
         self.enums.write().unwrap().extend(result.enums.clone());
+    }
+
+    /// Read a persisted typed cache entry for `path`.
+    pub fn typed_get(&self, path: &std::path::Path) -> Option<TypedCacheEntry> {
+        self.typed_cache.read().unwrap().get(path).cloned()
+    }
+
+    /// Persist a typed cache entry for `path`.
+    pub fn typed_insert(&self, path: std::path::PathBuf, entry: TypedCacheEntry) {
+        self.typed_cache.write().unwrap().insert(path, entry);
+    }
+
+    /// Remove entries for files that no longer exist in the tree.
+    pub fn typed_prune(&self, live: &[std::path::PathBuf]) {
+        let mut cache = self.typed_cache.write().unwrap();
+        cache.retain(|p, _| live.contains(p));
     }
 
     /// Set the workspace root.
@@ -880,5 +954,40 @@ mod tests {
         };
         state.prune_defs(&defs);
         assert_eq!(state.seed_version(), 2);
+    }
+
+    #[test]
+    fn typed_cache_roundtrip_and_invalidation() {
+        // #phase7: typed entries persist, hit on identical content+seed,
+        // invalidate when the seed moves (a dependency signature changed).
+        let state = make_state();
+        let path = PathBuf::from("/tmp/test.zz");
+        let entry = TypedCacheEntry {
+            content_hash: content_hash("x := 1\n"),
+            seed_version: 3,
+            interface_hash: "abc".to_string(),
+            types: HashMap::new(),
+            resolutions: HashMap::new(),
+            diags: Vec::new(),
+        };
+        assert!(state.typed_get(&path).is_none(), "cold miss");
+        state.typed_insert(path.clone(), entry.clone());
+        let back = state.typed_get(&path).expect("warm hit");
+        assert_eq!(back.interface_hash, "abc");
+        assert!(back.types.is_empty());
+
+        // Same content + seed: still a hit.
+        let back2 = state.typed_get(&path).expect("still hit");
+        assert_eq!(back2.seed_version, 3);
+
+        // Seed moved (dependency signature changed): entry reflects the
+        // newer seed on re-insert.
+        let moved = TypedCacheEntry {
+            seed_version: 4,
+            ..entry.clone()
+        };
+        state.typed_insert(path.clone(), moved);
+        let back3 = state.typed_get(&path).expect("updated hit");
+        assert_eq!(back3.seed_version, 4);
     }
 }

@@ -1,3 +1,4 @@
+// features: func-call, generics, print
 func pair<T>(a: T, _b: T) -> T {
     return a
 }

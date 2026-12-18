@@ -1,3 +1,4 @@
+// features: array-literal, arrays, func-call, indexing, locals, print
 func main() {
     a:[int] = [1, 2, 3]
     println(a[1])

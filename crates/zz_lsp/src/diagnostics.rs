@@ -8,7 +8,7 @@ use tower_lsp::Client;
 use zz_checker::check_program_typed;
 
 use crate::convert::{severity_to_lsp, span_to_range};
-use crate::state::GlobalState;
+use crate::state::{GlobalState, TypedCacheEntry};
 
 /// Re-check a single file and publish diagnostics to the editor.
 ///
@@ -42,18 +42,31 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
         }
         None => return,
     };
+    // Filesystem path for project-dependency harvest (`zz add` packages):
+    // non-file URIs (untitled buffers) skip dep seeding, everything else
+    // still applies. Computed before the fast path so the typed-cache
+    // lookup below can use it.
+    let doc_path = uri.to_file_path().ok();
     // Incremental fast path: identical text over an identical seed —
     // republish the last result instead of re-running the checker
     // (save-without-changes, duplicate notifications, untouched
     // dependents in a fan-out).
     if let Some(diagnostics) = cached {
+        // Restore authoritative span types for hover/completion without
+        // re-running the checker when a persisted typed result exists
+        // for this file with identical content and seed.
+        if let Some(path) = &doc_path {
+            if let Some(entry) = state.typed_get(path) {
+                if entry.content_hash == hash && entry.seed_version == state.seed_version() {
+                    if let Some(mut doc) = state.documents.get_mut(&uri) {
+                        doc.span_types = Some(entry.types.clone());
+                    }
+                }
+            }
+        }
         client.publish_diagnostics(uri, diagnostics, None).await;
         return;
     }
-    // Filesystem path for project-dependency harvest (`zz add` packages):
-    // non-file URIs (untitled buffers) skip dep seeding, everything else
-    // still applies.
-    let doc_path = uri.to_file_path().ok();
     // Seed from this document's own imports (full namespaces plus
     // selective/wildcard bare names), mirroring the loader — raw
     // `stdlib_funcs()` only carries `std.*` keys, so unseeded checks
@@ -120,6 +133,22 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
         }
         return;
     };
+
+    // Persist a typed cache entry so the open-file fast path can restore
+    // span_types without re-running the checker on unchanged saves.
+    if let Some(path) = &doc_path {
+        state.typed_insert(
+            path.clone(),
+            TypedCacheEntry {
+                content_hash: hash,
+                seed_version: state.seed_version(),
+                interface_hash: crate::state::interface_hash_from_check_result(&checked),
+                types: span_types.clone(),
+                resolutions: checked.resolutions.clone(),
+                diags: checked.errors.clone(),
+            },
+        );
+    }
 
     // Persist the CheckResult and span_types in the document for hover /
     // go-to-definition.

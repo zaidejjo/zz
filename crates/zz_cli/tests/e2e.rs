@@ -2059,6 +2059,57 @@ fn e2e_check_directory_dedupes_error_cascades() {
 }
 
 #[test]
+fn e2e_check_directory_independent_module_stays_clean() {
+    // #phase7: `zz check <dir>` continues past a failed module. A
+    // dependent of a failed module gets one targeted dependency error;
+    // an independent module still checks clean; the run still exits non-zero.
+    let dir = std::env::temp_dir().join(unique_tmp_stem("zz_faildep_independent"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("dep_broken.zz"),
+        "pub func thing() -> int { return nope }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("uses_dep.zz"),
+        "import dep_broken\nfunc uses() -> int { return dep_broken.thing() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("independent.zz"),
+        "func standalone() -> int { return 1 }\n",
+    )
+    .unwrap();
+
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "."]);
+
+    // The broken dependency reports its own error once.
+    assert!(
+        stderr.contains("dep_broken.zz") && stderr.contains("undefined variable `nope`"),
+        "dep_broken reports its own error:\n{stderr}"
+    );
+    // The dependent gets exactly one targeted dependency error, not a cascade.
+    assert!(
+        stderr.contains("failed to check") && stderr.contains("dep_broken"),
+        "uses_dep reports one collapsed dependency error:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("undefined variable `dep_broken`"),
+        "uses_dep must not carry the raw cascade:\n{stderr}"
+    );
+    // The independent module checks clean.
+    assert!(
+        !stderr.lines().any(|l| l.contains("independent.zz")),
+        "independent module must not appear in errors:\n{stderr}"
+    );
+    assert_ne!(
+        exit, 0,
+        "failed dependency still fails the run\nstderr: {stderr}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn e2e_check_string_before_while_block() {
     let tmp = std::env::temp_dir().join(unique_tmp_stem("zz_str_while_test") + ".zz");
     std::fs::write(

@@ -1,3 +1,4 @@
+// features: func-call, print
 func main() {
     println(42)
 }

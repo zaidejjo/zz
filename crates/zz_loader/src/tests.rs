@@ -1701,7 +1701,10 @@ fn check_cache_rechecks_only_dependents() {
         let cold = load_check(&main);
         assert!(no_errors(&cold), "cold errors: {:?}", cold.errors);
         let base = super::cache::entry_count();
-        // Touch the FIRST module: only it + main recheck (2 new entries).
+        // Touch the FIRST module: only it rechecks (1 new entry). Its
+        // signature is unchanged, so its importer main gets a cache hit
+        // (Phase 7: body-only edits don't cascade through interface-hash
+        // keys).
         std::fs::write(
             dir.join("mod00.zz"),
             "pub func mod00_f0(x: int) -> int { return x + 100 }\n",
@@ -1711,8 +1714,8 @@ fn check_cache_rechecks_only_dependents() {
         assert!(no_errors(&edited), "errors: {:?}", edited.errors);
         assert_eq!(
             super::cache::entry_count(),
-            base + 2,
-            "editing mod00 must recheck exactly mod00 + main"
+            base + 1,
+            "body edit of mod00 must recheck exactly mod00, not main"
         );
     });
 }
@@ -1752,6 +1755,71 @@ fn check_cache_namespaces_do_not_poison() {
         // Reverse order poisons nothing either (warm cache, other winner).
         let third = load_check(&dir.join("a.zz"));
         assert!(no_errors(&third), "re-aliased errors: {:?}", third.errors);
+    });
+}
+
+#[test]
+fn check_cache_body_edit_does_not_cascade() {
+    // #phase7: body-only edit of a dependency must NOT invalidate importers;
+    // only signature edits do. Dep-aware keys use interface hashes, so a
+    // leaf body change rechecks exactly the leaf (its source changed) and
+    // nothing else — not even main, whose key depends on lib's interface,
+    // which is unchanged.
+    super::cache::with_isolated_cache(|| {
+        let dir = temp_project(&[
+            (
+                "main.zz",
+                "import lib\nfunc main() -> int { return lib.f() }\n",
+            ),
+            ("lib.zz", "pub func f() -> int { return 1 }\n"),
+        ]);
+        let main = dir.join("main.zz");
+        let lib = dir.join("lib.zz");
+        let cold = load_check(&main);
+        assert!(no_errors(&cold), "cold errors: {:?}", cold.errors);
+        let base = super::cache::entry_count();
+
+        // Body-only edit of lib (same signature pub func f() -> int).
+        std::fs::write(lib, "pub func f() -> int { return 2 }\n").unwrap();
+        let edited = load_check(&main);
+        assert!(no_errors(&edited), "edited errors: {:?}", edited.errors);
+        assert_eq!(
+            super::cache::entry_count(),
+            base + 1,
+            "body edit of lib must recheck exactly lib, not main"
+        );
+    });
+}
+
+#[test]
+fn check_cache_signature_edit_invalidates_dependents() {
+    // #phase7: signature edit of a dependency MUST invalidate importers.
+    super::cache::with_isolated_cache(|| {
+        let dir = temp_project(&[
+            (
+                "main.zz",
+                "import lib\nfunc main() -> int { return lib.f() }\n",
+            ),
+            ("lib.zz", "pub func f() -> int { return 1 }\n"),
+        ]);
+        let main = dir.join("main.zz");
+        let lib = dir.join("lib.zz");
+        let cold = load_check(&main);
+        assert!(no_errors(&cold), "cold errors: {:?}", cold.errors);
+        let base = super::cache::entry_count();
+
+        // Signature edit of lib (int -> float).
+        std::fs::write(lib, "pub func f() -> float { return 1.0 }\n").unwrap();
+        let edited = load_check(&main);
+        // main now type-errors: int expected, float found (or similar).
+        assert!(
+            !no_errors(&edited),
+            "expected type error after signature edit, got clean"
+        );
+        assert!(
+            super::cache::entry_count() > base + 1,
+            "signature edit of lib must recheck lib AND main"
+        );
     });
 }
 

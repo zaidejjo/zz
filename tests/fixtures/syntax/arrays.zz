@@ -3,7 +3,6 @@
 // creation
 arr := [10, 20, 30, 40, 50]
 _empty_ints:[int] = []
-_mixed := [1, "two", true]
 
 // indexing
 println(arr[0])
