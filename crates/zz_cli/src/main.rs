@@ -28,6 +28,8 @@ mod upgrade;
 mod vm_disasm;
 mod watch;
 
+use std::sync::Arc;
+
 use zz_arena::ScopedBump;
 use zz_diag_core::{LevelSet, LintGroup, LintLevel};
 use zz_frontend::diag::{
@@ -38,8 +40,10 @@ use zz_frontend::span::Span;
 use zz_runtime::{Interp, Value};
 
 use zz_build::backend::compile_frontend_once;
+use zz_build::backend::{run_chunks, seed_interp};
 use zz_build::backend::{Backend, VmBackend};
 use zz_build::NoopObserver;
+use zz_ir::{codec, raise, verify};
 use zz_session::Session;
 use zz_test_runner::{enforce_project_zz, load_vm_plugins};
 
@@ -2098,16 +2102,92 @@ fn run_file(
         if let Some(hit) = zz_run_cache::lookup(&slug) {
             timer.stage("lookup");
             zz_run_cache::log_hit(&slug);
-            match run_cached(
-                &slug,
-                &hit,
-                path,
+            // Cache hit: execute through VmBackend::run_chunks (unified path),
+            // mirroring run_cached's setup (natives, plugins, pure-ZZ stdlib).
+            let path = std::path::Path::new(path);
+            let project_root = zz_loader::find_project_root(path).unwrap_or_else(|| {
+                path.parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .to_path_buf()
+            });
+            enforce_project_zz(path)?;
+            // Natives scoped to the recorded imports (== the miss path's loader
+            // natives exactly): full-module registrations under default namespaces,
+            // alias replays, selective bare names, and wildcard bare names.
+            let mut natives = zz_stdlib::natives::stdlib_natives();
+            {
+                let mut funcs = std::collections::HashMap::new();
+                for module in &hit.meta.stdlib_modules {
+                    let ns = module.rsplit('.').next().unwrap_or(module);
+                    let _ =
+                        zz_stdlib::register_module_namespace(module, ns, &mut funcs, &mut natives);
+                }
+                for (module, ns) in &hit.meta.stdlib_aliases {
+                    let short = module.strip_prefix("std.").unwrap_or(module);
+                    let _ =
+                        zz_stdlib::register_module_namespace(short, ns, &mut funcs, &mut natives);
+                }
+                for (module, items) in &hit.meta.stdlib_selectives {
+                    let _ = zz_stdlib::register_selective_namespace(
+                        module,
+                        items,
+                        &mut funcs,
+                        &mut natives,
+                    );
+                }
+                for module in &hit.meta.stdlib_wildcards {
+                    let _ =
+                        zz_stdlib::register_wildcard_namespace(module, &mut funcs, &mut natives);
+                }
+            }
+            timer.stage("natives rebuild");
+            // Load plugins into natives (same as setup_interp does).
+            let first_try = match load_vm_plugins(&project_root, &mut natives, &plugin_funcs) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("zz: warning: {e}");
+                    0
+                }
+            };
+            if !plugin_funcs.is_empty() && first_try == 0 {
+                zz_build::ensure_native_hooks(&project_root);
+                if let Err(e) = load_vm_plugins(&project_root, &mut natives, &plugin_funcs) {
+                    eprintln!("zz: warning: {e}");
+                }
+            }
+            let mut interp = seed_interp(
+                natives,
+                &hit.meta.consts,
+                hit.meta.import_aliases.clone(),
+                &hit.meta.stdlib_aliases,
                 script_args,
                 embed.as_deref(),
-                &plugin_funcs,
-                &mut timer,
+                &hit.meta.stdlib_modules,
+            )
+            .map_err(|e| e.to_string())?;
+            timer.stage("interp seed");
+            let chunks: Vec<Arc<zz_runtime::vm::Chunk>> = hit
+                .modules
+                .iter()
+                .map(|bytes| {
+                    let loaded = codec::decode(bytes).expect("valid .zzc");
+                    verify::verify(&loaded).expect("valid .zzc");
+                    raise::raise(&loaded).expect("valid .zzc")
+                })
+                .collect();
+            match run_chunks(
+                &mut interp,
+                &chunks,
+                path.to_str().unwrap_or(""),
+                script_args,
+                &[(path.to_string_lossy().into_owned(), String::new())],
             ) {
-                Ok(()) => return Ok(()),
+                Ok(code) => {
+                    if code != 0 {
+                        return Err(format!("program exited with code {code}"));
+                    }
+                    return Ok(());
+                }
                 // Stale or corrupt entry (e.g. toolchain drift the key
                 // missed): fall through to the full pipeline, which
                 // re-stores cleanly. Never fail a run on cache content.
@@ -2185,92 +2265,6 @@ fn run_file(
         script_args,
         &prep.files,
     )
-}
-
-/// Execute a run-cache hit: rebuild natives (stdlib + alias replays),
-/// seed the interpreter (plugins, pure-ZZ stdlib, cached consts/aliases),
-/// then decode/verify/raise each cached module and run it. Mirrors the
-/// `.zzc` loader — no AST is available on this path.
-fn run_cached(
-    slug: &str,
-    hit: &zz_run_cache::RunHit,
-    entry_path: &str,
-    script_args: &[String],
-    embed: Option<&std::path::Path>,
-    plugin_funcs: &[(String, zz_checker::FuncSig)],
-    timer: &mut zz_run_cache::StageTimer,
-) -> Result<(), String> {
-    let path = std::path::Path::new(entry_path);
-    let project_root = zz_loader::find_project_root(path).unwrap_or_else(|| {
-        path.parent()
-            .unwrap_or(std::path::Path::new("."))
-            .to_path_buf()
-    });
-    enforce_project_zz(path)?;
-    // Natives scoped to the recorded imports (== the miss path's loader
-    // natives exactly): full-module registrations under default namespaces,
-    // alias replays, selective bare names, and wildcard bare names. The
-    // base table's canonical `std.*` keys are always present; scoped-out
-    // modules are unreachable by checked programs.
-    let mut natives = zz_stdlib::natives::stdlib_natives();
-    {
-        let mut funcs = std::collections::HashMap::new();
-        for module in &hit.meta.stdlib_modules {
-            let ns = module.rsplit('.').next().unwrap_or(module);
-            let _ = zz_stdlib::register_module_namespace(module, ns, &mut funcs, &mut natives);
-        }
-        for (module, ns) in &hit.meta.stdlib_aliases {
-            let short = module.strip_prefix("std.").unwrap_or(module);
-            let _ = zz_stdlib::register_module_namespace(short, ns, &mut funcs, &mut natives);
-        }
-        for (module, items) in &hit.meta.stdlib_selectives {
-            let _ =
-                zz_stdlib::register_selective_namespace(module, items, &mut funcs, &mut natives);
-        }
-        for module in &hit.meta.stdlib_wildcards {
-            let _ = zz_stdlib::register_wildcard_namespace(module, &mut funcs, &mut natives);
-        }
-    }
-    timer.stage("natives rebuild");
-    let mut interp = setup_interp(
-        natives,
-        &hit.meta.consts,
-        hit.meta.import_aliases.clone(),
-        &hit.meta.stdlib_aliases,
-        &project_root,
-        plugin_funcs,
-        script_args,
-        embed,
-        Some(timer),
-        Some(&hit.meta.stdlib_modules),
-    )?;
-    timer.stage("interp seed");
-    let mut last = Value::Unit;
-    for bytes in &hit.modules {
-        let loaded = zz_ir::codec::decode(bytes).map_err(|e| format!("invalid .zzc: {e}"))?;
-        timer.stage("ir decode");
-        zz_ir::verify::verify(&loaded).map_err(|e| format!(".zzc verify failed: {e}"))?;
-        let chunk = zz_ir::raise::raise(&loaded).map_err(|e| format!("ir raise failed: {e}"))?;
-        timer.stage("ir verify+raise");
-        match interp.run_loaded_chunk(&chunk) {
-            Ok(v) => last = v,
-            Err(e) => {
-                return Err(render_eval_error(&e, entry_path, ""));
-            }
-        }
-        timer.stage("chunk exec");
-    }
-    timer.stage("modules exec");
-    let _ = slug;
-    let r = run_entry_main(
-        &mut interp,
-        last,
-        entry_path,
-        script_args,
-        &[(entry_path.to_string(), String::new())],
-    );
-    timer.stage("main + total");
-    r
 }
 
 /// `zz run --native [<file>]`: build (cached, published to the
