@@ -11,3 +11,6 @@ zz_unify = { path = "../zz_unify" }
 zz_span_ast = { path = "../zz_span_ast" }
 zz_diag_core = { path = "../zz_diag_core" }
 zz_suggest = { path = "../zz_suggest" }
+
+[dev-dependencies]
+proptest = { workspace = true }

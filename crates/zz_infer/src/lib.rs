@@ -1140,6 +1140,7 @@ pub fn subst(t: &Type, subs: &std::collections::HashMap<String, Type>) -> Type {
 #[cfg(test)]
 mod infer_var_tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// Builds one instance of every `Type` variant, nesting a `Var(7)` deep
     /// inside each container so a correct walk finds it. Leaf/scalar
@@ -1217,5 +1218,100 @@ mod infer_var_tests {
         }
         assert!(!contains_var(&Type::Tuple(vec![])));
         assert!(!contains_var(&Type::Union(vec![])));
+    }
+
+    /// Collect the flattened, de-duplicated member types of a `Union`;
+    /// non-unions are a single-member set. Used to compare `merge_types`
+    /// results up to member order and nesting, since `Type ==` is
+    /// order-sensitive on `Union` and `merge_types` can nest unions.
+    fn distinct_members(t: &Type) -> Vec<Type> {
+        let mut out: Vec<Type> = Vec::new();
+        fn collect(t: &Type, out: &mut Vec<Type>) {
+            match t {
+                Type::Union(members) => {
+                    for m in members {
+                        collect(m, out);
+                    }
+                }
+                other => {
+                    if !out.iter().any(|existing| existing == other) {
+                        out.push(other.clone());
+                    }
+                }
+            }
+        }
+        collect(t, &mut out);
+        out
+    }
+
+    /// True when two types contain the same distinct members (order- and
+    /// nesting-insensitive).
+    fn same_members(a: &Type, b: &Type) -> bool {
+        let (xa, xb) = (distinct_members(a), distinct_members(b));
+        xa.len() == xb.len() && xa.iter().all(|x| xb.iter().any(|y| x == y))
+    }
+
+    fn concrete_types() -> impl Strategy<Value = Type> {
+        prop_oneof![
+            Just(Type::Int),
+            Just(Type::Float),
+            Just(Type::Bool),
+            Just(Type::Str),
+            Just(Type::Unit),
+        ]
+        .boxed()
+    }
+
+    /// `merge_types` is idempotent: merging one copy or several identical
+    /// copies of the same concrete type yields that type.
+    #[test]
+    fn merge_types_idempotent() {
+        for t in leaf_types() {
+            let mut u = Unifier::new();
+            assert_eq!(merge_types_hash(&mut u, vec![t.clone()]), t);
+            let mut u2 = Unifier::new();
+            assert!(same_members(
+                &merge_types_hash(&mut u2, vec![t.clone(), t.clone()]),
+                &t
+            ));
+            let mut u3 = Unifier::new();
+            assert_eq!(merge_types_linear(&mut u3, vec![t.clone()]), t);
+            let mut u4 = Unifier::new();
+            assert!(same_members(
+                &merge_types_linear(&mut u4, vec![t.clone(), t.clone()]),
+                &t
+            ));
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn merge_types_commutative(a in concrete_types(), b in concrete_types()) {
+            let mut u1 = Unifier::new();
+            let mut u2 = Unifier::new();
+            let ab = merge_types_hash(&mut u1, vec![a.clone(), b.clone()]);
+            let ba = merge_types_hash(&mut u2, vec![b, a]);
+            assert!(
+                same_members(&ab, &ba),
+                "merge_types must be commutative: {:?} vs {:?}",
+                ab, ba
+            );
+        }
+
+        #[test]
+        fn merge_types_associative(a in concrete_types(), b in concrete_types(), c in concrete_types()) {
+            let inner = |u: &mut Unifier, x: Type, y: Type| merge_types_hash(u, vec![x, y]);
+            let mut u1 = Unifier::new();
+            let mut u2 = Unifier::new();
+            let ab = inner(&mut Unifier::new(), a.clone(), b.clone());
+            let left = merge_types_hash(&mut u1, vec![ab, c.clone()]);
+            let bc = inner(&mut Unifier::new(), b.clone(), c.clone());
+            let right = merge_types_hash(&mut u2, vec![a, bc]);
+            assert!(
+                same_members(&left, &right),
+                "merge_types must be associative: {:?} vs {:?}",
+                left, right
+            );
+        }
     }
 }
