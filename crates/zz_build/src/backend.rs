@@ -664,7 +664,9 @@ pub struct SeedInputs {
     /// `--embed <dir>` asset tree, served to `fs.embedfs()`.
     pub embed: Option<PathBuf>,
     /// Sorted union of every stdlib module imported anywhere in the closure.
-    pub stdlib_modules: Vec<String>,
+    /// `None` means run all pure-ZZ stdlib programs (used by setup_interp
+    // when no import filter is known).
+    pub stdlib_modules: Option<Vec<String>>,
 }
 
 /// Seed an interpreter from interpreter inputs (mirrors
@@ -708,7 +710,10 @@ pub fn seed_interp(inputs: SeedInputs) -> Result<Interp, BuildError> {
     }
 
     // Run the needed pure-ZZ stdlib programs (scoped by imports).
-    let wanted: Vec<usize> = zz_stdlib::stdlib_program_closure(&stdlib_modules);
+    let wanted: Vec<usize> = match &stdlib_modules {
+        Some(modules) => zz_stdlib::stdlib_program_closure(modules),
+        None => (0..zz_stdlib::zz_stdlib_program_count()).collect(),
+    };
     for idx in wanted {
         match zz_stdlib::zz_stdlib_program_at(idx) {
             Ok(zz_prog) => {
@@ -828,7 +833,7 @@ impl Backend for VmBackend {
             stdlib_aliases: prog.stdlib_aliases.clone(),
             script_args: args.to_vec(),
             embed: None,
-            stdlib_modules: prog.stdlib_modules.clone(),
+            stdlib_modules: Some(prog.stdlib_modules.clone()),
         })?;
         let native_names: Arc<HashSet<String>> = Arc::new(prog.natives.keys().cloned().collect());
         let chunks: Vec<Arc<Chunk>> = prog
