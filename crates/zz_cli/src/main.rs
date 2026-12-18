@@ -1328,105 +1328,20 @@ fn setup_interp(
         t.stage("vm plugins");
     }
 
-    let mut interp = Interp::with_natives(natives);
-    interp.args = script_args.to_vec();
-    // Selective-import aliases for bare generic-function calls (see
-    // LoadResult::import_aliases): the VM compiler emits no code for
-    // import statements, so the runtime map would otherwise stay empty.
-    interp.import_aliases = import_aliases;
-
-    // `--embed <dir>`: serve the asset tree to `fs.embedfs()` for this run.
-    if let Some(dir) = embed {
-        let files = zz_build::collect_embed(dir)?;
-        zz_stdlib::natives::fs::vfs::set_embed(
-            files
-                .into_iter()
-                .collect::<std::collections::HashMap<_, _>>(),
-        );
-    }
-
-    // Inject math constants as static float values in the runtime env.
-    // This avoids the zero-arg native function indirection — `PI` resolves
-    // directly to `Value::Float(3.14159…)` without a function call.
-    // Three forms are injected so all reference styles work:
-    //   - `std.math.PI`  — fully qualified
-    //   - `math.PI`      — module namespace (import std.math)
-    //   - `PI`           — bare (import std.math(PI))
-    // The checker gates which names are actually accessible per-module,
-    // so injecting all bare forms here is safe.
-    for (key, val) in zz_stdlib::stdlib_consts() {
-        interp.env.define(&key, Value::Float(val));
-        if let Some(rest) = key.strip_prefix("std.") {
-            interp.env.define(rest, Value::Float(val));
-        }
-        // Bare name: `std.math.PI` → `PI`
-        if let Some(bare) = key.rsplit('.').next() {
-            interp.env.define(bare, Value::Float(val));
-        }
-    }
-    // Also inject any aliased constants from selective imports
-    // (e.g. `import std.math(PI as pi)` → inject `pi`).
-    for (name, val) in loaded_consts {
-        interp.env.define(name, Value::Float(*val));
-    }
-
-    // Run the needed pure-ZZ stdlib programs (scoped by imports when
-    // known). These populate the environment with functions written in
-    // ZZ (e.g. vec.map, math.sum) that extend the native stdlib. Must
-    // happen before user code so the functions are available when user
-    // modules reference them. Programs compile lazily per slot, so an
-    // import-free program compiles zero stdlib sources.
-    let wanted: Vec<usize> = match stdlib_filter {
-        Some(modules) => zz_stdlib::stdlib_program_closure(modules),
-        None => (0..zz_stdlib::zz_stdlib_program_count()).collect(),
+    // Delegate interpreter setup to zz_build::seed_interp so the cold path
+    // (VmBackend::run) and warm path (run_file cache hit) share identical
+    // interpreter seeding logic. setup_interp only owns plugin loading,
+    // which lives in zz_test_runner and cannot move into zz_build.
+    let inputs = zz_build::backend::SeedInputs {
+        natives,
+        consts: loaded_consts.clone(),
+        import_aliases,
+        stdlib_aliases: stdlib_aliases.to_vec(),
+        script_args: script_args.to_vec(),
+        embed: embed.map(|p| p.to_path_buf()),
+        stdlib_modules: stdlib_filter.map(|m| m.to_vec()),
     };
-    for idx in wanted {
-        match zz_stdlib::zz_stdlib_program_at(idx) {
-            Ok(zz_prog) => {
-                if let Err(e) = interp.run_typed_with_resolutions(
-                    &zz_prog.program,
-                    std::sync::Arc::new(zz_prog.types.clone()),
-                    zz_prog.symbol_map.clone(),
-                    zz_prog.structs.clone(),
-                    zz_prog.enums.clone(),
-                    std::sync::Arc::new(zz_prog.resolutions.clone()),
-                ) {
-                    eprintln!("zz: pure-ZZ stdlib error: {e:?}");
-                    return Err("stdlib initialization failed".to_string());
-                }
-            }
-            Err(e) => {
-                eprintln!("zz: pure-ZZ stdlib module {idx} failed to compile: {e}");
-                return Err("stdlib initialization failed".to_string());
-            }
-        }
-    }
-    if let Some(t) = timer {
-        t.stage("pure-ZZ stdlib");
-    }
-    // Mirror pure-ZZ Env bindings for `import std.X as alias` renames
-    // (e.g. `colors.red` → `cl.red`). Natives are already aliased via
-    // `loaded.natives`; pure-ZZ funcs live in Env and need the same.
-    {
-        let snap = interp.env.flatten();
-        for (module, ns) in stdlib_aliases {
-            let src_prefix = module.rsplit('.').next().unwrap_or(module);
-            if ns == src_prefix {
-                continue;
-            }
-            for (k, v) in &snap {
-                if k == src_prefix || k.starts_with(&format!("{src_prefix}.")) {
-                    let alias_key = if k == src_prefix {
-                        ns.clone()
-                    } else {
-                        format!("{ns}{}", &k[src_prefix.len()..])
-                    };
-                    interp.env.define(&alias_key, v.clone());
-                }
-            }
-        }
-    }
-    Ok(interp)
+    seed_interp(inputs).map_err(|e| e.to_string())
 }
 
 /// Load, check, and seed a `.zz` program for execution.
@@ -2162,7 +2077,7 @@ fn run_file(
                 stdlib_aliases: hit.meta.stdlib_aliases.clone(),
                 script_args: script_args.to_vec(),
                 embed: embed.as_deref().map(|p| p.to_path_buf()),
-                stdlib_modules: hit.meta.stdlib_modules.clone(),
+                stdlib_modules: Some(hit.meta.stdlib_modules.clone()),
             })
             .map_err(|e| e.to_string())?;
             timer.stage("interp seed");

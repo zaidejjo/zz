@@ -798,3 +798,13 @@ fn tp_with_types(
         symbol_map,
     }
 }
+
+/// Soundness: `TypedProgram` must be `Send + Sync` so that `CompiledProgram`'s
+/// manual `unsafe impl Send + Sync` is valid. A future field with interior
+/// mutability (e.g. `Rc`, `RefCell`, `Cell`, `Arc<Mutex<_>>`) will make this
+/// test fail at compile time rather than silently introducing UB.
+#[test]
+fn typed_program_is_send_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<TypedProgram>();
+}
