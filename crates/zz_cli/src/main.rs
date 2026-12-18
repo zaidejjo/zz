@@ -40,7 +40,7 @@ use zz_frontend::span::Span;
 use zz_runtime::{Interp, Value};
 
 use zz_build::backend::compile_frontend_once;
-use zz_build::backend::{run_chunks, seed_interp};
+use zz_build::backend::{run_chunks, seed_interp, SeedInputs};
 use zz_build::backend::{Backend, VmBackend};
 use zz_build::NoopObserver;
 use zz_ir::{codec, raise, verify};
@@ -2155,15 +2155,15 @@ fn run_file(
                     eprintln!("zz: warning: {e}");
                 }
             }
-            let mut interp = seed_interp(
+            let mut interp = seed_interp(SeedInputs {
                 natives,
-                &hit.meta.consts,
-                hit.meta.import_aliases.clone(),
-                &hit.meta.stdlib_aliases,
-                script_args,
-                embed.as_deref(),
-                &hit.meta.stdlib_modules,
-            )
+                consts: hit.meta.consts.clone(),
+                import_aliases: hit.meta.import_aliases.clone(),
+                stdlib_aliases: hit.meta.stdlib_aliases.clone(),
+                script_args: script_args.to_vec(),
+                embed: embed.as_deref().map(|p| p.to_path_buf()),
+                stdlib_modules: hit.meta.stdlib_modules.clone(),
+            })
             .map_err(|e| e.to_string())?;
             timer.stage("interp seed");
             let chunks: Vec<Arc<zz_runtime::vm::Chunk>> = hit

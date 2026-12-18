@@ -42,6 +42,23 @@ pub use escape::{
 /// Types are deep-resolved (no inference variables); nodes whose type could
 /// not be resolved (e.g. fully-dynamic closures) are simply absent from the
 /// map and lower through the dynamic path in codegen.
+///
+/// All field types are `Send + Sync`:
+///   - Program/Stmt/Expr/Span: derive Clone, no interior mutability
+///   - SpanKey = { Symbol (u32), Span } — plain data
+///   - Type: plain enum, no interior mutability
+///   - FuncSig/StructSig/EnumSig/AliasSig/TraitSig: derive Clone, no interior mutability
+///   - HashMap<SpanKey, Type>, HashMap<String, FuncSig|StructSig|EnumSig|TraitSig|String>,
+///     HashMap<Span, Option<String>>, HashMap<String, Vec<String>>
+///   - Resolutions = HashMap<NodeId, Resolution>; NodeId is u32 newtype,
+///     Resolution is an enum of String/Vec/Option
+///   - Coercion = Span + String; [u8; 32]
+///
+/// `Send` and `Sync` are unsafe traits and cannot be derived, so this is an
+/// explicit `unsafe impl`. The audit above is the soundness justification: if
+/// a future field with interior mutability (e.g. `Rc`, `RefCell`, `Cell`,
+/// `Arc<Mutex<_>>`) is added, this impl must be removed or that field wrapped
+/// in a `Send + Sync` type before the code compiles.
 #[derive(Debug, Clone)]
 pub struct TypedProgram {
     pub program: Program,
@@ -79,16 +96,7 @@ pub struct TypedProgram {
     pub symbol_map: HashMap<String, u32>,
 }
 
-// All field types are `Send + Sync`:
-//   - Program/Stmt/Expr/Span: derive Clone, no interior mutability
-//   - SpanKey = { Symbol (u32), Span } — plain data
-//   - Type: plain enum, no interior mutability
-//   - FuncSig/StructSig/EnumSig/AliasSig/TraitSig: derive Clone, no interior mutability
-//   - HashMap<SpanKey, Type>, HashMap<String, FuncSig|StructSig|EnumSig|TraitSig|String>,
-//     HashMap<Span, Option<String>>, HashMap<String, Vec<String>>
-//   - Resolutions = HashMap<NodeId, Resolution>; NodeId is u32 newtype,
-//     Resolution is an enum of String/Vec/Option
-//   - Coercion = Span + String; [u8; 32]
+// All field types are `Send + Sync` (see safety audit on the struct).
 unsafe impl Send for TypedProgram {}
 unsafe impl Sync for TypedProgram {}
 

@@ -11,6 +11,7 @@
 //! - [`NoopBackend`]: test-only, compiles nothing and returns success.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -32,19 +33,102 @@ use zz_stdlib::{stdlib_consts, zz_stdlib_programs};
 use zz_pm::manifest::FeatureSelection;
 
 // Per-process memoization of the shared frontend: the first call to
-// `compile_frontend_once` for a given (entry path, feature selection)
-// runs load → check → HIR build → DCE; subsequent calls reuse the
-// cached `CompiledProgram` so the frontend runs at most once per
-// program regardless of engine (VM and/or AOT).
+// `compile_frontend_once` for a given (entry path, feature selection,
+// plugin set) runs load → check → HIR build → DCE; subsequent calls
+// reuse the cached `CompiledProgram` so the frontend runs at most once
+// per program regardless of engine (VM and/or AOT).
+//
+// Plugins affect the frontend (passed to the checker as seeds), so the
+// plugin fingerprint is part of the cache key. `--embed` does NOT affect
+// the frontend output (it only seeds the interpreter at runtime via
+// [`seed_interp`]), so it is deliberately excluded from the key —
+// otherwise an embed change would force a spurious frontend recompile.
 struct FrontendCacheEntry {
     prog: CompiledProgram,
 }
 
-static FRONTEND_CACHE: LazyLock<Mutex<HashMap<(String, FeatureSelection), FrontendCacheEntry>>> =
+struct FrontendCacheKey {
+    path: String,
+    features: FeatureSelection,
+    plugin_fingerprint: String,
+}
+
+impl std::hash::Hash for FrontendCacheKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.path.hash(state);
+        self.features.hash(state);
+        self.plugin_fingerprint.hash(state);
+    }
+}
+
+impl PartialEq for FrontendCacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.features == other.features
+            && self.plugin_fingerprint == other.plugin_fingerprint
+    }
+}
+
+impl Eq for FrontendCacheKey {}
+
+impl std::fmt::Debug for FrontendCacheKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrontendCacheKey")
+            .field("path", &self.path)
+            .field("features", &self.features)
+            .field("plugin_fingerprint", &"...")
+            .finish()
+    }
+}
+
+static FRONTEND_CACHE: LazyLock<Mutex<HashMap<FrontendCacheKey, FrontendCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn cached_frontend_key(path: &Path, features: &FeatureSelection) -> (String, FeatureSelection) {
-    (path.to_string_lossy().into_owned(), features.clone())
+/// Build the frontend cache key: entry path + features + plugin
+/// fingerprint. Plugins invalidate independently; `--embed` is runtime
+/// only and does not affect the typed program.
+fn cached_frontend_key(
+    path: &Path,
+    features: &FeatureSelection,
+    plugin_funcs: &[(String, zz_checker::FuncSig)],
+) -> FrontendCacheKey {
+    // Plugin fingerprint: sorted (name, generics, params, ret) — cheap
+    // enough to compute on every call since plugin discovery already ran.
+    let mut plugin_sigs: Vec<_> = plugin_funcs
+        .iter()
+        .map(|(name, sig)| {
+            let mut params: Vec<_> = sig
+                .params
+                .iter()
+                .map(|(pname, pty)| format!("{pname}:{pty:?}"))
+                .collect();
+            params.sort();
+            (
+                name.clone(),
+                sig.generics.clone(),
+                params,
+                format!("{:?}", sig.ret),
+                sig.is_extern,
+            )
+        })
+        .collect();
+    plugin_sigs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (name, generics, params, ret, is_extern) in &plugin_sigs {
+        name.hash(&mut hasher);
+        generics.hash(&mut hasher);
+        params.hash(&mut hasher);
+        ret.hash(&mut hasher);
+        is_extern.hash(&mut hasher);
+    }
+    let plugin_fingerprint = format!("{:016x}", hasher.finish());
+
+    FrontendCacheKey {
+        path: path.to_string_lossy().into_owned(),
+        features: features.clone(),
+        plugin_fingerprint,
+    }
 }
 
 use crate::{
@@ -58,6 +142,18 @@ use crate::{
 
 /// The output of the shared frontend: everything a backend needs to compile
 /// or run a program, with no AST leakage beyond what the backend chooses.
+///
+/// All field types are `Send + Sync`:
+///   - TypedProgram (unsafe impl Send + Sync below)
+///   - ReachableSet (HashSets of String)
+///   - String, [u8; 32]
+///   - HashMap<String, NativeEntry> (NativeFn is a raw fn pointer, auto Send + Sync)
+///   - HashMap<String, f64>, HashMap<String, String>
+///   - Vec, StdlibSelectives (Vec<(String, Vec<(String, Option<String>)>)>)
+///   - FuncSig, Program/Stmt/Span (all derive Clone, no interior mutability)
+///
+/// `Send`/`Sync` are unsafe traits and cannot be derived, so this is an
+/// explicit `unsafe impl`. The audit above is the soundness justification.
 #[derive(Debug, Clone)]
 pub struct CompiledProgram {
     /// Typed HIR (Clone + Send + Sync).
@@ -95,11 +191,19 @@ pub struct CompiledProgram {
     pub user_float: bool,
 }
 
-// All field types are Send + Sync: TypedProgram (unsafe impl below),
-// ReachableSet (HashSets of String), String, [u8; 32], HashMap<String, NativeEntry>
-// (NativeFn is a raw fn pointer), HashMap<String, f64>, HashMap<String, String>,
-// Vec, StdlibSelectives (Vec<(String, Vec<(String, Option<String>)>)>), FuncSig,
-// Program/Stmt/Span (all derive Clone, no interior mutability).
+// All field types are `Send + Sync`:
+//   - TypedProgram (unsafe impl Send + Sync in zz_hir)
+//   - ReachableSet (HashSets of String)
+//   - String, [u8; 32]
+//   - HashMap<String, NativeEntry> (NativeFn is a raw fn pointer, auto Send + Sync)
+//   - HashMap<String, f64>, HashMap<String, String>
+//   - Vec, StdlibSelectives (Vec<(String, Vec<(String, Option<String>)>)>)
+//   - FuncSig, Program/Stmt/Span (all derive Clone, no interior mutability)
+//
+// `Send`/`Sync` are unsafe traits and cannot be derived, so this is an
+// explicit `unsafe impl`. The audit above is the soundness justification: if
+// a future field with interior mutability is added, this impl must be removed
+// or that field wrapped in a `Send + Sync` type before the code compiles.
 unsafe impl Send for CompiledProgram {}
 unsafe impl Sync for CompiledProgram {}
 
@@ -131,13 +235,67 @@ fn source_digest_of(modules: &[LoadedModule]) -> [u8; 32] {
 // BuildError: errors from backend compile/run.
 // ---------------------------------------------------------------------------
 
+/// Structured VM errors, so callers can distinguish chunk-load failures
+/// from runtime eval errors instead of parsing a `String`.
+#[derive(Debug)]
+pub enum VmError {
+    /// The artifact/IR was malformed or could not be lowered.
+    ChunkLoad { module: String, reason: String },
+    /// IR lowered but failed during execution.
+    EvalError {
+        message: String,
+        span: Option<(usize, usize)>,
+        backtrace: Vec<String>,
+        notes: Vec<String>,
+    },
+    /// A chunk failed to lower from typed HIR.
+    Lower { module: String, reason: String },
+    /// `--embed` asset tree could not be collected.
+    Embed(String),
+    /// Any other VM error without further structure.
+    Other(String),
+}
+
+impl std::fmt::Display for VmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VmError::ChunkLoad { module, reason } => {
+                write!(f, "chunk load failed for {module}: {reason}")
+            }
+            VmError::EvalError {
+                message,
+                span,
+                backtrace,
+                notes,
+            } => {
+                write!(f, "eval error: {message}")?;
+                if let Some((start, end)) = span {
+                    write!(f, " (span {start}..{end})")?;
+                }
+                for bt in backtrace {
+                    write!(f, "\n  at {bt}")?;
+                }
+                for note in notes {
+                    write!(f, "\n  note: {note}")?;
+                }
+                Ok(())
+            }
+            VmError::Lower { module, reason } => {
+                write!(f, "lower failed for {module}: {reason}")
+            }
+            VmError::Embed(msg) => write!(f, "embed error: {msg}"),
+            VmError::Other(msg) => write!(f, "vm error: {msg}"),
+        }
+    }
+}
+
 /// Errors produced by a [`Backend`] compile or run step.
 #[derive(Debug)]
 pub enum BuildError {
     Frontend(String),
     Io(String),
     Codegen(CodegenBuildError),
-    Vm(String),
+    Vm(VmError),
     Native(String),
 }
 
@@ -147,7 +305,7 @@ impl std::fmt::Display for BuildError {
             BuildError::Frontend(msg) => write!(f, "frontend error: {msg}"),
             BuildError::Io(msg) => write!(f, "io error: {msg}"),
             BuildError::Codegen(e) => write!(f, "codegen error: {e}"),
-            BuildError::Vm(msg) => write!(f, "vm error: {msg}"),
+            BuildError::Vm(e) => write!(f, "vm error: {e}"),
             BuildError::Native(msg) => write!(f, "native error: {msg}"),
         }
     }
@@ -310,16 +468,17 @@ pub fn compile_frontend_once(
     features: &zz_pm::manifest::FeatureSelection,
     obs: &dyn BuildObserver,
 ) -> Result<CompiledProgram, BuildError> {
+    let plugin_funcs = discover_plugin_manifests(path);
     // Per-process memoization: frontend runs at most once per
-    // (entry path, feature selection) regardless of engine (VM and/or AOT).
-    let key = cached_frontend_key(path, features);
+    // (entry path, feature selection, plugin fingerprint) regardless of
+    // engine (VM and/or AOT).
+    let key = cached_frontend_key(path, features, &plugin_funcs);
     if let Some(cached) = FRONTEND_CACHE.lock().unwrap().get(&key) {
         return Ok(cached.prog.clone());
     }
 
     obs.start(STEP_CHECKING);
 
-    let plugin_funcs = discover_plugin_manifests(path);
     let loaded = if plugin_funcs.is_empty() {
         load_program_check_with_features(path, features, LevelSet::default())
     } else {
@@ -402,11 +561,36 @@ fn compile_vm_modules(
             native_names.clone(),
             Arc::new(zz_checker::Resolutions::new()),
         );
-        let mod_ = lower_typed(&chunk, func_sigs)
-            .map_err(|e| BuildError::Vm(format!("lower failed for {}: {e}", module.name)))?;
+        let mod_ = lower_typed(&chunk, func_sigs).map_err(|e| {
+            BuildError::Vm(VmError::Lower {
+                module: module.name.clone(),
+                reason: e.to_string(),
+            })
+        })?;
         modules.push(zz_ir::codec::encode(&mod_));
     }
     Ok(modules)
+}
+
+/// All interpreter inputs that [`seed_interp`] needs, in a single owned
+/// value so callers (cold path via [`CompiledProgram`] and warm path via
+/// [`zz_run_cache::RunHit`]) construct them identically.
+pub struct SeedInputs {
+    /// Native implementations (stdlib + plugins + alias replays), already
+    /// registered by the caller.
+    pub natives: HashMap<String, NativeEntry>,
+    /// Static constant values resolved through selective imports.
+    pub consts: HashMap<String, f64>,
+    /// Bare name → qualified `ns.sym` for generic calls.
+    pub import_aliases: HashMap<String, String>,
+    /// `import std.X as alias` renames.
+    pub stdlib_aliases: Vec<(String, String)>,
+    /// Script arguments passed to the program.
+    pub script_args: Vec<String>,
+    /// `--embed <dir>` asset tree, served to `fs.embedfs()`.
+    pub embed: Option<PathBuf>,
+    /// Sorted union of every stdlib module imported anywhere in the closure.
+    pub stdlib_modules: Vec<String>,
 }
 
 /// Seed an interpreter from interpreter inputs (mirrors
@@ -415,22 +599,23 @@ fn compile_vm_modules(
 /// Plugin loading and `--embed` file collection are done by the caller;
 /// `natives` must already include plugin registrations, and `embed` is
 /// applied here via [`crate::collect_embed`].
-pub fn seed_interp(
-    natives: HashMap<String, NativeEntry>,
-    consts: &HashMap<String, f64>,
-    import_aliases: HashMap<String, String>,
-    stdlib_aliases: &[(String, String)],
-    script_args: &[String],
-    embed: Option<&Path>,
-    stdlib_modules: &[String],
-) -> Result<Interp, BuildError> {
+pub fn seed_interp(inputs: SeedInputs) -> Result<Interp, BuildError> {
+    let SeedInputs {
+        natives,
+        consts,
+        import_aliases,
+        stdlib_aliases,
+        script_args,
+        embed,
+        stdlib_modules,
+    } = inputs;
     let mut interp = Interp::with_natives(natives);
-    interp.args = script_args.to_vec();
+    interp.args = script_args;
     interp.import_aliases = import_aliases;
 
     // `--embed <dir>`: serve the asset tree to `fs.embedfs()` for this run.
-    if let Some(dir) = embed {
-        let files = crate::collect_embed(dir).map_err(BuildError::Vm)?;
+    if let Some(dir) = embed.as_deref() {
+        let files = crate::collect_embed(dir).map_err(|e| BuildError::Vm(VmError::Embed(e)))?;
         zz_stdlib::natives::fs::vfs::set_embed(files.into_iter().collect::<HashMap<_, _>>());
     }
 
@@ -444,12 +629,12 @@ pub fn seed_interp(
             interp.env.define(bare, Value::Float(val));
         }
     }
-    for (name, val) in consts {
+    for (name, val) in &consts {
         interp.env.define(name, Value::Float(*val));
     }
 
     // Run the needed pure-ZZ stdlib programs (scoped by imports).
-    let wanted: Vec<usize> = zz_stdlib::stdlib_program_closure(stdlib_modules);
+    let wanted: Vec<usize> = zz_stdlib::stdlib_program_closure(&stdlib_modules);
     for idx in wanted {
         match zz_stdlib::zz_stdlib_program_at(idx) {
             Ok(zz_prog) => {
@@ -462,12 +647,16 @@ pub fn seed_interp(
                     std::sync::Arc::new(zz_prog.resolutions.clone()),
                 ) {
                     eprintln!("zz: pure-ZZ stdlib error: {e:?}");
-                    return Err(BuildError::Vm("stdlib initialization failed".into()));
+                    return Err(BuildError::Vm(VmError::Other(
+                        "stdlib initialization failed".into(),
+                    )));
                 }
             }
             Err(e) => {
                 eprintln!("zz: pure-ZZ stdlib module {idx} failed to compile: {e}");
-                return Err(BuildError::Vm("stdlib initialization failed".into()));
+                return Err(BuildError::Vm(VmError::Other(
+                    "stdlib initialization failed".into(),
+                )));
             }
         }
     }
@@ -476,7 +665,7 @@ pub fn seed_interp(
     {
         let snap = interp.env.flatten();
         for (module, ns) in stdlib_aliases {
-            let src_prefix = module.rsplit('.').next().unwrap_or(module);
+            let src_prefix = module.rsplit('.').next().unwrap_or(module.as_str());
             if ns == src_prefix {
                 continue;
             }
@@ -508,17 +697,25 @@ pub fn run_chunks(
     entry_path: &str,
     script_args: &[String],
     files: &[(String, String)],
-) -> Result<i32, String> {
+) -> Result<i32, VmError> {
     let mut last = Value::Unit;
     for chunk in chunks {
         match interp.run_loaded_chunk(chunk) {
             Ok(v) => last = v,
             Err(e) => {
-                return Err(render_eval_error(&e, entry_path, ""));
+                return Err(VmError::EvalError {
+                    message: e.message,
+                    span: Some((e.span.start as usize, e.span.end as usize)),
+                    backtrace: e.backtrace.iter().map(|(name, _)| name.clone()).collect(),
+                    notes: e.notes.clone(),
+                });
             }
         }
     }
-    run_entry_main(interp, last, entry_path, script_args, files)
+    match run_entry_main(interp, last, entry_path, script_args, files) {
+        Ok(code) => Ok(code),
+        Err(msg) => Err(VmError::Other(msg)),
+    }
 }
 
 pub struct VmBackend;
@@ -546,17 +743,19 @@ impl Backend for VmBackend {
         args: &[String],
     ) -> Result<i32, BuildError> {
         let Artifact::Vm(_modules) = artifact else {
-            return Err(BuildError::Vm("VmBackend.run got a Native artifact".into()));
+            return Err(BuildError::Vm(VmError::Other(
+                "VmBackend.run got a Native artifact".into(),
+            )));
         };
-        let mut interp = seed_interp(
-            prog.natives.clone(),
-            &prog.consts,
-            prog.import_aliases.clone(),
-            &prog.stdlib_aliases,
-            args,
-            None,
-            &prog.stdlib_modules,
-        )?;
+        let mut interp = seed_interp(SeedInputs {
+            natives: prog.natives.clone(),
+            consts: prog.consts.clone(),
+            import_aliases: prog.import_aliases.clone(),
+            stdlib_aliases: prog.stdlib_aliases.clone(),
+            script_args: args.to_vec(),
+            embed: None,
+            stdlib_modules: prog.stdlib_modules.clone(),
+        })?;
         let native_names: Arc<HashSet<String>> = Arc::new(prog.natives.keys().cloned().collect());
         let chunks: Vec<Arc<Chunk>> = prog
             .modules
