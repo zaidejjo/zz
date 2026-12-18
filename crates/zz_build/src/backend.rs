@@ -25,7 +25,7 @@ use zz_loader::{
     load_program_check_with_features, load_program_with_plugins_and_features, LevelSet, LoadResult,
 };
 use zz_run_cache::StdlibSelectives;
-use zz_runtime::vm::Compiler;
+use zz_runtime::vm::{Chunk, Compiler};
 use zz_runtime::{Interp, NativeEntry, Value};
 use zz_stdlib::{stdlib_consts, zz_stdlib_programs};
 
@@ -379,14 +379,30 @@ fn compile_vm_modules(
     Ok(modules)
 }
 
-/// Seed an interpreter from a [`CompiledProgram`] (mirrors
-/// `zz_cli::setup_interp` but lives here so the VM backend can run without
-/// depending on the `zz` binary crate).
-fn seed_interp(prog: &CompiledProgram, script_args: &[String]) -> Result<Interp, BuildError> {
-    let natives = prog.natives.clone();
+/// Seed an interpreter from interpreter inputs (mirrors
+/// `zz_cli::setup_interp` but lives here so the VM backend and the run-cache
+/// hit path can both seed without depending on the `zz` binary crate).
+/// Plugin loading and `--embed` file collection are done by the caller;
+/// `natives` must already include plugin registrations, and `embed` is
+/// applied here via [`crate::collect_embed`].
+pub fn seed_interp(
+    natives: HashMap<String, NativeEntry>,
+    consts: &HashMap<String, f64>,
+    import_aliases: HashMap<String, String>,
+    stdlib_aliases: &[(String, String)],
+    script_args: &[String],
+    embed: Option<&Path>,
+    stdlib_modules: &[String],
+) -> Result<Interp, BuildError> {
     let mut interp = Interp::with_natives(natives);
     interp.args = script_args.to_vec();
-    interp.import_aliases = prog.import_aliases.clone();
+    interp.import_aliases = import_aliases;
+
+    // `--embed <dir>`: serve the asset tree to `fs.embedfs()` for this run.
+    if let Some(dir) = embed {
+        let files = crate::collect_embed(dir).map_err(BuildError::Vm)?;
+        zz_stdlib::natives::fs::vfs::set_embed(files.into_iter().collect::<HashMap<_, _>>());
+    }
 
     // Inject math constants as static float values in the runtime env.
     for (key, val) in stdlib_consts() {
@@ -398,12 +414,12 @@ fn seed_interp(prog: &CompiledProgram, script_args: &[String]) -> Result<Interp,
             interp.env.define(bare, Value::Float(val));
         }
     }
-    for (name, val) in &prog.consts {
+    for (name, val) in consts {
         interp.env.define(name, Value::Float(*val));
     }
 
     // Run the needed pure-ZZ stdlib programs (scoped by imports).
-    let wanted: Vec<usize> = zz_stdlib::stdlib_program_closure(&prog.stdlib_modules);
+    let wanted: Vec<usize> = zz_stdlib::stdlib_program_closure(stdlib_modules);
     for idx in wanted {
         match zz_stdlib::zz_stdlib_program_at(idx) {
             Ok(zz_prog) => {
@@ -429,7 +445,7 @@ fn seed_interp(prog: &CompiledProgram, script_args: &[String]) -> Result<Interp,
     // Mirror pure-ZZ Env bindings for `import std.X as alias` renames.
     {
         let snap = interp.env.flatten();
-        for (module, ns) in &prog.stdlib_aliases {
+        for (module, ns) in stdlib_aliases {
             let src_prefix = module.rsplit('.').next().unwrap_or(module);
             if ns == src_prefix {
                 continue;
@@ -448,6 +464,31 @@ fn seed_interp(prog: &CompiledProgram, script_args: &[String]) -> Result<Interp,
     }
 
     Ok(interp)
+}
+
+/// Shared execution core for both the cold path (modules compiled from a
+/// [`CompiledProgram`]) and the run-cache hit path (pre-decoded IR chunks).
+/// Seeds nothing itself: the caller owns interpreter setup via [`seed_interp`].
+///
+/// Executes every chunk in order, threading the last value through, then
+/// prints it and auto-calls `main` when the entry namespace defines it.
+pub fn run_chunks(
+    interp: &mut Interp,
+    chunks: &[Arc<Chunk>],
+    entry_path: &str,
+    script_args: &[String],
+    files: &[(String, String)],
+) -> Result<i32, String> {
+    let mut last = Value::Unit;
+    for chunk in chunks {
+        match interp.run_loaded_chunk(chunk) {
+            Ok(v) => last = v,
+            Err(e) => {
+                return Err(render_eval_error(&e, entry_path, ""));
+            }
+        }
+    }
+    run_entry_main(interp, last, entry_path, script_args, files)
 }
 
 pub struct VmBackend;
@@ -477,39 +518,33 @@ impl Backend for VmBackend {
         let Artifact::Vm(_modules) = artifact else {
             return Err(BuildError::Vm("VmBackend.run got a Native artifact".into()));
         };
-        let mut interp = seed_interp(prog, args)?;
-        let _func_sigs: HashMap<String, zz_checker::FuncSig> = prog
-            .tp
-            .funcs
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let mut interp = seed_interp(
+            prog.natives.clone(),
+            &prog.consts,
+            prog.import_aliases.clone(),
+            &prog.stdlib_aliases,
+            args,
+            None,
+            &prog.stdlib_modules,
+        )?;
         let native_names: Arc<HashSet<String>> = Arc::new(prog.natives.keys().cloned().collect());
-        let mut last = Value::Unit;
-        for (i, module) in prog.modules.iter().enumerate() {
-            let chunk = Compiler::compile_program_typed_with_resolutions(
-                &module.program,
-                Arc::new(prog.tp.types.clone()),
-                prog.tp.symbol_map.clone(),
-                prog.tp.structs.clone(),
-                prog.tp.enums.clone(),
-                native_names.clone(),
-                Arc::new(zz_checker::Resolutions::new()),
-            );
-            let chunk = Arc::new(chunk);
-            match interp.run_loaded_chunk(&chunk) {
-                Ok(v) => last = v,
-                Err(e) => {
-                    let (name, source) = prog
-                        .files
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| (prog.entry_path.clone(), String::new()));
-                    return Err(BuildError::Vm(render_eval_error(&e, &name, &source)));
-                }
-            }
-        }
-        run_entry_main(&mut interp, last, &prog.entry_path, args, &prog.files)
+        let chunks: Vec<Arc<Chunk>> = prog
+            .modules
+            .iter()
+            .map(|module| {
+                let chunk = Compiler::compile_program_typed_with_resolutions(
+                    &module.program,
+                    Arc::new(prog.tp.types.clone()),
+                    prog.tp.symbol_map.clone(),
+                    prog.tp.structs.clone(),
+                    prog.tp.enums.clone(),
+                    native_names.clone(),
+                    Arc::new(zz_checker::Resolutions::new()),
+                );
+                Arc::new(chunk)
+            })
+            .collect();
+        run_chunks(&mut interp, &chunks, &prog.entry_path, args, &prog.files)
             .map_err(BuildError::Vm)
     }
 

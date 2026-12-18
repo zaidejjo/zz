@@ -79,6 +79,19 @@ pub struct TypedProgram {
     pub symbol_map: HashMap<String, u32>,
 }
 
+// All field types are `Send + Sync`:
+//   - Program/Stmt/Expr/Span: derive Clone, no interior mutability
+//   - SpanKey = { Symbol (u32), Span } — plain data
+//   - Type: plain enum, no interior mutability
+//   - FuncSig/StructSig/EnumSig/AliasSig/TraitSig: derive Clone, no interior mutability
+//   - HashMap<SpanKey, Type>, HashMap<String, FuncSig|StructSig|EnumSig|TraitSig|String>,
+//     HashMap<Span, Option<String>>, HashMap<String, Vec<String>>
+//   - Resolutions = HashMap<NodeId, Resolution>; NodeId is u32 newtype,
+//     Resolution is an enum of String/Vec/Option
+//   - Coercion = Span + String; [u8; 32]
+unsafe impl Send for TypedProgram {}
+unsafe impl Sync for TypedProgram {}
+
 /// Result of building a [`TypedProgram`]: the typed program plus any checker
 /// diagnostics (errors/warnings) encountered.
 #[derive(Debug, Clone)]
