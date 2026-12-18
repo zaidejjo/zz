@@ -474,7 +474,7 @@ impl FeatureSpec {
 
 /// Feature selection from the command line: `--features a,b` plus
 /// `--all-features`. The implicit `default` set is always included.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FeatureSelection {
     /// Explicitly requested names (`--features`, repeatable).
     pub requested: BTreeSet<String>,
