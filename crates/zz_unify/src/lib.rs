@@ -1088,8 +1088,6 @@ mod tests {
         );
     }
 
-    /// `unify` must never panic on well-formed types; it reports failure as
-    /// an `Err` instead.
     proptest! {
         #[test]
         fn unify_never_panics(t in ty_strategy(), u in ty_strategy()) {
