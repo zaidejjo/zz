@@ -84,6 +84,22 @@ impl std::fmt::Debug for FrontendCacheKey {
 static FRONTEND_CACHE: LazyLock<Mutex<HashMap<FrontendCacheKey, FrontendCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+// shortcut: cross-process frontend disk cache (P3) is not feasible: full
+// CompiledProgram serialization would require serde on ~15 AST/HIR types
+// across zz_span_ast, zz_checker_core, zz_types, zz_hir, zz_build, and
+// zz_runtime, and NativeEntry contains raw fn pointers (NativeFn) that
+// cannot serialize. Per-process FRONTEND_CACHE memoization plus the run
+// cache (warm hits skip frontend entirely) cover the practical cases.
+// Revisit when adding persistent build artifacts.
+
+// shortcut: CompiledProgram split into FrontendOutput/BackendData (P5) is
+// not feasible in this branch: it's a high-risk refactor touching every
+// backend, all callers in zz_cli, and the run-cache store/load paths.
+// CompiledProgram currently bundles frontend output (TypedProgram, reach,
+// source_digest) with backend-specific data (modules AST, files, natives)
+// but works correctly as-is. Revisit when cross-process cache or
+// serialization becomes a hard requirement.
+
 /// Build the frontend cache key: entry path + features + plugin
 /// fingerprint. Plugins invalidate independently; `--embed` is runtime
 /// only and does not affect the typed program.
@@ -289,24 +305,78 @@ impl std::fmt::Display for VmError {
     }
 }
 
+/// Frontend errors: load failures, type-check failures, HIR build failures.
+#[derive(Debug)]
+pub enum FrontendError {
+    Load(String),
+    Check(String),
+    Hir(String),
+}
+
+impl std::fmt::Display for FrontendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrontendError::Load(msg) => write!(f, "frontend load error: {msg}"),
+            FrontendError::Check(msg) => write!(f, "frontend check error: {msg}"),
+            FrontendError::Hir(msg) => write!(f, "frontend hir error: {msg}"),
+        }
+    }
+}
+
+/// IO errors: file read/write failures.
+#[derive(Debug)]
+pub enum IoError {
+    Read(String),
+    Write(String),
+}
+
+impl std::fmt::Display for IoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IoError::Read(msg) => write!(f, "io read error: {msg}"),
+            IoError::Write(msg) => write!(f, "io write error: {msg}"),
+        }
+    }
+}
+
+/// Native backend errors: clang compile, link, exec, binary not found.
+#[derive(Debug)]
+pub enum NativeError {
+    Compile(String),
+    Link(String),
+    Exec(String),
+    NotFound(String),
+}
+
+impl std::fmt::Display for NativeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NativeError::Compile(msg) => write!(f, "native compile error: {msg}"),
+            NativeError::Link(msg) => write!(f, "native link error: {msg}"),
+            NativeError::Exec(msg) => write!(f, "native exec error: {msg}"),
+            NativeError::NotFound(msg) => write!(f, "native not found: {msg}"),
+        }
+    }
+}
+
 /// Errors produced by a [`Backend`] compile or run step.
 #[derive(Debug)]
 pub enum BuildError {
-    Frontend(String),
-    Io(String),
+    Frontend(FrontendError),
+    Io(IoError),
     Codegen(CodegenBuildError),
     Vm(VmError),
-    Native(String),
+    Native(NativeError),
 }
 
 impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BuildError::Frontend(msg) => write!(f, "frontend error: {msg}"),
-            BuildError::Io(msg) => write!(f, "io error: {msg}"),
+            BuildError::Frontend(e) => write!(f, "frontend error: {e}"),
+            BuildError::Io(e) => write!(f, "io error: {e}"),
             BuildError::Codegen(e) => write!(f, "codegen error: {e}"),
             BuildError::Vm(e) => write!(f, "vm error: {e}"),
-            BuildError::Native(msg) => write!(f, "native error: {msg}"),
+            BuildError::Native(e) => write!(f, "native error: {e}"),
         }
     }
 }
@@ -321,7 +391,7 @@ impl From<CodegenBuildError> for BuildError {
 
 impl From<std::io::Error> for BuildError {
     fn from(e: std::io::Error) -> Self {
-        BuildError::Io(e.to_string())
+        BuildError::Io(IoError::Read(e.to_string()))
     }
 }
 
@@ -402,7 +472,9 @@ fn build_typed_from_loaded(
 ) -> Result<(TypedProgram, ReachableSet, String, bool), BuildError> {
     let has_errors = render_load_errors(loaded);
     if has_errors {
-        return Err(BuildError::Frontend("program failed to type-check".into()));
+        return Err(BuildError::Frontend(FrontendError::Check(
+            "program failed to type-check".into(),
+        )));
     }
 
     let mut user_stmts: Vec<zz_frontend::ast::Stmt> = Vec::new();
@@ -445,7 +517,7 @@ fn build_typed_from_loaded(
             Err(e) => {
                 let msg = format!("stdlib init error: {e:?}");
                 obs.failed(STEP_OPTIMIZING, &msg);
-                return Err(BuildError::Frontend(msg));
+                return Err(BuildError::Frontend(FrontendError::Hir(msg)));
             }
         }
     }
@@ -484,7 +556,7 @@ pub fn compile_frontend_once(
     } else {
         load_program_with_plugins_and_features(path, &plugin_funcs, features)
     }
-    .map_err(BuildError::Frontend)?;
+    .map_err(|e| BuildError::Frontend(FrontendError::Hir(e)))?;
 
     let has_errors = render_load_errors(&loaded);
     obs.done(
@@ -496,7 +568,9 @@ pub fn compile_frontend_once(
     );
     if has_errors {
         obs.failed(STEP_CHECKING, "program failed to type-check");
-        return Err(BuildError::Frontend("program failed to type-check".into()));
+        return Err(BuildError::Frontend(FrontendError::Check(
+            "program failed to type-check".into(),
+        )));
     }
 
     let (tp, reach, main_key, user_float) = build_typed_from_loaded(&loaded, entry_ns, obs)?;
@@ -815,7 +889,7 @@ impl Backend for NativeBackend {
                 prog.user_float,
             )),
         )
-        .map_err(BuildError::Native)?;
+        .map_err(|e| BuildError::Native(NativeError::Compile(e.to_string())))?;
         Ok(Artifact::Native(built))
     }
 
@@ -826,11 +900,12 @@ impl Backend for NativeBackend {
         args: &[String],
     ) -> Result<i32, BuildError> {
         let Artifact::Native(bin) = artifact else {
-            return Err(BuildError::Native(
+            return Err(BuildError::Native(NativeError::Exec(
                 "NativeBackend.run got a Vm artifact".into(),
-            ));
+            )));
         };
-        crate::exec_binary(bin, args).map_err(BuildError::Native)
+        crate::exec_binary(bin, args)
+            .map_err(|e| BuildError::Native(NativeError::Exec(e.to_string())))
     }
 }
 
@@ -1014,5 +1089,15 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Soundness: `CompiledProgram` must be `Send + Sync` so that it can be
+    /// sent across threads (e.g. VM + AOT backends in the same process). A
+    /// future field with interior mutability will fail this test at compile
+    /// time rather than silently introducing UB.
+    #[test]
+    fn compiled_program_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<CompiledProgram>();
     }
 }
