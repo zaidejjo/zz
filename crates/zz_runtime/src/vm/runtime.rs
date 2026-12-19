@@ -110,6 +110,14 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Recursion-depth guard threshold: the VM is heap-based (each call frame
+/// is a heap-allocated `Frame`), so unbounded recursion would otherwise
+/// exhaust memory rather than the C stack. Trapping here produces a
+/// catchable `error:` instead of an OOM/SIGSEGV. The active-frame count is
+/// read from `Vm.frames`, which the VM already keeps balanced, so no
+/// separate manually-balanced counter is needed.
+pub(crate) const RECURSION_LIMIT: usize = 50_000;
+
 /// Take the scratch args buffer (cleared), or a fresh `Vec` when
 /// reentered (a native calling back into the VM) or leaked by a past
 /// panic unwind.
@@ -4025,7 +4033,7 @@ impl Vm {
                         // stack, in parameter order: no scratch buffer, no
                         // pop/push round trip.
                         let base = self.stack.len() - argc as usize;
-                        self.open_frame(base, chunk, env, span, interp, (*recv_home).clone());
+                        self.open_frame(base, chunk, env, span, interp, (*recv_home).clone())?;
                         re_cache!();
                         yield_check!();
                         continue;
@@ -4048,7 +4056,7 @@ impl Vm {
                         interp,
                         Some((caller, ip, gen)),
                         recv_home.clone(),
-                    ) {
+                    )? {
                         None => {
                             re_cache!();
                             yield_check!();
@@ -4526,7 +4534,7 @@ impl Vm {
         span: Span,
         interp: &mut Interp,
         self_home: Option<TakeHome>,
-    ) {
+    ) -> Result<(), EvalError> {
         let stack_base = self.stack.len();
         // Bind parameter names in the callee's env so they're accessible
         // via LoadVar from within atomic { } blocks and other nested
@@ -4542,7 +4550,7 @@ impl Vm {
         // slot below — steady-state calls never allocate.
         self.stack.append(&mut args);
         return_scratch_args(args);
-        self.open_frame(stack_base, chunk, env, span, interp, self_home);
+        self.open_frame(stack_base, chunk, env, span, interp, self_home)
     }
 
     /// Push a call frame whose arguments already occupy the top of the
@@ -4559,7 +4567,7 @@ impl Vm {
         span: Span,
         interp: &mut Interp,
         self_home: Option<TakeHome>,
-    ) {
+    ) -> Result<(), EvalError> {
         // Coerce `int` arguments to `float` parameters, matching the native
         // AOT entry coercion (see `zz_lower::fn_decl`). Without this a
         // compiled function like `math.hypot(3, 4)` performs integer
@@ -4584,6 +4592,15 @@ impl Vm {
                 }
             }
         }
+        // Recursion guard: trap before pushing when active frames exceed the
+        // limit. `frames.len()` counts current active frames; after this
+        // push it will be `len + 1`, so compare `len + 1 > LIMIT`.
+        if self.frames.len() + 1 > RECURSION_LIMIT {
+            return Err(self.error(
+                format!("recursion depth limit ({RECURSION_LIMIT}) exceeded"),
+                span,
+            ));
+        }
         let prev_env = std::mem::replace(&mut interp.env, env);
         let saved_defers = std::mem::take(&mut self.defer_stack);
         self.frames.push(Frame {
@@ -4596,6 +4613,7 @@ impl Vm {
             func_span: span,
             is_atomic: false,
         });
+        Ok(())
     }
 
     /// Call the compiled function bound under `name` without materialising
@@ -4621,16 +4639,16 @@ impl Vm {
         interp: &mut Interp,
         site: Option<(u64, usize, u64)>,
         self_home: Option<TakeHome>,
-    ) -> Option<Vec<Value>> {
+    ) -> Result<Option<Vec<Value>>, EvalError> {
         match self.resolve_direct(name, args.len(), interp) {
             Some((chunk, env)) => {
                 if let Some((chunk_id, ip, gen)) = site {
                     self.fill_direct_call(chunk_id, ip, args.len() as u16, gen, &chunk, &env);
                 }
-                self.enter_call_frame(chunk, env, args, span, interp, self_home);
-                None
+                self.enter_call_frame(chunk, env, args, span, interp, self_home)?;
+                Ok(None)
             }
-            None => Some(args),
+            None => Ok(Some(args)),
         }
     }
 
@@ -4770,7 +4788,7 @@ impl Vm {
                     }
                 }
                 let chunk = fv.chunk.clone().expect("chunk presence checked above");
-                self.enter_call_frame(chunk, fv.env.clone(), args, span, interp, self_home);
+                self.enter_call_frame(chunk, fv.env.clone(), args, span, interp, self_home)?;
                 Ok(())
             }
             other => {

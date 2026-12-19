@@ -2054,14 +2054,16 @@ fn direct_call_enters_frame_for_compiled_function() {
         std::rc::Rc::new(mk_chunked_func(&def_env, 1)),
     );
     let mut vm = Vm::new();
-    let entered = vm.try_enter_direct_call(
-        "top.fib",
-        vec![Value::Int(1)],
-        Span::new(0, 0),
-        &mut interp,
-        None,
-        None,
-    );
+    let entered = vm
+        .try_enter_direct_call(
+            "top.fib",
+            vec![Value::Int(1)],
+            Span::new(0, 0),
+            &mut interp,
+            None,
+            None,
+        )
+        .expect("direct call must not trap");
     assert!(entered.is_none(), "matching arity must enter the frame");
     assert!(
         EnvLink::ptr_eq(&interp.env, &def_env),
@@ -2094,7 +2096,8 @@ fn direct_call_declines_and_hands_the_arguments_back() {
     // Arity mismatch: defaults and arity errors belong to the general path.
     let back = vm
         .try_enter_direct_call("top.fib", Vec::new(), span, &mut interp, None, None)
-        .expect("declined calls return their arguments");
+        .expect("declined calls return their arguments")
+        .unwrap();
     assert!(back.is_empty());
 
     // Unknown name.
@@ -2107,13 +2110,15 @@ fn direct_call_declines_and_hands_the_arguments_back() {
             None,
             None,
         )
-        .expect("declined calls return their arguments");
+        .expect("declined calls return their arguments")
+        .unwrap();
     assert_eq!(back, vec![Value::Int(1)]);
 
     // Registered but without bytecode (an AST-only closure).
     let back = vm
         .try_enter_direct_call("top.closure", Vec::new(), span, &mut interp, None, None)
-        .expect("declined calls return their arguments");
+        .expect("declined calls return their arguments")
+        .unwrap();
     assert!(back.is_empty());
 
     // A shadowing non-function binding wins over the function table.
@@ -2127,7 +2132,8 @@ fn direct_call_declines_and_hands_the_arguments_back() {
             None,
             None,
         )
-        .expect("declined calls return their arguments");
+        .expect("declined calls return their arguments")
+        .unwrap();
     assert_eq!(back, vec![Value::Int(1)]);
 
     // ...and no decline switched the environment.

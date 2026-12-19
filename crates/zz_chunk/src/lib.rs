@@ -5469,6 +5469,29 @@ pub fn build_module(module: &Module, entry_main: &str) -> Result<zz_lower::Lower
         }
     }
     // Origins per function for `Call` dispatch.
+    // Collect names captured by closures across all functions. Captured
+    // names must live in shared module globals so the creating function
+    // and every closure body that reads/writes them reference the same
+    // storage — a per-function env cell would be a private copy and the
+    // closure would observe stale values (#chunk-capture gap).
+    let mut captured_names: Vec<String> = Vec::new();
+    let mut captured_set: HashSet<String> = HashSet::new();
+    for f in &module.funcs {
+        let env = env_layout(module, f, &|n| em.globals.contains_key(n)).unwrap();
+        for name in &env.names {
+            if captured_set.insert(name.clone()) {
+                captured_names.push(name.clone());
+            }
+        }
+    }
+    // Register captured names as module globals so every closure body and
+    // its creator share one `zz_value` cell. They are zero-initialized
+    // below and assigned by whatever function binds them first.
+    for name in &captured_names {
+        em.globals
+            .insert(name.clone(), format!("zz_g_{}", mangle(name)));
+    }
+
     let mut origins_map: HashMap<usize, Vec<Vec<Callee>>> = HashMap::new();
     for (i, f) in module.funcs.iter().enumerate() {
         let resolve = |id: StrId, pc: usize| -> Callee {
@@ -5497,6 +5520,8 @@ pub fn build_module(module: &Module, entry_main: &str) -> Result<zz_lower::Lower
     let mut bodies = String::new();
     // Module-scope env bindings: zero-initialized (`ZZ_UNIT`) file-scope
     // globals, assigned by the top-level function before `main` runs.
+    // Captured names (registered above) share this storage with closure
+    // bodies, so closure capture-by-reference works across functions.
     let mut gids: Vec<&String> = em.globals.values().collect();
     gids.sort();
     for cid in gids {

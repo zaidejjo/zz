@@ -762,6 +762,16 @@ int zz_green_suspended(void);
 // trampoline drops its completion (silent hang on `task.join` chains).
 void zz_green_resumed(void);
 
+// Recursion-depth guard for AOT: per-thread count of active compiled
+// frames. `zz_recursion_enter` returns nonzero when the limit is reached
+// (caller traps); `zz_recursion_exit` decrements on frame exit via the
+// cleanup-attribute guard emitted by `zz_lower`.
+int zz_recursion_enter(void);
+void zz_recursion_exit(void);
+// cleanup-attribute endpoint for the recursion guard variable emitted by
+// zz_lower: decrements the recursion depth on every return path.
+void zz_recursion_exit_guard(void *p);
+
 // Blocking points with green fast paths: hit → value; miss → register
 // the frame as a waiter and either suspend (task frames: return to the
 // trampoline) or park the thread (sync frames). NULL frame degrades to
