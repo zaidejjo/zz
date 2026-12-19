@@ -49,6 +49,15 @@ impl Lowerer {
         // reset; `_func_arena` catches everything else.
         o.push_str("    zz_arena _func_arena __attribute__((cleanup(zz_arena_destroy)));\n");
         o.push_str("    zz_arena_init(&_func_arena, 65536);\n");
+        // Recursion guard: trap before executing the body when the active
+        // call depth exceeds the VM limit, mirroring the VM-side guard so
+        // deep recursion yields a catchable `error:` instead of C-stack
+        // exhaustion on AOT. The `cleanup` attribute on the guard variable
+        // decrements the counter on every return path (normal, `return`,
+        // or trapped), so depth stays balanced without instrumenting every
+        // return site.
+        o.push_str("    if (zz_recursion_enter() != 0) { fprintf(stderr, \"zz error: recursion depth limit (50000) exceeded\\n\"); exit(1); }\n");
+        o.push_str("    int zz_recursion_guard_var __attribute__((cleanup(zz_recursion_exit_guard))) = 0;\n");
         // Per-green-closure arena: cells for green closure locals that don't
         // escape are allocated from here. The arena is freed when the green
         // closure is destroyed, avoiding per-cell mallocs and reducing heap
@@ -330,6 +339,10 @@ impl Lowerer {
         // here and reclaimed in O(1) at return via cleanup attribute.
         o.push_str("    zz_arena _func_arena __attribute__((cleanup(zz_arena_destroy)));\n");
         o.push_str("    zz_arena_init(&_func_arena, 65536);\n");
+        // Recursion guard on the scalar-specialized variant too, mirroring
+        // the boxed entry point so deep recursion traps on both paths.
+        o.push_str("    if (zz_recursion_enter() != 0) { fprintf(stderr, \"zz error: recursion depth limit (50000) exceeded\\n\"); exit(1); }\n");
+        o.push_str("    int zz_recursion_guard_var __attribute__((cleanup(zz_recursion_exit_guard))) = 0;\n");
         let mut names = NameCtx::new();
         names.in_monomorphized_body = true;
         names.current_scope = fname.to_string();

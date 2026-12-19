@@ -488,6 +488,29 @@ static __thread int zz_handoff_depth = 0;
 // growing the C stack without bound.
 static __thread int zz_help_depth = 0;
 
+// Recursion-depth guard for AOT: per-thread count of active compiled
+// frames. `zz_recursion_enter` returns nonzero when the limit is reached
+// (caller traps); `zz_recursion_exit` decrements on frame exit via the
+// cleanup-attribute guard emitted by `zz_lower`.
+static __thread unsigned zz_recursion_depth = 0;
+
+int zz_recursion_enter(void) {
+    if (zz_recursion_depth >= 50000) return 1;
+    zz_recursion_depth++;
+    return 0;
+}
+
+void zz_recursion_exit(void) {
+    if (zz_recursion_depth > 0) zz_recursion_depth--;
+}
+
+// cleanup-attribute endpoint for the recursion guard variable emitted by
+// zz_lower: takes a void* (required by `cleanup`) and decrements depth.
+void zz_recursion_exit_guard(void *p) {
+    (void)p;
+    zz_recursion_exit();
+}
+
 int zz_green_suspended(void) {
     return zz_suspend_verdict;
 }
