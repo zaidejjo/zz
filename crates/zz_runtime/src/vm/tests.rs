@@ -2054,15 +2054,16 @@ fn direct_call_enters_frame_for_compiled_function() {
         std::rc::Rc::new(mk_chunked_func(&def_env, 1)),
     );
     let mut vm = Vm::new();
-    let entered = vm.try_enter_direct_call(
-        "top.fib",
-        vec![Value::Int(1)],
-        Span::new(0, 0),
-        &mut interp,
-        None,
-        None,
-    )
-    .expect("direct call must not trap");
+    let entered = vm
+        .try_enter_direct_call(
+            "top.fib",
+            vec![Value::Int(1)],
+            Span::new(0, 0),
+            &mut interp,
+            None,
+            None,
+        )
+        .expect("direct call must not trap");
     assert!(entered.is_none(), "matching arity must enter the frame");
     assert!(
         EnvLink::ptr_eq(&interp.env, &def_env),
