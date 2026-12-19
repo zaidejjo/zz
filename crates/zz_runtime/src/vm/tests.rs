@@ -4,10 +4,10 @@ use zz_frontend::ast::{BinOp, Block, Expr, Ident, Param};
 use zz_frontend::parse;
 use zz_frontend::span::Span;
 
-use super::{Compiler, Op, Vm};
+use super::{Chunk, Compiler, Op, Vm};
 use crate::env::{Env, EnvLink};
 use crate::eval::Interp;
-use crate::value::{FuncValue, Value};
+use crate::value::{FlatArray, FlatData, FlatKind, FuncValue, Value};
 use crate::EvalError;
 
 fn run_src(src: &str) -> Result<Value, EvalError> {
@@ -2054,16 +2054,14 @@ fn direct_call_enters_frame_for_compiled_function() {
         std::rc::Rc::new(mk_chunked_func(&def_env, 1)),
     );
     let mut vm = Vm::new();
-    let entered = vm
-        .try_enter_direct_call(
-            "top.fib",
-            vec![Value::Int(1)],
-            Span::new(0, 0),
-            &mut interp,
-            None,
-            None,
-        )
-        .expect("direct call must not trap");
+    let entered = vm.try_enter_direct_call(
+        "top.fib",
+        vec![Value::Int(1)],
+        Span::new(0, 0),
+        &mut interp,
+        None,
+        None,
+    );
     assert!(entered.is_none(), "matching arity must enter the frame");
     assert!(
         EnvLink::ptr_eq(&interp.env, &def_env),
@@ -2096,8 +2094,7 @@ fn direct_call_declines_and_hands_the_arguments_back() {
     // Arity mismatch: defaults and arity errors belong to the general path.
     let back = vm
         .try_enter_direct_call("top.fib", Vec::new(), span, &mut interp, None, None)
-        .expect("declined calls return their arguments")
-        .unwrap();
+        .expect("declined calls return their arguments");
     assert!(back.is_empty());
 
     // Unknown name.
@@ -2110,15 +2107,13 @@ fn direct_call_declines_and_hands_the_arguments_back() {
             None,
             None,
         )
-        .expect("declined calls return their arguments")
-        .unwrap();
+        .expect("declined calls return their arguments");
     assert_eq!(back, vec![Value::Int(1)]);
 
     // Registered but without bytecode (an AST-only closure).
     let back = vm
         .try_enter_direct_call("top.closure", Vec::new(), span, &mut interp, None, None)
-        .expect("declined calls return their arguments")
-        .unwrap();
+        .expect("declined calls return their arguments");
     assert!(back.is_empty());
 
     // A shadowing non-function binding wins over the function table.
@@ -2132,8 +2127,7 @@ fn direct_call_declines_and_hands_the_arguments_back() {
             None,
             None,
         )
-        .expect("declined calls return their arguments")
-        .unwrap();
+        .expect("declined calls return their arguments");
     assert_eq!(back, vec![Value::Int(1)]);
 
     // ...and no decline switched the environment.
@@ -3703,6 +3697,125 @@ fn vm_atomic_nested_state_write_keeps_outer_struct() {
         )
         .ok(),
         Some(Value::Int(71))
+    );
+}
+
+/// Run a hand-built chunk whose last value on the stack is the result.
+/// `run_chunk` truncates to `stack_base` and returns the popped top, so the
+/// chunk must leave exactly the value to assert as the stack top.
+fn run_flat(code: Vec<Op>, constants: Vec<Value>) -> Value {
+    let mut chunk = Chunk::new();
+    chunk.code = code;
+    chunk.constants = constants;
+    let chunk = Arc::new(chunk);
+    let mut vm = Vm::new();
+    let mut interp = Interp::new();
+    match vm.run_chunk(&chunk, &mut interp) {
+        Ok(crate::runtime::Flow::Value(v)) => v,
+        Ok(other) => panic!("expected Flow::Value, got {other:?}"),
+        Err(e) => panic!("flat-array runtime error: {e:?}"),
+    }
+}
+
+#[test]
+fn vm_flat_array_read_write_len() {
+    let array = Value::FlatArray(std::sync::Arc::new(FlatArray {
+        kind: FlatKind::Int,
+        data: FlatData::Int(vec![10, 20, 30]),
+    }));
+
+    // Read index 1 -> 20. FlatGet reads slots 0 and 1, pushes result.
+    assert_eq!(
+        run_flat(
+            vec![
+                Op::PushConst(0), // s0 = array
+                Op::PushConst(1), // s1 = index 1
+                Op::FlatGet {
+                    arr: 0,
+                    idx: 1,
+                    span: Span::default()
+                }, // push buffer[1] = 20
+            ],
+            vec![array.clone(), Value::Int(1)]
+        ),
+        Value::Int(20)
+    );
+
+    // Write index 1 = 99, read it back -> 99.
+    assert_eq!(
+        run_flat(
+            vec![
+                Op::PushConst(0), // s0 = array
+                Op::PushConst(1), // s1 = index 1
+                Op::PushConst(2), // s2 = value 99
+                Op::FlatSet {
+                    arr: 0,
+                    idx: 1,
+                    value: 2,
+                    span: Span::default()
+                }, // buffer[1] = 99
+                Op::FlatGet {
+                    arr: 0,
+                    idx: 1,
+                    span: Span::default()
+                }, // push buffer[1] = 99
+            ],
+            vec![array.clone(), Value::Int(1), Value::Int(99)]
+        ),
+        Value::Int(99)
+    );
+
+    // Length -> 3.
+    assert_eq!(
+        run_flat(
+            vec![
+                Op::PushConst(0), // s0 = array
+                Op::FlatLen {
+                    arr: 0,
+                    span: Span::default()
+                }, // push 3
+            ],
+            vec![array]
+        ),
+        Value::Int(3)
+    );
+}
+
+/// Copy-on-write: mutating a clone of a flat array leaves the original
+/// untouched (the shared buffer is copied before the write).
+#[test]
+fn vm_flat_array_clone_is_copy_on_write() {
+    let shared = std::sync::Arc::new(FlatArray {
+        kind: FlatKind::Int,
+        data: FlatData::Int(vec![10, 20, 30]),
+    });
+    let orig = Value::FlatArray(std::sync::Arc::clone(&shared));
+    let clone = Value::FlatArray(std::sync::Arc::clone(&shared)); // refcount 2
+
+    // Mutate the clone's index 1 to 99. `FlatSet` uses `Arc::make_mut`,
+    // so the shared buffer is copied and `orig` is untouched.
+    assert_eq!(
+        run_flat(
+            vec![
+                Op::PushConst(0), // s0 = orig
+                Op::PushConst(1), // s1 = clone
+                Op::PushConst(2), // s2 = index 1
+                Op::PushConst(3), // s3 = value 99
+                Op::FlatSet {
+                    arr: 1,
+                    idx: 2,
+                    value: 3,
+                    span: Span::default()
+                }, // clone.buffer[1] = 99 (COW)
+                Op::FlatGet {
+                    arr: 0,
+                    idx: 2,
+                    span: Span::default()
+                }, // push orig[1] = 20
+            ],
+            vec![orig, clone, Value::Int(1), Value::Int(99)]
+        ),
+        Value::Int(20)
     );
 }
 
