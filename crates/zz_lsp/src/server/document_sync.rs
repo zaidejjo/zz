@@ -1,6 +1,7 @@
 use tower_lsp::lsp_types::*;
 
 use crate::diagnostics::recheck_and_publish;
+use crate::project_check::notify_edit;
 
 use super::Backend;
 
@@ -62,6 +63,8 @@ pub(crate) async fn handle_did_change(backend: &Backend, params: DidChangeTextDo
     if let Some(defs) = &old_defs {
         backend.state.prune_defs(defs);
     }
+    // Tell the background project check to yield: the user is editing.
+    notify_edit(backend.state.bump_sequence());
 
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 

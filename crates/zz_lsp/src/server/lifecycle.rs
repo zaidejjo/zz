@@ -2,6 +2,7 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
 use super::Backend;
+use crate::project_check::{background_project_check, edit_rx};
 
 pub(crate) async fn handle_initialize(
     backend: &Backend,
@@ -46,6 +47,22 @@ pub(crate) async fn handle_initialize(
         .await;
 
     backend.state.scan_workspace_async();
+
+    // Start the background / continuous project check: after the server
+    // has been idle (no user edits) for BACKGROUND_IDLE_MS, it walks the
+    // project root and checks every `.zz` file — including never-opened
+    // ones — publishing diagnostics to the Problems panel as they
+    // complete. Yields on edits; never mutates the global seed.
+    let state = backend.state.clone();
+    let client = backend.client.clone();
+    let root = match backend.state.root.read() {
+        Ok(r) => r.clone().unwrap_or_default(),
+        Err(_) => std::path::PathBuf::new(),
+    };
+    let rx = edit_rx();
+    if !root.as_os_str().is_empty() {
+        tokio::spawn(background_project_check(state, client, root, rx));
+    }
 
     Ok(InitializeResult {
         capabilities: ServerCapabilities {

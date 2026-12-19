@@ -22,12 +22,40 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
+use std::sync::LazyLock;
+use tokio::sync::broadcast;
 use tower_lsp::lsp_types::*;
 use zz_checker::check_program_typed;
 
 use crate::diagnostics::convert_diagnostic;
 use crate::state::{GlobalState, TypedCacheEntry};
+
+/// Edit broadcast channel: the document-sync handlers send the current
+/// sequence on every user edit. The background check task subscribes and
+/// yields (abandons its current sweep) whenever a new edit arrives, so it
+/// never starves interactive typing.
+static EDIT_TX: LazyLock<broadcast::Sender<u32>> = LazyLock::new(|| broadcast::channel(16).0);
+
+/// Subscribe to edit notifications. Returns a receiver that observes the
+/// latest sequence value.
+pub fn edit_rx() -> broadcast::Receiver<u32> {
+    EDIT_TX.subscribe()
+}
+
+/// Notify subscribers that a user edit occurred at the given sequence.
+pub(crate) fn notify_edit(seq: u32) {
+    let _ = EDIT_TX.send(seq);
+}
+
+/// How long the server must be idle (no user edits) before the background
+/// project check starts its first sweep.
+const BACKGROUND_IDLE_MS: u64 = 2000;
+
+/// Minimum gap between publishing consecutive files, so the background
+/// task never hogs the event loop: one file per tick, then yield.
+const BACKGROUND_TICK_MS: u64 = 50;
 
 /// The command editors invoke for a project-wide check.
 pub const CHECK_PROJECT_COMMAND: &str = "zz.checkProject";
@@ -232,6 +260,110 @@ pub async fn run_project_check_paginated(
         )
         .await;
     serde_json::Value::String(summary)
+}
+
+/// Background / continuous project check.
+///
+/// After the server has been idle (no user edits) for
+/// [`BACKGROUND_IDLE_MS`], this task walks the project root and checks
+/// every `.zz` file — including never-opened ones — publishing
+/// diagnostics to the Problems panel as they complete.
+///
+/// Behavior:
+/// - Idle gated: waits `BACKGROUND_IDLE_MS` with no edits before starting.
+/// - One file per tick (`BACKGROUND_TICK_MS`), yielding to the event loop
+///   between files so interactive typing is never blocked.
+/// - Yields on edits: subscribes to the edit broadcast channel and
+///   abandons the current sweep whenever the user types.
+/// - Incremental: reuses `project_cache` / `typed_cache` hits keyed by
+///   content hash + seed version; unchanged files are not re-checked.
+/// - Diagnostics-only: never mutates the global seed; unopened files are
+///   checked from disk and published without persisting typed results.
+///
+/// Returns when the server shuts down (the caller drops the receiver).
+pub async fn background_project_check(
+    state: Arc<GlobalState>,
+    client: tower_lsp::Client,
+    root: std::path::PathBuf,
+    mut rx: broadcast::Receiver<u32>,
+) {
+    // Wait for the initial idle period: no edits for BACKGROUND_IDLE_MS.
+    loop {
+        tokio::select! {
+            // An edit arrived before we went idle: reset the idle timer.
+            Ok(_) = rx.recv() => {
+                tokio::time::sleep(Duration::from_millis(BACKGROUND_IDLE_MS)).await;
+            }
+            // Idle elapsed: start sweeping.
+            _ = tokio::time::sleep(Duration::from_millis(BACKGROUND_IDLE_MS)) => {
+                break;
+            }
+        }
+    }
+
+    let mut skip: usize = 0;
+    let page_size: usize = 25;
+
+    'sweep: loop {
+        // Re-scan the tree each sweep so new/deleted files are picked up.
+        let state_for_task = state.clone();
+        let root_for_task = root.clone();
+        let (reports, _total) = tokio::task::spawn_blocking(move || {
+            check_project_files(&state_for_task, &root_for_task, skip, Some(page_size))
+        })
+        .await
+        .unwrap_or_default();
+
+        if reports.is_empty() {
+            // Nothing left this sweep; wait for edits then rescan from the top.
+            skip = 0;
+            match rx.recv().await {
+                Ok(_) => {
+                    tokio::time::sleep(Duration::from_millis(BACKGROUND_IDLE_MS)).await;
+                    continue 'sweep;
+                }
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    log::debug!("background project check lagged by {n} edits");
+                    tokio::time::sleep(Duration::from_millis(BACKGROUND_IDLE_MS)).await;
+                    continue 'sweep;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+
+        for (uri, diags) in &reports {
+            client
+                .publish_diagnostics(uri.clone(), diags.clone(), None)
+                .await;
+            // Yield between files so the event loop stays responsive.
+            tokio::time::sleep(Duration::from_millis(BACKGROUND_TICK_MS)).await;
+
+            // If an edit arrived mid-sweep, abandon and wait for idle again.
+            if let Ok(seq) = rx.try_recv() {
+                let _ = seq;
+                tokio::time::sleep(Duration::from_millis(BACKGROUND_IDLE_MS)).await;
+                skip = 0;
+                continue 'sweep;
+            }
+        }
+
+        skip += reports.len();
+        if reports.len() < page_size {
+            // Reached end of tree this sweep; loop back to the top after idle.
+            skip = 0;
+            match rx.recv().await {
+                Ok(_) => {
+                    tokio::time::sleep(Duration::from_millis(BACKGROUND_IDLE_MS)).await;
+                    continue 'sweep;
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    tokio::time::sleep(Duration::from_millis(BACKGROUND_IDLE_MS)).await;
+                    continue 'sweep;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
