@@ -3,7 +3,7 @@
 //! free functions can read/write them directly.
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
-use zz_checker_core::{is_unresolved_container, Checker};
+use zz_checker_core::{is_unresolved_container, Checker, VarData};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::{contains_var, default_variant_vars, InferOps};
 use zz_lints::http_lint::HttpLintOps;
@@ -11,7 +11,7 @@ use zz_scope::ScopeOps;
 use zz_span_ast::ast::{BinOp, Expr, ImportItem, Pattern, Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
-use zz_unify::UnifyError;
+use zz_unify::{UnifyError, VarOrigin};
 
 use crate::TypeCheckOps as _;
 
@@ -168,7 +168,30 @@ fn check_stmt_decl(
     if let Some(ann) = ty {
         let gens = checker.current_generics.clone();
         let at = checker.ast_to_type(ann, &gens);
-        let vt = checker.check_expr_impl(value);
+        // Integer literals become inference variables in numeric annotation
+        // contexts (e.g. `x: float = 1` binds `1` to `float`), defaulting to
+        // `int` at module end if still unresolved.
+        let vt = if let Expr::Int { value: _, span, .. } = value {
+            if matches!(at, Type::Int | Type::Float) {
+                let Type::Var(id) = checker.unifier.fresh_var_at(*span, "integer literal") else {
+                    unreachable!("fresh_var_at always returns Type::Var")
+                };
+                checker.infer_ctxt.vars.push(VarData {
+                    origin: VarOrigin {
+                        span: *span,
+                        reason: "integer literal",
+                    },
+                    value: Type::Var(id),
+                    default: Some(Type::Int),
+                });
+                let _ = checker.unifier.unify(&Type::Var(id), &at);
+                Type::Var(id)
+            } else {
+                checker.check_expr_impl(value)
+            }
+        } else {
+            checker.check_expr_impl(value)
+        };
         // Re-resolve after unification may have bound vt.
         let vt = checker.unifier.resolve(&vt);
         // Warn about shadowing - value has been checked, probe should be marked
@@ -479,20 +502,29 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
     };
     match value {
         Some(v) => {
-            let vt = checker.check_expr_impl(v);
-            if let Err(mut e) = checker.unifier.unify(&vt, &ret) {
-                if !checker.report_result_return_hint(&vt, &ret, v.span()) {
-                    // Point at the value ("found str here") and at the
-                    // declared return type ("expected int here") so both
-                    // ends of the mismatch are visible (probe 7).
-                    e.left_span = Some(v.span());
-                    e.right_span = checker.current_ret_span;
-                    checker.report_mismatch(e, v.span());
-                }
+            // Check for Result/Option return hint first (e.g. returning
+            // unwrapped `Result<T, E>` where `T` is expected). This needs
+            // the value type resolved, so check_expr_impl once for the hint.
+            let vt_hint = checker.check_expr_impl(v);
+            let hint_handled = checker.report_result_return_hint(&vt_hint, &ret, v.span());
+            // Propagate the declared return type as an expectation so integer
+            // literals bind to it directly (e.g. `return 1` for `-> float`)
+            // and secondary labels point at both the value and the ret type.
+            // Skipped when the hint was already handled to avoid duplicate
+            // diagnostics.
+            let vt = if hint_handled {
+                vt_hint
             } else {
-                // Unification succeeded, but a heterogeneous literal may have
-                // produced a union whose members don't all fit the return type.
-                // Reject any inferred union member that does not fit.
+                checker.check_expr_expect(
+                    v,
+                    &crate::Expectation::HasType(ret.clone()),
+                    checker.current_ret_span,
+                )
+            };
+            // Unification succeeded, but a heterogeneous literal may have
+            // produced a union whose members don't all fit the return type.
+            // Reject any inferred union member that does not fit.
+            if !hint_handled {
                 if let Some((member, expected)) = find_union_violation(checker, &vt, &ret) {
                     let vt_r = checker.unifier.resolve_deep(&vt);
                     let ret_r = checker.unifier.resolve_deep(&ret);
