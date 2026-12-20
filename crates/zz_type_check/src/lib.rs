@@ -987,11 +987,13 @@ impl TypeCheckOps for Checker {
         match exp {
             Expectation::HasType(expected) => {
                 // Integer literals create inference variables when they have
-                // a non-`Int` expectation, so they bind to the expected type
-                // directly instead of failing unification and requiring
-                // coercion. They default to `int` at module end if unresolved.
+                // a numeric expectation (Int or Float), so they bind to the
+                // expected type directly (e.g. `return 1` for `-> float`,
+                // `x: float = 1`). They default to `int` at module end if
+                // unresolved. For non-numeric expected types (str, bool, etc.),
+                // fall through to normal checking which produces a type mismatch.
                 if let Expr::Int { value: _, span, .. } = e {
-                    if !matches!(expected, Type::Int) {
+                    if matches!(expected, Type::Int | Type::Float) {
                         let Type::Var(id) = self.unifier.fresh_var_at(*span, "integer literal")
                         else {
                             unreachable!("fresh_var_at always returns Type::Var")
