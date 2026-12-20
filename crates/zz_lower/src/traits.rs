@@ -83,7 +83,7 @@ impl Lowerer {
         let mut out = String::new();
         for (tname, method) in self.trait_dispatch_pairs() {
             out.push_str(&format!(
-                "{}zz_value {}(zz_value *args, size_t argc);\n",
+                "{} zz_value {}(zz_value *args, size_t argc);\n",
                 self.link_kw(),
                 Self::trait_dispatcher_name(&tname, &method)
             ));
@@ -108,7 +108,7 @@ impl Lowerer {
             let targets = self.trait_impl_targets(&tname, &method);
             let cname = Self::trait_dispatcher_name(&tname, &method);
             out.push_str(&format!(
-                "{}zz_value {cname}(zz_value *args, size_t argc) {{\n",
+                "{} zz_value {cname}(zz_value *args, size_t argc) {{\n",
                 self.link_kw()
             ));
             if !targets.is_empty() {

@@ -474,6 +474,223 @@ fn lower_c(src: &str) -> String {
     lowerer.lower().source
 }
 
+/// `clang -fsyntax-only` over a representative lowered-C corpus. Uses the
+/// real build flags through `zz_codegen_cc::syntax_check`; skips silently
+/// when no C compiler is installed. Catches invalid C early with clang's
+/// own stderr instead of an opaque native build failure.
+#[test]
+fn lowered_c_corpus_passes_clang_syntax_check() {
+    let corpus: &[(&str, &str)] = &[
+        (
+            "declarations",
+            r#"
+x := 42
+y: int = 10
+pi := 3.14
+name := "hello"
+println("decl {x} {y} {pi} {name}")
+"#,
+        ),
+        (
+            "loops",
+            r#"
+sum := 0
+for i in 0..100 {
+    sum = sum + i
+}
+j := 0
+while j < 10 {
+    j = j + 1
+}
+println("sum={sum} j={j}")
+"#,
+        ),
+        (
+            "strings",
+            r#"
+name := "world"
+println("hello \"{name}\" \\ {1 + 2}")
+println("line1\nline2")
+"#,
+        ),
+        (
+            "struct_impl",
+            r#"
+struct Point { x: int, y: int }
+impl Point {
+    func dist(self) -> int {
+        return self.x + self.y
+    }
+    func scale(self, f: int) -> Point {
+        return Point{x: self.x * f, y: self.y * f}
+    }
+}
+p := Point{x: 3, y: 4}
+println("{p.scale(2).dist()}")
+"#,
+        ),
+        (
+            "enum_match",
+            r#"
+enum Shape.. { Circle(int), Square(int, int), Nil }
+func area(s: Shape) -> int {
+    return match s {
+        .Circle(r) => r * r
+        .Square(w, h) => w * h
+        .Nil => 0
+    }
+}
+println(area(Shape.Circle(5)) + area(Shape.Square(3, 4)))
+"#,
+        ),
+        (
+            "trait_generic",
+            r#"
+trait Draw { func draw(self) -> str }
+struct Circle { r: int }
+impl Draw for Circle {
+    func draw(self) -> str { return "circle" }
+}
+func need<T: Draw>(x: T) -> str { return x.draw() }
+c := Circle { r: 1 }
+println(need(c))
+"#,
+        ),
+        (
+            "generics",
+            r#"
+func identity<T>(x: T) -> T {
+    return x
+}
+func pair<T, U>(a: T, b: U) -> str {
+    return "{a}-{b}"
+}
+println(identity(42))
+println(identity("hello"))
+println(pair(1, "two"))
+"#,
+        ),
+        (
+            "closures_hof",
+            r#"
+import std.vec(map, filter)
+nums := [1, 2, 3, 4, 5]
+doubled := map(nums, |x: int| x * 2)
+evens := filter(doubled, |x: int| x % 2 == 0)
+println(evens)
+"#,
+        ),
+        (
+            "default_named_args",
+            r#"
+func greet(name: str, prefix: str = "Hello") -> str {
+    return "{prefix}, {name}!"
+}
+func fib(n: int) -> int {
+    return if n <= 1 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+println(greet("World"))
+println(greet("ZZ", prefix: "Hi"))
+println(fib(10))
+"#,
+        ),
+        (
+            "collections_indexing",
+            r#"
+a := [1, 2, 3]
+a[0] = 9
+m := [[1, 2], [3, 4]]
+m[0][1] = 7
+d := {"k": 1}
+d["k"] = 5
+println("a={a[0]} m={m[0][1]} d={d["k"]}")
+"#,
+        ),
+        (
+            "defer",
+            r#"
+func with_defer() {
+    println("start")
+    defer println("deferred")
+    println("end")
+}
+with_defer()
+"#,
+        ),
+        (
+            "destructure_closure",
+            r#"
+(a, _b) := (10, 20)
+c := |x: int| a + x
+println(c(1))
+"#,
+        ),
+        (
+            "self_mutation",
+            r#"
+struct Counter { n: int }
+impl Counter {
+    func inc(self) -> int {
+        self.n = self.n + 1
+        return self.n
+    }
+}
+c := Counter { n: 0 }
+println(c.inc())
+println(c.inc())
+"#,
+        ),
+        (
+            "option_match",
+            r#"
+func maybe(x: int) -> Option<int> {
+    if x > 0 {
+        return .some(x)
+    } else {
+        return .none
+    }
+}
+match maybe(5) {
+    .some(v) => println("v={v}")
+    .none => println("none")
+}
+"#,
+        ),
+    ];
+
+    let opts = BuildOptions::dev();
+    let start = std::time::Instant::now();
+    let mut checked = 0usize;
+    let mut skipped = 0usize;
+    for (name, src) in corpus {
+        let c = lower_c(src);
+        match compile::syntax_check(&c, &opts, None).expect("syntax check io") {
+            None => skipped += 1,
+            Some(res) => {
+                assert!(
+                    res.ok,
+                    "clang -fsyntax-only rejected `{name}`:\n{}\n--- generated C ---\n{c}",
+                    res.stderr
+                );
+                checked += 1;
+            }
+        }
+    }
+    let elapsed = start.elapsed();
+    eprintln!(
+        "clang -fsyntax-only corpus: checked {checked}, skipped {skipped} in {}ms",
+        elapsed.as_millis()
+    );
+    assert_eq!(skipped + checked, corpus.len());
+    if skipped == corpus.len() {
+        eprintln!("clang -fsyntax-only: no provider found; corpus skipped");
+    }
+}
+
 /// `len(arr)` over a runtime call, not a baked arity.
 ///
 /// After lowering, `len(x)` on a local is either a `zz_call_native1(zz_len,`

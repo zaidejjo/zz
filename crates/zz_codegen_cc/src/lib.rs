@@ -898,6 +898,85 @@ pub fn build_with(
     Ok(clang.clone())
 }
 
+/// Result of a `clang -fsyntax-only` pass over generated C.
+#[derive(Debug, Clone)]
+pub struct SyntaxCheck {
+    pub ok: bool,
+    pub stderr: String,
+}
+
+/// Parse-check generated C with the same compiler and flags as a real
+/// build (`-fsyntax-only`: no object, no link). Returns `Ok(None)` when no
+/// Clang/Zig provider is installed so tests can skip gracefully.
+///
+/// Test/dev helper only: never called from `cargo build` or `build.rs`.
+pub fn syntax_check(
+    source: &str,
+    opts: &BuildOptions,
+    target: Option<&str>,
+) -> Result<Option<SyntaxCheck>, BuildError> {
+    let Some(clang) = detect_clang() else {
+        return Ok(None);
+    };
+    syntax_check_with(source, opts, target, &clang).map(Some)
+}
+
+/// [`syntax_check`] with an explicit provider (mirrors [`build_with`]).
+pub fn syntax_check_with(
+    source: &str,
+    opts: &BuildOptions,
+    target: Option<&str>,
+    clang: &Clang,
+) -> Result<SyntaxCheck, BuildError> {
+    let provider = if clang.zig {
+        ClangProvider::Zig
+    } else {
+        ClangProvider::Clang
+    };
+    validate(opts, target, provider)?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let tmpdir = TempDir(
+        zz_paths::paths::zz_temp_dir().join(format!("zz-syntax-{}-{uniq}", std::process::id())),
+    );
+    std::fs::create_dir_all(&tmpdir.0)?;
+    let src_path = tmpdir.0.join("syntax.c");
+    std::fs::write(&src_path, source)?;
+
+    let mut cmd = Command::new(&clang.path);
+    if clang.zig {
+        cmd.arg("cc");
+        if let Some(t) = target {
+            cmd.arg("-target").arg(t);
+        }
+    }
+    let mut cflags = clang_flags_with(opts, target, !clang.zig);
+    strip_unsupported_lto(&mut cflags, clang.zig, target);
+    for flag in &cflags {
+        // Link-only flags are unused under `-fsyntax-only`; drop them so
+        // the driver does not emit `-Wunused-command-line-argument` noise.
+        if flag == "-s"
+            || flag == "-static"
+            || flag.starts_with("-Wl,")
+            || flag.starts_with("-fuse-ld=")
+            || flag.starts_with("-l")
+        {
+            continue;
+        }
+        cmd.arg(flag);
+    }
+    cmd.arg("-fsyntax-only")
+        .arg(format!("-DZZ_HAS_CURL={}", u8::from(opts.curl_link)))
+        .arg(format!("-DZZ_HAS_SQLITE3={}", u8::from(opts.sqlite_link)))
+        .arg(&src_path);
+    let out = cmd.output().map_err(BuildError::Io)?;
+    Ok(SyntaxCheck {
+        ok: out.status.success(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
 /// Linker flag that force-extracts `symbol` from a static archive.
 ///
 /// Must travel through `-Wl,`: `zig cc` — the compiler shipped inside the
@@ -2181,6 +2260,33 @@ mod tests {
         if let Some(c) = detect_clang() {
             assert!(c.label == "clang" || c.label == "zig cc");
         }
+    }
+
+    #[test]
+    fn syntax_check_skips_without_clang() {
+        let _hidden = zz_paths::paths::env_scope(&[("ZZ_TEST_HIDE_CLANG", Some("1".into()))]);
+        let opts = BuildOptions::dev();
+        let res = syntax_check("int main(void) { return 0; }\n", &opts, None).expect("io");
+        assert!(res.is_none(), "hidden clang must skip, not fail");
+    }
+
+    #[test]
+    fn syntax_check_reports_errors_and_accepts_valid_c() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::dev();
+        let ok =
+            syntax_check_with("int main(void) { return 0; }\n", &opts, None, &clang).expect("io");
+        assert!(ok.ok, "valid C rejected: {}", ok.stderr);
+        let bad =
+            syntax_check_with("int main(void) { return }\n", &opts, None, &clang).expect("io");
+        assert!(!bad.ok, "invalid C accepted");
+        assert!(
+            bad.stderr.contains("error:"),
+            "syntax check must surface clang stderr: {}",
+            bad.stderr
+        );
     }
 
     #[test]
