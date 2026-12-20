@@ -10004,6 +10004,34 @@ impl Lowerer {
             }
         }
 
+        // Hoist `Binding`-arm declarations to match level (before the `if`
+        // chain). Declaring a Binding arm's scrutinee inside that arm's own
+        // block — which only opens *after* the previous arm's `else if` —
+        // leaves the identifier out of scope for later arms
+        // (`use of undeclared identifier 'vN'`, Bug 2). Hoisting makes the
+        // binding visible to every arm's guard and body; per-arm
+        // `bind_existing` registers it in the arm scope so lookup resolves
+        // the right arm's declaration.
+        let mut binding_cids: Vec<(String, String)> = Vec::new();
+        for arm in flat.iter() {
+            if let Pattern::Binding { name, .. } = &arm.pat {
+                if binding_cids.iter().any(|(n, _)| n == &name.name) {
+                    continue;
+                }
+                let cid = names.fresh("v");
+                let scrut_expr = if let Some(ename) = &flat_enum {
+                    self.box_enum_value(&scrut_tmp, ename, names, out)
+                } else {
+                    scrut_tmp.clone()
+                };
+                out.push_str(&format!("        zz_value {cid} = {scrut_expr};\n"));
+                if let Some(pty) = self.ty_at(names, scrutinee.span()).cloned() {
+                    names.checker_types.insert(name.name.clone(), pty);
+                }
+                binding_cids.push((name.name.clone(), cid));
+            }
+        }
+
         for (i, arm) in flat.iter().enumerate() {
             let is_last_arm = i == flat.len() - 1;
             let arm_needs_else_prefix = i > 0;
@@ -10151,28 +10179,27 @@ impl Lowerer {
                     names.push_scope();
                     // Binding the whole scrutinee. For a flat enum the
                     // scrutinee is a C struct, so box it into a zz_value first.
-                    let scrut_expr = if let Some(ename) = &flat_enum {
-                        self.box_enum_value(&scrut_tmp, ename, names, out)
-                    } else {
-                        scrut_tmp.clone()
-                    };
                     // Green: the binding outlives a suspend in the arm body
                     // (resume jumps over this declaration) — frame cell,
-                    // mirroring `emit_pattern_bind`.
+                    // mirroring `emit_pattern_bind`. Non-green bindings were
+                    // hoisted to match level by the pass above so they are in
+                    // scope for every arm's guard and body (Bug 2).
                     if self.green_active() {
+                        let scrut_expr = if let Some(ename) = &flat_enum {
+                            self.box_enum_value(&scrut_tmp, ename, names, out)
+                        } else {
+                            scrut_tmp.clone()
+                        };
                         let (ptr, deref, n) = self.green_cell(names, "zz_value", true, out, None);
                         out.push_str(&format!("        {deref} = {scrut_expr};\n"));
                         names.enter_cell(&name.name, &ptr, &deref, "zz_value", n);
                     } else {
-                        let cid = names.enter(&name.name);
-                        out.push_str(&format!("        zz_value {cid} = {scrut_expr};\n"));
-                    }
-                    // Register the binding's logical ZZ type so guard
-                    // expressions can unbox it (e.g. `v if v > 0` where
-                    // v: int must emit `(({v0}).i) > 0`, not
-                    // `zz_clone(v0) > 0` which is a C type error).
-                    if let Some(pty) = self.ty_at(names, scrutinee.span()).cloned() {
-                        names.checker_types.insert(name.name.clone(), pty);
+                        let cid = binding_cids
+                            .iter()
+                            .find(|(n, _)| n == &name.name)
+                            .map(|(_, c)| c.clone())
+                            .expect("Binding arm declaration was hoisted to match level");
+                        names.bind_existing(&name.name, cid, "zz_value");
                     }
 
                     if let Some(guard_expr) = &arm.guard {

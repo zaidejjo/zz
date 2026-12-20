@@ -1490,7 +1490,14 @@ zz_value zz_vec_push(zz_value arr, zz_value item, int *err) {
     // the self-reassign pattern `x = vec.push(x, e)` where `x` is dead.
     zz_value out = zz_array_dup(a);
     if (!out.arr) { if (err) *err = 1; return zz_unit(); }
-    zz_array_push(out.arr, item);
+    // Share convention: the free-form caller still owns `item` (its local
+    // slot / cleanup runs after the call), so the array must adopt its own
+    // refcounted share. Adopting the borrowed `item` directly (move
+    // convention) double-frees it once the caller releases, corrupting the
+    // first pushed element whenever structs flow through chained calls
+    // (Bug 1: `vec.push(list.tasks, t)` then `list` reused). Mirror the VM's
+    // `args.get(1).cloned()` and the `zz_vec_insert` free form below.
+    zz_array_push(out.arr, zz_clone_for_store(item));
     return out;
 }
 
@@ -1509,10 +1516,13 @@ zz_value zz_vec_push_take(zz_value taken, zz_value item, int *err) {
         zz_array_push(taken.arr, item);
         return taken;
     }
-    zz_value out = zz_vec_push(taken, item, err);
-    // Balance the take: the old codegen's assign-release freed the slot's
-    // old share here (and additionally leaked the argument-clone share,
-    // which no longer exists).
+    zz_value out = zz_array_dup(taken.arr);
+    if (!out.arr) { if (err) *err = 1; zz_release(&taken); return zz_unit(); }
+    // Take-path: adopt `item` with move convention (it is consumed here,
+    // e.g. `elem_tmp` in `emit_push_take` has no cleanup). Do NOT call
+    // `zz_vec_push` above: it now clones `item` (share convention) for
+    // free-form callers that retain it, which would leak `item` here.
+    zz_array_push(out.arr, item);
     zz_release(&taken);
     return out;
 }
@@ -1585,7 +1595,12 @@ void zz_object_push_field_take(zz_value *obj, const char *field, zz_value item, 
                     return;
                 }
                 zz_value cur = zz_object_get_field(obj, field);
-                zz_value n = zz_vec_push(cur, item, err);
+                zz_value n = zz_array_dup(cur.arr);
+                if (!n.arr) { if (err) *err = 1; zz_release(&cur); return; }
+                // Take-path: adopt `item` with move convention. Do NOT call
+                // `zz_vec_push` above: it now clones `item` (share
+                // convention) for free-form callers that retain it.
+                zz_array_push(n.arr, item);
                 zz_release(&cur);
                 // The slot may sit in a shared header: detach first (this
                 // reseats obj->obj), then re-lookup, release, and adopt.
