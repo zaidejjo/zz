@@ -8001,15 +8001,24 @@ impl Lowerer {
     /// string-sniffing boxer re-wrapped boxed values (`zz_bool(zz_clone(v))`
     /// — a C type error) whenever the value wasn't literally prefixed.
     fn box_struct_field_expr(
-        fexpr: &Expr,
+        _fexpr: &Expr,
         fval: String,
         fty: &zz_checker::Type,
-        names: &NameCtx,
+        _names: &NameCtx,
     ) -> String {
+        // If emit_expr already produced a boxed zz_value (e.g.
+        // zz_object_get_field for a field on a boxed object, or
+        // zz_float/zz_int for a raw scalar), pass it through to avoid
+        // double boxing. Otherwise the emitted text is a raw C field
+        // access (e.g. ((v0).x)) that needs wrapping based on the field's
+        // checker type.
+        if fval.starts_with("zz_") {
+            return fval;
+        }
         match fty {
-            zz_checker::Type::Int | zz_checker::Type::Float | zz_checker::Type::Bool => {
-                box_scalar_operand(fexpr, names, &fval)
-            }
+            zz_checker::Type::Int => format!("zz_int({fval})"),
+            zz_checker::Type::Float => format!("zz_float({fval})"),
+            zz_checker::Type::Bool => format!("zz_bool({fval})"),
             _ => fval,
         }
     }
