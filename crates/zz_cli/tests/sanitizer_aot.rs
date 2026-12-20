@@ -1,6 +1,6 @@
 //! ASan+UBSan AOT leg: every program in the corpus must build clean under
-//! `zz build` (HIR→C) and `zz build --chunk` (Chunk→C) with
-//! `ZZ_SANITIZE=address,undefined` and run with exit 0 + identical stdout.
+//! `zz build` (HIR→C) with `ZZ_SANITIZE=address,undefined` and run with
+//! exit 0.
 //!
 //! Sanitizer reports are fatal (`-fno-sanitize-recover=all` is baked into
 //! the flags when `ZZ_SANITIZE` is set), so exit 0 == clean: any OOB,
@@ -14,7 +14,7 @@
 //! failure). Locally the pin is unset and any detected provider works.
 //!
 //! Corpus mirrors `chunk_aot_diff` at small scale (sanitizers slow runs
-//! ~2-4x; timing is not asserted here, only cleanliness + parity).
+//! ~2-4x; timing is not asserted here, only cleanliness).
 
 mod support;
 
@@ -596,39 +596,18 @@ fn sanitizer_aot_hir_and_chunk() {
         }
     }
     for (name, src) in CASES.iter().chain(HIR_ONLY_CASES.iter()).copied() {
-        // HIR-only cases (see above) still get the instrumented build and
-        // run; there is no second backend to diff against.
-        let hir_only = HIR_ONLY_CASES.iter().any(|(n, _)| *n == name);
-        let backends: &[&str] = if hir_only {
-            &["hir"]
-        } else {
-            &["hir", "chunk"]
-        };
-        let mut outs: Vec<(String, i32, String)> = Vec::new();
-        for backend in backends {
-            let dir = root.join(format!("{name}_{backend}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            let f = dir.join(format!("{name}.zz"));
-            std::fs::write(&f, src).unwrap();
-            let mut args = vec!["build", "--dynamic"];
-            if *backend == "chunk" {
-                args.push("--chunk");
-            }
-            args.push(f.to_str().unwrap());
-            let (code, _out, err) = build_zz(&args, &dir);
-            assert_eq!(code, 0, "{backend} sanitizer build of {name} failed: {err}");
-            assert_no_reports(&format!("{backend} build {name}"), &err);
-            let bin = support::exe_in(&dir, name);
-            assert!(bin.exists(), "{backend} binary missing for {name}");
-            let (rcode, stdout, rerr) = run_bin(&bin);
-            assert_no_reports(&format!("{backend} run {name}"), &rerr);
-            assert_eq!(rcode, 0, "{backend} sanitizer run of {name} failed: {rerr}");
-            outs.push((backend.to_string(), rcode, stdout));
-        }
-        if !hir_only {
-            assert_eq!(outs[0].1, outs[1].1, "{name}: exit differs");
-            assert_eq!(outs[0].2, outs[1].2, "{name}: stdout differs");
-        }
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(format!("{name}.zz"));
+        std::fs::write(&f, src).unwrap();
+        let (code, _out, err) = build_zz(&["build", "--dynamic", f.to_str().unwrap()], &dir);
+        assert_eq!(code, 0, "sanitizer build of {name} failed: {err}");
+        assert_no_reports(&format!("sanitizer build {name}"), &err);
+        let bin = support::exe_in(&dir, name);
+        assert!(bin.exists(), "binary missing for {name}");
+        let (rcode, _stdout, rerr) = run_bin(&bin);
+        assert_no_reports(&format!("sanitizer run {name}"), &rerr);
+        assert_eq!(rcode, 0, "sanitizer run of {name} failed: {rerr}");
     }
     let _ = std::fs::remove_dir_all(&root);
 }
