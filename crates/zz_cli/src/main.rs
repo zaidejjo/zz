@@ -2120,8 +2120,12 @@ fn run_file(
         // Miss: full pipeline via the shared frontend + VM backend, then
         // store the compiled IR for next time.
         let obs = NoopObserver;
-        let prog =
-            compile_frontend_once(entry_path, path, features, &obs).map_err(|e| e.to_string())?;
+        let entry_ns = std::path::Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let prog = compile_frontend_once(entry_path, &entry_ns, features, &obs)
+            .map_err(|e| e.to_string())?;
         let vm = VmBackend;
         let artifact = vm.compile(&prog).map_err(|e| e.to_string())?;
         let code = vm
@@ -2244,8 +2248,12 @@ fn run_native(
     // staged copy: concurrent same-named publishes can never swap the
     // binary mid-exec.
     let obs = zz_build::NoopObserver;
+    let entry_ns = std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let prog =
-        zz_build::compile_frontend_once(p, path, features, &obs).map_err(|e| e.to_string())?;
+        zz_build::compile_frontend_once(p, &entry_ns, features, &obs).map_err(|e| e.to_string())?;
     let backend = zz_build::backend::NativeBackend::new(mode, rel);
     let artifact = backend.compile(&prog).map_err(|e| e.to_string())?;
     let (bin, cleanup) = zz_build::stage_exec_copy(match &artifact {
@@ -2598,8 +2606,12 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
         ..rel
     };
     let obs = zz_build::NoopObserver;
-    let prog =
-        zz_build::compile_frontend_once(p, path, &features, &obs).map_err(|e| e.to_string())?;
+    let entry_ns = std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let prog = zz_build::compile_frontend_once(p, &entry_ns, &features, &obs)
+        .map_err(|e| e.to_string())?;
     let backend = zz_build::backend::NativeBackend::new(mode, rel);
     let artifact = backend.compile(&prog).map_err(|e| e.to_string())?;
     let dest = match &artifact {

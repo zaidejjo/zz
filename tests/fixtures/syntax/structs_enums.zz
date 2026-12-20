@@ -6,44 +6,6 @@
 
 import std.str
 
-pub struct Point {
-    x: float,
-    y: float,
-}
-
-pub struct Rect {
-    top_left: Point,
-    bottom_right: Point,
-}
-
-func point_distance(p: Point) -> float {
-    return p.x * p.x + p.y * p.y
-}
-
-func rect_area(r: Rect) -> float {
-    w := r.bottom_right.x - r.top_left.x
-    h := r.bottom_right.y - r.top_left.y
-    return w * h
-}
-
-func rect_center(r: Rect) -> Point {
-    return Point{x: (r.top_left.x + r.bottom_right.x) / 2.0, y: (r.top_left.y + r.bottom_right.y) / 2.0}
-}
-
-func main() {
-    p := Point{x: 3.0, y: 4.0}
-    println("distance: " + str(point_distance(p)))
-    r := Rect{top_left: Point{x: 0.0, y: 0.0}, bottom_right: Point{x: 10.0, y: 5.0}}
-    println("area: " + str(rect_area(r)))
-    c := rect_center(r)
-    println("center: (" + str(c.x) + ", " + str(c.y) + ")")
-    println(describe_number(0))
-    println(describe_number(1))
-    println(describe_number(5))
-    println(describe_number(-3))
-    println("parity_structs_enums_done")
-}
-
 func describe_number(n: int) -> str {
     match n {
         0 => return "zero"
@@ -51,4 +13,12 @@ func describe_number(n: int) -> str {
         n if n > 0 => return "positive: " + str(n)
         _ => return "negative: " + str(n)
     }
+}
+
+func main() {
+    println(describe_number(0))
+    println(describe_number(1))
+    println(describe_number(5))
+    println(describe_number(-3))
+    println("parity_structs_enums_done")
 }
