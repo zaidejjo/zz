@@ -90,7 +90,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("syntax", "defer.zz", false),
     ("syntax", "dict_iteration.zz", true),
     ("stdlib", "vectors.zz", false),
-    ("stdlib", "enumerate_loop.zz", false),
+    ("stdlib", "enumerate_loop.zz", true),
     ("stdlib", "jsonmod.zz", false),
     ("stdlib", "json_test.zz", false),
     ("stdlib", "option_interpolation.zz", false),
