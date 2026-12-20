@@ -2,7 +2,7 @@
 // calls must not corrupt the first element's fields (Bug 1).
 // VM: 1: Buy groceries / 2: Finish homework / 3: Call mom
 // Native (before fix): 2: Finish homework x2 / 3: Call mom
-
+// features: for-loop, locals, print, std-str, std-vec, structs
 import std.str
 import std.vec
 

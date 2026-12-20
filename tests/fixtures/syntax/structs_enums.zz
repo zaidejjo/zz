@@ -3,7 +3,7 @@
 // body (Bug 2).
 // Native (before fix): "use of undeclared identifier 'v3'" C compile error.
 // VM: zero / one / positive: 5 / negative: -3
-
+// features: func-call, func-return, int-arith, locals, match, print, std-str
 import std.str
 
 func describe_number(n: int) -> str {

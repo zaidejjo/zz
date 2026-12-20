@@ -2318,7 +2318,17 @@ impl Lowerer {
             Expr::StructInit {
                 name, fields, span, ..
             } => self.emit_struct_init(name, fields, *span, names, out),
-            Expr::Field { obj, name, .. } => {
+            Expr::Field {
+                obj, name, node_id, ..
+            } => {
+                // Phase 2: prefer the checker's recorded FieldIndex resolution
+                // over re-deriving the field slot via type inference.
+                if let Some(zz_checker::Resolution::FieldIndex { index, .. }) =
+                    self.tp.resolution(*node_id).cloned()
+                {
+                    let raw = self.emit_field_index(obj, name, index, names, out);
+                    return raw;
+                }
                 // SROA: if `obj` is a flat struct loop var (`p` in
                 // `for p in pts { sum += p.x }`), rewrite `p.x` to
                 // `({pts})[_idx].x` directly, eliminating the per-iteration
@@ -5385,7 +5395,7 @@ impl Lowerer {
                 }
             }
             // Auto-box if this argument is a scalar variable or struct field
-            let boxed = if let Expr::Ident { name, .. } = a {
+            let mut boxed = if let Expr::Ident { name, .. } = a {
                 let name_str = name.clone();
                 auto_box(&emitted, names.lookup_type(&name_str))
             } else if let Expr::Path { parts, .. } = a {
@@ -5525,6 +5535,13 @@ impl Lowerer {
                 // emissions through unchanged.
                 box_scalar_operand(a, names, &emitted)
             };
+            // Coercion: if the checker recorded an Int→Float coercion for this
+            // argument, wrap the emitted value with zz_float_cast.
+            if let Some(zz_checker::Resolution::Coercion { .. }) =
+                self.tp.resolution(a.node_id()).cloned()
+            {
+                boxed = format!("zz_float_cast({boxed})");
+            }
             arg_items.push(boxed);
         }
         // Restore void_context after argument emission.
@@ -7367,6 +7384,117 @@ impl Lowerer {
                     .map(|(_, p)| p.clone())
             })
             .flatten()
+    }
+
+    /// Emit a field access using the checker's pre-computed field index
+    /// (from `Resolution::FieldIndex`), avoiding a linear search through
+    /// the struct's field list.
+    fn emit_field_index(
+        &self,
+        obj: &Expr,
+        name: &str,
+        index: usize,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        let obj_val = self.emit_expr(obj, names, out);
+        // Determine if the object is an unboxed struct: direct C field
+        // access (`({obj}).field`) vs boxed runtime access
+        // (`zz_object_get_field(&obj, "field")`).
+        let is_unboxed = match obj {
+            Expr::Index { .. } => false,
+            Expr::Ident { name: obj_name, .. } => names
+                .lookup_type(obj_name)
+                .map(|t| t.starts_with("zz_struct_"))
+                .unwrap_or(false),
+            Expr::StructInit { name: sname, .. } => self.is_unboxed_struct(sname),
+            Expr::Field { .. } | Expr::Path { .. } | Expr::Paren { .. } => {
+                let root_is_raw = {
+                    let mut cur = obj;
+                    loop {
+                        match cur {
+                            Expr::Paren { expr, .. } => cur = expr.as_ref(),
+                            Expr::Field { obj: inner, .. } => cur = inner.as_ref(),
+                            Expr::Path { parts, .. } => {
+                                break parts
+                                    .first()
+                                    .and_then(|b| names.lookup_type(b))
+                                    .map(|t| t.starts_with("zz_struct_"))
+                                    .unwrap_or(false);
+                            }
+                            Expr::Ident { name: b, .. } => {
+                                break names
+                                    .lookup_type(b)
+                                    .map(|t| t.starts_with("zz_struct_"))
+                                    .unwrap_or(false);
+                            }
+                            Expr::StructInit { name: s, .. } => {
+                                break self.is_unboxed_struct(s);
+                            }
+                            _ => break false,
+                        }
+                    }
+                };
+                if root_is_raw {
+                    if let Some(zz_checker::Type::Struct(sname, _)) = self.ty_at(names, obj.span())
+                    {
+                        self.is_unboxed_struct(sname)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if is_unboxed {
+            // Unboxed struct: direct C field access. Use the pre-computed
+            // field index to get the field C type without a linear search.
+            let field_ctype = self.ty_at(names, obj.span()).and_then(|ot| match ot {
+                zz_checker::Type::Struct(sname, _) => {
+                    if let Some(sig) = self.tp.structs.get(sname) {
+                        sig.fields.get(index).map(|(_, ft)| self.type_to_c(ft))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            });
+            // Follow embedded chain for promoted fields.
+            let raw = self
+                .ty_at(names, obj.span())
+                .and_then(|ot| match ot {
+                    zz_checker::Type::Struct(sname, _) => self
+                        .resolve_access_chain(sname, std::slice::from_ref(&name.to_string()))
+                        .map(|(chain, _)| {
+                            let mut acc = format!("({obj_val})");
+                            for p in &chain {
+                                acc = format!("({acc}).{p}");
+                            }
+                            acc
+                        }),
+                    _ => None,
+                })
+                .unwrap_or_else(|| format!("({obj_val}).{name}"));
+            auto_box(&raw, field_ctype.as_deref())
+        } else {
+            // Boxed object: use runtime function.
+            if let Expr::Ident { name: base, .. } = obj {
+                if let Some(cid) = names.lookup(base).map(str::to_string) {
+                    if is_simple_ident(&cid) {
+                        return format!("zz_object_get_field(&{cid}, \"{name}\")");
+                    }
+                }
+            }
+            if matches!(obj, Expr::Ident { .. }) && is_simple_ident(&obj_val) {
+                format!("zz_object_get_field(&{obj_val}, \"{name}\")")
+            } else {
+                let tmp = names.fresh("_field_obj");
+                out.push_str(&format!("    zz_value {tmp} = {obj_val};\n"));
+                format!("zz_object_get_field(&{tmp}, \"{name}\")")
+            }
+        }
     }
 
     /// Lower a struct literal, distributing flattened (promoted) fields
