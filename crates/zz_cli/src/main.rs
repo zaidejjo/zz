@@ -2132,7 +2132,7 @@ fn run_file(
             Err(_) => zz_build::backend::Artifact::Vm(vec![]),
         };
         let code = vm
-            .run(&prog, &artifact, script_args)
+            .run(&prog, &artifact, script_args, embed.as_deref())
             .map_err(|e| e.to_string())?;
         if code != 0 {
             return Err(format!("program exited with code {code}"));

@@ -427,11 +427,14 @@ pub trait Backend: Send + Sync {
     /// Run an [`Artifact`] with `args`, returning the process exit code.
     /// `prog` is the frontend artifact needed to seed the interpreter (VM)
     /// or resolve native symbols; backends that don't need it may ignore it.
+    /// `embed` is the `--embed` asset dir served by the VM (VM-only;
+    /// native ignores it).
     fn run(
         &self,
         prog: &CompiledProgram,
         artifact: &Artifact,
         args: &[String],
+        embed: Option<&Path>,
     ) -> Result<i32, BuildError>;
 
     /// Whether this backend supports caching (`true` for VM and native).
@@ -853,6 +856,7 @@ impl Backend for VmBackend {
         prog: &CompiledProgram,
         artifact: &Artifact,
         args: &[String],
+        embed: Option<&Path>,
     ) -> Result<i32, BuildError> {
         let Artifact::Vm(_modules) = artifact else {
             return Err(BuildError::Vm(VmError::Other(
@@ -865,7 +869,7 @@ impl Backend for VmBackend {
             import_aliases: prog.import_aliases.clone(),
             stdlib_aliases: prog.stdlib_aliases.clone(),
             script_args: args.to_vec(),
-            embed: None,
+            embed: embed.map(|p| p.to_path_buf()),
             stdlib_modules: Some(prog.stdlib_modules.clone()),
         })?;
         let native_names: Arc<HashSet<String>> = Arc::new(prog.natives.keys().cloned().collect());
@@ -936,6 +940,7 @@ impl Backend for NativeBackend {
         _prog: &CompiledProgram,
         artifact: &Artifact,
         args: &[String],
+        _embed: Option<&Path>,
     ) -> Result<i32, BuildError> {
         let Artifact::Native(bin) = artifact else {
             return Err(BuildError::Native(NativeError::Exec(
@@ -967,6 +972,7 @@ impl Backend for NoopBackend {
         _prog: &CompiledProgram,
         _artifact: &Artifact,
         _args: &[String],
+        _embed: Option<&Path>,
     ) -> Result<i32, BuildError> {
         Ok(0)
     }
@@ -1111,7 +1117,7 @@ mod tests {
         let prog = compile_frontend_once(&entry, entry_ns, &features, &obs).unwrap();
         let vm = VmBackend;
         let artifact = vm.compile(&prog).unwrap();
-        let _code = vm.run(&prog, &artifact, &[]).unwrap();
+        let _code = vm.run(&prog, &artifact, &[], None).unwrap();
 
         // Native path: compile through NativeBackend (no exec — just artifact)
         let backend = NativeBackend::new(BuildMode::Dev, ReleaseOptions::default());
