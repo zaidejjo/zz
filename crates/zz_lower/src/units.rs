@@ -887,6 +887,16 @@ impl Lowerer {
             .map(|u| u.header.clone())
             .unwrap_or_else(|| make_header(entry_ns));
 
+        for u in &units {
+            let tu = format!("{}\n{}", u.header, u.code);
+            debug_assert!(
+                crate::validate::check_emitted_c(&tu).is_ok(),
+                "unit `{}` C failed structural validation: {}",
+                u.ns,
+                crate::validate::check_emitted_c(&tu).unwrap_err()
+            );
+        }
+
         LoweredUnits {
             header,
             units,

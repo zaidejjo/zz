@@ -21,6 +21,7 @@ mod param_escape;
 mod stmt;
 mod traits;
 pub mod units;
+mod validate;
 
 use zz_arena::Symbol;
 use zz_codegen_ffi::native_impl;
@@ -971,6 +972,12 @@ impl Lowerer {
             "int zz_call_main(void) {",
             &format!("{with_main}\nint zz_call_main(void) {{"),
             1,
+        );
+
+        debug_assert!(
+            validate::check_emitted_c(&source).is_ok(),
+            "single-TU C failed structural validation: {}",
+            validate::check_emitted_c(&source).unwrap_err()
         );
 
         LoweredC {
