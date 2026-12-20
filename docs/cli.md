@@ -201,18 +201,17 @@ Arguments after the file are passed to the program.
 #### The run cache: which engine executes your file
 
 `zz run` keeps a content-addressed cache of compiled IR, and **cache
-state selects the engine**:
+state selects the code path**:
 
-| Cache | Engine | Work done |
-|-------|--------|-----------|
+| Cache | Path | Work done |
+|-------|------|-----------|
 | **hit** | chunk VM (`decode` → `raise` → `run_loaded_chunk`) | key check, scoped native rebuild, execute |
-| **miss** | tree walker (`run_typed`) | parse, check, HIR, execute; then compile and store IR for next time |
+| **miss** | chunk VM (`run_typed_with_resolutions`) | parse, check, HIR, compile to chunk, execute; then compile and store IR for next time |
 
-So the same file can run on either engine from one invocation to the
-next. Both are gated for semantic equality (`dual_engine_parity`), but a
-benchmark that does not pin the engine is measuring "whichever the cache
-had". Pin the chunk VM with `--bytecode`; pin the tree walker with
-`ZZ_RUN_CACHE=0`.
+So the same file always runs on the bytecode VM from one invocation to
+the next. A benchmark that does not pin the path is measuring "whichever
+the cache had". Pin the chunk VM with `--bytecode`; force a cold-cache
+compile with `ZZ_RUN_CACHE=0`.
 
 The key covers the entry bytes and canonical path (namespace), every
 `.zz` source under the project directory, live path-dependency content,
@@ -230,7 +229,7 @@ changes fall back to the full pipeline and re-store. Levers:
 
 ```bash
 ZZ_VERBOSE=1 zz run main.zz     # print hit/miss and stage lines
-ZZ_RUN_CACHE=0 zz run main.zz   # force the tree walker (benchmark this)
+ZZ_RUN_CACHE=0 zz run main.zz   # force cold-cache compile (benchmark this)
 ZZ_VM_STATS=1 zz run main.zz    # op counters + fused share, on stderr
 zz cache clean                  # wipe ~/.zz/cache, run entries included
 zz cache gc                     # collect unused CAS entries only
