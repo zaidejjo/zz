@@ -936,11 +936,9 @@ impl Lowerer {
                 main_decl = main_decl,
             )
         };
-        // The runtime is split across modular headers/sources that
-        // `#include` each other; since everything is inlined into a single
-        // translation unit, strip every quoted include directive (system
-        // includes like <math.h> stay).
-        let source = zz_codegen_runtime::strip_quoted_includes(&source);
+        // The runtime is embedded as a single quoted-include-free TU
+        // (RUNTIME_H + RUNTIME_C are generated that way by build.rs), so no
+        // stripping is needed here.
 
         // If main is reachable, append a stub that calls it (runtime does
         // not know the symbol; we emit a forward decl + call here).
