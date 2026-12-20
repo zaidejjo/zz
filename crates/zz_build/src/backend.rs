@@ -20,6 +20,7 @@ use zz_codegen::BuildError as CodegenBuildError;
 use zz_frontend::ast::Program;
 use zz_frontend::diag::{self, ColorMode, Files};
 use zz_frontend::span::Span;
+use zz_hir::callgraph::{build_callgraph, check_r2_globals_vs_tasks};
 use zz_hir::{merge_typed_programs, ReachableSet, TypedProgram};
 use zz_ir::lower::lower_typed;
 use zz_loader::{
@@ -502,6 +503,33 @@ fn build_typed_from_loaded(
     user_tp.program.module_origins = loaded.module_origins.clone();
 
     let user_float = user_tp.program.needs_float_fmt_all();
+
+    // D5 R2: plain mutable globals reachable from a task.spawn closure must be
+    // declared `state`. Run on the *user* program (not the stdlib-merged one)
+    // so function bodies (e.g. `main`) are intact; DCE below would otherwise
+    // drop `main` when its entry key does not match a func key, silently
+    // dropping the very code the check needs to inspect. The user program is
+    // sufficient: stdlib functions cannot reference user globals, so they can
+    // never assign a user global reachable from a task. Checking the merged
+    // program would false-positive on stdlib locals that happen to share a
+    // name with a user global (e.g. a stdlib local `c` colliding with a user
+    // global `c`). Mirrors `zz check` (zz_cli/src/main.rs:3779).
+    let cg = build_callgraph(&user_tp.program);
+    let mut r2_errors: Vec<diag::RawDiag> = Vec::new();
+    check_r2_globals_vs_tasks(&user_tp.program, &cg, &mut r2_errors);
+    if !r2_errors.is_empty() {
+        let mut msg = format!(
+            "{} error(s) checking plain globals vs tasks:",
+            r2_errors.len()
+        );
+        for d in &r2_errors {
+            let code = d.code.map(|c| format!("[{c}] ")).unwrap_or_default();
+            msg.push_str(&format!("\n{code}{}", d.message));
+        }
+        return Err(BuildError::Frontend(FrontendError::Check(msg)));
+    }
+
+    let mut stdlib_tps: Vec<TypedProgram> = Vec::new();
     if !user_tp.diagnostics.is_empty() {
         for d in &user_tp.diagnostics {
             if d.severity == zz_frontend::diag::Severity::Error {
@@ -509,8 +537,6 @@ fn build_typed_from_loaded(
             }
         }
     }
-
-    let mut stdlib_tps: Vec<TypedProgram> = Vec::new();
     for zz_prog in zz_stdlib_programs() {
         match zz_prog {
             Ok(p) => stdlib_tps.push(p.clone()),
@@ -525,6 +551,7 @@ fn build_typed_from_loaded(
     let mut all_tps: Vec<TypedProgram> = stdlib_tps;
     all_tps.push(user_tp.program);
     let merged = merge_typed_programs(all_tps);
+
     let main_key = format!("{entry_ns}.main");
     let (pruned, reach) = zz_hir::dce(&merged, &main_key);
     Ok((pruned, reach, main_key, user_float))

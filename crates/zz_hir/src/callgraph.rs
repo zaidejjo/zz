@@ -1048,7 +1048,8 @@ pub fn check_r2_globals_vs_tasks(
     let mut assigned_globals: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Span of each global's declaration (for diagnostics).
     let mut decl_spans: std::collections::HashMap<String, Span> = std::collections::HashMap::new();
-    collect_assigned_globals(tp, &mut assigned_globals, &mut decl_spans);
+    // Globals declared `state` — reassigned but safe to share across tasks.
+    let state_names = collect_assigned_globals(tp, &mut assigned_globals, &mut decl_spans);
 
     // Globals textually referenced inside spawn closures (direct task access).
     let mut spawn_globals: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1096,7 +1097,9 @@ pub fn check_r2_globals_vs_tasks(
     // `assigned_globals`) is effectively immutable and may be read from
     // tasks.
     for g in &task_globals {
-        if assigned_globals.contains(g) && !is_state_or_const(tp, g, &assigned_globals) {
+        if assigned_globals.contains(g)
+            && !is_state_or_const(tp, g, &assigned_globals, &state_names)
+        {
             let span = decl_spans.get(g).copied().unwrap_or_default();
             errors.push(
                 zz_frontend::diag::error_at(
@@ -1359,12 +1362,14 @@ fn collect_globals_from_expr_deep(
 }
 
 /// Collect names of globals that are assigned somewhere in the program,
-/// plus the span of each global's declaration.
+/// plus the span of each global's declaration. Also returns the set of
+/// globals declared `state` (immutable-by-construction, safe to share
+/// across tasks even when reassigned).
 fn collect_assigned_globals(
     tp: &TypedProgram,
     out: &mut std::collections::HashSet<String>,
     decl_spans: &mut std::collections::HashMap<String, Span>,
-) {
+) -> std::collections::HashSet<String> {
     let mut state_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Build a set of bare names from namespaced bindings (e.g., "state_r2_pos.plain" -> "plain")
     // so that bare identifiers inside closures can be matched to their bindings.
@@ -1376,6 +1381,7 @@ fn collect_assigned_globals(
     for stmt in &tp.program.stmts {
         collect_assigned_in_stmt(tp, stmt, out, decl_spans, &mut state_names, &bare_names);
     }
+    state_names
 }
 
 fn collect_assigned_in_stmt(
@@ -1611,7 +1617,19 @@ fn collect_globals_from_expr(
 ) {
     match e {
         zz_span_ast::ast::Expr::Ident { name, .. } => {
+            // Globals are stored under qualified keys (`module.counter`) while
+            // R2 bookkeeping (assigned globals, `state` names) uses bare
+            // names. Normalize to the bare name so the two sides match.
             if tp.bindings.contains_key(name) {
+                if let Some(bare) = name.rsplit('.').next() {
+                    out.insert(bare.to_string());
+                }
+            } else if !name.contains('.')
+                && tp
+                    .bindings
+                    .keys()
+                    .any(|k| k.rsplit('.').next() == Some(name.as_str()))
+            {
                 out.insert(name.clone());
             }
         }
@@ -1719,15 +1737,19 @@ fn binding_basename(tp: &TypedProgram, parts: &[String]) -> Option<String> {
 }
 
 /// True if `name` is a state or const global (immutable): never assigned
-/// anywhere in the program after its initializer. Such globals may be read
-/// from tasks without becoming `state`.
+/// anywhere in the program after its initializer, or declared `state`
+/// (reassigned but safe to share across tasks by construction). Such globals
+/// may be read from tasks without becoming `state`.
 fn is_state_or_const(
     _tp: &TypedProgram,
     name: &str,
     assigned_globals: &std::collections::HashSet<String>,
+    state_names: &std::collections::HashSet<String>,
 ) -> bool {
-    // A global that is never assigned after its initializer is effectively
-    // immutable, so reading it from a task is safe and does not require
-    // declaring it `state`.
-    !assigned_globals.contains(name)
+    // Never assigned after initialization → effectively immutable, safe from tasks.
+    if !assigned_globals.contains(name) {
+        return true;
+    }
+    // Declared `state` → safe to share across tasks even when reassigned.
+    state_names.contains(name)
 }
