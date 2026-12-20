@@ -6631,14 +6631,11 @@ impl Lowerer {
         if params.len() > 3 || params.len() != args.len() {
             return None;
         }
-        // Exactly 1 statement: `return <expr>`.
-        let [stmt] = body.stmts.as_slice() else {
-            return None;
-        };
-        let Stmt::Return {
+        let stmts = &body.stmts;
+        let Some(Stmt::Return {
             value: Some(ret_expr),
             ..
-        } = stmt
+        }) = stmts.last()
         else {
             return None;
         };
@@ -6650,13 +6647,88 @@ impl Lowerer {
         if mentions_ident(ret_expr, &name) {
             return None;
         }
-        // Substitute params with args and emit.
+        // Single-statement body: emit plain expression as before.
+        if stmts.len() == 1 {
+            let mut subst: std::collections::HashMap<String, Expr> =
+                std::collections::HashMap::new();
+            for (p, a) in params.iter().zip(args.iter()) {
+                subst.insert(p.name.name.clone(), a.clone());
+            }
+            let substituted = self.substitute_expr(ret_expr, &subst);
+            return Some(self.emit_expr(&substituted, names, &mut String::new()));
+        }
+        // Multi-statement body: all preceding statements must be pure
+        // (no calls with side effects, no match, no closures). Decl/assign
+        // of pure exprs are fine.
+        for stmt in &stmts[..stmts.len() - 1] {
+            if !self.is_pure_stmt(stmt, names) {
+                return None;
+            }
+        }
+        // Substitute params with args in every statement + return expr.
         let mut subst: std::collections::HashMap<String, Expr> = std::collections::HashMap::new();
         for (p, a) in params.iter().zip(args.iter()) {
             subst.insert(p.name.name.clone(), a.clone());
         }
-        let substituted = self.substitute_expr(ret_expr, &subst);
-        Some(self.emit_expr(&substituted, names, &mut String::new()))
+        let substituted_ret = self.substitute_expr(ret_expr, &subst);
+        // Emit preceding statements inline, then the return value (without
+        // trailing semicolon so it becomes the statement expression's value),
+        // all in a GCC/clang statement expression `({ ...; ret_expr })`.
+        let mut out: String = String::new();
+        for stmt in &stmts[..stmts.len() - 1] {
+            let substituted = self.substitute_stmt(stmt, &subst);
+            self.emit_stmt(&substituted, names, &mut out, false);
+        }
+        let ret_val = self.emit_expr(&substituted_ret, names, &mut String::new());
+        out.push_str(&format!("    {ret_val}"));
+        Some(format!("({{\n{out}\n}})"))
+    }
+
+    /// Check if a statement is side-effect-free (safe to inline).
+    ///
+    /// Conservative: decl/assign of pure expressions are pure; anything
+    /// that calls a function, mutates state, or contains a match/closure
+    /// is not.
+    fn is_pure_stmt(&self, stmt: &Stmt, names: &NameCtx) -> bool {
+        // Only Decl of a pure expression and pure Expr are safe to inline;
+        // everything else (control flow, assignments, imports, decls with
+        // impure initializers, etc.) conservatively rejects inlining.
+        match stmt {
+            Stmt::Decl { value, .. } => self.is_pure_expr(value, names),
+            Stmt::Expr(e) => self.is_pure_expr(e, names),
+            _ => false,
+        }
+    }
+
+    /// Substitute parameters with call arguments throughout a statement.
+    fn substitute_stmt(
+        &self,
+        stmt: &Stmt,
+        subst: &std::collections::HashMap<String, Expr>,
+    ) -> Stmt {
+        match stmt {
+            Stmt::Decl {
+                ty,
+                name,
+                value,
+                span,
+                pub_,
+                is_const,
+                is_state,
+                node_id,
+            } => Stmt::Decl {
+                ty: ty.clone(),
+                name: name.clone(),
+                value: self.substitute_expr(value, subst),
+                span: *span,
+                pub_: *pub_,
+                is_const: *is_const,
+                is_state: *is_state,
+                node_id: *node_id,
+            },
+            Stmt::Expr(e) => Stmt::Expr(self.substitute_expr(e, subst)),
+            other => other.clone(),
+        }
     }
 
     /// Check if an expression is side-effect-free (safe to inline).
