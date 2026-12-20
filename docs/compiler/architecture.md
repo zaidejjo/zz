@@ -8,7 +8,7 @@ flowchart LR
     CH --> HIR[zz_hir typed HIR]
     HIR --> IR[zz_ir portable IR<br/>codec disasm callgraph DCE]
     IR --> RT[zz_runtime<br/>tree-walker + VM]
-    IR --> CG[zz_codegen facade<br/>zz_lower zz_chunk<br/>zz_codegen_cc]
+    IR --> CG[zz_codegen facade<br/>zz_lower<br/>zz_codegen_cc]
     SL[zz_stdlib<br/>VM + C twins] --> RT
     SL --> CG
     RT --> CLI[zz_cli]
@@ -40,8 +40,8 @@ flowchart LR
 | `zz_checker` | unification type checker with inference |
 | `zz_hir` / `zz_ir` | typed HIR, portable IR (codec + disassembler), callgraph + DCE |
 | `zz_runtime` | tree-walker interpreter + bytecode VM + C-ABI bridge (`c_abi.rs`) |
-| `zz_codegen` | AOT facade + driver: `lower_only`, `build_native*`, `build_chunk_module` |
-| `zz_lower` / `zz_chunk` | HIR→C lowering / unified-IR→C lowering |
+| `zz_codegen` | AOT facade + driver: `lower_only`, `build_native*` |
+| `zz_lower` | HIR→C lowering |
 | `zz_codegen_cc` | Clang/gcc driver, flag matrix, runtime-archive cache, PGO, cross targets |
 | `zz_codegen_ffi` | native + staticlib symbol tables, `extern` preludes, link metadata |
 | `zz_codegen_runtime` | embedded C runtime (concatenated TU) + content-hash rebuild guard |

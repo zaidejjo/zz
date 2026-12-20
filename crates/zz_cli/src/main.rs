@@ -2564,10 +2564,6 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
         allow_hooks,
         allow_static_downgrade: allow_downgrade,
         output: output.clone(),
-        chunk: flag_args
-            .iter()
-            .any(|a| a == "--chunk" || a == "--unstable-chunk")
-            || std::env::var("ZZ_CHUNK_C").is_ok(),
         features: features.clone(),
         observer: zz_build::ObserverSlot::default(),
     };
