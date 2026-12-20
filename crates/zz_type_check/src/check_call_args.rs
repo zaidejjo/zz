@@ -1,14 +1,14 @@
 //! Call-argument checking helpers extracted from `check_args_against`.
 //! Free functions following the `definite_assignment.rs` pattern.
 
-use zz_checker_core::{Checker, Coercion, Resolution};
+use zz_checker_core::{Checker, Coercion, Resolution, VarData};
 use zz_diag_core::{error_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Expr, Ident};
 use zz_span_ast::span::Span;
 use zz_suggest::suggest_top3;
 use zz_types::Type;
-use zz_unify::UnifyError;
+use zz_unify::{UnifyError, VarOrigin};
 
 use crate::check_stmt::find_union_violation;
 use crate::TypeCheckOps as _;
@@ -227,6 +227,37 @@ pub(crate) fn check_filled_slots(
                 let at = checker.check_expr(arg);
                 let at = checker.unifier.resolve(&at);
                 let expected = checker.unifier.resolve(&ps[i]);
+                // Integer literals become inference vars in numeric contexts
+                // (e.g. `add(2.1, 3)` binds `3` to `float`), defaulting to
+                // `int` at module end if unresolved.
+                let orig_at = at.clone();
+                let at = if matches!(expected, Type::Int | Type::Float) {
+                    if let Expr::Int { value: _, span, .. } = arg {
+                        if !matches!(at, Type::Int) {
+                            at
+                        } else {
+                            let Type::Var(id) =
+                                checker.unifier.fresh_var_at(*span, "integer literal")
+                            else {
+                                unreachable!("fresh_var_at always returns Type::Var")
+                            };
+                            checker.infer_ctxt.vars.push(VarData {
+                                origin: VarOrigin {
+                                    span: *span,
+                                    reason: "integer literal",
+                                },
+                                value: Type::Var(id),
+                                default: Some(Type::Int),
+                            });
+                            let _ = checker.unifier.unify(&Type::Var(id), &expected);
+                            Type::Var(id)
+                        }
+                    } else {
+                        at
+                    }
+                } else {
+                    at
+                };
                 // A named function passed where a `func(...)` value is
                 // expected (e.g. decorator application `dec(target)` or
                 // HOFs like `map(xs, double)`): expand the signature so
@@ -261,7 +292,7 @@ pub(crate) fn check_filled_slots(
                     // `func add<T: Num>(x: T, y: T)` coerces `3` to `3.0`
                     // with `T = Float`. Do NOT coerce Float→Int.
                     let allow_coerce = matches!(expected, Type::Float)
-                        && matches!((&at, &expected), (Type::Int, Type::Float));
+                        && matches!((&orig_at, &expected), (Type::Int, Type::Float));
                     if allow_coerce {
                         // Int→Float coercion: codegen inserts a `(double)` cast
                         // at the call site. Record it so downstream passes can
@@ -299,6 +330,28 @@ pub(crate) fn check_filled_slots(
                     }
                 } else {
                     checker.unifier.commit(snap);
+                    // Coercion: if original was Int and expected is Float, record
+                    // coercion for codegen even though unification succeeded via
+                    // var binding.
+                    if matches!(expected, Type::Float) && matches!(&orig_at, Type::Int) {
+                        checker.record_resolution(
+                            arg.node_id(),
+                            Resolution::Coercion {
+                                arg_span: arg.span(),
+                                param: param_names
+                                    .get(i)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("arg[{i}]")),
+                            },
+                        );
+                        checker.coercions.push(Coercion::IntToFloat {
+                            arg_span: arg.span(),
+                            param: param_names
+                                .get(i)
+                                .cloned()
+                                .unwrap_or_else(|| format!("arg[{i}]")),
+                        });
+                    }
                     if let Some((member, expected)) = find_union_violation(checker, &at, &expected)
                     {
                         let at_r = checker.unifier.resolve_deep(&at);
