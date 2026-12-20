@@ -6589,30 +6589,44 @@ impl Lowerer {
         named: &[(Ident, Expr)],
         names: &mut NameCtx,
     ) -> Option<String> {
-        // Only direct Ident callees can be inlined (Path/method callees are
-        // either natives or indirect dispatch).
-        let Expr::Ident { name, .. } = callee else {
-            return None;
+        // Resolve the callee to a dotted function name (`add` for same-module,
+        // `lib.add` for cross-module). Only direct callees inline:
+        //   - Expr::Ident  → same-module user function
+        //   - Expr::Path [2 parts] → cross-module user function (`mod.func`)
+        // Path/method/longer-path callees are natives or indirect dispatch.
+        let name: String = match callee {
+            Expr::Ident { name, .. } => name.as_str().to_string(),
+            Expr::Path { parts, .. } if parts.len() == 2 => {
+                let joined = parts.join(".");
+                // The module alias must not be bound to a local value (that
+                // would make `mod.func` a field access on a local object).
+                if names.lookup(&parts[0]).is_some() {
+                    return None;
+                }
+                joined
+            }
+            _ => return None,
         };
-        let name = name.as_str();
         // No named args: substitution gets complicated.
         if !named.is_empty() {
             return None;
         }
         // Callee must not be shadowed by a local binding.
-        if names.lookup(name).is_some() {
+        if names.lookup(name.as_str()).is_some() {
             return None;
         }
         // Must be a known user function.
-        if !self.reachable_funcs.contains(name) && !self.tp.funcs.contains_key(name) {
+        if !self.reachable_funcs.contains(name.as_str())
+            && !self.tp.funcs.contains_key(name.as_str())
+        {
             return None;
         }
         // Not an impl method (receiver handling too complex for simple inline).
-        if self.is_impl_method(name) {
+        if self.is_impl_method(&name) {
             return None;
         }
-        // Find the function body.
-        let (params, body) = self.find_body(name)?;
+        // Find the function body (find_body matches dotted names).
+        let (params, body) = self.find_body(&name)?;
         // ≤ 3 params, arity must match.
         if params.len() > 3 || params.len() != args.len() {
             return None;
@@ -6632,8 +6646,8 @@ impl Lowerer {
         if !self.is_pure_expr(ret_expr, names) {
             return None;
         }
-        // Not recursive.
-        if mentions_ident(ret_expr, name) {
+        // Not recursive (mentions the full dotted callee name).
+        if mentions_ident(ret_expr, &name) {
             return None;
         }
         // Substitute params with args and emit.
