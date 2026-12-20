@@ -1,0 +1,34 @@
+// Native parity regression: struct arrays passed through chained function
+// calls must not corrupt the first element's fields (Bug 1).
+// VM: 1: Buy groceries / 2: Finish homework / 3: Call mom
+// Native (before fix): 2: Finish homework x2 / 3: Call mom
+
+import std.str
+import std.vec
+
+struct Task {
+    id: int,
+    title: str,
+}
+
+struct TaskList {
+    tasks: [Task],
+    next_id: int,
+}
+
+func task_add(list: TaskList, title: str) -> TaskList {
+    t := Task{id: list.next_id, title: title}
+    new_tasks := vec.push(list.tasks, t)
+    return TaskList{tasks: new_tasks, next_id: list.next_id + 1}
+}
+
+func main() {
+    list := TaskList{tasks: [], next_id: 1}
+    l1 := task_add(list, "Buy groceries")
+    l2 := task_add(l1, "Finish homework")
+    l3 := task_add(l2, "Call mom")
+    for t in l3.tasks {
+        println(str(t.id) + ": " + t.title)
+    }
+    println("parity_struct_chain_done")
+}

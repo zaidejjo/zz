@@ -90,7 +90,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("syntax", "defer.zz", false),
     ("syntax", "dict_iteration.zz", true),
     ("stdlib", "vectors.zz", false),
-    ("stdlib", "enumerate_loop.zz", false),
+    ("stdlib", "enumerate_loop.zz", true),
     ("stdlib", "jsonmod.zz", false),
     ("stdlib", "json_test.zz", false),
     ("stdlib", "option_interpolation.zz", false),
@@ -187,6 +187,10 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("syntax", "closure_nested.zz", false),
     ("syntax", "closure_capture_struct_array.zz", false),
     ("syntax", "struct_array_index_field.zz", true),
+    // Regression fixtures for native codegen Bugs 1 & 2 (see
+    // docs/superpowers/plans/...native-codegen-struct-array-match.md).
+    ("syntax", "struct_chain.zz", true),
+    ("syntax", "structs_enums.zz", true),
     ("stdlib", "bytes_finish_test.zz", true),
     ("stdlib", "http_delete_put.zz", true),
     ("stdlib", "http_fetch_insecure_test.zz", true),

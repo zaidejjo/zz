@@ -882,6 +882,11 @@ pub fn reachable(tp: &TypedProgram, entry_main: &str) -> ReachableSet {
     if tp.bindings.contains_key(entry_main) || tp.funcs.contains_key(entry_main) {
         roots.push(entry_main);
     }
+    // Fallback: standalone files sometimes key `main` without a namespace
+    // prefix. Seed it too so DCE never prunes the program entry point.
+    if tp.funcs.contains_key("main") && !roots.contains(&"main") {
+        roots.push("main");
+    }
     // Keep implicit `try` conversion edges alive here too (see `dce`).
     let converts: Vec<String> = tp.try_converts.values().filter_map(|o| o.clone()).collect();
     for c in &converts {
@@ -1019,6 +1024,12 @@ pub fn dce(tp: &TypedProgram, entry_main: &str) -> (TypedProgram, ReachableSet) 
     let mut roots: Vec<&str> = vec![TOP];
     if tp.bindings.contains_key(entry_main) || tp.funcs.contains_key(entry_main) {
         roots.push(entry_main);
+    }
+    // Fallback: standalone files sometimes key `main` without a namespace
+    // prefix (e.g. entry_ns resolution doesn't match the actual func key).
+    // Seed it too so DCE never prunes the program entry point.
+    if tp.funcs.contains_key("main") && !roots.contains(&"main") {
+        roots.push("main");
     }
     // `try` error conversions are implicit call edges (no `Call` node in
     // the AST): seed every conversion target as a root so DCE keeps the

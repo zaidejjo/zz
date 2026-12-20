@@ -1,0 +1,24 @@
+// Native parity regression: Binding patterns with guards in `match` arms
+// must generate C where the binding is in scope for both the guard and the
+// body (Bug 2).
+// Native (before fix): "use of undeclared identifier 'v3'" C compile error.
+// VM: zero / one / positive: 5 / negative: -3
+
+import std.str
+
+func describe_number(n: int) -> str {
+    match n {
+        0 => return "zero"
+        1 => return "one"
+        n if n > 0 => return "positive: " + str(n)
+        _ => return "negative: " + str(n)
+    }
+}
+
+func main() {
+    println(describe_number(0))
+    println(describe_number(1))
+    println(describe_number(5))
+    println(describe_number(-3))
+    println("parity_structs_enums_done")
+}
