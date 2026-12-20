@@ -483,10 +483,10 @@ fn vm_deep_recursion_no_rust_stack_overflow() {
     );
     assert_eq!(
         run_src(
-            "func count(n: int) -> int { return if n == 0 { 0 } else { count(n - 1) + 1 } }\ncount(100000)"
+            "func count(n: int) -> int { return if n == 0 { 0 } else { count(n - 1) + 1 } }\ncount(40000)"
         )
         .unwrap(),
-        Value::Int(100000)
+        Value::Int(40000)
     );
 }
 

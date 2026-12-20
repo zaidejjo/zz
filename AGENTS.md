@@ -1,7 +1,7 @@
 # AGENTS.md — ZZ Language Repository
 
 The ZZ programming language toolchain: a compiled language with a
-tree-walker interpreter, bytecode VM, and an AOT backend (direct C),
+bytecode VM, and an AOT backend (direct C),
 a growing async stdlib, LSP, package manager, and plugin system.
 
 ## Quick Start
@@ -43,7 +43,7 @@ zz_frontend → zz_checker → zz_hir → zz_ir → { zz_runtime ↔ zz_codegen 
 - **zz_checker**: unification type checker with inference (spans everywhere,
   Levenshtein typo suggestions, fix-it hints with safety levels)
 - **zz_hir / zz_ir**: typed HIR, portable IR (codec + disassembler), callgraph + DCE
-- **zz_runtime**: tree-walker interpreter + bytecode VM + C-ABI bridge (`c_abi.rs`)
+- **zz_runtime**: bytecode VM + C-ABI bridge (`c_abi.rs`)
 - **zz_codegen**: AOT facade + driver — `zz_lower` (HIR→C),
   `zz_codegen_cc` (clang driver, runtime archive cache, PGO, cross targets)
 - **zz_codegen_{types,runtime,ffi}**: shared build types, embedded C runtime

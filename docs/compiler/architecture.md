@@ -7,7 +7,7 @@ flowchart LR
     FE[zz_frontend<br/>lexer parser AST fmt] --> CH[zz_checker<br/>unify infer]
     CH --> HIR[zz_hir typed HIR]
     HIR --> IR[zz_ir portable IR<br/>codec disasm callgraph DCE]
-    IR --> RT[zz_runtime<br/>tree-walker + VM]
+    IR --> RT[zz_runtime<br/>bytecode VM]
     IR --> CG[zz_codegen facade<br/>zz_lower<br/>zz_codegen_cc]
     SL[zz_stdlib<br/>VM + C twins] --> RT
     SL --> CG
@@ -39,7 +39,7 @@ flowchart LR
 | `zz_frontend` | lexer, parser, AST, lossless formatter, diagnostics (spans, Levenshtein suggestions, fix-its) |
 | `zz_checker` | unification type checker with inference |
 | `zz_hir` / `zz_ir` | typed HIR, portable IR (codec + disassembler), callgraph + DCE |
-| `zz_runtime` | tree-walker interpreter + bytecode VM + C-ABI bridge (`c_abi.rs`) |
+| `zz_runtime` | bytecode VM + C-ABI bridge (`c_abi.rs`) |
 | `zz_codegen` | AOT facade + driver: `lower_only`, `build_native*` |
 | `zz_lower` | HIR→C lowering |
 | `zz_codegen_cc` | Clang/gcc driver, flag matrix, runtime-archive cache, PGO, cross targets |
