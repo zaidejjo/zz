@@ -7,10 +7,11 @@ use zz_infer::InferOps;
 use zz_span_ast::ast::{Block, Expr, FmtPart, Ident, Pattern};
 use zz_span_ast::span::Span;
 use zz_types::Type;
-use zz_unify::VarOrigin;
+use zz_unify::{UnifyError, VarOrigin};
 
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
+use crate::check_stmt::find_union_violation;
 use zz_sigs::enums::EnumOps;
 use zz_suggest::suggest_top3;
 use zz_structs::StructOps;
@@ -630,7 +631,13 @@ fn check_expr_if(
     let tt = checker.check_block(then);
     match els {
         Some(e) => {
-            let et = checker.check_expr(e);
+            // Propagate the `then` block type as an expectation so integer
+            // literals in the `else` arm bind to it (e.g. `if c { 1.0 } else { 1 }`).
+            let et = checker.check_expr_expect(
+                e,
+                &crate::Expectation::HasType(tt.clone()),
+                None,
+            );
             let tt_r = checker.unifier.resolve(&tt);
             let et_r = checker.unifier.resolve(&et);
             match (tt_r, et_r) {
@@ -638,8 +645,31 @@ fn check_expr_if(
                 (Type::Never, _) => et,
                 (_, Type::Never) => tt,
                 _ => {
-                    if let Err(err) = checker.unifier.unify(&et, &tt) {
-                        checker.report_mismatch(err, e.span());
+                    // check_expr_expect already unified et with tt above.
+                    // Check for union member violations (heterogeneous literals).
+                    if let Some((member, expected)) =
+                        find_union_violation(checker, &et, &tt)
+                    {
+                        let et_r = checker.unifier.resolve_deep(&et);
+                        let tt_r = checker.unifier.resolve_deep(&tt);
+                        let mut notes = Vec::new();
+                        notes.push(format!(
+                            "else arm element `{member}` does not fit expected type `{expected}`"
+                        ));
+                        notes.push(format!(
+                            "to fix: convert `{member}` to `{expected}`, or change the if result type to `{et_r}`"
+                        ));
+                        let e = UnifyError {
+                            message: "type mismatch".into(),
+                            left: et_r.to_string(),
+                            right: tt_r.to_string(),
+                            context: None,
+                            left_span: None,
+                            right_span: Some(e.span()),
+                            left_ty: Box::new(et_r),
+                            right_ty: Box::new(tt_r),
+                        };
+                        checker.report_mismatch_with_notes(e, e.span(), notes);
                     }
                     tt
                 }

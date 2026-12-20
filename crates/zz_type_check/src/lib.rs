@@ -12,7 +12,10 @@ use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::suggest_top3;
 use zz_types::Type;
+use zz_unify::UnifyError;
 use zz_unify::VarOrigin;
+
+use crate::check_stmt::find_union_violation;
 
 /// Expected type for an expression, used to propagate type information
 /// downward during checking (expectation propagation).
@@ -3086,7 +3089,14 @@ impl TypeCheckOps for Checker {
                     ));
                 }
             }
-            let bt = self.check_expr(&arm.body);
+            let bt = match result.as_ref() {
+                // Propagate the accumulated result type as an expectation so
+                // integer literals in later arms bind to it (e.g. `if c { 1.0 } else { 1 }`).
+                Some(expected) => {
+                    self.check_expr_expect(&arm.body, &Expectation::HasType(expected.clone()), None)
+                }
+                None => self.check_expr(&arm.body),
+            };
             self.pop_scope();
             // Sherlock: a bare `match` statement discards the match
             // value, and bare arm bodies never pass through `Stmt::Expr`
@@ -3110,8 +3120,29 @@ impl TypeCheckOps for Checker {
             }
             match &result {
                 Some(r) => {
-                    if let Err(e) = self.unifier.unify(&bt, r) {
-                        self.report_mismatch(e, arm.body.span());
+                    // check_expr_expect already unified bt with r above.
+                    // Check for union member violations (heterogeneous literals).
+                    if let Some((member, expected)) = find_union_violation(self, &bt, r) {
+                        let bt_r = self.unifier.resolve_deep(&bt);
+                        let r_r = self.unifier.resolve_deep(r);
+                        let mut notes = Vec::new();
+                        notes.push(format!(
+                            "match arm element `{member}` does not fit expected type `{expected}`"
+                        ));
+                        notes.push(format!(
+                            "to fix: convert `{member}` to `{expected}`, or change the match result type to `{bt_r}`"
+                        ));
+                        let e = UnifyError {
+                            message: "type mismatch".into(),
+                            left: bt_r.to_string(),
+                            right: r_r.to_string(),
+                            context: None,
+                            left_span: None,
+                            right_span: Some(arm.body.span()),
+                            left_ty: Box::new(bt_r),
+                            right_ty: Box::new(r_r),
+                        };
+                        self.report_mismatch_with_notes(e, arm.body.span(), notes);
                     }
                 }
                 None => result = Some(bt),
