@@ -384,6 +384,9 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.http.fetch" => Some("zz_http_fetch"),
         "std.http.fetch_insecure" => Some("zz_http_fetch_insecure"),
         "std.http.post_json" => Some("zz_http_post_json"),
+        // process — canonical `std.process.*` spellings only; VM calls the
+        // same `zz_process_*` symbol via FFI (single source of truth in C).
+        "std.process.pid" => Some("zz_process_pid"),
         _ => None,
     }
 }
