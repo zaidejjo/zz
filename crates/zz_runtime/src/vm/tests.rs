@@ -2062,7 +2062,10 @@ fn direct_call_enters_frame_for_compiled_function() {
         None,
         None,
     );
-    assert!(entered.is_none(), "matching arity must enter the frame");
+    assert!(
+        matches!(entered, Ok(None)),
+        "matching arity must enter the frame"
+    );
     assert!(
         EnvLink::ptr_eq(&interp.env, &def_env),
         "entering must switch to the callee's definition environment"
@@ -2095,7 +2098,7 @@ fn direct_call_declines_and_hands_the_arguments_back() {
     let back = vm
         .try_enter_direct_call("top.fib", Vec::new(), span, &mut interp, None, None)
         .expect("declined calls return their arguments");
-    assert!(back.is_empty());
+    assert!(back.as_ref().is_none_or(Vec::is_empty));
 
     // Unknown name.
     let back = vm
@@ -2108,13 +2111,13 @@ fn direct_call_declines_and_hands_the_arguments_back() {
             None,
         )
         .expect("declined calls return their arguments");
-    assert_eq!(back, vec![Value::Int(1)]);
+    assert_eq!(back, Some(vec![Value::Int(1)]));
 
     // Registered but without bytecode (an AST-only closure).
     let back = vm
         .try_enter_direct_call("top.closure", Vec::new(), span, &mut interp, None, None)
         .expect("declined calls return their arguments");
-    assert!(back.is_empty());
+    assert!(back.as_ref().is_none_or(Vec::is_empty));
 
     // A shadowing non-function binding wins over the function table.
     interp.env.define("top.fib", Value::Int(9));
@@ -2128,7 +2131,7 @@ fn direct_call_declines_and_hands_the_arguments_back() {
             None,
         )
         .expect("declined calls return their arguments");
-    assert_eq!(back, vec![Value::Int(1)]);
+    assert_eq!(back, Some(vec![Value::Int(1)]));
 
     // ...and no decline switched the environment.
     assert!(EnvLink::ptr_eq(&interp.env, &caller_env));
