@@ -2069,7 +2069,9 @@ impl Lowerer {
                     // Call/needs_temp tails are captured into `__tail`
                     // below and read once by `emit_block_value`, so they
                     // keep their in-place lowering.
-                    if matches!(e, Expr::Call { .. }) || needs_temp(e) {
+                    if matches!(e, Expr::Call { .. })
+                        || (needs_temp(e) && !matches!(e, Expr::If { .. }))
+                    {
                         let tmp = format!("__tail{}", names.counter);
                         names.counter += 1;
                         if self.green_active() {
