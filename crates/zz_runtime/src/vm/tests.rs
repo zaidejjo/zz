@@ -2098,7 +2098,7 @@ fn direct_call_declines_and_hands_the_arguments_back() {
     let back = vm
         .try_enter_direct_call("top.fib", Vec::new(), span, &mut interp, None, None)
         .expect("declined calls return their arguments");
-    assert!(back.as_ref().is_none_or(Vec::is_empty));
+    assert_eq!(back, Some(vec![]));
 
     // Unknown name.
     let back = vm
@@ -2117,7 +2117,7 @@ fn direct_call_declines_and_hands_the_arguments_back() {
     let back = vm
         .try_enter_direct_call("top.closure", Vec::new(), span, &mut interp, None, None)
         .expect("declined calls return their arguments");
-    assert!(back.as_ref().is_none_or(Vec::is_empty));
+    assert_eq!(back, Some(vec![]));
 
     // A shadowing non-function binding wins over the function table.
     interp.env.define("top.fib", Value::Int(9));
