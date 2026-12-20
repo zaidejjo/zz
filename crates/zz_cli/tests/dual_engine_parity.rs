@@ -1054,6 +1054,20 @@ parity_strict!(
     "syntax",
     "struct_array_index_field.zz"
 );
+// Regression: struct arrays passed through chained function calls must not
+// corrupt the first element's fields (native codegen Bug 1).
+parity_strict!(
+    parity_native_struct_array_chain,
+    "syntax",
+    "struct_chain.zz"
+);
+// Regression: Binding patterns with guards in `match` arms must keep the
+// binding in scope for both guard and body (native codegen Bug 2).
+parity_strict!(
+    parity_native_match_binding_guard,
+    "syntax",
+    "structs_enums.zz"
+);
 parity_strict!(parity_stdlib_shadow_test, "stdlib", "shadow_test.zz");
 // `ns_collision`: module-qualified free-function calls no longer write the
 // call's `self` back to `env[<module name>]`, so a global binding that
