@@ -46,6 +46,10 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.test.tmp_dir" => Some("zz_test_temp_dir"),
         "std.test.free_port" => Some("zz_test_free_port"),
         "std.test.black_box" => Some("zz_black_box"),
+        // uuid — canonical C implementation shared with VM via FFI
+        // (single source of truth in zz_native_rt; #716).
+        "std.uuid.v4" => Some("zz_uuid_v4"),
+        "std.uuid.v7" => Some("zz_uuid_v7"),
         // Debug print preserving Option wrappers; returns its argument.
         "dbg" => Some("zz_dbg"),
         "len" => Some("zz_len"),
