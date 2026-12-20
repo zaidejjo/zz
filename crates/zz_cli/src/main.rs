@@ -2123,29 +2123,34 @@ fn run_file(
         let prog =
             compile_frontend_once(entry_path, path, features, &obs).map_err(|e| e.to_string())?;
         let vm = VmBackend;
-        let artifact = vm.compile(&prog).map_err(|e| e.to_string())?;
+        // `vm.compile` lowers VM ops to IR for caching. VM-only ops such as
+        // `VecInsert` have no IR twin (zz_ir/src/lower.rs) and fail here, but
+        // `vm.run` below uses the chunk VM directly and handles them, so a
+        // compile failure only means we cannot cache — not that we cannot run.
+        let artifact = match vm.compile(&prog) {
+            Ok(a) => a,
+            Err(_) => zz_build::backend::Artifact::Vm(vec![]),
+        };
         let code = vm
-            .run(&prog, &artifact, script_args)
+            .run(&prog, &artifact, script_args, embed.as_deref())
             .map_err(|e| e.to_string())?;
         if code != 0 {
             return Err(format!("program exited with code {code}"));
         }
         // Store compiled IR for next time (shared with the cache key path).
-        let cached_modules = vm.compile(&prog).ok().and_then(|a| match a {
-            zz_build::backend::Artifact::Vm(modules) => Some(modules),
-            _ => None,
-        });
-        if let Some(modules) = cached_modules {
-            // Build meta from prog fields the run cache needs.
-            let meta = zz_run_cache::RunMeta {
-                consts: prog.consts.clone(),
-                import_aliases: prog.import_aliases.clone(),
-                stdlib_aliases: prog.stdlib_aliases.clone(),
-                stdlib_modules: prog.stdlib_modules.clone(),
-                stdlib_selectives: prog.stdlib_selectives.clone(),
-                stdlib_wildcards: prog.stdlib_wildcards.clone(),
-            };
-            zz_run_cache::store(&slug, &modules, &meta);
+        // Only cache when compilation succeeded (skips VM-only-op programs).
+        if let zz_build::backend::Artifact::Vm(modules) = &artifact {
+            if !modules.is_empty() {
+                let meta = zz_run_cache::RunMeta {
+                    consts: prog.consts.clone(),
+                    import_aliases: prog.import_aliases.clone(),
+                    stdlib_aliases: prog.stdlib_aliases.clone(),
+                    stdlib_modules: prog.stdlib_modules.clone(),
+                    stdlib_selectives: prog.stdlib_selectives.clone(),
+                    stdlib_wildcards: prog.stdlib_wildcards.clone(),
+                };
+                zz_run_cache::store(&slug, modules, &meta);
+            }
         }
         return Ok(());
     }

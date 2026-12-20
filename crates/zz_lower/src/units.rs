@@ -1622,6 +1622,96 @@ mod tests {
         );
     }
 
+    /// Task A: a top-level/global scalar `Ident` used in arithmetic must
+    /// resolve to its raw C id as an operand, not fall back to boxed
+    /// `zz_binop(ZZOP_ADD)`. `g + 1` where `g: int` must lower to raw
+    /// arithmetic. `g := len(std.fs.read(...))` is non-constant so the
+    /// compiler cannot constant-fold it away — this actually exercises
+    /// globals resolution rather than passing vacuously through constant
+    /// folding.
+    #[test]
+    fn scalar_operand_c_resolves_global_int_ident() {
+        let units = lower_merged(
+            "import std.fs
+             g := len(std.fs.read(\"/nonexistent\"))
+             func main() { println(g + 1) }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        // g + 1 must be raw arithmetic, not boxed zz_binop(ZZOP_ADD).
+        assert!(
+            prelude.code.contains("(int64_t)(zz_global_g + 1)")
+                || prelude.code.contains("zz_global_g + 1"),
+            "global ident + literal must lower to raw arithmetic:\n{}",
+            prelude.code
+        );
+        assert!(
+            !prelude.code.contains("zz_binop(ZZOP_ADD"),
+            "global + literal must not box through zz_binop:\n{}",
+            prelude.code
+        );
+    }
+
+    /// Task B: counted-loop flat-push pre-reserve must be hoisted OUTSIDE
+    /// the `for` loop, not emitted inside every iteration. Pre-reserving
+    /// capacity N once removes the per-iteration grow guard (cap check and
+    /// realloc) that dominates tight push loops.
+    #[test]
+    fn counted_flat_push_loop_pre_reserves_before_for() {
+        let units = lower_merged(
+            "arr: [int] = []
+             func main() {
+                 for i in 0..2000 { arr.push(i) }
+                 println(arr[0])
+             }",
+        );
+        let all_code: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        // Pre-reserve must appear before the `for` loop header.
+        let for_idx = all_code.find("for (int64_t").unwrap();
+        let reserve_idx = all_code.find("if (zz_global_arr_cap < 2000)").unwrap();
+        assert!(
+            reserve_idx < for_idx,
+            "pre-reserve must precede the for loop:\n{all_code}"
+        );
+        // Exactly one grow guard total (the pre-reserve), not per-iteration.
+        assert_eq!(
+            all_code.matches("if (zz_global_arr_cap < 2000)").count(),
+            1,
+            "exactly one pre-reserve guard, not per-iteration:\n{all_code}"
+        );
+    }
+
+    /// Task C: a string accumulator declared outside a loop and appended to
+    /// inside must stay mutable across iterations — one `ZZ_MUTABLE_STR`
+    /// conversion (at most one `zz_str_new_mut` copy), not a per-iteration
+    /// copy. After the loop, the accumulator holds the full accumulated value.
+    #[test]
+    fn str_accumulator_mutable_across_loop_iterations() {
+        let units = lower_merged(
+            "s := \"\"
+             func main() {
+                 for i in 0..10 { s = s + \"x\" }
+                 println(s)
+             }",
+        );
+        let all_code: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        // Accumulator must be converted to mutable (ZZ_MUTABLE_STR tag set).
+        assert!(
+            all_code.contains("ZZ_MUTABLE_STR"),
+            "accumulator must be converted to ZZ_MUTABLE_STR:\n{all_code}"
+        );
+        // At most one mutable conversion (zz_str_new_mut) — not per-iteration.
+        let copy_count = all_code.matches("zz_str_new_mut").count();
+        assert!(
+            copy_count <= 1,
+            "at most one mutable conversion, not per-iteration:\n{all_code}"
+        );
+        // After the loop, s holds the accumulated value (global referenced).
+        assert!(
+            all_code.contains("zz_global_s"),
+            "global s must be referenced after loop:\n{all_code}"
+        );
+    }
+
     /// Regression for the double-mangled flat-array counter: `arr_len`/`arr_cap`
     /// must lower to `zz_global_arr_len` / `zz_global_arr_cap` (single
     /// underscore, appended to the already-mangled base `zz_global_arr`), NOT

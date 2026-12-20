@@ -3119,23 +3119,6 @@ impl Lowerer {
                 if let Some((ref arr_cid, ref elem_ctype)) = ptr_store {
                     out.push_str(&format!("    {elem_ctype} *ptr = {arr_cid};\n"));
                 }
-                out.push_str(&s);
-                // Per-iteration copy of the induction variable: the body sees
-                // a fresh binding, so its writes cannot rewind or stall the
-                // loop (matches the VM, and the boxed path below).
-                if let Some(ind) = &counter {
-                    if green {
-                        out.push_str(&format!("    {cid} = {ind};\n"));
-                    } else {
-                        out.push_str(&format!("    int64_t {cid} = {ind};\n"));
-                    }
-                }
-                // Loop-top safepoint (mirrors the VM's `Op::Safepoint`),
-                // elided for concurrency-free programs (see
-                // `needs_safepoint`): the call barrier blocks clang from
-                // folding tight scalar loops to closed form.
-                self.emit_safepoint(out, "    ");
-
                 // Pre-reserve capacity for counted flat push loops:
                 // `for i in 0..N { arr.push(i) }` grows `arr` to capacity N
                 // once before the loop, removing the per-iteration grow
@@ -3192,49 +3175,11 @@ impl Lowerer {
                                         };
                                         out.push_str(&pre_reserve);
                                         self.skip_flat_push_grow.set(true);
-                                    } else {
-                                        // Boxed array pre-reserve:
-                                        // `for i in 0..N { arr.push(k) }` where
-                                        // arr is a boxed zz_value array.
-                                        // Pre-reserve capacity N once before
-                                        // the loop to avoid per-push reallocs.
-                                        if let Some(arg) = args.first() {
-                                            let _ = arg;
-                                            let arr_name = match &**callee {
-                                                Expr::Path { parts, .. } if parts.len() == 2 => {
-                                                    Some(parts[0].clone())
-                                                }
-                                                Expr::Field { obj, name, .. } if name == "push" => {
-                                                    match obj.as_ref() {
-                                                        Expr::Ident { name: obj_name, .. } => {
-                                                            Some(obj_name.clone())
-                                                        }
-                                                        _ => None,
-                                                    }
-                                                }
-                                                _ => None,
-                                            };
-                                            if let Some(name) = arr_name {
-                                                let ctype = names.lookup_type(&name).unwrap_or("");
-                                                if ctype == "zz_value" {
-                                                    let cid = names
-                                                        .lookup(&name)
-                                                        .map(str::to_string)
-                                                        .unwrap_or_else(|| name.clone());
-                                                    out.push_str(&format!(
-                                                        "    {{ int _err = 0; zz_array_reserve({cid}, {n}, &_err); }}\n",
-                                                        cid = cid,
-                                                        n = n
-                                                    ));
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
                         }
                     }
-
                     // Dict pre-size for counted loops:
                     // `for i in 0..N { d[key] = value }` where d is a dict.
                     // Pre-size dict to N entries to avoid incremental growth
@@ -3253,16 +3198,32 @@ impl Lowerer {
                                             .map(str::to_string)
                                             .unwrap_or_else(|| dict_name.clone());
                                         out.push_str(&format!(
-                                            "    {{ int _err = 0; zz_dict_reserve({cid}, {n}, &_err); }}\n",
-                                            cid = cid,
-                                            n = n
-                                        ));
+                                                "    {{ int _err = 0; zz_dict_reserve({cid}, {n}, &_err); }}\n",
+                                                cid = cid,
+                                                n = n
+                                            ));
                                     }
                                 }
                             }
                         }
                     }
                 }
+                out.push_str(&s);
+                // Per-iteration copy of the induction variable: the body sees
+                // a fresh binding, so its writes cannot rewind or stall the
+                // loop (matches the VM, and the boxed path below).
+                if let Some(ind) = &counter {
+                    if green {
+                        out.push_str(&format!("    {cid} = {ind};\n"));
+                    } else {
+                        out.push_str(&format!("    int64_t {cid} = {ind};\n"));
+                    }
+                }
+                // Loop-top safepoint (mirrors the VM's `Op::Safepoint`),
+                // elided for concurrency-free programs (see
+                // `needs_safepoint`): the call barrier blocks clang from
+                // folding tight scalar loops to closed form.
+                self.emit_safepoint(out, "    ");
             } else {
                 // Slow path: both bounds are general expressions, use boxed loop
                 // (start must be boxed exactly like the end bound: a bare

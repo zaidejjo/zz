@@ -347,9 +347,12 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
         // program-local symbol id → global id (named, non-`<top>` scopes)
         let mut remap: HashMap<u32, u32> = HashMap::new();
         for (name, local_id) in &tp.symbol_map {
-            if name == TOP_SCOPE {
-                continue;
-            }
+            // `<top>` is shared across modules, so its spans collide when
+            // several programs are merged. Keep it anyway (last program wins)
+            // so `type_of`/`type_at` can resolve top-level call spans -- needed
+            // by e.g. `sqlz.query`'s `__struct:` row-mapping marker. For a
+            // single entry program (`compile_frontend_once`) the last program
+            // is the user program, whose `<top>` types are the correct ones.
             let global = *symbol_map.entry(name.clone()).or_insert_with(|| {
                 let id = next_symbol;
                 next_symbol += 1;
