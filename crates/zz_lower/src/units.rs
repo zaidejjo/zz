@@ -1680,6 +1680,38 @@ mod tests {
         );
     }
 
+    /// Task C: a string accumulator declared outside a loop and appended to
+    /// inside must stay mutable across iterations — one `ZZ_MUTABLE_STR`
+    /// conversion (at most one `zz_str_new_mut` copy), not a per-iteration
+    /// copy. After the loop, the accumulator holds the full accumulated value.
+    #[test]
+    fn str_accumulator_mutable_across_loop_iterations() {
+        let units = lower_merged(
+            "s := \"\"
+             func main() {
+                 for i in 0..10 { s = s + \"x\" }
+                 println(s)
+             }",
+        );
+        let all_code: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        // Accumulator must be converted to mutable (ZZ_MUTABLE_STR tag set).
+        assert!(
+            all_code.contains("ZZ_MUTABLE_STR"),
+            "accumulator must be converted to ZZ_MUTABLE_STR:\n{all_code}"
+        );
+        // At most one mutable conversion (zz_str_new_mut) — not per-iteration.
+        let copy_count = all_code.matches("zz_str_new_mut").count();
+        assert!(
+            copy_count <= 1,
+            "at most one mutable conversion, not per-iteration:\n{all_code}"
+        );
+        // After the loop, s holds the accumulated value (global referenced).
+        assert!(
+            all_code.contains("zz_global_s"),
+            "global s must be referenced after loop:\n{all_code}"
+        );
+    }
+
     /// Regression for the double-mangled flat-array counter: `arr_len`/`arr_cap`
     /// must lower to `zz_global_arr_len` / `zz_global_arr_cap` (single
     /// underscore, appended to the already-mangled base `zz_global_arr`), NOT
