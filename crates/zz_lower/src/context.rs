@@ -4658,8 +4658,15 @@ pub(crate) fn scalar_operand_c(e: &Expr, names: &NameCtx) -> Option<String> {
         Expr::Ident { name, .. } => {
             // Only locals whose C storage is a raw scalar qualify. Boxed
             // `zz_value` locals must go through the boxed path; flat arrays
-            // hold raw C pointers, not scalars.
-            match names.stack.get(name).and_then(|v| v.last()) {
+            // hold raw C pointers, not scalars. Locals shadow globals, so
+            // check the stack first, then fall back to module-level globals.
+            if let Some((cid, ctype)) = names.stack.get(name).and_then(|v| v.last()) {
+                return match ctype.as_str() {
+                    "int64_t" | "double" | "bool" => Some(cid.to_string()),
+                    _ => None,
+                };
+            }
+            match names.globals.get(name) {
                 Some((cid, ctype)) => match ctype.as_str() {
                     "int64_t" | "double" | "bool" => Some(cid.to_string()),
                     _ => None,
