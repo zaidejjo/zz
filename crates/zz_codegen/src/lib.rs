@@ -152,6 +152,20 @@ pub(crate) fn reject_unimplemented_natives(names: &[String]) -> Result<(), Build
     }
 }
 
+/// Fail before clang when extern plugin calls were silently lowered to
+/// `zz_unit()` because their signatures cannot cross the C ABI boundary
+/// (#716). Unlike unimplemented natives, there is no intentional gap
+/// list here: every degraded extern call is a build error.
+pub(crate) fn reject_extern_degraded(names: &[String]) -> Result<(), BuildError> {
+    if names.is_empty() {
+        Ok(())
+    } else {
+        Err(BuildError::ExternDegraded {
+            names: names.to_vec(),
+        })
+    }
+}
+
 pub fn build_native_units_with(
     tp: &zz_hir::TypedProgram,
     reach: &zz_hir::ReachableSet,
@@ -278,6 +292,7 @@ pub fn build_native_units_with_sink(
         }
     }
     reject_unimplemented_natives(&lowered.unimplemented_natives)?;
+    reject_extern_degraded(&lowered.extern_degraded)?;
     if verbose {
         eprintln!("zz: timing lower_units={}ms", t_lower.elapsed().as_millis());
     }
@@ -449,6 +464,7 @@ pub fn build_native_with_sink(
     }
     let lowered = lowerer.lower();
     reject_unimplemented_natives(&lowered.unimplemented_natives)?;
+    reject_extern_degraded(&lowered.extern_degraded)?;
     if verbose {
         eprintln!("zz: timing lower={}ms", t_lower.elapsed().as_millis());
     }

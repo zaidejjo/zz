@@ -370,6 +370,10 @@ pub enum BuildError {
     /// an intentional VM-only gap. The build fails before clang with the
     /// offending names listed (#715).
     UnimplementedNative { names: Vec<String> },
+    /// An extern plugin call cannot cross the C ABI boundary and was
+    /// silently lowered to `zz_unit()` during lowering. The build fails
+    /// before clang with the offending names listed (#716).
+    ExternDegraded { names: Vec<String> },
     /// AddressSanitizer/UBSan are incompatible with this build mode:
     /// static linking, full LTO, or `zig cc` each produce unresolved ASan
     /// runtime symbols at link time. Use `--dynamic` (thin LTO is fine) or
@@ -430,6 +434,21 @@ impl std::fmt::Display for BuildError {
                      runtime (native_impl + ffi_impl) before `-p` / `zz build`.\n\
                      Tracked VM-only gaps: std.http.listen_tls, std.http.fetch_insecure, \
                      std.http.hijack, std.sqlz.mysql.*, and pure-ZZ stdlib functions."
+                )
+            }
+            BuildError::ExternDegraded { names } => {
+                write!(
+                    f,
+                    "AOT build blocked: {} extern plugin call(s) cannot cross the C ABI \
+                     boundary and were lowered to `zz_unit()`: {}",
+                    names.len(),
+                    names.join(", ")
+                )?;
+                write!(
+                    f,
+                    "\n\nFix the extern signature (only Int, Float, Bool, Str, Bytes, \
+                     and void pointers cross the boundary) or port the plugin to the C \
+                     runtime before `-p` / `zz build`."
                 )
             }
             BuildError::SanitizerUnsupported { reason } => {

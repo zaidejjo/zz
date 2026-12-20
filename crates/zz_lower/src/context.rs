@@ -962,6 +962,11 @@ pub struct Lowerer {
     /// with a clear `BuildError::UnimplementedNative` instead of emitting
     /// a runtime-abort shim (#715).
     pub(crate) unimplemented_natives: std::cell::RefCell<Vec<String>>,
+    /// Extern plugin calls whose signatures cannot cross the C ABI boundary
+    /// and were silently lowered to `zz_unit()` during this lowering pass.
+    /// Collected so the build can fail before clang instead of emitting a
+    /// program that silently drops computation (#716).
+    pub(crate) extern_degraded: std::cell::RefCell<Vec<String>>,
 }
 
 impl Lowerer {
@@ -1018,6 +1023,7 @@ impl Lowerer {
             impl_self_lvalue: std::cell::RefCell::new(None),
             impl_self_writeback: std::cell::RefCell::new(None),
             unimplemented_natives: std::cell::RefCell::new(Vec::new()),
+            extern_degraded: std::cell::RefCell::new(Vec::new()),
             loop_depth: std::cell::Cell::new(0),
             loop_scope_depth: std::cell::Cell::new(0),
             native_call_args: std::cell::Cell::new(false),
