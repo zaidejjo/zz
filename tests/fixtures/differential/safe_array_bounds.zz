@@ -1,0 +1,6 @@
+// Phase 8 differential fixture: in-bounds array access must check and run clean.
+func main() {
+    a:[int] = [10, 20, 30]
+    println(a[0])
+    println(a[2])
+}

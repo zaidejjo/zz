@@ -1,0 +1,4 @@
+// Phase 8 differential fixture: chained safe division must check and run clean.
+func main() {
+    println(100 / 2 / 5)
+}

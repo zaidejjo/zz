@@ -2059,16 +2059,19 @@ impl Lowerer {
                 // into a temp so enclosing `return` can reuse the value;
                 // the temp assignment still executes side effects.
                 if is_tail {
-                    if matches!(e, Expr::If { .. }) {
-                        // Tail-position `if/else` executes its arms in place
-                        // on AOT, mirroring the VM. Lower it void so arm
-                        // pushes take the in-place path (condition stays
-                        // non-void).
-                        let saved_void = *self.void_context.borrow();
-                        *self.void_context.borrow_mut() = true;
-                        self.emit_expr_stateful(e, names, out);
-                        *self.void_context.borrow_mut() = saved_void;
-                    } else if matches!(e, Expr::Call { .. }) || needs_temp(e) {
+                    // A tail `if/else` is intentionally not lowered here:
+                    // `emit_block_value` / `last_stmt_value` /
+                    // `emit_tail_branch` re-emit it once as a value
+                    // expression, capturing both its arm side effects and
+                    // its result. Lowering it here as a void statement too
+                    // would run the arm side effects twice, since the `if`
+                    // is both a statement and the block's tail value.
+                    // Call/needs_temp tails are captured into `__tail`
+                    // below and read once by `emit_block_value`, so they
+                    // keep their in-place lowering.
+                    if matches!(e, Expr::Call { .. })
+                        || (needs_temp(e) && !matches!(e, Expr::If { .. }))
+                    {
                         let tmp = format!("__tail{}", names.counter);
                         names.counter += 1;
                         if self.green_active() {
@@ -3652,6 +3655,7 @@ impl Lowerer {
                     out.push_str(&format!(
                         "    {lderef} = ({iter_tmp}.tag == ZZ_ARRAY) ? (int64_t){iter_tmp}.arr->len\n\
                          : ({iter_tmp}.tag == ZZ_BYTES) ? (int64_t)({iter_tmp}.bytes ? {iter_tmp}.bytes->len : 0)\n\
+                         : ({iter_tmp}.tag == ZZ_FLAT_STR_ARRAY) ? (int64_t){iter_tmp}.flat_str->len\n\
                          : ({iter_tmp}.tag == ZZ_DICT) ? (int64_t){iter_tmp}.dict->len : 0;\n"
                     ));
                     (ideref, lderef)
@@ -3662,6 +3666,7 @@ impl Lowerer {
                     out.push_str(&format!(
                         "    int64_t {len} = ({iter_tmp}.tag == ZZ_ARRAY) ? (int64_t){iter_tmp}.arr->len\n\
                          : ({iter_tmp}.tag == ZZ_BYTES) ? (int64_t)({iter_tmp}.bytes ? {iter_tmp}.bytes->len : 0)\n\
+                         : ({iter_tmp}.tag == ZZ_FLAT_STR_ARRAY) ? (int64_t){iter_tmp}.flat_str->len\n\
                          : ({iter_tmp}.tag == ZZ_DICT) ? (int64_t){iter_tmp}.dict->len : 0;\n"
                     ));
                     (idx, len)
@@ -3674,6 +3679,8 @@ impl Lowerer {
                     out.push_str(&format!(
                         "        {cid} = ({iter_tmp}.tag == ZZ_ARRAY)\n\
                          ? zz_clone({iter_tmp}.arr->items[{idx}])\n\
+                         : ({iter_tmp}.tag == ZZ_FLAT_STR_ARRAY)\n\
+                         ? zz_str_new({iter_tmp}.flat_str->pairs[{idx}].ptr, {iter_tmp}.flat_str->pairs[{idx}].len)\n\
                          : (({iter_tmp}.tag == ZZ_BYTES)\n\
                          ? (zz_value){{ZZ_INT, {{.i = (int64_t){iter_tmp}.bytes->buf->data[{iter_tmp}.bytes->off + (size_t){idx}]}}}}\n\
                          : zz_clone({iter_tmp}.dict->entries[{idx}].key));\n"
@@ -3682,6 +3689,8 @@ impl Lowerer {
                     out.push_str(&format!(
                         "        zz_value {cid} = ({iter_tmp}.tag == ZZ_ARRAY)\n\
                          ? zz_clone({iter_tmp}.arr->items[{idx}])\n\
+                         : ({iter_tmp}.tag == ZZ_FLAT_STR_ARRAY)\n\
+                         ? zz_str_new({iter_tmp}.flat_str->pairs[{idx}].ptr, {iter_tmp}.flat_str->pairs[{idx}].len)\n\
                          : (({iter_tmp}.tag == ZZ_BYTES)\n\
                          ? (zz_value){{ZZ_INT, {{.i = (int64_t){iter_tmp}.bytes->buf->data[{iter_tmp}.bytes->off + (size_t){idx}]}}}}\n\
                          : zz_clone({iter_tmp}.dict->entries[{idx}].key));\n"
