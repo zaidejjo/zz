@@ -372,9 +372,10 @@ fn memo_capped_insert<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, cap: 
     map.insert(k, v);
 }
 
-/// Memoized `path.canonicalize()`. Errors memoize too (absent paths stay
-/// absent within a run; discovery is upfront). The io error string is
-/// retained so callers render byte-identical diagnostics.
+/// Memoized `path.canonicalize()`. Only successful results are memoized;
+/// errors are not cached so a path that appears later in the same run is
+/// retried. The io error string is retained so callers render
+/// byte-identical diagnostics.
 pub(crate) fn canon(path: &std::path::Path) -> Result<PathBuf, String> {
     if let Some(hit) = CANON_MEMO
         .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
@@ -385,11 +386,13 @@ pub(crate) fn canon(path: &std::path::Path) -> Result<PathBuf, String> {
         return hit;
     }
     let v = path.canonicalize().map_err(|e| e.to_string());
-    if let Ok(mut m) = CANON_MEMO
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-        .lock()
-    {
-        memo_capped_insert(&mut m, MAX_FS_ENTRIES, path.to_path_buf(), v.clone());
+    if v.is_ok() {
+        if let Ok(mut m) = CANON_MEMO
+            .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+            .lock()
+        {
+            memo_capped_insert(&mut m, MAX_FS_ENTRIES, path.to_path_buf(), v.clone());
+        }
     }
     v
 }

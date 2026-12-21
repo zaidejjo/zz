@@ -48,7 +48,10 @@ pub(crate) fn pty_open(
             Value::Str(parts[1].to_string().into()),
         ])))
     } else {
-        Err(EvalError::new("std.pty.open: invalid result".to_string(), _span))
+        Err(EvalError::new(
+            "std.pty.open: invalid result".to_string(),
+            _span,
+        ))
     }
 }
 

@@ -23,17 +23,31 @@ extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_process_wait(id: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth).
-    fn zz_process_exit(code: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_process_pid(_unit: CValue, err: *mut c_int) -> CValue;
 }
 
-fn ok_wrap(v: Value) -> Value {
-    Value::Result(Box::new(Ok(v)))
-}
-
-fn err_wrap(msg: String) -> Value {
-    Value::Result(Box::new(Err(Value::Str(msg.into()))))
+/// Serialize a `Value` that should be an array of strings as a JSON array.
+/// Used to encode `argv` for the shared C process implementation.
+fn argv_to_json(argv: &Value, name: &str, span: Span) -> Result<String, EvalError> {
+    match argv {
+        Value::Array(items) => {
+            let strings: Vec<String> = items
+                .iter()
+                .map(|item| match item {
+                    Value::Str(s) => Ok((**s).clone()),
+                    other => Err(EvalError::new(
+                        format!("`{name}`: expected array of strings, found `{other}`"),
+                        span,
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(serde_json::to_string(&strings).unwrap())
+        }
+        other => Err(EvalError::new(
+            format!("`{name}`: expected array of strings, found `{other}`"),
+            span,
+        )),
+    }
 }
 
 pub(crate) fn process_run(
@@ -43,13 +57,9 @@ pub(crate) fn process_run(
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.run")?;
     let argv = crate::natives::arg(args, 1, "std.process.run")?;
-    // Build argv array CValue.
-    let mut argv_cv = zz_native_rt::cabi::cvalue_bytes(b"");
-    if let Value::Array(items) = argv {
-        // Pass as JSON-encoded string in a single CValue for simplicity.
-        let json = serde_json::to_string(&items).unwrap();
-        argv_cv = cvalue_str(json.as_bytes());
-    }
+    // Pass as JSON-encoded string in a single CValue for simplicity.
+    let argv_json = argv_to_json(argv, "std.process.run", _span)?;
+    let argv_cv = cvalue_str(argv_json.as_bytes());
     let mut err: c_int = 0;
     let cv = unsafe { zz_process_run(cvalue_str(cmd.as_bytes()), argv_cv, &mut err) };
     if err != 0 {
@@ -66,7 +76,10 @@ pub(crate) fn process_run(
             Value::Str(parts[2].to_string().into()),
         ])))
     } else {
-        Err(EvalError::new("std.process.run: invalid result".to_string(), _span))
+        Err(EvalError::new(
+            "std.process.run: invalid result".to_string(),
+            _span,
+        ))
     }
 }
 
@@ -76,8 +89,11 @@ pub(crate) fn process_run_with_env(
     span: Span,
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.run_with_env")?;
-    let argv = crate::natives::arg(args, 1, "std.process.run_with_env", span)?;
-    let env = crate::natives::arg(args, 2, "std.process.run_with_env", span)?;
+    let argv = crate::natives::arg(args, 1, "std.process.run_with_env")?;
+    // Serialize argv before borrowing args again for env (arg() returns a
+    // reference tied to args, so the mutable borrow must end first).
+    let argv_json = argv_to_json(argv, "std.process.run_with_env", span)?;
+    let env = crate::natives::arg(args, 2, "std.process.run_with_env")?;
     let mut overlays = Vec::with_capacity(0);
     if let Value::Array(items) = env {
         for v in items.iter() {
@@ -95,7 +111,6 @@ pub(crate) fn process_run_with_env(
         }
     }
     let env_json = serde_json::to_string(&overlays).unwrap();
-    let argv_json = serde_json::to_string(&argv).unwrap();
     let mut err: c_int = 0;
     let cv = unsafe {
         zz_process_run_with_env(
@@ -131,11 +146,15 @@ pub(crate) fn process_spawn(
     _span: Span,
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.spawn")?;
-    let argv = crate::natives::arg(args, 1, "std.process.spawn", _span)?;
-    let argv_json = serde_json::to_string(&argv).unwrap();
+    let argv = crate::natives::arg(args, 1, "std.process.spawn")?;
+    let argv_json = argv_to_json(argv, "std.process.spawn", _span)?;
     let mut err: c_int = 0;
     let cv = unsafe {
-        zz_process_spawn(cvalue_str(cmd.as_bytes()), cvalue_str(argv_json.as_bytes()), &mut err)
+        zz_process_spawn(
+            cvalue_str(cmd.as_bytes()),
+            cvalue_str(argv_json.as_bytes()),
+            &mut err,
+        )
     };
     if err != 0 {
         return Err(EvalError::new("std.process.spawn: failed", _span));
@@ -153,8 +172,11 @@ pub(crate) fn process_spawn_pty(
     span: Span,
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.spawn_pty")?;
-    let argv = crate::natives::arg(args, 1, "std.process.spawn_pty", span)?;
-    let slave_fd = match args.get(2) {
+    let argv = crate::natives::arg(args, 1, "std.process.spawn_pty")?;
+    // Serialize argv before borrowing args again for slave_fd (arg() returns
+    // a reference tied to args, so the mutable borrow must end first).
+    let argv_json = argv_to_json(argv, "std.process.spawn_pty", span)?;
+    let _slave_fd = match args.get(2) {
         Some(Value::Int(n)) => *n as i32,
         other => {
             return Err(EvalError::new(
@@ -165,10 +187,13 @@ pub(crate) fn process_spawn_pty(
             ))
         }
     };
-    let argv_json = serde_json::to_string(&argv).unwrap();
     let mut err: c_int = 0;
     let cv = unsafe {
-        zz_process_spawn(cvalue_str(cmd.as_bytes()), cvalue_str(argv_json.as_bytes()), &mut err)
+        zz_process_spawn(
+            cvalue_str(cmd.as_bytes()),
+            cvalue_str(argv_json.as_bytes()),
+            &mut err,
+        )
     };
     if err != 0 {
         return Err(EvalError::new("std.process.spawn_pty: failed", span));
@@ -207,7 +232,10 @@ pub(crate) fn process_wait(
             Value::Str(parts[2].to_string().into()),
         ])))
     } else {
-        Err(EvalError::new("std.process.wait: invalid result".to_string(), span))
+        Err(EvalError::new(
+            "std.process.wait: invalid result".to_string(),
+            span,
+        ))
     }
 }
 

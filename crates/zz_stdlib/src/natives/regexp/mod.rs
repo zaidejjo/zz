@@ -58,13 +58,8 @@ pub(crate) fn regexp_is_match(
     let h = expect_regexp(args, 0, "std.regexp.is_match", span)?;
     let s = expect_str(args, 1, "std.regexp.is_match")?;
     let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_regexp_is_match(
-            CValue::int(h as i64),
-            cvalue_str(s.as_bytes()),
-            &mut err,
-        )
-    };
+    let cv =
+        unsafe { zz_regexp_is_match(CValue::int(h as i64), cvalue_str(s.as_bytes()), &mut err) };
     if err != 0 {
         return Err(EvalError::new(
             "std.regexp.is_match: regexp handle is no longer valid".to_string(),
@@ -82,13 +77,7 @@ pub(crate) fn regexp_find(
     let h = expect_regexp(args, 0, "std.regexp.find", span)?;
     let s = expect_str(args, 1, "std.regexp.find")?;
     let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_regexp_find(
-            CValue::int(h as i64),
-            cvalue_str(s.as_bytes()),
-            &mut err,
-        )
-    };
+    let cv = unsafe { zz_regexp_find(CValue::int(h as i64), cvalue_str(s.as_bytes()), &mut err) };
     if err != 0 {
         return Err(EvalError::new(
             "std.regexp.find: regexp handle is no longer valid".to_string(),
@@ -132,13 +121,8 @@ pub(crate) fn regexp_captures(
     let h = expect_regexp(args, 0, "std.regexp.captures", span)?;
     let s = expect_str(args, 1, "std.regexp.captures")?;
     let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_regexp_captures(
-            CValue::int(h as i64),
-            cvalue_str(s.as_bytes()),
-            &mut err,
-        )
-    };
+    let cv =
+        unsafe { zz_regexp_captures(CValue::int(h as i64), cvalue_str(s.as_bytes()), &mut err) };
     if err != 0 {
         return Err(EvalError::new(
             "std.regexp.captures: regexp handle is no longer valid".to_string(),
