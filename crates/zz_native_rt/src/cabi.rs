@@ -123,6 +123,14 @@ extern "C" {
     pub fn zz_value_release(v: CValue);
     /// Release a boxed `zz_value` owned by a variant payload (`Zz_box`).
     pub fn zz_vbox_release(payload: *mut CValue);
+    /// Value equality comparison (core.c-only symbol).
+    pub fn zz_values_equal(a: CValue, b: CValue) -> c_int;
+    /// Retain a db handle (core.c-only symbol).
+    pub fn zz_db_retain_handle(db: *mut c_void);
+    /// Current time in ms (core.c-only symbol).
+    pub fn zz_time_now_ms(unused: CValue, err: *mut c_int) -> CValue;
+    /// Sleep for ms (core.c-only symbol).
+    pub fn zz_time_sleep_ms(ms: CValue, err: *mut c_int) -> CValue;
 }
 
 /// Build a `ZZ_STR` from Rust bytes via the runtime allocator.
