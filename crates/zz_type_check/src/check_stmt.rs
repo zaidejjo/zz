@@ -662,13 +662,15 @@ fn check_stmt_destructure(checker: &mut Checker, pat: &Pattern, value: &Expr) ->
         }
     }
     if has_or(pat) {
-        checker.errors.push(
-            error_at(
-                "or-patterns (`|`) are only allowed in match arms",
-                pat.span(),
-            )
-            .with_code(ErrorCode(63)),
-        );
+        let mut diag = DiagKind::PatternDoesNotMatchScrutinee {
+            pattern: "|".into(),
+            ty: "match arm".into(),
+            span: pat.span(),
+            custom_message: Some("or-patterns (`|`) are only allowed in match arms".into()),
+        }
+        .into_raw();
+        diag.span = Some(pat.span());
+        checker.errors.push(diag);
     }
     // #518: `a, b := f(b)` re-declares the body-scoped `b` from
     // the untouched outer value every iteration, exactly like the

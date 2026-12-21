@@ -1,7 +1,9 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
 use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
-use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt, Severity};
+use zz_diag_core::{
+    error_at, warning_at, DiagKind, ErrorCode, FixIt, LintGroup, LintLevel, Severity,
+};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;
@@ -1095,12 +1097,16 @@ impl TypeCheckOps for Checker {
                             .enum_variant_payload(&canonical_head, &variant, *span)
                             .is_some_and(|p| p.is_some())
                         {
-                            self.errors.push(error_at(
-                                format!(
+                            let mut diag = DiagKind::EnumVariantHoldsAValue {
+                                variant: format!("{canonical_head}.{variant}"),
+                                span: *span,
+                                custom_message: Some(format!(
                                     "variant `{canonical_head}.{variant}` holds a value: construct it as `{canonical_head}.{variant}(...)`"
-                                ),
-                                *span,
-                            ).with_code(ErrorCode(67)));
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(*span);
+                            self.errors.push(diag);
                         }
                         if canonical_head.contains('.') {
                             self.used_names.insert(canonical_head.clone());
@@ -3752,11 +3758,16 @@ impl TypeCheckOps for Checker {
                 None
             }
             (other, vname) => {
-                let mut diag = error_at(
-                    format!("pattern `.{vname}` does not match a value of type `{other}`"),
+                let mut diag = DiagKind::PatternDoesNotMatchScrutinee {
+                    pattern: format!(".{vname}"),
+                    ty: format!("{other}"),
                     span,
-                )
-                .with_code(ErrorCode(63));
+                    custom_message: Some(format!(
+                        "pattern `.{vname}` does not match a value of type `{other}`"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
                 // Sherlock hints: point at the right variant family
                 // for the scrutinee type (#247 follow-up).
                 let hint: Option<String> = match (other, vname) {
@@ -3951,12 +3962,16 @@ impl TypeCheckOps for Checker {
         // Non-exhaustive: report each missing constructor as a named witness.
         for w in analysis.missing.iter() {
             let snippet = exhaustive::pat_snippet(w);
-            let mut diag = error_at(
-                format!("non-exhaustive match: pattern `{snippet}` not covered"),
+            let mut diag = DiagKind::NonExhaustiveMatch {
+                scrutinee_ty: format!("{st}"),
                 span,
-            )
-            .with_code(ErrorCode(4))
-            .with_note(format!("add arm(s) for {snippet} or a `_` wildcard arm"));
+                custom_message: Some(format!(
+                    "non-exhaustive match: pattern `{snippet}` not covered"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_note(format!("add arm(s) for {snippet} or a `_` wildcard arm"));
             if guard_note {
                 diag = diag.with_note(format!(
                     "the arm covering `{snippet}` is guarded, so it does not count toward exhaustiveness"
@@ -3973,14 +3988,23 @@ impl TypeCheckOps for Checker {
         }
 
         // Redundant arms: each unreachable arm reported exactly once.
+        // Respect the Match lint level: Allow suppresses, Deny upgrades to Error.
         for &i in &analysis.redundant {
-            self.errors.push(
-                warning_at(
-                    "unreachable match arm: already covered by an earlier arm",
-                    arms[i].pat.span(),
-                )
-                .with_code(ErrorCode(5)),
-            );
+            if !self.levels.is_enabled(LintGroup::Match) {
+                continue;
+            }
+            let mut diag = DiagKind::RedundantArm {
+                span: arms[i].pat.span(),
+                custom_message: Some(
+                    "unreachable match arm: already covered by an earlier arm".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(arms[i].pat.span());
+            if self.levels.level_for(LintGroup::Match) == LintLevel::Deny {
+                diag = diag.with_severity(Severity::Error);
+            }
+            self.errors.push(diag);
         }
     }
 
@@ -4052,18 +4076,20 @@ impl TypeCheckOps for Checker {
                 // tuple element; single payloads accept exactly one.
                 if let Type::Tuple(elem_types) = &pty {
                     if args.len() != elem_types.len() {
-                        self.errors.push(
-                            error_at(
-                                format!(
+                        let mut diag = DiagKind::EnumVariantArgumentCount {
+                            variant: variant.to_string(),
+                            expected: elem_types.len(),
+                            found: args.len(),
+                            span,
+                            custom_message: Some(format!(
                                 "variant `{enum_name}.{variant}` takes {} arguments but {} given",
                                 elem_types.len(),
-                                args.len(),
-                            ),
-                                span,
-                            )
-                            .with_code(ErrorCode(68))
-                            .with_code(ErrorCode(68)),
-                        );
+                                args.len()
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        self.errors.push(diag);
                         for arg in args {
                             self.check_expr(arg);
                         }
@@ -4077,17 +4103,19 @@ impl TypeCheckOps for Checker {
                         }
                     }
                 } else if args.len() != 1 {
-                    self.errors.push(
-                        error_at(
-                            format!(
-                                "variant `{enum_name}.{variant}` takes 1 argument but {} given",
-                                args.len(),
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(68))
-                        .with_code(ErrorCode(68)),
-                    );
+                    let mut diag = DiagKind::EnumVariantArgumentCount {
+                        variant: variant.to_string(),
+                        expected: 1,
+                        found: args.len(),
+                        span,
+                        custom_message: Some(format!(
+                            "variant `{enum_name}.{variant}` takes 1 argument but {} given",
+                            args.len(),
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                     for arg in args {
                         self.check_expr(arg);
                     }
@@ -4101,17 +4129,19 @@ impl TypeCheckOps for Checker {
             }
             None => {
                 if !args.is_empty() || !named.is_empty() {
-                    self.errors.push(
-                        error_at(
-                            format!(
-                                "variant `{enum_name}.{variant}` takes no arguments but {} given",
-                                args.len() + named.len(),
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(68))
-                        .with_code(ErrorCode(68)),
-                    );
+                    let mut diag = DiagKind::EnumVariantArgumentCount {
+                        variant: variant.to_string(),
+                        expected: 0,
+                        found: args.len() + named.len(),
+                        span,
+                        custom_message: Some(format!(
+                            "variant `{enum_name}.{variant}` takes no arguments but {} given",
+                            args.len() + named.len(),
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                 }
             }
         }

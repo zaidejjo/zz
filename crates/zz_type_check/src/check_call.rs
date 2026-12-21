@@ -1071,15 +1071,17 @@ fn check_call_path_variant_payload(
     call_node: NodeId,
 ) -> Option<Type> {
     if args.is_empty() {
-        checker.errors.push(error_at(
-            format!(
-                "variant `{canonical_head}.{variant}` holds a value: pass it before the method arguments (e.g. `{canonical_head}.{variant}(v).{method}(...)`)"
-            ),
+        let mut diag = DiagKind::EnumVariantHoldsAValue {
+            variant: format!("{canonical_head}.{variant}"),
             span,
-        )
-        .with_code(ErrorCode(67)));
-        let (gen_vars, _) = checker.fresh_enum_vars(canonical_head);
-        return Some(Type::Enum(canonical_head.to_string(), gen_vars));
+            custom_message: Some(format!(
+                "variant `{canonical_head}.{variant}` holds a value: pass it before the method arguments (e.g. `{canonical_head}.{variant}(v).{method}(...)`)"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
+        return None;
     }
     let (gen_vars, gen_map) = checker.fresh_enum_vars(canonical_head);
     let at = checker.check_expr(&args[0]);

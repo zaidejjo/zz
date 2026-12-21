@@ -83,9 +83,11 @@ pub enum DiagKind {
     NonExhaustiveMatch {
         scrutinee_ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     RedundantArm {
         span: Span,
+        custom_message: Option<String>,
     },
     UnusedVar {
         name: String,
@@ -301,6 +303,7 @@ pub enum DiagKind {
         pattern: String,
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CannotPrintFunctionValue {
         span: Span,
@@ -317,12 +320,14 @@ pub enum DiagKind {
     EnumVariantHoldsAValue {
         variant: String,
         span: Span,
+        custom_message: Option<String>,
     },
     EnumVariantArgumentCount {
         variant: String,
         expected: usize,
         found: usize,
         span: Span,
+        custom_message: Option<String>,
     },
     NestedFunctionNotSupported {
         span: Span,
@@ -429,9 +434,11 @@ impl DiagKind {
             DiagKind::NonExhaustiveMatch {
                 scrutinee_ty: "Option<int>".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::RedundantArm {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnusedVar {
                 name: "x".into(),
@@ -647,6 +654,7 @@ impl DiagKind {
                 pattern: ".ok(v)".into(),
                 ty: "Option<int>".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CannotPrintFunctionValue {
                 span: Span::new(0, 3),
@@ -663,12 +671,14 @@ impl DiagKind {
             DiagKind::EnumVariantHoldsAValue {
                 variant: "IntLit".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::EnumVariantArgumentCount {
                 variant: "Point".into(),
                 expected: 2,
                 found: 3,
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::NestedFunctionNotSupported {
                 span: Span::new(0, 3),
@@ -882,10 +892,20 @@ impl DiagKind {
                 }
                 "unreachable code".into()
             }
-            DiagKind::NonExhaustiveMatch { scrutinee_ty, .. } => {
+            DiagKind::NonExhaustiveMatch {
+                scrutinee_ty,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("non-exhaustive match: not all `{scrutinee_ty}` values are covered")
             }
-            DiagKind::RedundantArm { .. } => {
+            DiagKind::RedundantArm { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "unreachable pattern: this arm can never be reached".into()
             }
             DiagKind::UnusedVar { name, .. } => format!("unused variable `{name}`"),
@@ -1038,7 +1058,15 @@ impl DiagKind {
             DiagKind::MatchGuardNotNativeEvaluatable { .. } => {
                 "match guard not native-evaluable".into()
             }
-            DiagKind::PatternDoesNotMatchScrutinee { pattern, ty, .. } => {
+            DiagKind::PatternDoesNotMatchScrutinee {
+                pattern,
+                ty,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("pattern `{pattern}` does not match scrutinee type `{ty}`")
             }
             DiagKind::CannotPrintFunctionValue { .. } => "cannot print a function value".into(),
@@ -1058,17 +1086,30 @@ impl DiagKind {
                 }
                 format!("method `{method}` takes no arguments")
             }
-            DiagKind::EnumVariantHoldsAValue { variant, .. } => {
+            DiagKind::EnumVariantHoldsAValue {
+                variant,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("enum variant `{variant}` holds a value")
             }
             DiagKind::EnumVariantArgumentCount {
                 variant,
                 expected,
                 found,
+                custom_message,
                 ..
-            } => format!(
-                "enum variant `{variant}` argument count: expected {expected}, found {found}"
-            ),
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!(
+                    "enum variant `{variant}` argument count: expected {expected}, found {found}"
+                )
+            }
             DiagKind::NestedFunctionNotSupported { custom_message, .. } => {
                 if let Some(msg) = custom_message {
                     return msg.clone();
@@ -1118,7 +1159,8 @@ impl DiagKind {
             | DiagKind::UnusedField { .. }
             | DiagKind::UnusedVariant { .. }
             | DiagKind::UnusedAlias { .. }
-            | DiagKind::UnusedConst { .. } => Severity::Warning,
+            | DiagKind::UnusedConst { .. }
+            | DiagKind::RedundantArm { .. } => Severity::Warning,
             _ => Severity::Error,
         }
     }
