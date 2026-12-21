@@ -44,8 +44,13 @@ void zz_cabi_missing(void) { abort(); }
 #pragma comment(linker, "/alternatename:zz_bytes_new=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_bytes_view=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_value_release=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_vbox_release=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_vbox_take=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_dict_new=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_index_set=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_db_release_handle=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_release_file_handle=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_closure_release=zz_cabi_missing")
 
 #else /* GNU-compatible Windows toolchains (weak definitions) */
 
@@ -65,7 +70,21 @@ ZZ_CABI_FALLBACK(zz_str_view)
 ZZ_CABI_FALLBACK(zz_bytes_new)
 ZZ_CABI_FALLBACK(zz_bytes_view)
 ZZ_CABI_FALLBACK(zz_value_release)
+ZZ_CABI_FALLBACK(zz_vbox_release)
+ZZ_CABI_FALLBACK(zz_vbox_take)
 ZZ_CABI_FALLBACK(zz_dict_new)
 ZZ_CABI_FALLBACK(zz_index_set)
+
+// Proper-signature weak stubs for core.c-only symbols referenced by
+// collections.c's zz_release(). Only ever hit if collections.c is linked
+// without core.c — abort loudly so it's caught rather than silently UB.
+void zz_db_release_handle(void *db) __attribute__((weak));
+void zz_db_release_handle(void *db) { (void)db; abort(); }
+
+void zz_release_file_handle(void *v) __attribute__((weak));
+void zz_release_file_handle(void *v) { (void)v; abort(); }
+
+void zz_closure_release(void *v) __attribute__((weak));
+void zz_closure_release(void *v) { (void)v; abort(); }
 
 #endif
