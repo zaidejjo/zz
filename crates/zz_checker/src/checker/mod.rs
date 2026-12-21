@@ -1526,8 +1526,13 @@ fn check_program_impl(
                 continue;
             }
             checker.errors.push(
-                zz_diag_core::warning(format!("unused struct field `{sname}.{fname}`"))
-                    .with_note("field is never read"),
+                DiagKind::UnusedField {
+                    struct_name: sname.clone(),
+                    field: fname.clone(),
+                    span: Span::new(0, 0),
+                    custom_message: None,
+                }
+                .into_raw(),
             );
         }
     }
@@ -1541,10 +1546,14 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!("unused struct `{sname}`"))
-                .with_note("struct is never used"),
-        );
+        let mut diag = DiagKind::UnusedStruct {
+            name: sname.clone(),
+            span: Span::new(0, 0),
+            custom_message: None,
+        }
+        .into_raw();
+        diag = diag.with_note("struct is never used");
+        checker.errors.push(diag);
     }
 
     // Emit unused enum warnings. An enum that is never used as a type
@@ -1587,12 +1596,16 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!(
+        let mut diag = DiagKind::UnusedAlias {
+            name: name.clone(),
+            span: Span::new(0, 0),
+            custom_message: Some(format!(
                 "unused type alias `{name}`, consider prefixing with `_{name}` or removing it"
-            ))
-            .with_note("type alias is never referenced"),
-        );
+            )),
+        }
+        .into_raw();
+        diag = diag.with_note("type alias is never referenced");
+        checker.errors.push(diag);
     }
 
     // Emit unused const warnings. A const that is never read is dead code.
@@ -1604,12 +1617,16 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!(
+        let mut diag = DiagKind::UnusedConst {
+            name: cname.clone(),
+            span: Span::new(0, 0),
+            custom_message: Some(format!(
                 "unused const `{cname}`, consider prefixing with `_{cname}` or removing it"
-            ))
-            .with_note("const is never read"),
-        );
+            )),
+        }
+        .into_raw();
+        diag = diag.with_note("const is never read");
+        checker.errors.push(diag);
     }
 
     // Emit unused impl method warnings. An impl method that is never called

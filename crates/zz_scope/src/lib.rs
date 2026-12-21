@@ -1,7 +1,7 @@
 //! Scope management and variable lookup.
 
 use zz_checker_core::{Checker, DefinedBinding};
-use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::{common_prefix_len_ci, suggest_all, suggest_dotted, suggest_ranked, suggest_top3};
@@ -255,20 +255,17 @@ impl ScopeOps for Checker {
                 && !display.starts_with('_')
             {
                 let fixit_name = format!("_{display}");
-                self.errors.push(
-                    warning_at(
-                        format!(
-                            "unused variable `{display}` is never read, consider prefixing with `_{display}`"
-                        ),
-                        binding.span,
-                    )
-                    .with_code(ErrorCode(37))
-                    .with_fixit(FixIt::safe(
-                        binding.span,
-                        fixit_name,
-                        "rename to",
+                let mut diag = DiagKind::UnusedVar {
+                    name: display.to_string(),
+                    span: binding.span,
+                    custom_message: Some(format!(
+                        "unused variable `{display}` is never read, consider prefixing with `_{display}`"
                     )),
-                );
+                }
+                .into_raw();
+                diag.span = Some(binding.span);
+                diag = diag.with_fixit(FixIt::safe(binding.span, fixit_name, "rename to"));
+                self.errors.push(diag);
             }
         }
     }
@@ -396,11 +393,14 @@ impl ScopeOps for Checker {
                     })
                 });
             if !used {
-                self.errors.push(
-                    warning_at(format!("unused import `{alias}`"), *span)
-                        .with_code(ErrorCode(38))
-                        .with_note("remove this import or use it in the program"),
-                );
+                let mut diag = DiagKind::UnusedImport {
+                    path: alias.clone(),
+                    span: *span,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                diag = diag.with_note("remove this import or use it in the program");
+                self.errors.push(diag);
             }
         }
     }

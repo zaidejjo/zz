@@ -92,6 +92,7 @@ pub enum DiagKind {
     UnusedVar {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnusedImport {
         path: String,
@@ -104,11 +105,13 @@ pub enum DiagKind {
     UnusedStruct {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnusedField {
         struct_name: String,
         field: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnusedVariant {
         enum_name: String,
@@ -118,6 +121,7 @@ pub enum DiagKind {
     UnusedAlias {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     ModuleNotFound {
         path: String,
@@ -242,6 +246,7 @@ pub enum DiagKind {
     UnusedConst {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     // --- codes 48–59 ----------------------------------------------------------
     AmbiguousImport {
@@ -443,6 +448,7 @@ impl DiagKind {
             DiagKind::UnusedVar {
                 name: "x".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnusedImport {
                 path: "std.math".into(),
@@ -455,11 +461,13 @@ impl DiagKind {
             DiagKind::UnusedStruct {
                 name: "Circle".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnusedField {
                 struct_name: "Point".into(),
                 field: "y".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnusedVariant {
                 enum_name: "E".into(),
@@ -469,6 +477,7 @@ impl DiagKind {
             DiagKind::UnusedAlias {
                 name: "Id".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::ModuleNotFound {
                 path: "std.nope".into(),
@@ -593,6 +602,7 @@ impl DiagKind {
             DiagKind::UnusedConst {
                 name: "MAX".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // codes 48–59
             DiagKind::AmbiguousImport {
@@ -908,17 +918,52 @@ impl DiagKind {
                 }
                 "unreachable pattern: this arm can never be reached".into()
             }
-            DiagKind::UnusedVar { name, .. } => format!("unused variable `{name}`"),
+            DiagKind::UnusedVar {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unused variable `{name}`")
+            }
             DiagKind::UnusedImport { path, .. } => format!("unused import `{path}`"),
             DiagKind::UnusedFunc { name, .. } => format!("unused function `{name}`"),
-            DiagKind::UnusedStruct { name, .. } => format!("unused struct `{name}`"),
+            DiagKind::UnusedStruct {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unused struct `{name}`")
+            }
             DiagKind::UnusedField {
-                struct_name, field, ..
-            } => format!("unused struct field `{struct_name}.{field}`"),
+                struct_name,
+                field,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unused struct field `{struct_name}.{field}`")
+            }
             DiagKind::UnusedVariant {
                 enum_name, variant, ..
             } => format!("unused enum variant `{enum_name}::{variant}`"),
-            DiagKind::UnusedAlias { name, .. } => format!("unused type alias `{name}`"),
+            DiagKind::UnusedAlias {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unused type alias `{name}`")
+            }
             DiagKind::ModuleNotFound { path, .. } => format!("module not found `{path}`"),
             DiagKind::CircularImport { path, .. } => format!("circular import involving `{path}`"),
             // codes 3, 7, 8, 9, 11
@@ -1012,7 +1057,16 @@ impl DiagKind {
                 format!("invalid operand for unary operator `{op}` on type `{ty}`")
             }
             // code 41
-            DiagKind::UnusedConst { name, .. } => format!("unused const `{name}`"),
+            DiagKind::UnusedConst {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unused const `{name}`")
+            }
             // codes 48–59
             DiagKind::AmbiguousImport { name, .. } => {
                 format!("ambiguous import: name `{name}` conflicts with another binding")
