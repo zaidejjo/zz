@@ -19,53 +19,85 @@
 fn main() {
     println!("cargo:rerun-if-changed=cabi_fallback.c");
     println!("cargo:rerun-if-changed=build.rs");
-    // C runtime sources that define the strong `zz_vbox_release`,
-    // `zz_variant_ok`, `zz_variant_err`, etc. overridden at link time by
-    // weak stubs in cabi_fallback.c.
-    for src in ["collections.c", "strings.c", "memory.c"] {
-        let path = format!("../zz_codegen_runtime/src/runtime/{src}");
-        println!("cargo:rerun-if-changed={path}");
-    }
 
-    // 1) Cabi fallback shim (weak stubs).
-    let mut fallback = cc::Build::new();
-    fallback
+    let mut build = cc::Build::new();
+    build
         .file("cabi_fallback.c")
         .warnings(false)
+        // We emit the link directives ourselves so the archive can be
+        // whole-archived (cc's default `-l static=` would let the linker
+        // drop the object, and the fallback directives with it).
         .cargo_metadata(false);
-    if let Err(_e) = fallback.try_compile("zz_cabi_fallback") {
+
+    // Compile the real C runtime so VM can link real zz_str_new/zz_str_view/…
+    // instead of the weak aborting cabi_fallback.c stubs. This makes the C
+    // implementation the single source of truth for both engines.
+    // Prepend RUNTIME_H so all type declarations (zz_value, etc.) are
+    // visible before the module sources that use them.
+    // Use clang (GCC rejects the runtime's duplicate static __thread defs;
+    // clang accepts them as tentative definitions).
+    build.compiler("clang");
+    let combined = format!(
+        "{}\n{}",
+        zz_codegen_runtime::RUNTIME_H,
+        zz_codegen_runtime::RUNTIME_C
+    );
+    // RUNTIME_H/RUNTIME_C are already single TUs with quoted includes
+    // stripped (Phase A), so no re-stripping is needed here.
+    let mut stripped = combined;
+    // The C runtime defines its own `main()` which would conflict with the
+    // VM binary's entry point. Strip it out for VM linking.
+    stripped = strip_main_function(&stripped);
+    let out =
+        std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("zz_rt.c");
+    std::fs::write(&out, stripped).expect("write zz_rt C source");
+    build.file(&out);
+
+    if let Err(_e) = build.try_compile("zz_native_rt_c") {
         println!(
             "cargo:warning=zz_native_rt: no C compiler for the C runtime; \
              VM str-returning FFI natives will hit weak stubs"
         );
         return;
     }
-
-    // 2) Strong C runtime definitions (collections.c: zz_vbox_release,
-    // zz_variant_ok, zz_variant_err; memory.c: zz_value_release;
-    // strings.c: zz_str_new/zz_bytes_new). core.c has a pre-existing
-    // standalone redefinition bug and defines nothing tls.rs needs beyond
-    // these, so it is excluded per the plan's contingency.
-    let mut runtime = cc::Build::new();
-    runtime
-        .file("../zz_codegen_runtime/src/runtime/collections.c")
-        .file("../zz_codegen_runtime/src/runtime/strings.c")
-        .file("../zz_codegen_runtime/src/runtime/memory.c")
-        .warnings(false)
-        .cargo_metadata(false);
-    if let Err(_e) = runtime.try_compile("zz_cabi_runtime") {
-        println!(
-            "cargo:warning=zz_native_rt: no C compiler for the C runtime \
-             sources; VM binaries that call zz_vbox_release may fail with \
-             undefined symbol link errors"
-        );
-        return;
-    }
-
     let out_dir = std::env::var("OUT_DIR").unwrap_or_default();
     println!("cargo:rustc-link-search=native={out_dir}");
-    // Whole-archive: the fallback stubs only take effect when linked, and
-    // the strong runtime definitions override them at link time.
-    println!("cargo:rustc-link-lib=static:+whole-archive=zz_cabi_fallback");
-    println!("cargo:rustc-link-lib=static:+whole-archive=zz_cabi_runtime");
+    // Whole-archive: real C runtime symbols must be available to VM linkers.
+    println!("cargo:rustc-link-lib=static:+whole-archive=zz_native_rt_c");
+}
+
+/// Remove the C runtime's `main(int, char**)` function so it doesn't
+/// conflict with the VM binary's entry point. The rest of the runtime
+/// (constructors, refcounting, etc.) is kept intact.
+fn strip_main_function(src: &str) -> String {
+    // Find "int main(int argc, char **argv) {" at column 0.
+    let marker = "int main(int argc, char **argv) {";
+    let mut out = String::new();
+    let mut depth: i32 = 0;
+    let mut skipping = false;
+    for line in src.lines() {
+        if !skipping && line.trim_start() == marker {
+            skipping = true;
+            depth = 1; // the opening brace
+            continue;
+        }
+        if skipping {
+            for ch in line.chars() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            skipping = false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
