@@ -6,7 +6,9 @@
 
 use std::ffi::c_int;
 
-use zz_native_rt::cabi::{cvalue_to_string, CValue};
+use zz_native_rt::cabi::{
+    cvalue_str, cvalue_to_string, zz_value_release, CValue, TAG_RESULT_ERR, TAG_RESULT_OK,
+};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::expect_str;
@@ -52,15 +54,43 @@ pub(crate) fn uuid_v7(
     Ok(Value::Str(s.into()))
 }
 
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_uuid_parse(s: CValue, err: *mut c_int) -> CValue;
+}
+
 pub(crate) fn uuid_parse(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let s = expect_str(args, 0, "std.uuid.parse")?;
-    match zz_native_rt::uuid::parse(&s) {
-        Ok(u) => Ok(Value::Result(Box::new(Ok(Value::Str(u.into()))))),
-        Err(e) => Ok(Value::Result(Box::new(Err(Value::Str(e.into()))))),
+    let sv = cvalue_str(s.as_bytes());
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_uuid_parse(sv, &mut err) };
+    match cv.tag {
+        TAG_RESULT_OK => {
+            // SAFETY: `cv.payload` points to the boxed inner `CValue`.
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            let inner_s = cvalue_to_string(inner).unwrap_or_default();
+            // SAFETY: `zz_value_release` releases the boxed variant
+            // (inner string + box memory).
+            unsafe { zz_value_release(cv) };
+            Ok(Value::Result(Box::new(Ok(Value::Str(inner_s.into())))))
+        }
+        TAG_RESULT_ERR => {
+            // SAFETY: `cv.payload` points to the boxed inner `CValue`.
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            let inner_s = cvalue_to_string(inner).unwrap_or_default();
+            // SAFETY: `zz_value_release` releases the boxed variant
+            // (inner string + box memory).
+            unsafe { zz_value_release(cv) };
+            Ok(Value::Result(Box::new(Err(Value::Str(inner_s.into())))))
+        }
+        _ => Err(EvalError::new(
+            "std.uuid.parse: unexpected result variant",
+            _span,
+        )),
     }
 }
 

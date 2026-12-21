@@ -50,6 +50,16 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         // (single source of truth in zz_native_rt; #716).
         "std.uuid.v4" => Some("zz_uuid_v4"),
         "std.uuid.v7" => Some("zz_uuid_v7"),
+        "std.uuid.parse" => Some("zz_uuid_parse"),
+        "std.uuid.is_valid" => Some("zz_uuid_is_valid"),
+        // sys — canonical C implementation shared with VM via FFI
+        // (single source of truth in zz_native_rt).
+        "std.sys.os" => Some("zz_sys_os"),
+        "std.sys.arch" => Some("zz_sys_arch"),
+        "std.sys.cpu_count" => Some("zz_sys_cpu_count"),
+        "std.sys.hostname" => Some("zz_sys_hostname"),
+        "std.sys.total_mem" => Some("zz_sys_total_mem"),
+        "std.sys.avail_mem" => Some("zz_sys_avail_mem"),
         // Debug print preserving Option wrappers; returns its argument.
         "dbg" => Some("zz_dbg"),
         "len" => Some("zz_len"),
