@@ -229,6 +229,24 @@ pub fn build_native_units_with_sink(
         }
         acc
     };
+    // Reachable stdlib function names per namespace. The cache key must
+    // change when the set of needed functions changes: a unit cached for
+    // `json.len` alone must not be reused for a build that also needs
+    // `json.type`, else the latter is never lowered and is undefined.
+    let reachable_per_ns: HashMap<String, Vec<String>> = {
+        let mut acc: HashMap<String, Vec<String>> = HashMap::new();
+        for fname in &reach.funcs {
+            let ns = fname.split('.').next().unwrap_or("");
+            if ns_sources.contains_key(ns) {
+                acc.entry(ns.to_string()).or_default().push(fname.clone());
+            }
+        }
+        for v in acc.values_mut() {
+            v.sort();
+            v.dedup();
+        }
+        acc
+    };
     let ns_hashes: HashMap<String, u64> = ns_sources
         .iter()
         .map(|(ns, src)| {
@@ -236,6 +254,11 @@ pub fn build_native_units_with_sink(
             ns.hash(&mut h);
             src.hash(&mut h);
             build_stamp().hash(&mut h);
+            if let Some(fns) = reachable_per_ns.get(ns) {
+                for f in fns {
+                    f.hash(&mut h);
+                }
+            }
             (ns.clone(), h.finish())
         })
         .collect();
