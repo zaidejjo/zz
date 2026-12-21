@@ -298,6 +298,8 @@ impl Lowerer {
         }
     }
 
+    /// Emit one statement, bracketing it with `#line` directives when the
+    /// statement has a user source location.
     pub(crate) fn emit_stmt(
         &self,
         stmt: &Stmt,
@@ -305,6 +307,17 @@ impl Lowerer {
         out: &mut String,
         is_tail: bool,
     ) {
+        let loc = self.tp.source_locations.get(&stmt.node_id());
+        if let Some(loc) = loc {
+            super::push_line_directive(out, loc);
+        }
+        self.emit_stmt_inner(stmt, names, out, is_tail);
+        if loc.is_some() {
+            super::push_generated_line(out);
+        }
+    }
+
+    fn emit_stmt_inner(&self, stmt: &Stmt, names: &mut NameCtx, out: &mut String, is_tail: bool) {
         match stmt {
             Stmt::Decl {
                 ty, name, value, ..

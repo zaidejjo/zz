@@ -770,6 +770,9 @@ pub struct Lowerer {
     pub(crate) has_extern_plugin: bool,
     pub(crate) entry_main: String,
     pub(crate) tp: zz_hir::TypedProgram,
+    /// Source location of each top-level/impl function definition, keyed
+    /// by dotted function name, for `#line` directives.
+    pub(crate) fn_locations: HashMap<String, zz_hir::SourceLoc>,
     /// Result of escape analysis: maps spans to allocation classification.
     #[allow(dead_code)]
     pub(crate) escape: zz_hir::EscapeResult,
@@ -981,12 +984,40 @@ impl Lowerer {
         // consult `is_unboxed_struct` for layout decisions.
         let trait_impl_types: std::collections::HashSet<String> =
             tp.trait_impls.values().flatten().cloned().collect();
+        let mut fn_locations: HashMap<String, zz_hir::SourceLoc> = HashMap::new();
+        for stmt in tp.stmts() {
+            match stmt {
+                Stmt::Func { name, node_id, .. } => {
+                    if let Some(loc) = tp.source_locations.get(node_id) {
+                        fn_locations.insert(name.join("."), loc.clone());
+                    }
+                }
+                Stmt::Impl { name, methods, .. } => {
+                    let tname = name.join(".");
+                    for m in methods {
+                        if let Stmt::Func {
+                            name: mname,
+                            node_id,
+                            ..
+                        } = m
+                        {
+                            if let Some(loc) = tp.source_locations.get(node_id) {
+                                fn_locations
+                                    .insert(format!("{tname}.{}", mname.join(".")), loc.clone());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut lowerer = Lowerer {
             reachable_funcs,
             reachable_natives,
             has_extern_plugin: false,
             entry_main,
             tp,
+            fn_locations,
             escape,
             import_fn_aliases,
             import_ns_aliases,

@@ -691,6 +691,58 @@ match maybe(5) {
     }
 }
 
+/// Lowering with recorded source locations adds `#line` directives; clang
+/// must accept them inside functions and top-level glue.
+#[test]
+fn line_directives_pass_clang_syntax_check() {
+    let src = "func add(a: int, b: int) -> int {\n\
+                   return a + b\n\
+               }\n\
+               func main() {\n\
+                   println(add(1, 2))\n\
+               }\n";
+    let parsed = zz_frontend::parse(src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let res = zz_hir::build_program(
+        &parsed.program,
+        HashMap::new(),
+        stdlib_funcs(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    assert!(
+        !res.diagnostics
+            .iter()
+            .any(|d| d.severity == zz_frontend::diag::Severity::Error),
+        "{:?}",
+        res.diagnostics
+    );
+    let mut tp = res.program;
+    tp.source_locations = zz_hir::source_locations_for_program(&parsed.program, "src/main.zz", src);
+    let (pruned, reach) = zz_hir::dce(&tp, "main");
+    let c = Lowerer::new(
+        reach.funcs.clone(),
+        reach.natives.clone(),
+        "main".into(),
+        pruned,
+    )
+    .lower()
+    .source;
+    assert!(c.contains("#line 1 \"src/main.zz\""), "{c}");
+    assert!(c.contains("#line 4 \"src/main.zz\""), "{c}");
+    let opts = BuildOptions::dev();
+    if let Some(res) = compile::syntax_check(&c, &opts, None).expect("syntax check io") {
+        assert!(
+            res.ok,
+            "clang -fsyntax-only rejected C with #line directives:\n{}\n--- generated C ---\n{c}",
+            res.stderr
+        );
+    }
+}
+
 /// `len(arr)` over a runtime call, not a baked arity.
 ///
 /// After lowering, `len(x)` on a local is either a `zz_call_native1(zz_len,`

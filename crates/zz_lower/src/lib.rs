@@ -27,8 +27,57 @@ use zz_arena::Symbol;
 use zz_codegen_ffi::native_impl;
 use zz_codegen_runtime::{RUNTIME_C, RUNTIME_H};
 use zz_frontend::ast::{Expr, Pattern, Stmt};
+use zz_hir::SourceLoc;
 
 pub use context::{Lowerer, NameCtx};
+
+/// Pseudo-file reported for lowering-generated C outside user code.
+pub(crate) const GENERATED_LINE_FILE: &str = "<zz-generated>";
+
+/// Append `#line <line> "<file>"` at column 0 for a user source location.
+pub(crate) fn push_line_directive(out: &mut String, loc: &SourceLoc) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("#line ");
+    out.push_str(&loc.line.to_string());
+    out.push_str(" \"");
+    for ch in loc.file.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out.push_str("\"\n");
+}
+
+/// Restore the generated-C context after a user-code region.
+pub(crate) fn push_generated_line(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("#line 1 \"");
+    out.push_str(GENERATED_LINE_FILE);
+    out.push_str("\"\n");
+}
+
+impl Lowerer {
+    /// Append a top-level item's generated code bracketed by `#line`
+    /// directives when the item has a user source location.
+    pub(crate) fn push_top_located(&self, stmt: &Stmt, out: &mut String, code: &str) {
+        let loc = self.tp.source_locations.get(&stmt.node_id());
+        if let Some(loc) = loc {
+            push_line_directive(out, loc);
+        }
+        out.push_str(code);
+        if loc.is_some() {
+            push_generated_line(out);
+        }
+    }
+}
 
 // Internal helpers shared across the lowering submodules.
 pub(crate) use context::{
@@ -499,7 +548,7 @@ impl Lowerer {
                         out.push_str(&format!("    {gid}_len = 0;\n"));
                         out.push_str(&format!("    {gid}_cap = 0;\n"));
                         global_init_done.insert(zz_name.clone());
-                        body.push_str(&out);
+                        self.push_top_located(stmt, &mut body, &out);
                         continue;
                     }
                     // Struct-init fast path mirrors emit_stmt Decl.
@@ -514,7 +563,7 @@ impl Lowerer {
                             let boxed =
                                 self.emit_boxed_value(struct_name, value, &mut names, &mut out);
                             out.push_str(&format!("    {gid} = {boxed};\n"));
-                            body.push_str(&out);
+                            self.push_top_located(stmt, &mut body, &out);
                             global_init_done.insert(zz_name.clone());
                             continue;
                         }
@@ -568,7 +617,7 @@ impl Lowerer {
                         names.invalidate_array_len(zz_name);
                         names.invalidate_dict_len(zz_name);
                     }
-                    body.push_str(&out);
+                    self.push_top_located(stmt, &mut body, &out);
                 }
                 Stmt::Destructure { pat, value, .. } => {
                     // Top-level `(a, b) := rhs` binds module globals
@@ -583,7 +632,7 @@ impl Lowerer {
                         &mut out,
                         &mut global_init_done,
                     );
-                    body.push_str(&out);
+                    self.push_top_located(stmt, &mut body, &out);
                 }
                 other => {
                     let mut out = String::new();
@@ -648,7 +697,7 @@ impl Lowerer {
                 let mut out = String::new();
                 let val = self.emit_state_value(value, &mut names, &mut out);
                 self.emit_state_write(&gid, &flag, zz_name, &val, &mut out);
-                state_init.push_str(&out);
+                self.push_top_located(stmt, &mut state_init, &out);
             }
         }
         if !state_init.is_empty() {
@@ -1406,6 +1455,7 @@ mod link_need_tests {
             resolutions: Default::default(),
             module_origins: Default::default(),
             symbol_map,
+            source_locations: Default::default(),
         };
         (tp, reachable)
     }
@@ -1473,5 +1523,30 @@ mod link_need_tests {
             vec![("main", zz_checker::Type::Unit)],
         );
         assert!(super::needs_float_fmt(&tp, &reach));
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    #[test]
+    fn line_directive_escapes_file_name() {
+        let mut out = String::new();
+        push_line_directive(
+            &mut out,
+            &SourceLoc {
+                file: "a\\b\"c.zz".into(),
+                line: 7,
+            },
+        );
+        assert_eq!(out, "#line 7 \"a\\\\b\\\"c.zz\"\n");
+    }
+
+    #[test]
+    fn generated_line_restores_column_zero() {
+        let mut out = String::from("int x;");
+        push_generated_line(&mut out);
+        assert_eq!(out, "int x;\n#line 1 \"<zz-generated>\"\n");
     }
 }

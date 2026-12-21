@@ -435,8 +435,31 @@ static int f(void) {
             "parse errors: {:?}",
             parsed.errors
         );
+        build_reachable_from(&parsed.program)
+    }
+
+    /// Like [`build_reachable`], but also records source locations so the
+    /// lowering emits `#line` directives.
+    fn build_reachable_located(
+        src: &str,
+        file: &str,
+    ) -> (zz_hir::TypedProgram, zz_hir::ReachableSet) {
+        let parsed = zz_frontend::parse(src);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
+        let (mut pruned, reach) = build_reachable_from(&parsed.program);
+        pruned.source_locations = zz_hir::source_locations_for_program(&parsed.program, file, src);
+        (pruned, reach)
+    }
+
+    fn build_reachable_from(
+        program: &zz_frontend::ast::Program,
+    ) -> (zz_hir::TypedProgram, zz_hir::ReachableSet) {
         let res = zz_hir::build_program(
-            &parsed.program,
+            program,
             HashMap::new(),
             zz_stdlib::stdlib_funcs(),
             HashMap::new(),
@@ -524,6 +547,104 @@ static int f(void) {
                 panic!("single-TU output for corpus item {i} failed validation: {err}");
             }
             check_units(src);
+        }
+    }
+
+    #[test]
+    fn line_directives_map_user_code_and_restore() {
+        let src = "func add(a: int, b: int) -> int {\n\
+                       return a + b\n\
+                   }\n\
+                   \n\
+                   x := 1\n\
+                   println(x)\n\
+                   func main() {\n\
+                       println(add(1, 2))\n\
+                   }\n";
+        let (pruned, reach) = build_reachable_located(src, "src/main.zz");
+        let check = |source: &str, marker: Option<&str>| {
+            for expected in [
+                "#line 1 \"src/main.zz\"",
+                "#line 2 \"src/main.zz\"",
+                "#line 5 \"src/main.zz\"",
+                "#line 6 \"src/main.zz\"",
+                "#line 7 \"src/main.zz\"",
+                "#line 8 \"src/main.zz\"",
+                "#line 1 \"<zz-generated>\"",
+            ] {
+                assert!(
+                    source.contains(expected),
+                    "missing `{expected}` in lowered C:\n{source}"
+                );
+            }
+            // Directives must stay out of the embedded runtime boilerplate.
+            if let Some(marker) = marker {
+                let first_line = source.find("#line ").expect("no #line emitted");
+                let generated = source.find(marker).expect("generated-code marker missing");
+                assert!(
+                    first_line > generated,
+                    "#line directive leaked into the runtime boilerplate"
+                );
+            }
+            // Runtime conditionals are untouched.
+            assert!(source.contains("#if") || source.contains("#ifdef"));
+        };
+        let lowerer = crate::Lowerer::new(
+            reach.funcs.clone(),
+            reach.natives.clone(),
+            "main".into(),
+            pruned.clone(),
+        );
+        check(&lowerer.lower().source, Some("// ---- generated code ----"));
+        // Per-unit lowering emits the same directives inside its code units,
+        // never in a shared header.
+        let units = lowerer.lower_units("main", &HashMap::new());
+        for u in &units.units {
+            assert!(
+                !u.header.contains("#line "),
+                "unit `{}` header carries a #line directive",
+                u.ns
+            );
+        }
+        let all_code: String = units
+            .units
+            .iter()
+            .map(|u| format!("{}\n{}", u.header, u.code))
+            .collect();
+        check(&all_code, None);
+    }
+
+    #[test]
+    fn line_directives_cover_type_preambles() {
+        let src = "struct Point {\n\
+                       x: int,\n\
+                   }\n\
+                   enum Shape.. {\n\
+                       Circle(int),\n\
+                   }\n\
+                   func main() {\n\
+                       p := Point{x: 1}\n\
+                       println(p.x)\n\
+                   }\n";
+        let (pruned, reach) = build_reachable_located(src, "src/types.zz");
+        let lowerer = crate::Lowerer::new(
+            reach.funcs.clone(),
+            reach.natives.clone(),
+            "main".into(),
+            pruned,
+        );
+        let source = lowerer.lower().source;
+        for expected in [
+            "#line 1 \"src/types.zz\"",
+            "#line 4 \"src/types.zz\"",
+            "#line 7 \"src/types.zz\"",
+            "#line 8 \"src/types.zz\"",
+            "#line 9 \"src/types.zz\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing `{expected}` in lowered C:\n{source}"
+            );
         }
     }
 }

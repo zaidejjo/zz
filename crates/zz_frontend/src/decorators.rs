@@ -599,6 +599,7 @@ fn wrapper_func(
     span: Span,
     pub_: bool,
 ) -> Stmt {
+    let mut ids = crate::ast::NodeIdGen;
     let mut chain = path_expr(inner_name, span);
     // Bottom-up: the decorator closest to `func` applies first.
     for dec in decorators.iter().rev() {
@@ -642,7 +643,7 @@ fn wrapper_func(
         pub_: false,
         is_const: false,
         is_state: false,
-        node_id: NodeId::default(),
+        node_id: ids.next_id(),
     };
     let call = Expr::Call {
         callee: Box::new(Expr::Ident {
@@ -661,7 +662,7 @@ fn wrapper_func(
             Stmt::Return {
                 value: Some(call),
                 span: call_span,
-                node_id: NodeId::default(),
+                node_id: ids.next_id(),
             },
         ],
         span: call_span,
@@ -676,7 +677,7 @@ fn wrapper_func(
         span,
         pub_,
         decorators: Vec::new(),
-        node_id: NodeId::default(),
+        node_id: ids.next_id(),
     }
 }
 
