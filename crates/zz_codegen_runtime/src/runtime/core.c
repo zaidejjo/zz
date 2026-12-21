@@ -5166,7 +5166,7 @@ typedef struct {
 // so RSS tracks live connections, not capacity.
 static __thread Connection *t_conns = NULL;
 static __thread int t_nconns = 0;
-static int g_http_server_running = 0;
+static volatile int g_http_server_running = 0;
 
 
 
