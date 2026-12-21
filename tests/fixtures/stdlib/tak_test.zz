@@ -1,0 +1,14 @@
+// Scalar mutual-style recursion: `tak` takes three `int` params and returns
+// `int`. AOT must lower it to raw `int64_t` arithmetic; VM and native must
+// agree on the result.
+func tak(x: int, y: int, z: int) -> int {
+    return if x <= y {
+        z
+    } else {
+        tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y))
+    }
+}
+
+func main() {
+    println("m00={tak(12,6,0)}")
+}

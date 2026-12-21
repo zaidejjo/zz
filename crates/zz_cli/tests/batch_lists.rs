@@ -251,6 +251,10 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "c_runtime_b7_iter_filter.zz", true),
     ("stdlib", "c_runtime_b13_str_append.zz", true),
     ("stdlib", "chan_send_backpressure_test.zz", false),
+    // Scalar representation parity fixtures: all-int `fib`/`tak` that must
+    // lower to raw `int64_t` without `zz_value`.
+    ("stdlib", "fib_test.zz", true),
+    ("stdlib", "tak_test.zz", true),
 ];
 
 /// (category/file, reason). Everything strict outside regression/errors

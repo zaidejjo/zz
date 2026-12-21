@@ -1,0 +1,14 @@
+// Scalar recursion benchmark: `fib` is all-int (params + return are `int`),
+// so AOT must lower it to raw `int64_t` without any `zz_value` traffic, and
+// the VM and native engines must agree on the result.
+func fib(n: int) -> int {
+    return if n <= 1 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+func main() {
+    println("m00={fib(20)}")
+}

@@ -1073,6 +1073,10 @@ parity_strict!(parity_stdlib_shadow_test, "stdlib", "shadow_test.zz");
 // call's `self` back to `env[<module name>]`, so a global binding that
 // shares the module's name is no longer clobbered.
 parity_strict!(parity_stdlib_ns_collision, "stdlib", "ns_collision.zz");
+// Scalar representation: `fib`/`tak` are all-int programs that AOT must
+// lower to raw `int64_t` without `zz_value`, and VM/native must agree.
+parity_strict!(parity_stdlib_fib_test, "stdlib", "fib_test.zz");
+parity_strict!(parity_stdlib_tak_test, "stdlib", "tak_test.zz");
 parity_strict!(parity_syntax_destructuring, "syntax", "destructuring.zz");
 parity_strict!(
     parity_syntax_tuple_unboxed_struct,
