@@ -180,6 +180,10 @@ the build (debug or release) fails after still emitting `app.c` +
 build scripts next to the planned destination so the program can be
 built manually on a machine with Clang.
 
+When a Clang build fails, the generated C is preserved under
+`<ZZ_HOME>/errors/` (e.g. `~/.zz/cache/errors/<ts>-<pid>/`) for
+inspection. Set `ZZ_KEEP_FAILED_C=0` to disable; it is on by default.
+
 ### `zz run [--native|--bytecode] [<file.zz>]`
 
 `zz run` executes through the VM and leaves no build artifacts.

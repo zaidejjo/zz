@@ -2061,6 +2061,7 @@ pub fn build_release_prechecked(
 
     // Frontend: reuse a prechecked program (daemon path) or run the
     // full parse/type-check/DCE path (fresh `zz build` path).
+    let frontend_was_prechecked = prechecked.is_some();
     let (pruned, reach, main_key, user_float) = match prechecked {
         Some((pruned, reach, main_key, user_float)) => (pruned, reach, main_key, user_float),
         None => typed_program_for_phased(
@@ -2073,6 +2074,14 @@ pub fn build_release_prechecked(
             })),
         )?,
     };
+    // `plan()` above reset the step tracker. When the frontend was
+    // prechecked (`zz build` via `compile_frontend_once`, or the daemon),
+    // `Checking` already ran but `Optimizing` was never opened — open it
+    // here so codegen can close it via `CodegenBridge::generated`. The
+    // `None` path opens `Optimizing` inside `typed_program_for_phased`.
+    if frontend_was_prechecked {
+        obs.start(STEP_OPTIMIZING);
+    }
 
     // D5 R2: plain globals reachable from a `task.spawn` closure must be
     // `state`. Mirror the VM's whole-program check (main.rs:1329-1343) so

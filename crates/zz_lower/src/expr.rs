@@ -4100,7 +4100,7 @@ impl Lowerer {
             }
         }
 
-        let (cname, method_receiver): (String, Option<Expr>) = if let Some(resolved) =
+        let (mut cname, mut method_receiver): (String, Option<Expr>) = if let Some(resolved) =
             self.resolve_call_resolution(call_node, callee, names)
         {
             resolved
@@ -5081,6 +5081,20 @@ impl Lowerer {
         // directly from the capture arrays (`zz_spawn_ex`), skipping the
         // intermediate call-site rep (one malloc + a full make/dup layer
         // per spawn — the allocator traffic that dominated spawn bursts).
+        // A namespace-qualified std call like `json.len(j)` is recorded as a
+        // method call on the `json` namespace head, but `json` is not a value
+        // — it is a std module. Lower it as `std.json.len(j)` (no receiver),
+        // matching the checker's ungated `json.len` → `std.json.len`
+        // resolution. Only fires when the receiver head is not a local binding
+        // (locals shadow std namespaces) and the qualified native exists.
+        if let Some(Expr::Ident { name, .. }) = &method_receiver {
+            if names.lookup(name).is_none() && native_impl(&format!("std.{name}.{cname}")).is_some()
+            {
+                cname = format!("std.{name}.{cname}");
+                method_receiver = None;
+            }
+        }
+
         // Gated on the real stdlib spawn: receiver-free, arity 1, resolving
         // to the `zz_spawn` runtime fn. User methods named `spawn`, named
         // args, and non-literal closures keep the general path (identical

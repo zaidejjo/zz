@@ -1,3 +1,4 @@
+// features: array-literal, arrays, func-call, indexing, locals, print
 // Phase 8 differential fixture: in-bounds array access must check and run clean.
 func main() {
     a:[int] = [10, 20, 30]

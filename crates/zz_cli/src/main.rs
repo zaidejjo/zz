@@ -2391,15 +2391,16 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
         return emit_ir_cmd(args);
     }
     // Feature gates (#488): strip before positional-path parsing so the
-    // value never looks like a file, then thread into cache + loader.
-    let (features, _build_args) = extract_feature_flags(args)?;
+    // feature value never looks like a file, then thread the stripped
+    // args into flag/positional parsing and the cache + loader.
+    let (features, build_args) = extract_feature_flags(args)?;
 
     // Training args for `--full -- <program args>`: everything after the
     // first `--` belongs to the training run, never to flag parsing —
     // so the split happens before any flag is read. A bare `--` still
     // triggers the PGO pipeline (training with no args is valid).
-    let dashdash = args.iter().position(|a| a == "--");
-    let (flag_args, train_args) = split_train_args(args);
+    let dashdash = build_args.iter().position(|a| a == "--");
+    let (flag_args, train_args) = split_train_args(&build_args);
     let flag_args: Vec<String> = flag_args.to_vec();
 
     // `--daemon`: delegate the build to the long-lived compilation server.
@@ -2606,19 +2607,10 @@ fn build_cmd(args: &[String]) -> Result<(), String> {
         observer: zz_build::ObserverSlot::new(progress.clone()),
         ..rel
     };
-    let obs = zz_build::NoopObserver;
-    let entry_ns = std::path::Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let prog = zz_build::compile_frontend_once(p, &entry_ns, &features, &obs)
-        .map_err(|e| e.to_string())?;
-    let backend = zz_build::backend::NativeBackend::new(mode, rel);
-    let artifact = backend.compile(&prog).map_err(|e| e.to_string())?;
-    let dest = match &artifact {
-        zz_build::backend::Artifact::Native(path) => path.clone(),
-        _ => unreachable!("native backend produces a Native artifact"),
-    };
+    // `build_release` probes the build cache first and short-circuits on a
+    // hit (no frontend, no `[1/5]`), and otherwise runs the full pipeline
+    // through `rel.observer` (`progress`) so all five steps render.
+    let dest = zz_build::build_release(p, mode, &rel).map_err(|e| e.to_string())?;
     let meta = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     // A cache short-circuit never ran the pipeline: close step 5
     // explicitly so the output still names the published binary.
