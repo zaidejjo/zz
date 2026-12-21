@@ -4,19 +4,15 @@
 //! therefore blind to genuine leaks in new emitter code.
 //!
 //! Method: build a churn program (2000 outer iterations, each building
-//! then dropping a 100-element array) with `--dynamic` on both backends
-//! and run each under `ulimit -v` (address-space cap) + `timeout`.
+//! then dropping a 100-element array) with `--dynamic` on the HIR backend
+//! and run it under `ulimit -v` (address-space cap) + `timeout`.
 //! Steady-state use is KBs; the cap is 512MB, so only unbounded growth
 //! trips it (the kernel kills past the cap → nonzero exit → failure).
 //! Stdout must still match exactly (correctness and leak-freedom in
 //! one gate).
 //!
-//! The churn program nests `for`-in-`for`, so it also dogfoods #311 on
-//! the chunk backend.
-//!
 //! Unix-only: the cap is applied with `ulimit -v` under bash, which MSYS
-//! bash on Windows does not implement. The ASan leg covers leaks on the
-//! Linux x86_64 CI leg.
+//! bash on Windows does not implement.
 #![cfg(unix)]
 
 use std::path::PathBuf;
@@ -71,12 +67,10 @@ const EXPECTED: &str = "200000\n";
 // can reach it in 2000 generations.
 const CAP_KB: &str = "524288";
 
-fn build(dir: &std::path::Path, backend: &str, extra: &[&str]) {
+fn build(dir: &std::path::Path) {
     let f = dir.join("churn.zz");
     std::fs::write(&f, CHURN).unwrap();
-    let mut args = vec!["build", "--dynamic"];
-    args.extend(extra);
-    args.push(f.to_str().unwrap());
+    let args = vec!["build", "--dynamic", f.to_str().unwrap()];
     // Bound the build itself: a wedged toolchain (stale cache lock,
     // OOM-thrash) must fail loudly, never hang the suite forever.
     // `timeout` maps the kill to exit 124, caught by the assert below.
@@ -92,14 +86,14 @@ fn build(dir: &std::path::Path, backend: &str, extra: &[&str]) {
     assert_eq!(
         out.status.code().unwrap_or(-1),
         0,
-        "{backend} build failed:\n{}",
+        "build failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
 
-fn run_capped(dir: &std::path::Path, backend: &str) -> (i32, String) {
+fn run_capped(dir: &std::path::Path) -> (i32, String) {
     let bin = dir.join("churn");
-    assert!(bin.exists(), "{backend} binary missing");
+    assert!(bin.exists(), "churn binary missing");
     // `ulimit -v` applies to the shell's children; exec replaces the
     // shell so the cap binds exactly the test binary. `timeout` bounds
     // a genuine hang (a leak dies fast at the cap): fail loudly in
@@ -121,23 +115,17 @@ fn rss_no_unbounded_growth() {
         return;
     }
     let root = std::env::temp_dir().join(format!("zz-rss-{}", std::process::id()));
-    let mut outs = Vec::new();
-    for (backend, extra) in [("hir", &[][..]), ("chunk", &["--chunk"][..])] {
-        let dir = root.join(format!("churn_{backend}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        build(&dir, backend, extra);
-        let (code, stdout) = run_capped(&dir, backend);
-        assert_eq!(
-            code, 0,
-            "{backend}: exited {code} under a 512MB address-space cap (leak?)"
-        );
-        outs.push(stdout);
-    }
-    for (i, out) in outs.iter().enumerate() {
-        assert_eq!(
-            *out, EXPECTED,
-            "backend {i}: wrong sum (correctness broke under the cap): {out:?}"
-        );
-    }
+    let dir = root.join("churn");
+    std::fs::create_dir_all(&dir).unwrap();
+    build(&dir);
+    let (code, stdout) = run_capped(&dir);
+    assert_eq!(
+        code, 0,
+        "exited {code} under a 512MB address-space cap (leak?)"
+    );
+    assert_eq!(
+        stdout, EXPECTED,
+        "wrong sum (correctness broke under the cap): {stdout:?}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -2318,7 +2318,17 @@ impl Lowerer {
             Expr::StructInit {
                 name, fields, span, ..
             } => self.emit_struct_init(name, fields, *span, names, out),
-            Expr::Field { obj, name, .. } => {
+            Expr::Field {
+                obj, name, node_id, ..
+            } => {
+                // Phase 2: prefer the checker's recorded FieldIndex resolution
+                // over re-deriving the field slot via type inference.
+                if let Some(zz_checker::Resolution::FieldIndex { index, .. }) =
+                    self.tp.resolution(*node_id).cloned()
+                {
+                    let raw = self.emit_field_index(obj, name, index, names, out);
+                    return raw;
+                }
                 // SROA: if `obj` is a flat struct loop var (`p` in
                 // `for p in pts { sum += p.x }`), rewrite `p.x` to
                 // `({pts})[_idx].x` directly, eliminating the per-iteration
@@ -5385,7 +5395,7 @@ impl Lowerer {
                 }
             }
             // Auto-box if this argument is a scalar variable or struct field
-            let boxed = if let Expr::Ident { name, .. } = a {
+            let mut boxed = if let Expr::Ident { name, .. } = a {
                 let name_str = name.clone();
                 auto_box(&emitted, names.lookup_type(&name_str))
             } else if let Expr::Path { parts, .. } = a {
@@ -5525,6 +5535,13 @@ impl Lowerer {
                 // emissions through unchanged.
                 box_scalar_operand(a, names, &emitted)
             };
+            // Coercion: if the checker recorded an Int→Float coercion for this
+            // argument, wrap the emitted value with zz_float_cast.
+            if let Some(zz_checker::Resolution::Coercion { .. }) =
+                self.tp.resolution(a.node_id()).cloned()
+            {
+                boxed = format!("zz_float_cast({boxed})");
+            }
             arg_items.push(boxed);
         }
         // Restore void_context after argument emission.
@@ -6589,42 +6606,53 @@ impl Lowerer {
         named: &[(Ident, Expr)],
         names: &mut NameCtx,
     ) -> Option<String> {
-        // Only direct Ident callees can be inlined (Path/method callees are
-        // either natives or indirect dispatch).
-        let Expr::Ident { name, .. } = callee else {
-            return None;
+        // Resolve the callee to a dotted function name (`add` for same-module,
+        // `lib.add` for cross-module). Only direct callees inline:
+        //   - Expr::Ident  → same-module user function
+        //   - Expr::Path [2 parts] → cross-module user function (`mod.func`)
+        // Path/method/longer-path callees are natives or indirect dispatch.
+        let name: String = match callee {
+            Expr::Ident { name, .. } => name.as_str().to_string(),
+            Expr::Path { parts, .. } if parts.len() == 2 => {
+                let joined = parts.join(".");
+                // The module alias must not be bound to a local value (that
+                // would make `mod.func` a field access on a local object).
+                if names.lookup(&parts[0]).is_some() {
+                    return None;
+                }
+                joined
+            }
+            _ => return None,
         };
-        let name = name.as_str();
         // No named args: substitution gets complicated.
         if !named.is_empty() {
             return None;
         }
         // Callee must not be shadowed by a local binding.
-        if names.lookup(name).is_some() {
+        if names.lookup(name.as_str()).is_some() {
             return None;
         }
         // Must be a known user function.
-        if !self.reachable_funcs.contains(name) && !self.tp.funcs.contains_key(name) {
+        if !self.reachable_funcs.contains(name.as_str())
+            && !self.tp.funcs.contains_key(name.as_str())
+        {
             return None;
         }
         // Not an impl method (receiver handling too complex for simple inline).
-        if self.is_impl_method(name) {
+        if self.is_impl_method(&name) {
             return None;
         }
-        // Find the function body.
-        let (params, body) = self.find_body(name)?;
+        // Find the function body (find_body matches dotted names).
+        let (params, body) = self.find_body(&name)?;
         // ≤ 3 params, arity must match.
         if params.len() > 3 || params.len() != args.len() {
             return None;
         }
-        // Exactly 1 statement: `return <expr>`.
-        let [stmt] = body.stmts.as_slice() else {
-            return None;
-        };
-        let Stmt::Return {
+        let stmts = &body.stmts;
+        let Some(Stmt::Return {
             value: Some(ret_expr),
             ..
-        } = stmt
+        }) = stmts.last()
         else {
             return None;
         };
@@ -6632,17 +6660,92 @@ impl Lowerer {
         if !self.is_pure_expr(ret_expr, names) {
             return None;
         }
-        // Not recursive.
-        if mentions_ident(ret_expr, name) {
+        // Not recursive (mentions the full dotted callee name).
+        if mentions_ident(ret_expr, &name) {
             return None;
         }
-        // Substitute params with args and emit.
+        // Single-statement body: emit plain expression as before.
+        if stmts.len() == 1 {
+            let mut subst: std::collections::HashMap<String, Expr> =
+                std::collections::HashMap::new();
+            for (p, a) in params.iter().zip(args.iter()) {
+                subst.insert(p.name.name.clone(), a.clone());
+            }
+            let substituted = self.substitute_expr(ret_expr, &subst);
+            return Some(self.emit_expr(&substituted, names, &mut String::new()));
+        }
+        // Multi-statement body: all preceding statements must be pure
+        // (no calls with side effects, no match, no closures). Decl/assign
+        // of pure exprs are fine.
+        for stmt in &stmts[..stmts.len() - 1] {
+            if !self.is_pure_stmt(stmt, names) {
+                return None;
+            }
+        }
+        // Substitute params with args in every statement + return expr.
         let mut subst: std::collections::HashMap<String, Expr> = std::collections::HashMap::new();
         for (p, a) in params.iter().zip(args.iter()) {
             subst.insert(p.name.name.clone(), a.clone());
         }
-        let substituted = self.substitute_expr(ret_expr, &subst);
-        Some(self.emit_expr(&substituted, names, &mut String::new()))
+        let substituted_ret = self.substitute_expr(ret_expr, &subst);
+        // Emit preceding statements inline, then the return value (without
+        // trailing semicolon so it becomes the statement expression's value),
+        // all in a GCC/clang statement expression `({ ...; ret_expr })`.
+        let mut out: String = String::new();
+        for stmt in &stmts[..stmts.len() - 1] {
+            let substituted = self.substitute_stmt(stmt, &subst);
+            self.emit_stmt(&substituted, names, &mut out, false);
+        }
+        let ret_val = self.emit_expr(&substituted_ret, names, &mut String::new());
+        out.push_str(&format!("    {ret_val}"));
+        Some(format!("({{\n{out}\n}})"))
+    }
+
+    /// Check if a statement is side-effect-free (safe to inline).
+    ///
+    /// Conservative: decl/assign of pure expressions are pure; anything
+    /// that calls a function, mutates state, or contains a match/closure
+    /// is not.
+    fn is_pure_stmt(&self, stmt: &Stmt, names: &NameCtx) -> bool {
+        // Only Decl of a pure expression and pure Expr are safe to inline;
+        // everything else (control flow, assignments, imports, decls with
+        // impure initializers, etc.) conservatively rejects inlining.
+        match stmt {
+            Stmt::Decl { value, .. } => self.is_pure_expr(value, names),
+            Stmt::Expr(e) => self.is_pure_expr(e, names),
+            _ => false,
+        }
+    }
+
+    /// Substitute parameters with call arguments throughout a statement.
+    fn substitute_stmt(
+        &self,
+        stmt: &Stmt,
+        subst: &std::collections::HashMap<String, Expr>,
+    ) -> Stmt {
+        match stmt {
+            Stmt::Decl {
+                ty,
+                name,
+                value,
+                span,
+                pub_,
+                is_const,
+                is_state,
+                node_id,
+            } => Stmt::Decl {
+                ty: ty.clone(),
+                name: name.clone(),
+                value: self.substitute_expr(value, subst),
+                span: *span,
+                pub_: *pub_,
+                is_const: *is_const,
+                is_state: *is_state,
+                node_id: *node_id,
+            },
+            Stmt::Expr(e) => Stmt::Expr(self.substitute_expr(e, subst)),
+            other => other.clone(),
+        }
     }
 
     /// Check if an expression is side-effect-free (safe to inline).
@@ -7281,6 +7384,117 @@ impl Lowerer {
                     .map(|(_, p)| p.clone())
             })
             .flatten()
+    }
+
+    /// Emit a field access using the checker's pre-computed field index
+    /// (from `Resolution::FieldIndex`), avoiding a linear search through
+    /// the struct's field list.
+    fn emit_field_index(
+        &self,
+        obj: &Expr,
+        name: &str,
+        index: usize,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> String {
+        let obj_val = self.emit_expr(obj, names, out);
+        // Determine if the object is an unboxed struct: direct C field
+        // access (`({obj}).field`) vs boxed runtime access
+        // (`zz_object_get_field(&obj, "field")`).
+        let is_unboxed = match obj {
+            Expr::Index { .. } => false,
+            Expr::Ident { name: obj_name, .. } => names
+                .lookup_type(obj_name)
+                .map(|t| t.starts_with("zz_struct_"))
+                .unwrap_or(false),
+            Expr::StructInit { name: sname, .. } => self.is_unboxed_struct(sname),
+            Expr::Field { .. } | Expr::Path { .. } | Expr::Paren { .. } => {
+                let root_is_raw = {
+                    let mut cur = obj;
+                    loop {
+                        match cur {
+                            Expr::Paren { expr, .. } => cur = expr.as_ref(),
+                            Expr::Field { obj: inner, .. } => cur = inner.as_ref(),
+                            Expr::Path { parts, .. } => {
+                                break parts
+                                    .first()
+                                    .and_then(|b| names.lookup_type(b))
+                                    .map(|t| t.starts_with("zz_struct_"))
+                                    .unwrap_or(false);
+                            }
+                            Expr::Ident { name: b, .. } => {
+                                break names
+                                    .lookup_type(b)
+                                    .map(|t| t.starts_with("zz_struct_"))
+                                    .unwrap_or(false);
+                            }
+                            Expr::StructInit { name: s, .. } => {
+                                break self.is_unboxed_struct(s);
+                            }
+                            _ => break false,
+                        }
+                    }
+                };
+                if root_is_raw {
+                    if let Some(zz_checker::Type::Struct(sname, _)) = self.ty_at(names, obj.span())
+                    {
+                        self.is_unboxed_struct(sname)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if is_unboxed {
+            // Unboxed struct: direct C field access. Use the pre-computed
+            // field index to get the field C type without a linear search.
+            let field_ctype = self.ty_at(names, obj.span()).and_then(|ot| match ot {
+                zz_checker::Type::Struct(sname, _) => {
+                    if let Some(sig) = self.tp.structs.get(sname) {
+                        sig.fields.get(index).map(|(_, ft)| self.type_to_c(ft))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            });
+            // Follow embedded chain for promoted fields.
+            let raw = self
+                .ty_at(names, obj.span())
+                .and_then(|ot| match ot {
+                    zz_checker::Type::Struct(sname, _) => self
+                        .resolve_access_chain(sname, std::slice::from_ref(&name.to_string()))
+                        .map(|(chain, _)| {
+                            let mut acc = format!("({obj_val})");
+                            for p in &chain {
+                                acc = format!("({acc}).{p}");
+                            }
+                            acc
+                        }),
+                    _ => None,
+                })
+                .unwrap_or_else(|| format!("({obj_val}).{name}"));
+            auto_box(&raw, field_ctype.as_deref())
+        } else {
+            // Boxed object: use runtime function.
+            if let Expr::Ident { name: base, .. } = obj {
+                if let Some(cid) = names.lookup(base).map(str::to_string) {
+                    if is_simple_ident(&cid) {
+                        return format!("zz_object_get_field(&{cid}, \"{name}\")");
+                    }
+                }
+            }
+            if matches!(obj, Expr::Ident { .. }) && is_simple_ident(&obj_val) {
+                format!("zz_object_get_field(&{obj_val}, \"{name}\")")
+            } else {
+                let tmp = names.fresh("_field_obj");
+                out.push_str(&format!("    zz_value {tmp} = {obj_val};\n"));
+                format!("zz_object_get_field(&{tmp}, \"{name}\")")
+            }
+        }
     }
 
     /// Lower a struct literal, distributing flattened (promoted) fields

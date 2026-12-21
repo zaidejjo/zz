@@ -9,7 +9,6 @@
 //! re-exported here so downstream crates keep a single import surface:
 //!
 //! - [`zz_lower`]: HIR → C lowering
-//! - [`zz_chunk`]: unified IR → C lowering (chunk backend)
 //! - [`zz_codegen_cc`]: clang/gcc driver, flag matrix, runtime-archive cache
 //! - [`zz_codegen_ffi`]: native + staticlib symbol tables, link metadata
 //! - [`zz_codegen_runtime`]: embedded C runtime (single TU) + rebuild guard
@@ -18,12 +17,10 @@
 //! This crate keeps the orchestration (lower-only dumps, native/unit
 //! builds) and the end-to-end pipeline tests.
 
-pub use zz_chunk as chunk;
 pub use zz_codegen_cc as compile;
 pub use zz_codegen_cc::cache;
 pub use zz_codegen_ffi as ffi;
 
-pub use chunk::{build_module as build_chunk_module, coverage as chunk_coverage, ChunkError};
 pub use compile::{
     build_options_fingerprint, build_options_fingerprint_with, compile_and_run,
     compile_and_run_for_target, detect_clang, detect_clang_with, emit_c_plus_script, host_triple,
@@ -155,6 +152,20 @@ pub(crate) fn reject_unimplemented_natives(names: &[String]) -> Result<(), Build
     }
 }
 
+/// Fail before clang when extern plugin calls were silently lowered to
+/// `zz_unit()` because their signatures cannot cross the C ABI boundary
+/// (#716). Unlike unimplemented natives, there is no intentional gap
+/// list here: every degraded extern call is a build error.
+pub(crate) fn reject_extern_degraded(names: &[String]) -> Result<(), BuildError> {
+    if names.is_empty() {
+        Ok(())
+    } else {
+        Err(BuildError::ExternDegraded {
+            names: names.to_vec(),
+        })
+    }
+}
+
 pub fn build_native_units_with(
     tp: &zz_hir::TypedProgram,
     reach: &zz_hir::ReachableSet,
@@ -281,6 +292,7 @@ pub fn build_native_units_with_sink(
         }
     }
     reject_unimplemented_natives(&lowered.unimplemented_natives)?;
+    reject_extern_degraded(&lowered.extern_degraded)?;
     if verbose {
         eprintln!("zz: timing lower_units={}ms", t_lower.elapsed().as_millis());
     }
@@ -452,6 +464,7 @@ pub fn build_native_with_sink(
     }
     let lowered = lowerer.lower();
     reject_unimplemented_natives(&lowered.unimplemented_natives)?;
+    reject_extern_degraded(&lowered.extern_degraded)?;
     if verbose {
         eprintln!("zz: timing lower={}ms", t_lower.elapsed().as_millis());
     }

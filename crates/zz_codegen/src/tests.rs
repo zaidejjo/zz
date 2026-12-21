@@ -8,8 +8,8 @@ use zz_checker::{FuncSig, Type};
 use zz_hir::{ReachableSet, TypedProgram};
 
 use crate::{
-    build_native, compile, lower_only, native_supported, reject_unimplemented_natives, BuildError,
-    BuildOptions, Lowerer, KNOWN_CODEGEN_GAPS,
+    build_native, compile, lower_only, native_supported, reject_extern_degraded,
+    reject_unimplemented_natives, BuildError, BuildOptions, Lowerer, KNOWN_CODEGEN_GAPS,
 };
 
 /// Seed the real stdlib signatures for typed building.
@@ -324,6 +324,22 @@ fn reject_unimplemented_natives_allows_gap() {
         panic!("expected UnimplementedNative, got: {err}");
     };
     assert_eq!(names, vec!["std.fake.native"]);
+}
+
+#[test]
+fn reject_extern_degraded_flags_degraded_extern_calls() {
+    // Every degraded extern call is rejected; there is no intentional gap list.
+    let err = reject_extern_degraded(&["std.plugin.composite".to_string()]).unwrap_err();
+    let BuildError::ExternDegraded { names } = err else {
+        panic!("expected ExternDegraded, got: {err}");
+    };
+    assert_eq!(names, vec!["std.plugin.composite"]);
+}
+
+#[test]
+fn reject_extern_degraded_allows_empty() {
+    // No degraded calls means OK.
+    assert!(reject_extern_degraded(&[]).is_ok());
 }
 
 #[test]

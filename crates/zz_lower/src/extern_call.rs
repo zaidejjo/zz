@@ -23,8 +23,10 @@
 //! - `*mut void` ⇄ `void *`, `*const void` ⇄ `const void *` (opaque only;
 //!   handles cross as `(void *)(intptr_t)<int>`)
 //! - `Void`/`Unit` returns lower to `(call, zz_unit())`
-//! - Composite types are unsupported and fall back to `zz_unit()`
-//!   (same silent-unit convention as natives without a C runtime impl).
+//! - Any signature that cannot cross the C ABI boundary (composite return,
+//!   unsupported param type, etc.) is recorded in [`Lowerer::extern_degraded`]
+//!   and the build fails before clang instead of silently emitting
+//!   `zz_unit()` (#716).
 
 use zz_frontend::ast::Expr;
 
@@ -134,9 +136,11 @@ impl Lowerer {
         // Resolve the C symbol from the ZZ-visible (possibly dotted) name.
         let c_sym = sig.c_symbol(cname);
         if !c_ident_valid(&c_sym) {
+            self.extern_degraded.borrow_mut().push(cname.to_string());
             return "zz_unit()".to_string();
         }
         if args.len() != sig.params.len() {
+            self.extern_degraded.borrow_mut().push(cname.to_string());
             return "zz_unit()".to_string();
         }
         // Argument values are always consumed: keep void-context-sensitive
@@ -148,6 +152,7 @@ impl Lowerer {
         for (arg, (_, pty)) in args.iter().zip(sig.params.iter()) {
             let emitted = self.emit_expr(arg, names, out);
             let Some(convs) = self.extern_arg_conv(arg, &emitted, names, out, pty) else {
+                self.extern_degraded.borrow_mut().push(cname.to_string());
                 *self.void_context.borrow_mut() = saved_void;
                 return "zz_unit()".to_string();
             };
@@ -163,7 +168,10 @@ impl Lowerer {
             // Pointers have no boxed form: handles cross back as ints.
             zz_checker::Type::Ptr { .. } => format!("zz_int((int64_t)(intptr_t)({call}))"),
             zz_checker::Type::Void | zz_checker::Type::Unit => format!("({call}, zz_unit())"),
-            _ => "zz_unit()".to_string(),
+            _ => {
+                self.extern_degraded.borrow_mut().push(cname.to_string());
+                "zz_unit()".to_string()
+            }
         }
     }
 

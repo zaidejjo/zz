@@ -6,9 +6,17 @@
 //! `Result`; spawned children are [`Value::Opaque`] handles under tag
 //! `"process"`.
 
+use std::ffi::c_int;
+
+use zz_native_rt::cabi::CValue;
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_int, expect_str};
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_process_pid(_unit: CValue, err: *mut c_int) -> CValue;
+}
 
 fn expect_argv(
     args: &mut Vec<Value>,
@@ -171,10 +179,24 @@ pub(crate) fn process_exit(
     std::process::exit(code as i32);
 }
 
+/// `process.pid() -> int`.
+///
+/// Canonical implementation lives in C (`zz_process_pid` in
+/// `zz_native_rt`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
 pub(crate) fn process_pid(
     _interp: &mut Interp,
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Int(zz_native_rt::process::pid()))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_process_pid(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "process.pid: failed to get process id",
+            _span,
+        ));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }

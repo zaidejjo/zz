@@ -1,7 +1,7 @@
 # AGENTS.md — ZZ Language Repository
 
 The ZZ programming language toolchain: a compiled language with a
-tree-walker interpreter, bytecode VM, and AOT backends (direct C + chunk→C),
+bytecode VM, and an AOT backend (direct C),
 a growing async stdlib, LSP, package manager, and plugin system.
 
 ## Quick Start
@@ -20,7 +20,7 @@ cargo test --all                                   # full CI equivalent (slow: n
 ./scripts/test-fast.sh                             # fast loop (VM legs only, skips natives + plugin_e2e)
 ZZ_PARITY_VM_ONLY=1 cargo test -p zz_cli --test dual_engine_parity
 cargo test -p zz_frontend | -p zz_checker | -p zz_cli | -p zz_runtime | -p zz_stdlib
-cargo test -p zz_codegen | -p zz_lower | -p zz_chunk | -p zz_codegen_cc | -p zz_codegen_ffi | -p zz_codegen_runtime
+cargo test -p zz_codegen | -p zz_lower | -p zz_codegen_cc | -p zz_codegen_ffi | -p zz_codegen_runtime
 cargo clippy --all-targets -- -D warnings          # zero warnings enforced
 cargo fmt --check                                  # rustfmt enforced (run `cargo fmt` first)
 ```
@@ -33,7 +33,7 @@ continue working; never block polling. Never prefix `timeout`.
 ```
 zz_frontend → zz_checker → zz_hir → zz_ir → { zz_runtime ↔ zz_codegen } → zz_cli
                                              zz_codegen (facade) → zz_lower (HIR→C)
-                                             + zz_chunk (IR→C) + zz_codegen_cc (clang)
+                                             + zz_codegen_cc (clang)
                                              + zz_codegen_{ffi,runtime,types}
                                   zz_stdlib ─┘                ↓
                           zz_arena, zz_fmt, zz_native_rt, zz_plugin, zz_pm, zz_paths, zz_lsp
@@ -43,8 +43,8 @@ zz_frontend → zz_checker → zz_hir → zz_ir → { zz_runtime ↔ zz_codegen 
 - **zz_checker**: unification type checker with inference (spans everywhere,
   Levenshtein typo suggestions, fix-it hints with safety levels)
 - **zz_hir / zz_ir**: typed HIR, portable IR (codec + disassembler), callgraph + DCE
-- **zz_runtime**: tree-walker interpreter + bytecode VM + C-ABI bridge (`c_abi.rs`)
-- **zz_codegen**: AOT facade + driver — `zz_lower` (HIR→C), `zz_chunk` (IR→C),
+- **zz_runtime**: bytecode VM + C-ABI bridge (`c_abi.rs`)
+- **zz_codegen**: AOT facade + driver — `zz_lower` (HIR→C),
   `zz_codegen_cc` (clang driver, runtime archive cache, PGO, cross targets)
 - **zz_codegen_{types,runtime,ffi}**: shared build types, embedded C runtime
   (with content-hash rebuild guard), native/FFI symbol tables + link metadata

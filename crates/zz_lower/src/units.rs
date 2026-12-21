@@ -63,6 +63,9 @@ pub struct LoweredUnits {
     /// Reachable stdlib natives with no C runtime implementation across
     /// all units (#715).
     pub unimplemented_natives: Vec<String>,
+    /// Extern plugin calls whose signatures cannot cross the C ABI boundary
+    /// across all units (#716).
+    pub extern_degraded: Vec<String>,
 }
 
 impl LoweredUnits {
@@ -907,6 +910,7 @@ impl Lowerer {
             needs_curl: zz_codegen_ffi::needs_curl_link(&expanded_natives),
             needs_sqlite: zz_codegen_ffi::needs_sqlite_link(&expanded_natives),
             unimplemented_natives: self.unimplemented_natives.borrow().clone(),
+            extern_degraded: self.extern_degraded.borrow().clone(),
         }
     }
 }

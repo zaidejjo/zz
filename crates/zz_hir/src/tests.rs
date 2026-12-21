@@ -1,13 +1,13 @@
 //! HIR tests: typed-view construction and traversal over fixtures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use zz_arena::Symbol;
 use zz_checker::{FuncSig, Type};
 
 use crate::callgraph::{build_callgraph, dce, reachable};
 use crate::walk::walk_exprs;
-use crate::{build_source, is_dynamic, is_int, Program, Span, SpanKey, TypedProgram};
+use crate::{build_source, is_dynamic, is_int, Program, Span, SpanKey, TypedProgram, TOP_SCOPE};
 
 /// Seed a small stdlib surface for call-graph tests: print + http + str + vec
 /// natives so method dispatch and module pruning are observable.
@@ -711,6 +711,122 @@ fn merge_preserves_scoped_span_types() {
         merged.type_at(&fname, span),
         Some(&Type::Int),
         "merged lookup must survive symbol re-interning"
+    );
+}
+
+/// Merging two programs whose `<top>` spans overlap (offsets restart at 0
+/// per file) but whose named scopes differ must keep each module's own
+/// span types resolvable, and no non-`<top>` key may map to two global
+/// symbol IDs.
+#[test]
+fn merge_preserves_scoped_span_types_across_programs() {
+    fn build(src: &str) -> crate::TypedProgram {
+        let parsed = zz_frontend::parse(src);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        crate::build_program(
+            &parsed.program,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        )
+        .program
+    }
+
+    fn decl_value_span(src: &str) -> (String, crate::Span) {
+        let parsed = zz_frontend::parse(src);
+        for stmt in &parsed.program.stmts {
+            if let crate::Stmt::Func { name, body, .. } = stmt {
+                for s in &body.stmts {
+                    if let crate::Stmt::Decl { value, .. } = s {
+                        return (name.join("."), value.span());
+                    }
+                }
+            }
+        }
+        panic!("no func + decl found");
+    }
+
+    let src1 = "func f(n: int) -> int { half := n / 2; return half }";
+    let src2 = "func g(n: int) -> int { half := n / 2; return half }";
+    let (f_name, f_span) = decl_value_span(src1);
+    let (g_name, g_span) = decl_value_span(src2);
+    let tp1 = build(src1);
+    let tp2 = build(src2);
+
+    assert_eq!(tp1.type_at(&f_name, f_span), Some(&Type::Int));
+    assert_eq!(tp2.type_at(&g_name, g_span), Some(&Type::Int));
+
+    let merged = crate::merge_typed_programs(vec![tp1, tp2]);
+    assert_eq!(merged.type_at(&f_name, f_span), Some(&Type::Int));
+    assert_eq!(merged.type_at(&g_name, g_span), Some(&Type::Int));
+
+    // Every non-`<top>` key maps to a unique (scope, span).
+    let id_to_name: HashMap<u32, String> = merged
+        .symbol_map
+        .iter()
+        .map(|(n, id)| (*id, n.clone()))
+        .collect();
+    let mut seen: HashSet<(String, crate::Span)> = HashSet::new();
+    for key in merged.types.keys() {
+        let Some(scope) = id_to_name.get(&key.func.id()) else {
+            continue;
+        };
+        if scope == TOP_SCOPE {
+            continue;
+        }
+        assert!(
+            seen.insert((scope.clone(), key.span)),
+            "duplicate non-<top> key ({:?}, {:?}) after merge",
+            scope,
+            key.span
+        );
+    }
+}
+
+/// A scope collision across merged programs must trip the debug invariant:
+/// one module's type must never answer for another's.
+#[test]
+fn merge_detects_scoped_span_collision() {
+    let make = |name: &str| -> crate::TypedProgram {
+        let mut symbol_map = HashMap::new();
+        symbol_map.insert(name.to_string(), 0);
+        let mut types_map = HashMap::new();
+        types_map.insert(SpanKey::new(Symbol(0), Span::new(0, 5)), Type::Int);
+        TypedProgram {
+            program: Program {
+                stmts: Vec::new(),
+                span: Span::new(0, 0),
+            },
+            types: types_map,
+            bindings: HashMap::new(),
+            funcs: HashMap::new(),
+            structs: Default::default(),
+            enums: Default::default(),
+            traits: Default::default(),
+            trait_impls: Default::default(),
+            try_converts: Default::default(),
+            resolutions: Default::default(),
+            module_origins: Default::default(),
+            symbol_map,
+        }
+    };
+
+    let result = std::panic::catch_unwind(|| {
+        crate::merge_typed_programs(vec![make("f"), make("f")]);
+    });
+    #[cfg(debug_assertions)]
+    assert!(
+        result.is_err(),
+        "expected merge to panic on scoped span collision"
+    );
+    #[cfg(not(debug_assertions))]
+    assert!(
+        result.is_ok(),
+        "release builds do not enforce the invariant"
     );
 }
 

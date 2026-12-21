@@ -27,7 +27,6 @@ use zz_frontend::span::Span;
 use zz_hir::{callgraph, merge_typed_programs, ReachableSet, TypedProgram};
 use zz_loader::{
     find_project_root, load_program_check_with_features, load_program_check_with_features_sink,
-    load_program_with_features, load_program_with_features_sink,
     load_program_with_plugins_and_features, load_program_with_plugins_and_features_sink, LevelSet,
 };
 use zz_plugin::load_manifest;
@@ -88,10 +87,6 @@ pub struct ReleaseOptions {
     /// directory (go-like). Excluded from the cache key: the same
     /// cached binary is published under any name.
     pub output: Option<PathBuf>,
-    /// `--chunk`: lower from the unified IR chunk instead of HIR.
-    /// Dual-codegen gate: both paths must agree until full coverage.
-    /// Carried into the cache filename so backends never share entries.
-    pub chunk: bool,
     /// `--features` / `--all-features` selection (#488). Excluded from the
     /// cache key when default (empty fingerprint), so flagless builds keep
     /// their existing cache entries.
@@ -1372,140 +1367,6 @@ pub fn typed_program_for_phased(
     Ok((pruned, reach, main_key, user_float))
 }
 
-/// Build the unified IR module for `path` (chunk-backend input): load,
-/// check, merge (pure-ZZ stdlib first, mirroring [`typed_program_for`]),
-/// VM-compile, then `lower_typed`. Returns the module + dotted main key.
-///
-/// Reports step 1 and opens step 2 (#629); the caller closes `Optimizing`
-/// after lowering to C.
-fn chunk_module_for_phased(
-    path: &Path,
-    features: &FeatureSelection,
-    obs: &dyn BuildObserver,
-    load_sink: Option<std::sync::Arc<dyn zz_loader::LoadSink + Send + Sync>>,
-) -> Result<(zz_ir::Module, String), String> {
-    let entry_ns = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    obs.start(STEP_CHECKING);
-    let plugin_funcs = discover_plugin_manifests(path);
-    let loaded = if plugin_funcs.is_empty() {
-        match load_sink {
-            Some(sink) => load_program_with_features_sink(path, features, sink),
-            None => load_program_with_features(path, features),
-        }
-    } else {
-        match load_sink {
-            Some(sink) => {
-                load_program_with_plugins_and_features_sink(path, &plugin_funcs, features, sink)
-            }
-            None => load_program_with_plugins_and_features(path, &plugin_funcs, features),
-        }
-    }
-    .inspect_err(|e| obs.failed(STEP_CHECKING, e))?;
-    let has_errors = loaded.errors.iter().any(|e| {
-        e.diags
-            .iter()
-            .any(|d| d.severity == zz_frontend::diag::Severity::Error)
-    });
-    // Close the step before rendering diagnostics: on a TTY the animated
-    // step line must be cleared before multi-line error output lands on it.
-    if has_errors {
-        obs.failed(STEP_CHECKING, "program failed to type-check");
-    }
-    for e in &loaded.errors {
-        let mut files = zz_frontend::diag::Files::new();
-        let id = files.add(e.name.clone(), e.source.clone());
-        eprint!(
-            "{}",
-            zz_frontend::diag::render_to_string(&files, id, &e.diags, ColorMode::Auto)
-        );
-    }
-    if has_errors {
-        const MSG: &str = "program failed to type-check";
-        return Err(MSG.into());
-    }
-    obs.done(
-        STEP_CHECKING,
-        StepDetail::Checked {
-            modules: loaded.stats.modules,
-            cached: loaded.stats.cache_hits,
-        },
-    );
-    obs.start(STEP_OPTIMIZING);
-    // Merged program: referenced pure-ZZ stdlib sources first
-    // (mirroring the VM, which executes them before user code, and
-    // `typed_program_for`). Only the import closure is merged
-    // (`stdlib_program_closure` over the loaded stdlib modules), so an
-    // import-free program compiles zero stdlib sources and unreferenced
-    // helpers never enter the module (#253: only-when-referenced
-    // inclusion; closes the #243 umbrella). Without them, calls to
-    // pure-ZZ helpers (e.g. `str.repeat`) fail coverage with a clean
-    // "cannot resolve call target" error instead of miscompiling.
-    let mut merged_stmts = Vec::new();
-    for idx in zz_stdlib::stdlib_program_closure(&loaded.stdlib_modules) {
-        match zz_stdlib::zz_stdlib_program_at(idx) {
-            Ok(zz_prog) => {
-                merged_stmts.extend(zz_prog.program.stmts.iter().cloned());
-            }
-            Err(e) => {
-                return Err(format!(
-                    "pure-ZZ stdlib module {idx} failed to compile: {e}"
-                ));
-            }
-        }
-    }
-    for p in &loaded.programs {
-        merged_stmts.extend(p.stmts.iter().cloned());
-    }
-    let merged_span = loaded
-        .programs
-        .last()
-        .map(|p| p.span)
-        .unwrap_or(Span::new(0, 0));
-    let merged = zz_frontend::ast::Program {
-        stmts: merged_stmts,
-        span: merged_span,
-    };
-    let typed = zz_hir::build_program(
-        &merged,
-        HashMap::new(),
-        loaded.funcs,
-        loaded.structs.clone(),
-        loaded.aliases,
-        loaded.enums.clone(),
-        loaded.traits.clone(),
-        loaded.trait_impls.clone(),
-    );
-    let native_names: std::sync::Arc<std::collections::HashSet<String>> =
-        std::sync::Arc::new(loaded.natives.keys().cloned().collect());
-    let chunk = zz_runtime::vm::Compiler::compile_program_typed_with_resolutions(
-        &merged,
-        std::sync::Arc::new(typed.program.types),
-        typed.program.symbol_map.clone(),
-        loaded.structs,
-        loaded.enums,
-        native_names,
-        std::sync::Arc::new(typed.program.resolutions),
-    );
-    let module = zz_ir::lower::lower_typed(&chunk, &typed.program.funcs)
-        .map_err(|e| format!("zz: ir lower failed: {e}"))?;
-    let bytes = zz_ir::codec::encode(&module);
-    drop(chunk);
-    drop(module);
-    let module = zz_ir::codec::decode(&bytes).map_err(|e| format!("zz: invalid .zzc: {e}"))?;
-    zz_ir::verify::verify(&module).map_err(|e| format!("zz: .zzc verify failed: {e}"))?;
-    let main_key = format!("{entry_ns}.main");
-    let has_main = module.funcs.iter().any(|f| {
-        module
-            .strings
-            .get(f.name.0 as usize)
-            .is_some_and(|n| n == &main_key)
-    });
-    Ok((module, if has_main { main_key } else { String::new() }))
-}
-
 /// Output directory for a build of `src` (authoritative, no duplicates):
 /// `<project-root>/bin` when `src` sits under a project (nearest ancestor
 /// holding `zz.toml`, resolved from the source path itself so an explicit
@@ -1805,13 +1666,7 @@ pub fn build_release(
     // `-o` renames at publish time only (excluded from the cache key:
     // identical source + options reuse one cached binary under any name).
     let output = rel.output.clone();
-    // The chunk backend carries its own slug so the two codegen paths
-    // never share entries (dual-codegen gate).
-    let kind_slug = if rel.chunk {
-        format!("{mode:?}-chunk")
-    } else {
-        format!("{mode:?}")
-    };
+    let kind_slug = format!("{mode:?}");
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create cache: {e}"))?;
     // Automatically reclaim the build cache if it exceeds 2GB: every entry
@@ -2015,90 +1870,36 @@ pub fn build_release(
         std::process::id(),
         TMP_COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    // Chunk backend: lower from the unified IR, then compile the
-    // emitted source with the same option/flag flow as `build_native`.
-    if rel.chunk {
-        let t_chunk = std::time::Instant::now();
-        let (module, chunk_main) = chunk_module_for_phased(
-            path,
-            &rel.features,
-            obs,
-            Some(std::sync::Arc::new(StepLoadSink {
-                slot: rel.observer.clone(),
-            })),
-        )?;
-        let lowered = match zz_codegen::build_chunk_module(&module, &chunk_main) {
-            Ok(l) => l,
-            Err(e) => {
-                let msg = e.to_string();
-                obs.failed(STEP_OPTIMIZING, &msg);
-                return Err(msg);
-            }
-        };
-        if rel.verbose {
-            eprintln!("zz: timing chunk_lower={}ms", t_chunk.elapsed().as_millis());
-        }
-        lowered.apply_link_needs(&mut opts);
-        // `apply_link_needs` can flip `float_link` on (float-typed locals/
-        // params in stdlib units copied into the chunk module). `build_native_*`
-        // in `zz_codegen` re-derives `native_rt_features` after `apply_link_needs`
-        // to force `float-fmt` into the archive cache key; do the same here so
-        // `zz_float_format_raw` is actually present in `libzz_native_rt.a`.
-        if opts.float_link && !opts.native_rt_features.contains(&"float-fmt".to_string()) {
-            opts.native_rt_features.push("float-fmt".to_string());
-            opts.native_rt_features.sort();
-            opts.native_rt_features.dedup();
-        }
-        obs.done(
-            STEP_OPTIMIZING,
-            StepDetail::Optimized {
-                functions: module.funcs.len(),
-            },
-        );
-        obs.start(STEP_COMPILING);
-        if let Err(e) = zz_codegen::compile::build_with(&lowered.source, &tmp, opts, target, &clang)
-        {
-            let _ = std::fs::remove_file(&tmp);
-            let msg = e.to_string();
-            obs.failed(STEP_COMPILING, &msg);
-            return Err(msg);
-        }
-        obs.detail(STEP_COMPILING, StepDetail::Files { done: 1, total: 1 });
-        obs.done(STEP_COMPILING, StepDetail::Files { done: 1, total: 1 });
-        obs.start(STEP_LINKING);
-        obs.done(STEP_LINKING, StepDetail::Linked { files: 1 });
+    // Bridge codegen notifications into the step plan: `Optimizing`
+    // closes when C generation finished, `Compiling` covers the unit
+    // fan-out, `Linking` the link.
+    let bridge = CodegenBridge {
+        obs,
+        functions: reach.funcs.len(),
+        total: std::sync::atomic::AtomicUsize::new(0),
+        current: std::sync::atomic::AtomicUsize::new(STEP_OPTIMIZING),
+    };
+    let res = if std::env::var("ZZ_CODEGEN_UNITS").is_ok_and(|v| v == "0") {
+        // Force single-TU path (legacy whole-program C into one TU).
+        zz_codegen::build_native_with_sink(
+            &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
+        )
+        .map(|_| ())
     } else {
-        // Bridge codegen notifications into the step plan: `Optimizing`
-        // closes when C generation finished, `Compiling` covers the unit
-        // fan-out, `Linking` the link.
-        let bridge = CodegenBridge {
-            obs,
-            functions: reach.funcs.len(),
-            total: std::sync::atomic::AtomicUsize::new(0),
-            current: std::sync::atomic::AtomicUsize::new(STEP_OPTIMIZING),
-        };
-        let res = if std::env::var("ZZ_CODEGEN_UNITS").is_ok_and(|v| v == "0") {
-            // Force single-TU path (legacy whole-program C into one TU).
-            zz_codegen::build_native_with_sink(
-                &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
-            )
-            .map(|_| ())
-        } else {
-            // Default: per-module translation units with parallel clang
-            // fan-out (rayon, up to 8 threads) and per-unit object caching.
-            // Same binary out as single-TU; unchanged modules skip clang on
-            // rebuild. Opt out with ZZ_CODEGEN_UNITS=0.
-            zz_codegen::build_native_units_with_sink(
-                &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
-            )
-            .map(|_| ())
-        };
-        if let Err(e) = res {
-            let _ = std::fs::remove_file(&tmp);
-            let msg = e.to_string();
-            obs.failed(bridge.current.load(Ordering::Relaxed), &msg);
-            return Err(msg);
-        }
+        // Default: per-module translation units with parallel clang
+        // fan-out (rayon, up to 8 threads) and per-unit object caching.
+        // Same binary out as single-TU; unchanged modules skip clang on
+        // rebuild. Opt out with ZZ_CODEGEN_UNITS=0.
+        zz_codegen::build_native_units_with_sink(
+            &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
+        )
+        .map(|_| ())
+    };
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        let msg = e.to_string();
+        obs.failed(bridge.current.load(Ordering::Relaxed), &msg);
+        return Err(msg);
     }
     // Some compilers create the output without the exec bit when writing a
     // fresh file; force it so the rename only ever publishes runnable code.
@@ -2233,11 +2034,7 @@ pub fn build_release_prechecked(
         return Err(e.to_string());
     }
     let output = rel.output.clone();
-    let kind_slug = if rel.chunk {
-        format!("{mode:?}-chunk")
-    } else {
-        format!("{mode:?}")
-    };
+    let kind_slug = format!("{mode:?}");
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create cache: {e}"))?;
     let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
@@ -2399,80 +2196,28 @@ pub fn build_release_prechecked(
         std::process::id(),
         TMP_COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    if rel.chunk {
-        let t_chunk = std::time::Instant::now();
-        let (module, chunk_main) = chunk_module_for_phased(
-            path,
-            &rel.features,
-            obs,
-            Some(std::sync::Arc::new(StepLoadSink {
-                slot: rel.observer.clone(),
-            })),
-        )?;
-        let lowered = match zz_codegen::build_chunk_module(&module, &chunk_main) {
-            Ok(l) => l,
-            Err(e) => {
-                let msg = e.to_string();
-                obs.failed(STEP_OPTIMIZING, &msg);
-                return Err(msg);
-            }
-        };
-        if rel.verbose {
-            eprintln!("zz: timing chunk_lower={}ms", t_chunk.elapsed().as_millis());
-        }
-        lowered.apply_link_needs(&mut opts);
-        // `apply_link_needs` can flip `float_link` on (float-typed locals/
-        // params in stdlib units copied into the chunk module). `build_native_*`
-        // in `zz_codegen` re-derives `native_rt_features` after `apply_link_needs`
-        // to force `float-fmt` into the archive cache key; do the same here so
-        // `zz_float_format_raw` is actually present in `libzz_native_rt.a`.
-        if opts.float_link && !opts.native_rt_features.contains(&"float-fmt".to_string()) {
-            opts.native_rt_features.push("float-fmt".to_string());
-            opts.native_rt_features.sort();
-            opts.native_rt_features.dedup();
-        }
-        obs.done(
-            STEP_OPTIMIZING,
-            StepDetail::Optimized {
-                functions: module.funcs.len(),
-            },
-        );
-        obs.start(STEP_COMPILING);
-        if let Err(e) = zz_codegen::compile::build_with(&lowered.source, &tmp, opts, target, &clang)
-        {
-            let _ = std::fs::remove_file(&tmp);
-            let msg = e.to_string();
-            obs.failed(STEP_COMPILING, &msg);
-            return Err(msg);
-        }
-        obs.detail(STEP_COMPILING, StepDetail::Files { done: 1, total: 1 });
-        obs.done(STEP_COMPILING, StepDetail::Files { done: 1, total: 1 });
-        obs.start(STEP_LINKING);
-        obs.done(STEP_LINKING, StepDetail::Linked { files: 1 });
+    let bridge = CodegenBridge {
+        obs,
+        functions: reach.funcs.len(),
+        total: std::sync::atomic::AtomicUsize::new(0),
+        current: std::sync::atomic::AtomicUsize::new(STEP_OPTIMIZING),
+    };
+    let res = if std::env::var("ZZ_CODEGEN_UNITS").is_ok_and(|v| v == "0") {
+        zz_codegen::build_native_with_sink(
+            &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
+        )
+        .map(|_| ())
     } else {
-        let bridge = CodegenBridge {
-            obs,
-            functions: reach.funcs.len(),
-            total: std::sync::atomic::AtomicUsize::new(0),
-            current: std::sync::atomic::AtomicUsize::new(STEP_OPTIMIZING),
-        };
-        let res = if std::env::var("ZZ_CODEGEN_UNITS").is_ok_and(|v| v == "0") {
-            zz_codegen::build_native_with_sink(
-                &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
-            )
-            .map(|_| ())
-        } else {
-            zz_codegen::build_native_units_with_sink(
-                &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
-            )
-            .map(|_| ())
-        };
-        if let Err(e) = res {
-            let _ = std::fs::remove_file(&tmp);
-            let msg = e.to_string();
-            obs.failed(bridge.current.load(Ordering::Relaxed), &msg);
-            return Err(msg);
-        }
+        zz_codegen::build_native_units_with_sink(
+            &pruned, &reach, &main_key, opts, target, &clang, &tmp, &bridge,
+        )
+        .map(|_| ())
+    };
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        let msg = e.to_string();
+        obs.failed(bridge.current.load(Ordering::Relaxed), &msg);
+        return Err(msg);
     }
     #[cfg(unix)]
     {

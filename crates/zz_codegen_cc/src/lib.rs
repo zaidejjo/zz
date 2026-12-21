@@ -1611,8 +1611,7 @@ pub fn compile_units_with_sink(
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for unit in units {
         let stem = unit_file_stem(unit.ns, &mut used);
-        let tu =
-            zz_codegen_runtime::strip_quoted_includes(&format!("{}\n{}", unit.header, unit.code));
+        let tu = format!("{}\n{}", unit.header, unit.code);
         let slug = unit_obj_slug(&rt_base, flags_hash, &tu);
         let cached = obj_base.join(&slug).join(format!("{stem}.o"));
         if !cache_disabled && is_usable_object(&cached) {

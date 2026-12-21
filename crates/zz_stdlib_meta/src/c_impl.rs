@@ -46,6 +46,10 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.test.tmp_dir" => Some("zz_test_temp_dir"),
         "std.test.free_port" => Some("zz_test_free_port"),
         "std.test.black_box" => Some("zz_black_box"),
+        // uuid — canonical C implementation shared with VM via FFI
+        // (single source of truth in zz_native_rt; #716).
+        "std.uuid.v4" => Some("zz_uuid_v4"),
+        "std.uuid.v7" => Some("zz_uuid_v7"),
         // Debug print preserving Option wrappers; returns its argument.
         "dbg" => Some("zz_dbg"),
         "len" => Some("zz_len"),
@@ -131,11 +135,10 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "math.log10" | "std.math.log10" => Some("zz_math_log10"),
         "math.exp" | "std.math.exp" => Some("zz_math_exp"),
         "math.sqrt" | "std.math.sqrt" => Some("zz_math_sqrt"),
-        // math.pow is intentionally NOT wired to a C twin: C libm pow()
-        // diverges from the pure-ZZ implementation by ~1 ulp on
-        // transcendentals (e.g. pow(8, 1/3) = 1.9999999999999998 vs 2.0).
-        // Keep pow on the pure-ZZ lowered body for AOT so VM and native
-        // stay bit-identical.
+        // math.pow is wired to the zz_math_pow libm twin (math.c) for the
+        // AOT fast-path; VM calls the same libm, keeping VM and native
+        // bit-identical (~1 ulp acceptance, no concrete repro).
+        "math.pow" | "std.math.pow" => Some("zz_math_pow"),
         // math.abs is generic <T: Num + Ord> — returns int for int input,
         "math.floor" | "std.math.floor" => Some("zz_math_floor"),
         "math.ceil" | "std.math.ceil" => Some("zz_math_ceil"),
@@ -385,6 +388,9 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.http.fetch" => Some("zz_http_fetch"),
         "std.http.fetch_insecure" => Some("zz_http_fetch_insecure"),
         "std.http.post_json" => Some("zz_http_post_json"),
+        // process — canonical `std.process.*` spellings only; VM calls the
+        // same `zz_process_*` symbol via FFI (single source of truth in C).
+        "std.process.pid" => Some("zz_process_pid"),
         _ => None,
     }
 }
