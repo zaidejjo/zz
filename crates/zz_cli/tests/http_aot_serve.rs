@@ -35,15 +35,17 @@ func main() {
 }
 "#;
 
-/// Skip helper: native backend needs Linux (fork+epoll) and a C toolchain.
-/// Windows is unsupported (POSIX C runtime); skip via `native_unsupported()`.
+/// Skip helper: native backend needs a poll/epoll-capable C runtime and
+/// a C toolchain. Linux uses epoll, macOS uses poll, Windows uses a
+/// single-threaded blocking accept loop.
 fn require_native_serve() -> bool {
-    if std::env::consts::OS != "linux" {
-        eprintln!("skip: AOT serve tests need Linux (fork+epoll)");
+    let os = std::env::consts::OS;
+    if os != "linux" && os != "macos" && os != "windows" {
+        eprintln!("skip: AOT serve tests need Linux/macOS/Windows (poll/epoll)");
         return false;
     }
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend unsupported (ZZ_SKIP_NATIVE=1)");
         return false;
     }
     true
