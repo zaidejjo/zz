@@ -97,3 +97,6 @@ rcgen = "0.13"
 [build-dependencies]
 # Windows-only link shim (see cabi_fallback.c).
 cc = "1"
+# Provides the embedded C runtime source strings compiled into this crate
+# so the VM can link real zz_str_new/zz_str_view/… instead of weak stubs.
+zz_codegen_runtime = { path = "../zz_codegen_runtime" }

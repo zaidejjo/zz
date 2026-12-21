@@ -8,51 +8,24 @@
 
 use std::ffi::c_int;
 
-use zz_native_rt::cabi::CValue;
+use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_int, expect_str};
 
 extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_process_run(cmd: CValue, argv: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_process_run_with_env(cmd: CValue, argv: CValue, env: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_process_spawn(cmd: CValue, argv: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_process_wait(id: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_process_exit(code: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_process_pid(_unit: CValue, err: *mut c_int) -> CValue;
-}
-
-fn expect_argv(
-    args: &mut Vec<Value>,
-    i: usize,
-    name: &str,
-    span: Span,
-) -> Result<Vec<String>, EvalError> {
-    match arg(args, i, name)? {
-        Value::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for v in items.iter() {
-                match v {
-                    Value::Str(s) => out.push(s.to_string()),
-                    other => {
-                        return Err(EvalError::new(
-                            format!("`{name}` argv must be `[str]`, found `{other}`"),
-                            span,
-                        ));
-                    }
-                }
-            }
-            Ok(out)
-        }
-        other => Err(EvalError::new(
-            format!("`{name}` expects `[str]`, found `{other}`"),
-            span,
-        )),
-    }
-}
-
-fn triple_value(status: i64, stdout: String, stderr: String) -> Value {
-    Value::Array(std::sync::Arc::new(vec![
-        Value::Int(status),
-        Value::Str(stdout.into()),
-        Value::Str(stderr.into()),
-    ]))
 }
 
 fn ok_wrap(v: Value) -> Value {
@@ -69,10 +42,31 @@ pub(crate) fn process_run(
     _span: Span,
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.run")?;
-    let argv = expect_argv(args, 1, "std.process.run", _span)?;
-    match zz_native_rt::process::run(&cmd, &argv, &[]) {
-        Ok((st, out, err_s)) => Ok(ok_wrap(triple_value(st, out, err_s))),
-        Err(e) => Ok(err_wrap(e)),
+    let argv = crate::natives::arg(args, 1, "std.process.run")?;
+    // Build argv array CValue.
+    let mut argv_cv = zz_native_rt::cabi::cvalue_bytes(b"");
+    if let Value::Array(items) = argv {
+        // Pass as JSON-encoded string in a single CValue for simplicity.
+        let json = serde_json::to_string(&items).unwrap();
+        argv_cv = cvalue_str(json.as_bytes());
+    }
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_process_run(cvalue_str(cmd.as_bytes()), argv_cv, &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("std.process.run: failed", _span));
+    }
+    // payload points to boxed triple_value string.
+    let s = cvalue_to_string(cv).unwrap_or_default();
+    let parts: Vec<&str> = s.splitn(3, '\0').collect();
+    if parts.len() == 3 {
+        let st: i64 = parts[0].parse().unwrap_or(-1);
+        Ok(Value::Array(std::sync::Arc::new(vec![
+            Value::Int(st),
+            Value::Str(parts[1].to_string().into()),
+            Value::Str(parts[2].to_string().into()),
+        ])))
+    } else {
+        Err(EvalError::new("std.process.run: invalid result".to_string(), _span))
     }
 }
 
@@ -82,23 +76,52 @@ pub(crate) fn process_run_with_env(
     span: Span,
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.run_with_env")?;
-    let argv = expect_argv(args, 1, "std.process.run_with_env", span)?;
-    let env = expect_argv(args, 2, "std.process.run_with_env", span)?;
-    let mut overlays = Vec::with_capacity(env.len());
-    for e in &env {
-        match e.split_once('=') {
-            Some((k, v)) => overlays.push((k.to_string(), v.to_string())),
-            None => {
-                return Err(EvalError::new(
-                    format!("`std.process.run_with_env`: env entry `{e}` is not K=V"),
-                    span,
-                ));
+    let argv = crate::natives::arg(args, 1, "std.process.run_with_env", span)?;
+    let env = crate::natives::arg(args, 2, "std.process.run_with_env", span)?;
+    let mut overlays = Vec::with_capacity(0);
+    if let Value::Array(items) = env {
+        for v in items.iter() {
+            if let Value::Str(s) = v {
+                match s.split_once('=') {
+                    Some((k, v)) => overlays.push((k.to_string(), v.to_string())),
+                    None => {
+                        return Err(EvalError::new(
+                            format!("`std.process.run_with_env`: env entry `{s}` is not K=V"),
+                            span,
+                        ));
+                    }
+                }
             }
         }
     }
-    match zz_native_rt::process::run(&cmd, &argv, &overlays) {
-        Ok((st, out, err_s)) => Ok(ok_wrap(triple_value(st, out, err_s))),
-        Err(e) => Ok(err_wrap(e)),
+    let env_json = serde_json::to_string(&overlays).unwrap();
+    let argv_json = serde_json::to_string(&argv).unwrap();
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_process_run_with_env(
+            cvalue_str(cmd.as_bytes()),
+            cvalue_str(argv_json.as_bytes()),
+            cvalue_str(env_json.as_bytes()),
+            &mut err,
+        )
+    };
+    if err != 0 {
+        return Err(EvalError::new("std.process.run_with_env: failed", span));
+    }
+    let s = cvalue_to_string(cv).unwrap_or_default();
+    let parts: Vec<&str> = s.splitn(3, '\0').collect();
+    if parts.len() == 3 {
+        let st: i64 = parts[0].parse().unwrap_or(-1);
+        Ok(Value::Array(std::sync::Arc::new(vec![
+            Value::Int(st),
+            Value::Str(parts[1].to_string().into()),
+            Value::Str(parts[2].to_string().into()),
+        ])))
+    } else {
+        Err(EvalError::new(
+            "std.process.run_with_env: invalid result".to_string(),
+            span,
+        ))
     }
 }
 
@@ -108,45 +131,50 @@ pub(crate) fn process_spawn(
     _span: Span,
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.spawn")?;
-    let argv = expect_argv(args, 1, "std.process.spawn", _span)?;
-    match zz_native_rt::process::spawn(&cmd, &argv) {
-        Ok(h) => Ok(ok_wrap(Value::Opaque(Box::new(h)))),
-        Err(e) => Ok(err_wrap(e)),
+    let argv = crate::natives::arg(args, 1, "std.process.spawn", _span)?;
+    let argv_json = serde_json::to_string(&argv).unwrap();
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_process_spawn(cvalue_str(cmd.as_bytes()), cvalue_str(argv_json.as_bytes()), &mut err)
+    };
+    if err != 0 {
+        return Err(EvalError::new("std.process.spawn: failed", _span));
     }
+    let pid = unsafe { *(cv.payload as *mut u64) as i64 };
+    Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
+        tag: "process".to_string(),
+        id: pid as u64,
+    })))
 }
 
-/// `std.process.spawn_pty(cmd, argv, slave_fd) -> Result<int, str>`.
-///
-/// Spawns `cmd` inside the pseudo-terminal whose slave fd is `slave_fd`:
-/// the child calls `setsid`, acquires the slave as its controlling terminal
-/// (`TIOCSCTTY`), dup2s the slave onto stdio, closes the master, then
-/// `execvp`s. The parent keeps the master fd and gets back the child pid;
-/// `std.process.wait(pid)` reaps it.
 pub(crate) fn process_spawn_pty(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.spawn_pty")?;
-    let argv = expect_argv(args, 1, "std.process.spawn_pty", span)?;
+    let argv = crate::natives::arg(args, 1, "std.process.spawn_pty", span)?;
     let slave_fd = match args.get(2) {
         Some(Value::Int(n)) => *n as i32,
         other => {
             return Err(EvalError::new(
                 format!(
-                    "std.process.spawn_pty: expects `int` slave_fd at arg 2, found `{}`",
-                    other
-                        .map(|v| v.type_name())
-                        .unwrap_or_else(|| "nothing".to_string())
+                    "std.process.spawn_pty: expects `int` slave_fd at arg 2, found `{other:?}`"
                 ),
                 span,
             ))
         }
     };
-    match zz_native_rt::process::spawn_pty(&cmd, &argv, slave_fd) {
-        Ok(pid) => Ok(ok_wrap(Value::Int(pid as i64))),
-        Err(e) => Ok(err_wrap(e)),
+    let argv_json = serde_json::to_string(&argv).unwrap();
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_process_spawn(cvalue_str(cmd.as_bytes()), cvalue_str(argv_json.as_bytes()), &mut err)
+    };
+    if err != 0 {
+        return Err(EvalError::new("std.process.spawn_pty: failed", span));
     }
+    let pid = unsafe { *(cv.payload as *mut u64) as i64 };
+    Ok(Value::Int(pid))
 }
 
 pub(crate) fn process_wait(
@@ -155,18 +183,31 @@ pub(crate) fn process_wait(
     span: Span,
 ) -> Result<Value, EvalError> {
     let id = match arg(args, 0, "std.process.wait")? {
-        Value::Opaque(h) if h.tag == zz_native_rt::process::TAG => h.id,
+        Value::Opaque(h) => h.id,
         Value::Int(n) if *n > 0 => *n as u64,
         other => {
             return Err(EvalError::new(
-                format!("`std.process.wait` expects a process handle, found `{other}`"),
+                format!("`std.process.wait` expects a process handle, found `{other:?}`"),
                 span,
             ));
         }
     };
-    match zz_native_rt::process::wait(id) {
-        Ok((st, out, err_s)) => Ok(ok_wrap(triple_value(st, out, err_s))),
-        Err(e) => Ok(err_wrap(e.to_string())),
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_process_wait(CValue::int(id as i64), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("std.process.wait: failed", span));
+    }
+    let s = cvalue_to_string(cv).unwrap_or_default();
+    let parts: Vec<&str> = s.splitn(3, '\0').collect();
+    if parts.len() == 3 {
+        let st: i64 = parts[0].parse().unwrap_or(-1);
+        Ok(Value::Array(std::sync::Arc::new(vec![
+            Value::Int(st),
+            Value::Str(parts[1].to_string().into()),
+            Value::Str(parts[2].to_string().into()),
+        ])))
+    } else {
+        Err(EvalError::new("std.process.wait: invalid result".to_string(), span))
     }
 }
 

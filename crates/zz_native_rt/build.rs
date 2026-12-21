@@ -28,19 +28,74 @@ fn main() {
         // whole-archived (cc's default `-l static=` would let the linker
         // drop the object, and the fallback directives with it).
         .cargo_metadata(false);
-    // `try_compile` writes to OUT_DIR and reports an error when no usable C
-    // compiler is present (e.g. a bare Rust-only Windows install).
-    if let Err(_e) = build.try_compile("zz_cabi_fallback") {
+
+    // Compile the real C runtime so VM can link real zz_str_new/zz_str_view/…
+    // instead of the weak aborting cabi_fallback.c stubs. This makes the C
+    // implementation the single source of truth for both engines.
+    // Prepend RUNTIME_H so all type declarations (zz_value, etc.) are
+    // visible before the module sources that use them.
+    // Use clang (GCC rejects the runtime's duplicate static __thread defs;
+    // clang accepts them as tentative definitions).
+    build.compiler("clang");
+    let combined = format!(
+        "{}\n{}",
+        zz_codegen_runtime::RUNTIME_H,
+        zz_codegen_runtime::RUNTIME_C
+    );
+    let mut stripped = zz_codegen_runtime::strip_quoted_includes(&combined);
+    // The C runtime defines its own `main()` which would conflict with the
+    // VM binary's entry point. Strip it out for VM linking.
+    stripped = strip_main_function(&stripped);
+    let out =
+        std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("zz_rt.c");
+    std::fs::write(&out, stripped).expect("write zz_rt C source");
+    build.file(&out);
+
+    if let Err(_e) = build.try_compile("zz_native_rt_c") {
         println!(
-            "cargo:warning=zz_native_rt: no C compiler for the C-ABI fallback \
-             shim; test binaries that link the AOT entry points may fail with \
-             link errors"
+            "cargo:warning=zz_native_rt: no C compiler for the C runtime; \
+             VM str-returning FFI natives will hit weak stubs"
         );
         return;
     }
     let out_dir = std::env::var("OUT_DIR").unwrap_or_default();
     println!("cargo:rustc-link-search=native={out_dir}");
-    // Whole-archive: the object must be in the link for the fallbacks to be
-    // registered, and nothing references it otherwise.
-    println!("cargo:rustc-link-lib=static:+whole-archive=zz_cabi_fallback");
+    // Whole-archive: real C runtime symbols must be available to VM linkers.
+    println!("cargo:rustc-link-lib=static:+whole-archive=zz_native_rt_c");
+}
+
+/// Remove the C runtime's `main(int, char**)` function so it doesn't
+/// conflict with the VM binary's entry point. The rest of the runtime
+/// (constructors, refcounting, etc.) is kept intact.
+fn strip_main_function(src: &str) -> String {
+    // Find "int main(int argc, char **argv) {" at column 0.
+    let marker = "int main(int argc, char **argv) {";
+    let mut out = String::new();
+    let mut depth: i32 = 0;
+    let mut skipping = false;
+    for line in src.lines() {
+        if !skipping && line.trim_start() == marker {
+            skipping = true;
+            depth = 1; // the opening brace
+            continue;
+        }
+        if skipping {
+            for ch in line.chars() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            skipping = false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }

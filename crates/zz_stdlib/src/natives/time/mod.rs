@@ -1,21 +1,44 @@
+//! `std.time` natives (VM side).
+//! Thin adapters between [`Value`] and the shared implementation in
+//! `zz_native_rt::time_ext` (which also backs the AOT `zz_time_*` FFI).
+
+use std::ffi::c_int;
+
+use zz_native_rt::cabi::CValue;
 use zz_runtime::{EvalError, Interp, Span, Value};
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_time_now_ms(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_time_sleep_ms(ms: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_time_now_nanos(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_time_now_micros(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_time_monotonic_nanos(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_time_sleep_micros(micros: CValue, err: *mut c_int) -> CValue;
+}
 
 pub(crate) fn time_now_ms(
     _interp: &mut Interp,
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    Ok(Value::Int(ms))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_time_now_ms(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Ok(Value::Int(0));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
 pub(crate) fn time_sleep_ms(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
-    span: Span,
+    _span: Span,
 ) -> Result<Value, EvalError> {
     let ms = match args.first() {
         Some(Value::Int(ms)) => *ms,
@@ -27,24 +50,26 @@ pub(crate) fn time_sleep_ms(
                         .map(|v| v.type_name())
                         .unwrap_or_else(|| "nothing".to_string())
                 ),
-                span,
+                Span::new(0, 0),
             ))
         }
     };
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms as u64));
-    }
+    let mut err: c_int = 0;
+    let _cv = unsafe { zz_time_sleep_ms(CValue::int(ms), &mut err) };
     Ok(Value::Unit)
 }
-
-// --- High-resolution extension (unified with zz_native_rt::time_ext) --------
 
 pub(crate) fn time_now_nanos(
     _interp: &mut Interp,
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Int(zz_native_rt::time_ext::now_nanos()))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_time_now_nanos(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Ok(Value::Int(0));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
 pub(crate) fn time_now_micros(
@@ -52,7 +77,12 @@ pub(crate) fn time_now_micros(
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Int(zz_native_rt::time_ext::now_micros()))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_time_now_micros(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Ok(Value::Int(0));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
 pub(crate) fn time_monotonic_nanos(
@@ -60,13 +90,18 @@ pub(crate) fn time_monotonic_nanos(
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Int(zz_native_rt::time_ext::monotonic_nanos()))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_time_monotonic_nanos(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Ok(Value::Int(0));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
 pub(crate) fn time_sleep_micros(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
-    span: Span,
+    _span: Span,
 ) -> Result<Value, EvalError> {
     let micros = match args.first() {
         Some(Value::Int(micros)) => *micros,
@@ -78,10 +113,11 @@ pub(crate) fn time_sleep_micros(
                         .map(|v| v.type_name())
                         .unwrap_or_else(|| "nothing".to_string())
                 ),
-                span,
+                Span::new(0, 0),
             ))
         }
     };
-    zz_native_rt::time_ext::sleep_micros(micros);
+    let mut err: c_int = 0;
+    let _cv = unsafe { zz_time_sleep_micros(CValue::int(micros), &mut err) };
     Ok(Value::Unit)
 }

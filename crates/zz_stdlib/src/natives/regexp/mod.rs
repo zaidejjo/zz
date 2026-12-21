@@ -6,35 +6,24 @@
 //! so `re.is_match(s)` method syntax works through the standard tag-based
 //! dispatch.
 
+use std::ffi::c_int;
+
+use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, zz_vbox_release, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_str};
 
-fn expect_regexp(
-    args: &mut Vec<Value>,
-    i: usize,
-    name: &str,
-    span: Span,
-) -> Result<zz_native_rt::Handle, EvalError> {
-    match arg(args, i, name)? {
-        Value::Opaque(h) if h.tag == zz_native_rt::regexp::TAG => Ok((**h).clone()),
-        other => Err(EvalError::new(
-            format!("`{name}` expects a regexp handle, found `{other}`"),
-            span,
-        )),
-    }
-}
-
-fn gone(name: &str, span: Span) -> EvalError {
-    EvalError::new(format!("`{name}`: regexp handle is no longer valid"), span)
-}
-
-fn ok_wrap(v: Value) -> Value {
-    Value::Result(Box::new(Ok(v)))
-}
-
-fn err_wrap(msg: String) -> Value {
-    Value::Result(Box::new(Err(Value::Str(msg.into()))))
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_regexp_compile(pat: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_regexp_is_match(h: CValue, s: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_regexp_find(h: CValue, s: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_regexp_replace_all(h: CValue, s: CValue, rep: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_regexp_captures(h: CValue, s: CValue, err: *mut c_int) -> CValue;
 }
 
 pub(crate) fn regexp_compile(
@@ -43,10 +32,22 @@ pub(crate) fn regexp_compile(
     _span: Span,
 ) -> Result<Value, EvalError> {
     let pat = expect_str(args, 0, "std.regexp.compile")?;
-    match zz_native_rt::regexp::compile(&pat) {
-        Ok(h) => Ok(ok_wrap(Value::Opaque(Box::new(h)))),
-        Err(msg) => Ok(err_wrap(msg)),
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_regexp_compile(cvalue_str(pat.as_bytes()), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.regexp.compile: invalid pattern".to_string(),
+            _span,
+        ));
     }
+    // payload points to boxed u64 handle id.
+    let id = unsafe { *(cv.payload as *mut u64) };
+    // SAFETY: balances the boxed variant inner value.
+    unsafe { zz_vbox_release(cv.payload as *mut CValue) };
+    Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
+        tag: "regexp".to_string(),
+        id,
+    })))
 }
 
 pub(crate) fn regexp_is_match(
@@ -56,10 +57,21 @@ pub(crate) fn regexp_is_match(
 ) -> Result<Value, EvalError> {
     let h = expect_regexp(args, 0, "std.regexp.is_match", span)?;
     let s = expect_str(args, 1, "std.regexp.is_match")?;
-    match zz_native_rt::regexp::with(h.id, |rx| rx.is_match(&s)) {
-        Some(m) => Ok(Value::Bool(m)),
-        None => Err(gone("std.regexp.is_match", span)),
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_regexp_is_match(
+            CValue::int(h as i64),
+            cvalue_str(s.as_bytes()),
+            &mut err,
+        )
+    };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.regexp.is_match: regexp handle is no longer valid".to_string(),
+            span,
+        ));
     }
+    Ok(Value::Bool(cv.payload != 0))
 }
 
 pub(crate) fn regexp_find(
@@ -69,11 +81,21 @@ pub(crate) fn regexp_find(
 ) -> Result<Value, EvalError> {
     let h = expect_regexp(args, 0, "std.regexp.find", span)?;
     let s = expect_str(args, 1, "std.regexp.find")?;
-    match zz_native_rt::regexp::with(h.id, |rx| rx.find(&s).map(|m| m.as_str().to_string())) {
-        Some(Some(m)) => Ok(Value::Option(Some(Box::new(Value::Str(m.into()))))),
-        Some(None) => Ok(Value::Option(None)),
-        None => Err(gone("std.regexp.find", span)),
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_regexp_find(
+            CValue::int(h as i64),
+            cvalue_str(s.as_bytes()),
+            &mut err,
+        )
+    };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.regexp.find: regexp handle is no longer valid".to_string(),
+            span,
+        ));
     }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn regexp_replace_all(
@@ -84,10 +106,22 @@ pub(crate) fn regexp_replace_all(
     let h = expect_regexp(args, 0, "std.regexp.replace_all", span)?;
     let s = expect_str(args, 1, "std.regexp.replace_all")?;
     let rep = expect_str(args, 2, "std.regexp.replace_all")?;
-    match zz_native_rt::regexp::with(h.id, |rx| rx.replace_all(&s, rep.as_str()).into_owned()) {
-        Some(out) => Ok(Value::Str(out.into())),
-        None => Err(gone("std.regexp.replace_all", span)),
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_regexp_replace_all(
+            CValue::int(h as i64),
+            cvalue_str(s.as_bytes()),
+            cvalue_str(rep.as_bytes()),
+            &mut err,
+        )
+    };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.regexp.replace_all: regexp handle is no longer valid".to_string(),
+            span,
+        ));
     }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn regexp_captures(
@@ -97,15 +131,35 @@ pub(crate) fn regexp_captures(
 ) -> Result<Value, EvalError> {
     let h = expect_regexp(args, 0, "std.regexp.captures", span)?;
     let s = expect_str(args, 1, "std.regexp.captures")?;
-    match zz_native_rt::regexp::with(h.id, |rx| {
-        rx.captures(&s).map(|caps| {
-            caps.iter()
-                .map(|g| Value::Str(g.map(|m| m.as_str().to_string()).unwrap_or_default().into()))
-                .collect::<Vec<_>>()
-        })
-    }) {
-        Some(Some(groups)) => Ok(Value::Array(std::sync::Arc::new(groups))),
-        Some(None) => Ok(Value::Array(std::sync::Arc::new(Vec::new()))),
-        None => Err(gone("std.regexp.captures", span)),
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_regexp_captures(
+            CValue::int(h as i64),
+            cvalue_str(s.as_bytes()),
+            &mut err,
+        )
+    };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.regexp.captures: regexp handle is no longer valid".to_string(),
+            span,
+        ));
+    }
+    // captures returns an array of strings.
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+}
+
+fn expect_regexp(
+    args: &mut Vec<Value>,
+    i: usize,
+    name: &str,
+    span: Span,
+) -> Result<u64, EvalError> {
+    match arg(args, i, name)? {
+        Value::Opaque(h) => Ok(h.id),
+        other => Err(EvalError::new(
+            format!("`{name}` expects a regexp handle, found `{other}`"),
+            span,
+        )),
     }
 }

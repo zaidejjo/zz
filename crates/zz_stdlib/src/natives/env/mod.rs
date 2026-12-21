@@ -4,8 +4,18 @@
 //! `Result<_, str>` so VM and AOT (`zz_env_*` in `core.c`) agree
 //! byte-for-byte. Pure queries (`tmp_dir`, `os`) are total.
 
+use std::ffi::c_int;
+
 use crate::natives::expect_str;
+use zz_native_rt::cabi::{cvalue_to_string, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_os(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_arch(_unit: CValue, err: *mut c_int) -> CValue;
+}
 
 pub(crate) fn env_var(
     _interp: &mut Interp,
@@ -218,7 +228,12 @@ pub(crate) fn env_os(
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Str(zz_native_rt::sys::os().to_string().into()))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_os(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("std.env.os: failed to get OS", _span));
+    }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 /// `env.arch() -> str`: `"x86_64"`, `"aarch64"`, … (compile-time
@@ -228,7 +243,12 @@ pub(crate) fn env_arch(
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Str(zz_native_rt::sys::arch().to_string().into()))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_arch(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("std.env.arch: failed to get arch", _span));
+    }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 #[cfg(test)]
