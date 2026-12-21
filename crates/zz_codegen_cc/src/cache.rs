@@ -401,9 +401,14 @@ fn compile_rt_a(
                     last_err = Some(String::from_utf8_lossy(&out.stderr).into_owned());
                 }
                 if let Some(stderr) = last_err {
+                    let saved = crate::preserve_failed_c(
+                        std::slice::from_ref(&c_path),
+                        &crate::command_line(&cmd),
+                        &stderr,
+                    );
                     let _ = std::fs::remove_file(&c_path);
                     let _ = std::fs::remove_file(&o_path);
-                    return Err(BuildError::CompileFailed { stderr });
+                    return Err(crate::compile_failed_error(stderr, saved));
                 }
 
                 // Keep the `.o` for archiving; the `.c` is no longer needed.
