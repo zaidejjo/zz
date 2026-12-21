@@ -10,7 +10,7 @@
 //! scope-qualified expression key (spans repeat across modules since every
 //! file restarts offsets at 0 — see `zz_checker::SpanKey`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use zz_arena::Symbol;
 pub use zz_checker::{
@@ -342,8 +342,38 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
     // miscompile, so drop those keys instead of merging them.
     let mut symbol_map: HashMap<String, u32> = HashMap::new();
     let mut next_symbol: u32 = 0;
+    // Debug-only invariant: no two programs may contribute the same
+    // (scope, span) key except `<top>`, which is dropped before lookup. A
+    // collision would let one module's type answer for another's — the
+    // historical miscompile where scalar locals were lowered as `zz_value`.
+    #[cfg(debug_assertions)]
+    let mut seen_scoped_keys: HashSet<(String, Span)> = HashSet::new();
     for tp in programs {
         stmts.extend(tp.program.stmts);
+        #[cfg(debug_assertions)]
+        {
+            // id → scope name for this program's registered symbols.
+            let id_to_name: HashMap<u32, String> = tp
+                .symbol_map
+                .iter()
+                .map(|(name, id)| (*id, name.clone()))
+                .collect();
+            for key in tp.types.keys() {
+                let Some(scope) = id_to_name.get(&key.func.id()) else {
+                    continue; // `<top>` or a scope the checker never registered.
+                };
+                if scope == TOP_SCOPE {
+                    continue; // `<top>` spans collide across modules; dropped below.
+                }
+                let scoped_key = (scope.clone(), key.span);
+                debug_assert!(
+                    seen_scoped_keys.insert(scoped_key.clone()),
+                    "merge_typed_programs: scope collision — ({:?}, {:?}) contributed by multiple programs",
+                    scope,
+                    key.span
+                );
+            }
+        }
         // program-local symbol id → global id (named, non-`<top>` scopes)
         let mut remap: HashMap<u32, u32> = HashMap::new();
         for (name, local_id) in &tp.symbol_map {

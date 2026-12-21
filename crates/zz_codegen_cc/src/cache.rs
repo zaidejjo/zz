@@ -310,10 +310,7 @@ fn compile_rt_a(
         .iter()
         .map(|(name, src)| {
             let raw = format!("{}\n{}", zz_codegen_runtime::RUNTIME_H, src);
-            (
-                name.to_string(),
-                zz_codegen_runtime::strip_quoted_includes(&raw),
-            )
+            (name.to_string(), raw)
         })
         .collect();
 
