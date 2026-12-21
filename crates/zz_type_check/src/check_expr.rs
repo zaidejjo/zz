@@ -2,7 +2,7 @@
 //! Free functions following the `definite_assignment.rs` pattern.
 
 use zz_checker_core::{Checker, UsageUsage, VarData};
-use zz_diag_core::{error_at, ErrorCode, FixIt};
+use zz_diag_core::{DiagKind, error_at, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Block, Expr, FmtPart, Ident, Pattern};
 use zz_span_ast::span::Span;
@@ -293,13 +293,17 @@ fn check_expr_range(checker: &mut Checker, start: &Expr, end: &Expr) -> Type {
         }
         (a, b) if a == b => Type::Range(Box::new(a.clone())),
         (a, b) => {
-            checker.errors.push(
-                error_at(
-                    format!("range bounds must have the same type, found `{a}` and `{b}`"),
-                    start.span().join(end.span()),
-                )
-                .with_code(ErrorCode(2)),
-            );
+            let span = start.span().join(end.span());
+            let mut diag = DiagKind::TypeMismatch {
+                expected: "same type".into(),
+                found: format!("`{a}` and `{b}`"),
+                context: None,
+                expected_span: None,
+                found_span: Some(span),
+                custom_message: Some(format!("range bounds must have the same type, found `{a}` and `{b}`")),
+            }.into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Error
         }
     }
@@ -686,18 +690,21 @@ fn check_expr_if(
                     }
                     _ => {
                         let tail = then.stmts.last().map(|s| s.span()).unwrap_or(span);
-                        checker.errors.push(
-                            error_at(
-                                format!(
-                                    "value of type `{tt_r}` discarded: `if` without `else` used as a statement must end in `unit`"
-                                ),
-                                tail,
-                            )
-                            .with_code(ErrorCode(2))
-                            .with_note(
-                                "assign the value or end the branch with a statement of type `unit`",
-                            ),
+                        let mut diag = DiagKind::TypeMismatch {
+                            expected: "unit".into(),
+                            found: format!("`{tt_r}`"),
+                            context: None,
+                            expected_span: None,
+                            found_span: Some(tail),
+                            custom_message: Some(format!(
+                                "value of type `{tt_r}` discarded: `if` without `else` used as a statement must end in `unit`"
+                            )),
+                        }.into_raw();
+                        diag.span = Some(tail);
+                        diag = diag.with_note(
+                            "assign the value or end the branch with a statement of type `unit`",
                         );
+                        checker.errors.push(diag);
                     }
                 }
             }
@@ -747,18 +754,21 @@ fn check_expr_if_let(
                 _ => {
                     // Same discarded-tail rule as `if` (#388).
                     let tail = then.stmts.last().map(|s| s.span()).unwrap_or(span);
-                    checker.errors.push(
-                        error_at(
-                            format!(
-                                "value of type `{tt_r}` discarded: `if let` without `else` used as a statement must end in `unit`"
-                            ),
-                            tail,
-                        )
-                        .with_code(ErrorCode(2))
-                        .with_note(
-                            "assign the value or end the branch with a statement of type `unit`",
-                        ),
+                    let mut diag = DiagKind::TypeMismatch {
+                        expected: "unit".into(),
+                        found: format!("`{tt_r}`"),
+                        context: None,
+                        expected_span: None,
+                        found_span: Some(tail),
+                        custom_message: Some(format!(
+                            "value of type `{tt_r}` discarded: `if let` without `else` used as a statement must end in `unit`"
+                        )),
+                    }.into_raw();
+                    diag.span = Some(tail);
+                    diag = diag.with_note(
+                        "assign the value or end the branch with a statement of type `unit`",
                     );
+                    checker.errors.push(diag);
                 }
             }
             Type::Unit

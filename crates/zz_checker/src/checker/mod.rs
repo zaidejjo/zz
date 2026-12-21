@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
-use zz_diag_core::{ErrorCode, FixIt, LevelSet, SecondaryLabel};
+use zz_diag_core::{DiagKind, ErrorCode, FixIt, LevelSet, SecondaryLabel};
 use zz_scope::ScopeOps;
 
 use zz_span_ast::ast::{Program, Stmt};
@@ -1314,11 +1314,18 @@ fn check_program_impl(
                 || matches!(rt, Type::Func(ref ps, _) if ps.iter().any(|p| matches!(p, Type::Var(_))))
                 || matches!(rt, Type::Func(_, ref ret) if matches!(ret.as_ref(), Type::Var(_)));
             if is_top_level_var {
-                let mut diag = zz_diag_core::error_at(
-                    format!("cannot infer the type of `{name}`; add a type annotation"),
-                    span,
-                )
-                .with_code(ErrorCode(2));
+                let mut diag = DiagKind::TypeMismatch {
+                    expected: "concrete type".into(),
+                    found: format!("`{name}`"),
+                    context: None,
+                    expected_span: None,
+                    found_span: Some(span),
+                    custom_message: Some(format!(
+                        "cannot infer the type of `{name}`; add a type annotation"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
                 // Point at the construct whose type is unknown when the
                 // variable recorded its origin (`f := |x| x` labels the
                 // parameter `x`), instead of only the whole declaration.

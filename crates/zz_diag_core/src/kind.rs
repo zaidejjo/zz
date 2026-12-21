@@ -23,6 +23,10 @@ pub enum DiagKind {
         context: Option<String>,
         expected_span: Option<Span>,
         found_span: Option<Span>,
+        /// Optional free-form message override. When `Some`, `message()` returns
+        /// it verbatim so emission sites with custom messages (e.g. discarded
+        // tails, range-bound mismatches) keep byte-identical snapshot output.
+        custom_message: Option<String>,
     },
     UndefinedVar {
         name: String,
@@ -357,6 +361,7 @@ impl DiagKind {
                 context: None,
                 expected_span: None,
                 found_span: None,
+                custom_message: None,
             },
             DiagKind::UndefinedVar {
                 name: "foo".into(),
@@ -782,11 +787,17 @@ impl DiagKind {
                 expected,
                 found,
                 context,
+                custom_message,
                 ..
-            } => match context {
-                Some(c) => format!("expected `{expected}` for `{c}`, found `{found}`"),
-                None => format!("expected `{expected}`, found `{found}`"),
-            },
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                match context {
+                    Some(c) => format!("expected `{expected}` for `{c}`, found `{found}`"),
+                    None => format!("expected `{expected}`, found `{found}`"),
+                }
+            }
             DiagKind::UndefinedVar { name, .. } => format!("undefined variable `{name}`"),
             DiagKind::UnknownField { field, on_type, .. } => {
                 format!("has no field `{field}` on `{on_type}`")
@@ -1101,6 +1112,7 @@ mod tests {
             context: Some("variable `v`".into()),
             expected_span: Some(Span::new(0, 3)),
             found_span: Some(Span::new(5, 8)),
+            custom_message: None,
         };
         assert_eq!(
             kind.message(),

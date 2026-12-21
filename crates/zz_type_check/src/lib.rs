@@ -1,7 +1,7 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
 use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
-use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;
@@ -1396,10 +1396,19 @@ impl TypeCheckOps for Checker {
                         }
                         Type::Error => {}
                         other => {
-                            self.errors.push(
-                                error_at(format!("range bounds must be `int`, found `{other}`"), s)
-                                    .with_code(ErrorCode(2)),
-                            );
+                            let mut diag = DiagKind::TypeMismatch {
+                                expected: "int".into(),
+                                found: format!("`{other}`"),
+                                context: None,
+                                expected_span: None,
+                                found_span: Some(s),
+                                custom_message: Some(format!(
+                                    "range bounds must be `int`, found `{other}`"
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(s);
+                            self.errors.push(diag);
                         }
                     }
                 }
@@ -1775,18 +1784,21 @@ impl TypeCheckOps for Checker {
                                     // types. Vars/aliases keep the unify
                                     // path (it pins them to unit).
                                     let tail = then.stmts.last().map(|s| s.span()).unwrap_or(*span);
-                                    self.errors.push(
-                                        error_at(
-                                            format!(
-                                                "value of type `{tt_r}` discarded: `if` without `else` used as a statement must end in `unit`"
-                                            ),
-                                            tail,
-                                        )
-                                        .with_code(ErrorCode(2))
-                                        .with_note(
-                                            "assign the value or end the branch with a statement of type `unit`",
-                                        ),
+                                    let mut diag = DiagKind::TypeMismatch {
+                                        expected: "unit".into(),
+                                        found: format!("`{tt_r}`"),
+                                        context: None,
+                                        expected_span: None,
+                                        found_span: Some(tail),
+                                        custom_message: Some(format!(
+                                            "value of type `{tt_r}` discarded: `if` without `else` used as a statement must end in `unit`"
+                                        )),
+                                    }.into_raw();
+                                    diag.span = Some(tail);
+                                    diag = diag.with_note(
+                                        "assign the value or end the branch with a statement of type `unit`",
                                     );
+                                    self.errors.push(diag);
                                 }
                             }
                         }
@@ -1888,18 +1900,21 @@ impl TypeCheckOps for Checker {
                             _ => {
                                 // Same discarded-tail rule as `if` (#388).
                                 let tail = then.stmts.last().map(|s| s.span()).unwrap_or(*span);
-                                self.errors.push(
-                                    error_at(
-                                        format!(
-                                            "value of type `{tt_r}` discarded: `if let` without `else` used as a statement must end in `unit`"
-                                        ),
-                                        tail,
-                                    )
-                                    .with_code(ErrorCode(2))
-                                    .with_note(
-                                        "assign the value or end the branch with a statement of type `unit`",
-                                    ),
+                                let mut diag = DiagKind::TypeMismatch {
+                                    expected: "unit".into(),
+                                    found: format!("`{tt_r}`"),
+                                    context: None,
+                                    expected_span: None,
+                                    found_span: Some(tail),
+                                    custom_message: Some(format!(
+                                        "value of type `{tt_r}` discarded: `if let` without `else` used as a statement must end in `unit`"
+                                    )),
+                                }.into_raw();
+                                diag.span = Some(tail);
+                                diag = diag.with_note(
+                                    "assign the value or end the branch with a statement of type `unit`",
                                 );
+                                self.errors.push(diag);
                             }
                         }
                         Type::Unit
@@ -2434,17 +2449,21 @@ impl TypeCheckOps for Checker {
                 }
             }
             (Type::Named(a), Type::Named(b)) => {
-                self.errors.push(
-                    error_at(
-                        format!(
-                            "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
+                let mut diag = DiagKind::TypeMismatch {
+                    expected: format!("`{a}`"),
+                    found: format!("`{b}`"),
+                    context: Some(format!("cannot apply `{}`", op.symbol())),
+                    expected_span: None,
+                    found_span: Some(span),
+                    custom_message: Some(format!(
+                        "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
                          hint: use the same type parameter (`x: T, y: T`) or a concrete type",
-                            op.symbol()
-                        ),
-                        span,
-                    )
-                    .with_code(ErrorCode(2)),
-                );
+                        op.symbol()
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                self.errors.push(diag);
                 Type::Error
             }
             (Type::Named(n), t) | (t, Type::Named(n))
@@ -2499,11 +2518,21 @@ impl TypeCheckOps for Checker {
                     (&a, &b),
                     (Type::Error, _) | (_, Type::Error) | (Type::Never, _) | (_, Type::Never)
                 ) {
-                    let mut diag = error_at(
-                        format!("cannot apply `{}` to `{}` and `{}`", op.symbol(), a, b),
-                        span,
-                    )
-                    .with_code(ErrorCode(2));
+                    let mut diag = DiagKind::TypeMismatch {
+                        expected: format!("`{}`", a),
+                        found: format!("`{}`", b),
+                        context: Some(format!("cannot apply `{}`", op.symbol())),
+                        expected_span: None,
+                        found_span: Some(span),
+                        custom_message: Some(format!(
+                            "cannot apply `{}` to `{}` and `{}`",
+                            op.symbol(),
+                            a,
+                            b
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
                     // Suggest the conversion matching the other operand (#247).
                     let conv = match (&a, &b) {
                         (Type::Str, Type::Int) | (Type::Int, Type::Str) => Some("str"),
@@ -2563,14 +2592,19 @@ impl TypeCheckOps for Checker {
             }
             (_, _) if ea == eb => Type::Array(Box::new(ea)),
             (a2, b2) => {
-                let mut diag = error_at(
-                    format!(
+                let mut diag = DiagKind::TypeMismatch {
+                    expected: format!("[{a2}]"),
+                    found: format!("[{b2}]"),
+                    context: Some("cannot apply `+`".to_string()),
+                    expected_span: None,
+                    found_span: Some(span),
+                    custom_message: Some(format!(
                         "cannot apply `+` to `[{a2}]` and `[{b2}]`: element types differ\n\
                          hint: cast one side so both arrays share an element type",
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(2));
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
                 diag = diag.with_note(format!(
                     "cast `[{a2}]` to `[{b2}]` or `[{b2}]` to `[{a2}]` with `{b2}(...)` / `{a2}(...)`"
                 ));
@@ -2915,20 +2949,35 @@ impl TypeCheckOps for Checker {
                         | Type::Var(_)
                         | Type::Error => {}
                         other => {
-                            self.errors.push(error_at(
-                                format!(
+                            let mut diag = DiagKind::TypeMismatch {
+                                expected: "int, float, str, or bool".into(),
+                                found: format!("`{other}`"),
+                                context: None,
+                                expected_span: None,
+                                found_span: Some(e.span()),
+                                custom_message: Some(format!(
                                     "SQL parameter must be int, float, str, or bool, found `{other}`"
-                                ),
-                                e.span(),
-                            ).with_code(ErrorCode(2)));
+                                )),
+                            }.into_raw();
+                            diag.span = Some(e.span());
+                            self.errors.push(diag);
                         }
                     }
                 }
             }
         }
         if let Some(msg) = check_sql_static(&static_text) {
-            self.errors
-                .push(error_at(msg, span).with_code(ErrorCode(2)));
+            let mut diag = DiagKind::TypeMismatch {
+                expected: "valid SQL".into(),
+                found: msg.clone(),
+                context: None,
+                expected_span: None,
+                found_span: Some(span),
+                custom_message: Some(msg),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            self.errors.push(diag);
         }
     }
 
