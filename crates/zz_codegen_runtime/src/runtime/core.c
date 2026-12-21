@@ -4,6 +4,8 @@
 // encoding natives, channels, spawn, TCP, HTTP, and the entry point.
 #include "runtime.h"
 
+#include <stdatomic.h>
+
 // `struct zz_chan` carries `__attribute__((aligned(64)))` members
 // (ring_head / ring_tail), so it must be allocated with 64-byte alignment;
 // plain `malloc` only guarantees max_align_t (16 bytes on x86-64) and the
@@ -5554,15 +5556,17 @@ static int get_cpu_count(void) {
 // POSIX-only: the AOT HTTP server itself is Linux-only, but the runtime
 // still has to compile on Windows/macOS.
 static volatile int g_http_shutdown_requested = 0;
-static volatile int g_http_shutdown_signals = 0;
+static atomic_int g_http_shutdown_signals = 0;
 
 #if defined(ZZ_OS_WINDOWS)
 #include <windows.h>
+#include <stdlib.h>  // for _exit (Microsoft extension, used on Windows)
 
 static BOOL WINAPI http_console_ctrl_handler(DWORD ctrl_type) {
     (void)ctrl_type;
     g_http_shutdown_requested = 1;
-    if (++g_http_shutdown_signals >= 2) _exit(130);
+    if (atomic_fetch_add_explicit(&g_http_shutdown_signals, 1, memory_order_relaxed) + 1 >= 2)
+        _exit(130);
     return TRUE;
 }
 #else
@@ -5571,7 +5575,8 @@ static BOOL WINAPI http_console_ctrl_handler(DWORD ctrl_type) {
 static void http_shutdown_handler(int sig) {
     (void)sig;
     g_http_shutdown_requested = 1;
-    if (++g_http_shutdown_signals >= 2) _exit(130);
+    if (atomic_fetch_add_explicit(&g_http_shutdown_signals, 1, memory_order_relaxed) + 1 >= 2)
+        _exit(130);
 }
 #endif
 
@@ -8640,7 +8645,7 @@ static zz_value http_listen_impl(zz_value port, int *err) {
     signal(SIGPIPE, SIG_IGN);
 #endif
     g_http_shutdown_requested = 0;
-    g_http_shutdown_signals = 0;
+    atomic_store_explicit(&g_http_shutdown_signals, 0, memory_order_relaxed);
     http_install_shutdown_handlers();
 
     int listen_fd = zz_socket_open(AF_INET, SOCK_STREAM, 0);

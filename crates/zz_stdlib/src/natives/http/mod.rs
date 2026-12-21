@@ -2149,9 +2149,11 @@ static SHUTDOWN_COUNT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8
 extern "C" fn on_shutdown_signal(_: libc::c_int) {
     SHUTDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
     // Second signal: bail immediately (128 + SIGINT = 130, shell convention).
-    // `fetch_add` + `process::exit` are both async-signal-safe; no ZZ state touched.
+    // `fetch_add` + `_exit` are both async-signal-safe; no ZZ state touched.
     if SHUTDOWN_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1 {
-        std::process::exit(130);
+        unsafe {
+            libc::_exit(130);
+        }
     }
 }
 
