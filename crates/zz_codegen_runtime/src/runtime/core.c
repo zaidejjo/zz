@@ -5556,7 +5556,16 @@ static int get_cpu_count(void) {
 static volatile int g_http_shutdown_requested = 0;
 static volatile int g_http_shutdown_signals = 0;
 
-#ifndef ZZ_OS_WINDOWS
+#if defined(ZZ_OS_WINDOWS)
+#include <windows.h>
+
+static BOOL WINAPI http_console_ctrl_handler(DWORD ctrl_type) {
+    (void)ctrl_type;
+    g_http_shutdown_requested = 1;
+    if (++g_http_shutdown_signals >= 2) _exit(130);
+    return TRUE;
+}
+#else
 #include <signal.h>
 
 static void http_shutdown_handler(int sig) {
@@ -5567,7 +5576,9 @@ static void http_shutdown_handler(int sig) {
 #endif
 
 static void http_install_shutdown_handlers(void) {
-#ifndef ZZ_OS_WINDOWS
+#ifdef ZZ_OS_WINDOWS
+    SetConsoleCtrlHandler(http_console_ctrl_handler, TRUE);
+#else
     signal(SIGINT, http_shutdown_handler);
     signal(SIGTERM, http_shutdown_handler);
 #endif
@@ -5995,8 +6006,8 @@ static void *worker_loop_poll(void *arg) {
 #endif
 
 // ---- Main server startup: one process, one thread per CPU ----
-// The worker loops (epoll on Linux, poll on macOS) are POSIX-only; Windows
-// AOT runs a single-threaded blocking accept loop in spawn_workers below.
+// The worker loops (epoll on Linux, poll on other POSIX) are POSIX-only;
+// Windows AOT runs a single-threaded blocking accept loop in spawn_workers below.
 #ifndef ZZ_OS_WINDOWS
 static int spawn_workers(int listen_fd, int port) {
     (void)port;
@@ -6011,10 +6022,12 @@ static int spawn_workers(int listen_fd, int port) {
         a->worker_id = w;
 #if defined(__linux__)
         if (zz_thrd_create(&threads[w], worker_loop_linux, a) != 0) {
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
         if (zz_thrd_create(&threads[w], worker_loop_poll, a) != 0) {
 #else
-        if (zz_thrd_create(&threads[w], worker_loop_linux, a) != 0) {
+        // Unknown POSIX target: fall back to the poll-based worker loop
+        // (epoll is Linux-only; poll is POSIX and available everywhere).
+        if (zz_thrd_create(&threads[w], worker_loop_poll, a) != 0) {
 #endif
             free(a);
             break;
@@ -8621,12 +8634,13 @@ static zz_value http_listen_impl(zz_value port, int *err) {
     int p = (port.tag == ZZ_INT) ? (int)port.i : 8080;
     if (p <= 0 || p > 65535) p = 8080;
 
+    // Ignore SIGPIPE to avoid crash on closed connections (POSIX only;
+    // Windows has no SIGPIPE).
 #ifndef ZZ_OS_WINDOWS
-    // Ignore SIGPIPE to avoid crash on closed connections.
     signal(SIGPIPE, SIG_IGN);
+#endif
     g_http_shutdown_requested = 0;
     g_http_shutdown_signals = 0;
-#endif
     http_install_shutdown_handlers();
 
     int listen_fd = zz_socket_open(AF_INET, SOCK_STREAM, 0);

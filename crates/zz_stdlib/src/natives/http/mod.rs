@@ -2139,9 +2139,9 @@ impl Default for ServerLimits {
     }
 }
 
-/// Graceful-shutdown flag, set by SIGINT/SIGTERM (unix only).
-/// First press starts the drain; a second press force-exits so a
-/// keep-alive browser tab can never wedge Ctrl+C.
+/// Graceful-shutdown flag, set by SIGINT/SIGTERM on Unix and by
+/// Ctrl+C/Ctrl+Break on Windows. First press starts the drain; a second
+/// press force-exits so a keep-alive browser tab can never wedge Ctrl+C.
 static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SHUTDOWN_COUNT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -2149,16 +2149,32 @@ static SHUTDOWN_COUNT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8
 extern "C" fn on_shutdown_signal(_: libc::c_int) {
     SHUTDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
     // Second signal: bail immediately (128 + SIGINT = 130, shell convention).
-    // `fetch_add` + `_exit` are both async-signal-safe; no ZZ state touched.
+    // `fetch_add` + `process::exit` are both async-signal-safe; no ZZ state touched.
     if SHUTDOWN_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1 {
-        unsafe {
-            libc::_exit(130);
-        }
+        std::process::exit(130);
     }
 }
 
-/// Install the SIGINT/SIGTERM → drain handler once per process.
-/// No-op on Windows (no `sigaction` there); the accept loop still polls.
+#[cfg(windows)]
+extern "system" fn on_shutdown_signal(ctrl_type: u32) -> bool {
+    let _ = ctrl_type;
+    SHUTDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+    if SHUTDOWN_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1 {
+        std::process::exit(130);
+    }
+    true
+}
+
+#[cfg(windows)]
+type ConsoleCtrlHandler = extern "system" fn(u32) -> bool;
+
+#[cfg(windows)]
+extern "system" {
+    fn SetConsoleCtrlHandler(handler: Option<ConsoleCtrlHandler>, add: bool) -> bool;
+}
+
+/// Install the SIGINT/SIGTERM (Unix) or Ctrl+C/Ctrl+Break (Windows)
+/// shutdown handler once per process.
 fn install_shutdown_hook() {
     #[cfg(unix)]
     {
@@ -2173,6 +2189,18 @@ fn install_shutdown_hook() {
                 libc::sigemptyset(&mut sa.sa_mask);
                 libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
                 libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: SetConsoleCtrlHandler is a Windows API call; the
+            // handler only touches atomic flags, no ZZ state.
+            unsafe {
+                SetConsoleCtrlHandler(Some(on_shutdown_signal), true);
             }
         });
     }

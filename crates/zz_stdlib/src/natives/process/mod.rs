@@ -23,17 +23,7 @@ extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_process_wait(id: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth).
-    fn zz_process_exit(code: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_process_pid(_unit: CValue, err: *mut c_int) -> CValue;
-}
-
-fn ok_wrap(v: Value) -> Value {
-    Value::Result(Box::new(Ok(v)))
-}
-
-fn err_wrap(msg: String) -> Value {
-    Value::Result(Box::new(Err(Value::Str(msg.into()))))
 }
 
 /// Serialize a `Value` that should be an array of strings as a JSON array.
