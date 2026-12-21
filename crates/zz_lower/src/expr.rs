@@ -3965,7 +3965,8 @@ impl Lowerer {
         callee: &Expr,
         names: &NameCtx,
     ) -> Option<(String, Option<Expr>)> {
-        match self.tp.resolution(call_node)? {
+        let res = self.tp.resolution(call_node)?;
+        match res.clone() {
             zz_checker::Resolution::CallTarget { target, .. } => Some((target.clone(), None)),
             zz_checker::Resolution::MethodTarget {
                 target, trait_id, ..
@@ -3975,7 +3976,7 @@ impl Lowerer {
                 if trait_id.is_some() {
                     return None;
                 }
-                let recv = self.receiver_for_target(target, callee, names)?;
+                let recv = self.receiver_for_target(&target, callee, names)?;
                 Some((target.clone(), Some(recv)))
             }
             _ => None,
@@ -4013,21 +4014,31 @@ impl Lowerer {
                     recv = Some(base);
                     break;
                 }
-                let mut recv = recv.unwrap_or_else(|| {
-                    if parts.len() == 2 {
-                        Expr::Ident {
-                            name: parts[0].clone(),
-                            span: *span,
-                            node_id: zz_frontend::ast::NodeId::default(),
-                        }
-                    } else {
-                        Expr::Path {
-                            parts: parts[..parts.len() - 1].to_vec(),
-                            span: *span,
-                            node_id: zz_frontend::ast::NodeId::default(),
+                let mut recv = match recv {
+                    Some(r) => r,
+                    None => {
+                        // No bound receiver was found by the scoped walk above.
+                        // A namespace head (e.g. `json` in `json.len(j)`) is not
+                        // a method receiver — it is a static call with no `self`.
+                        // Only fall back to `parts[0]` when it is actually bound
+                        // as a variable/local.
+                        if parts.len() == 2 && names.lookup(&parts[0]).is_some() {
+                            Expr::Ident {
+                                name: parts[0].clone(),
+                                span: *span,
+                                node_id: zz_frontend::ast::NodeId::default(),
+                            }
+                        } else if parts.len() >= 3 {
+                            Expr::Path {
+                                parts: parts[..parts.len() - 1].to_vec(),
+                                span: *span,
+                                node_id: zz_frontend::ast::NodeId::default(),
+                            }
+                        } else {
+                            return None;
                         }
                     }
-                });
+                };
                 // Promoted method: `u.area()` targeting `Base.area` needs the
                 // embedded receiver path `u.Base`.
                 if let Expr::Ident { name: obj_name, .. } = &recv {
