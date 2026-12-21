@@ -41,10 +41,12 @@ pub enum DiagKind {
         method: String,
         on_type: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnknownFunction {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CallArity {
         expected: usize,
@@ -59,6 +61,10 @@ pub enum DiagKind {
         variant: String,
         on_enum: String,
         span: Span,
+        /// Optional free-form message override. When `Some`, `message()` returns
+        /// it verbatim so emission sites without an enum context keep
+        /// byte-identical snapshot output.
+        custom_message: Option<String>,
     },
     BoundViolation {
         ty: String,
@@ -376,10 +382,12 @@ impl DiagKind {
                 method: "lenght".into(),
                 on_type: "[int]".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnknownFunction {
                 name: "dont_exist".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CallArity {
                 expected: 2,
@@ -394,6 +402,7 @@ impl DiagKind {
                 variant: ".nope".into(),
                 on_enum: "Opt".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::BoundViolation {
                 ty: "Circle".into(),
@@ -803,16 +812,41 @@ impl DiagKind {
                 format!("has no field `{field}` on `{on_type}`")
             }
             DiagKind::UnknownMethod {
-                method, on_type, ..
-            } => format!("no method `{method}` on `{on_type}`"),
-            DiagKind::UnknownFunction { name, .. } => format!("unknown function `{name}`"),
+                method,
+                on_type,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("no method `{method}` on `{on_type}`")
+            }
+            DiagKind::UnknownFunction {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unknown function `{name}`")
+            }
             DiagKind::CallArity {
                 expected, found, ..
             } => format!("expected {expected} arguments, found {found}"),
             DiagKind::UnknownStruct { name, .. } => format!("unknown struct `{name}`"),
             DiagKind::UnknownVariant {
-                variant, on_enum, ..
-            } => format!("unknown variant `{variant}` on enum `{on_enum}`"),
+                variant,
+                on_enum,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unknown variant `{variant}` on enum `{on_enum}`")
+            }
             DiagKind::BoundViolation { ty, bound, .. } => {
                 format!("type `{ty}` does not satisfy bound `{bound}`")
             }

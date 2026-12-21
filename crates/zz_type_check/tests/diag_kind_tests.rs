@@ -46,3 +46,13 @@ fn type_mismatch_has_expected_and_found_secondary() {
         "expected secondary label for found type, got: {diag:?}"
     );
 }
+
+#[test]
+fn undefined_var_has_code_1() {
+    let r = check_src("dont_exist()\n");
+    assert!(
+        r.errors.iter().any(|e| e.code == Some(ErrorCode(1))),
+        "expected ErrorCode(1) for undefined var, got: {:?}",
+        r.errors
+    );
+}

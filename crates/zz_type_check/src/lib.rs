@@ -1314,45 +1314,45 @@ impl TypeCheckOps for Checker {
                             if !top.is_empty() {
                                 if top.len() == 1 {
                                     let note = format!("did you mean `{}`?", top[0]);
-                                    self.errors.push(
-                                        error_at(
-                                            format!("unknown method `{method}` on `{other}`"),
-                                            *span,
-                                        )
-                                        .with_code(ErrorCode(70))
-                                        .with_note(note)
-                                        .with_fixit(
-                                            FixIt::safe(
-                                                *span,
-                                                top[0].to_string(),
-                                                "replace method name",
-                                            ),
-                                        ),
-                                    );
+                                    let mut diag = DiagKind::UnknownMethod {
+                                        method,
+                                        on_type: format!("{other}"),
+                                        span: *span,
+                                        custom_message: None,
+                                    }
+                                    .into_raw();
+                                    diag.span = Some(*span);
+                                    diag = diag.with_note(note).with_fixit(FixIt::safe(
+                                        *span,
+                                        top[0].to_string(),
+                                        "replace method name",
+                                    ));
+                                    self.errors.push(diag);
                                     return Type::Error;
                                 } else {
                                     let alternatives: Vec<String> =
                                         top.iter().map(|s| s.to_string()).collect();
                                     let alt_list = alternatives.join("`, `");
-                                    self.errors.push(
-                                        error_at(
-                                            format!("unknown method `{method}` on `{other}`"),
-                                            *span,
-                                        )
-                                        .with_code(ErrorCode(70))
+                                    let mut diag = DiagKind::UnknownMethod {
+                                        method,
+                                        on_type: format!("{other}"),
+                                        span: *span,
+                                        custom_message: None,
+                                    }
+                                    .into_raw();
+                                    diag.span = Some(*span);
+                                    diag = diag
                                         .with_note(format!(
                                             "did you mean `{}`? (`{alt_list}`)",
                                             top[0]
                                         ))
-                                        .with_fixit(
-                                            FixIt::ambiguous(
-                                                *span,
-                                                top[0].to_string(),
-                                                "replace method name",
-                                                alternatives,
-                                            ),
-                                        ),
-                                    );
+                                        .with_fixit(FixIt::ambiguous(
+                                            *span,
+                                            top[0].to_string(),
+                                            "replace method name",
+                                            alternatives,
+                                        ));
+                                    self.errors.push(diag);
                                     return Type::Error;
                                 }
                             }
@@ -1432,8 +1432,12 @@ impl TypeCheckOps for Checker {
                         .collect();
                     let top = suggest_top3(name, &candidates);
                     let name_span = Span::new(span.start, span.start + name.len() as u32);
-                    let mut diag = error_at(format!("unknown struct `{name}`"), name_span)
-                        .with_code(ErrorCode(12));
+                    let mut diag = DiagKind::UnknownStruct {
+                        name: name.to_string(),
+                        span: name_span,
+                    }
+                    .into_raw();
+                    diag.span = Some(name_span);
                     if top.len() == 1 {
                         diag = diag
                             .with_note(format!("did you mean `{}`?", top[0]))
@@ -2091,8 +2095,14 @@ impl TypeCheckOps for Checker {
                     (other, _) => {
                         let candidates: Vec<&str> = vec!["ok", "err", "some", "none"];
                         let top = suggest_top3(other, &candidates);
-                        let mut diag = error_at(format!("unknown variant `.{other}`"), *span)
-                            .with_code(ErrorCode(13));
+                        let mut diag = DiagKind::UnknownVariant {
+                            variant: format!(".{other}"),
+                            on_enum: "".into(),
+                            span: *span,
+                            custom_message: Some(format!("unknown variant `.{other}`")),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
                         if top.len() == 1 {
                             diag = diag
                                 .with_note(format!("did you mean `.{}`?", top[0]))
@@ -3977,17 +3987,18 @@ impl TypeCheckOps for Checker {
         let sig = self.enums.get(enum_name).cloned()?;
         let Some((_, payload)) = sig.variants.iter().find(|(v, _)| v == variant) else {
             let known: Vec<&str> = sig.variants.iter().map(|(v, _)| v.as_str()).collect();
-            self.errors.push(
-                error_at(
-                    format!(
-                        "unknown variant `{variant}` for enum `{enum_name}` (expected one of: {})",
-                        known.join(", "),
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(13))
-                .with_code(ErrorCode(13)),
-            );
+            let mut diag = DiagKind::UnknownVariant {
+                variant: variant.to_string(),
+                on_enum: enum_name.to_string(),
+                span,
+                custom_message: Some(format!(
+                    "unknown variant `{variant}` for enum `{enum_name}` (expected one of: {})",
+                    known.join(", ")
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            self.errors.push(diag);
             return Some(Type::Enum(
                 enum_name.to_string(),
                 sig.generics

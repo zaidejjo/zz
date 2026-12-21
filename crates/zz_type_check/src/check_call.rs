@@ -7,7 +7,7 @@ use crate::TypeCheckOps;
 use zz_checker_core::{
     is_std_module_head, lookup_std_key, trait_type_key, Checker, FuncSig, Resolution,
 };
-use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
 use zz_lints::http_lint::HttpLintOps;
@@ -38,13 +38,16 @@ pub(crate) fn check_call_math_const(
         for (_, val) in named {
             checker.check_expr(val);
         }
-        checker.errors.push(
-            error_at(
-                format!("cannot call `{name}`: it is a numeric constant value, remove the `()`"),
-                span,
-            )
-            .with_code(ErrorCode(20)),
-        );
+        let mut diag = DiagKind::UnknownFunction {
+            name: name.to_string(),
+            span,
+            custom_message: Some(format!(
+                "cannot call `{name}`: it is a numeric constant value, remove the `()`"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
         return Some(Type::Float);
     }
     None
@@ -172,16 +175,17 @@ pub(crate) fn check_call_removed_api(
     for (_, val) in named {
         checker.check_expr(val);
     }
-    checker.errors.push(
-        error_at(
-            format!(
-                "removed: `{name}` is gone — use {} instead",
-                api.replacement
-            ),
-            span,
-        )
-        .with_code(ErrorCode(20)),
-    );
+    let mut diag = DiagKind::UnknownFunction {
+        name: name.to_string(),
+        span,
+        custom_message: Some(format!(
+            "removed: `{name}` is gone — use {} instead",
+            api.replacement
+        )),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    checker.errors.push(diag);
     Some(api.ret.to_type(&mut checker.unifier))
 }
 
@@ -318,16 +322,18 @@ fn report_ambiguous_trait_method(
     if providers.len() <= 1 {
         return false;
     }
-    checker.errors.push(
-        error_at(
-            format!(
+    let mut diag = DiagKind::UnknownMethod {
+        method: method.to_string(),
+        on_type: gen.to_string(),
+        span,
+        custom_message: Some(format!(
             "method `{method}` is ambiguous for type parameter `{gen}`: provided by `{}` and `{}`",
             providers[0], providers[1]
-        ),
-            span,
-        )
-        .with_code(ErrorCode(20)),
-    );
+        )),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    checker.errors.push(diag);
     true
 }
 
@@ -861,16 +867,19 @@ pub(crate) fn check_call_unknown_suggestion(
             } else {
                 format!("did you mean `{}`? — {desc}", top[0])
             };
-            checker.errors.push(
-                error_at(format!("unknown function `{name}`"), callee_span)
-                    .with_code(ErrorCode(20))
-                    .with_note(note)
-                    .with_fixit(FixIt::safe(
-                        callee_span,
-                        top[0].to_string(),
-                        "replace with suggested function",
-                    )),
-            );
+            let mut diag = DiagKind::UnknownFunction {
+                name: name.to_string(),
+                span: callee_span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(callee_span);
+            diag = diag.with_note(note).with_fixit(FixIt::safe(
+                callee_span,
+                top[0].to_string(),
+                "replace with suggested function",
+            ));
+            checker.errors.push(diag);
         }
         _ => {
             let alternatives: Vec<String> = top.iter().map(|s| s.to_string()).collect();
@@ -881,17 +890,22 @@ pub(crate) fn check_call_unknown_suggestion(
                 format!("did you mean `{}`? — {desc}", top[0])
             };
             let alt_list = alternatives.join("`, `");
-            checker.errors.push(
-                error_at(format!("unknown function `{name}`"), callee_span)
-                    .with_code(ErrorCode(20))
-                    .with_note(format!("{note} (`{alt_list}`)"))
-                    .with_fixit(FixIt::ambiguous(
-                        callee_span,
-                        top[0].to_string(),
-                        "replace with suggested function",
-                        alternatives,
-                    )),
-            );
+            let mut diag = DiagKind::UnknownFunction {
+                name: name.to_string(),
+                span: callee_span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(callee_span);
+            diag = diag
+                .with_note(format!("{note} (`{alt_list}`)"))
+                .with_fixit(FixIt::ambiguous(
+                    callee_span,
+                    top[0].to_string(),
+                    "replace with suggested function",
+                    alternatives,
+                ));
+            checker.errors.push(diag);
         }
     }
     Some(Type::Unit)
@@ -1112,13 +1126,17 @@ fn check_call_path_variant_payload(
             impl_id: None,
         }));
     }
-    checker.errors.push(
-        error_at(
-            format!("unknown method `{method}` for enum `{canonical_head}`"),
-            span,
-        )
-        .with_code(ErrorCode(20)),
-    );
+    let mut diag = DiagKind::UnknownMethod {
+        method: method.to_string(),
+        on_type: canonical_head.to_string(),
+        span,
+        custom_message: Some(format!(
+            "unknown method `{method}` for enum `{canonical_head}`"
+        )),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    checker.errors.push(diag);
     let (gen_vars, _) = checker.fresh_enum_vars(canonical_head);
     Some(Type::Enum(canonical_head.to_string(), gen_vars))
 }
@@ -1539,8 +1557,13 @@ pub(crate) fn check_call_callee_type(
             None => {
                 // Sherlock: suggest the closest known function so a typo
                 // (`lenght`, `get_var`) points at the fix instead of a dead end.
-                let mut diag =
-                    error_at(format!("unknown function `{name}`"), span).with_code(ErrorCode(20));
+                let mut diag = DiagKind::UnknownFunction {
+                    name: name.to_string(),
+                    span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(span);
                 let candidates: Vec<String> = checker
                     .funcs
                     .keys()
