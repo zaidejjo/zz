@@ -15,17 +15,28 @@
 //!   per pending flag (the flag is consumed by `pending`).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::ffi::c_int;
+use std::sync::OnceLock;
 
+use zz_native_rt::cabi::CValue;
 use zz_runtime::{EvalError, Interp, Span, Value};
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_signal_install(signum: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_signal_pending(signum: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_signal_raise(signum: CValue, err: *mut c_int) -> CValue;
+}
 
 /// `signum -> handler closure`. `Func` values carry an `Rc` env, so they are
 /// `Send` but not `Sync`; the mutex confines them to the installing thread,
 /// which is fine because delivery runs on that same thread at yield points.
-static HANDLERS: OnceLock<Mutex<HashMap<i32, Value>>> = OnceLock::new();
+static HANDLERS: OnceLock<std::sync::Mutex<HashMap<i32, Value>>> = OnceLock::new();
 
-fn handlers() -> &'static Mutex<HashMap<i32, Value>> {
-    HANDLERS.get_or_init(|| Mutex::new(HashMap::new()))
+fn handlers() -> &'static std::sync::Mutex<HashMap<i32, Value>> {
+    HANDLERS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
 fn ok_wrap(v: Value) -> Value {
@@ -77,9 +88,12 @@ pub(crate) fn signal_install(
         ));
     }
     // Install the OS-level handler (sets atomic flag + self-pipe).
-    match zz_native_rt::signal::signal_install(signum) {
-        Ok(()) => {}
-        Err(msg) => return Ok(err_wrap(msg)),
+    let mut err: c_int = 0;
+    let _cv = unsafe { zz_signal_install(CValue::int(signum as i64), &mut err) };
+    if err != 0 {
+        return Ok(err_wrap(format!(
+            "std.signal.install: failed to install handler for {signum}"
+        )));
     }
     handlers()
         .lock()
@@ -92,7 +106,7 @@ pub(crate) fn signal_install(
 pub(crate) fn signal_pending(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
-    span: Span,
+    _span: Span,
 ) -> Result<Value, EvalError> {
     let signum = match args.first() {
         Some(Value::Int(n)) => *n as i32,
@@ -104,11 +118,13 @@ pub(crate) fn signal_pending(
                         .map(|v| v.type_name())
                         .unwrap_or_else(|| "nothing".to_string())
                 ),
-                span,
+                Span::new(0, 0),
             ))
         }
     };
-    Ok(Value::Bool(zz_native_rt::signal::signal_pending(signum)))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_signal_pending(CValue::int(signum as i64), &mut err) };
+    Ok(Value::Bool(cv.payload != 0))
 }
 
 /// `signal.raise(signum: int) -> Result<unit, str>`.
@@ -131,10 +147,14 @@ pub(crate) fn signal_raise(
             ))
         }
     };
-    match zz_native_rt::signal::signal_raise(signum) {
-        Ok(()) => Ok(ok_wrap(Value::Unit)),
-        Err(msg) => Ok(err_wrap(msg)),
+    let mut err: c_int = 0;
+    let _cv = unsafe { zz_signal_raise(CValue::int(signum as i64), &mut err) };
+    if err != 0 {
+        return Ok(err_wrap(format!(
+            "std.signal.raise: failed to raise signal {signum}"
+        )));
     }
+    Ok(ok_wrap(Value::Unit))
 }
 
 /// `signal.run_pending() -> Result<unit, str>`.
@@ -151,7 +171,11 @@ pub(crate) fn signal_run_pending(
     let pending: Vec<i32> = guard
         .keys()
         .copied()
-        .filter(|&s| zz_native_rt::signal::signal_pending(s))
+        .filter(|&s| {
+            let mut err: c_int = 0;
+            let cv = unsafe { zz_signal_pending(CValue::int(s as i64), &mut err) };
+            cv.payload != 0
+        })
         .collect();
     drop(guard);
 

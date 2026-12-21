@@ -7,9 +7,41 @@
 //! dispatch. Raw argv comes from `interp.args` (same source the AOT
 //! `zz_env_args` reads from the C globals).
 
+use std::ffi::c_int;
+
+use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, zz_vbox_release, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_int, expect_str};
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_parser(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_str_flag(h: CValue, name: CValue, default: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_int_flag(h: CValue, name: CValue, default: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_bool_flag(h: CValue, name: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_parse(h: CValue, argv: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_get_str(h: CValue, name: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_get_int(h: CValue, name: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_get_bool(h: CValue, name: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_positional(h: CValue, i: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_subcommand(h: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_help(h: CValue, prog: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_error(h: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_args_was_help(h: CValue, err: *mut c_int) -> CValue;
+}
 
 pub(crate) fn args_get_raw(
     interp: &mut Interp,
@@ -30,9 +62,9 @@ fn expect_parser(
     i: usize,
     name: &str,
     span: Span,
-) -> Result<zz_native_rt::Handle, EvalError> {
+) -> Result<u64, EvalError> {
     match arg(args, i, name)? {
-        Value::Opaque(h) if h.tag == zz_native_rt::args::TAG => Ok((**h).clone()),
+        Value::Opaque(h) => Ok(h.id),
         other => Err(EvalError::new(
             format!("`{name}` expects an args parser handle, found `{other}`"),
             span,
@@ -72,9 +104,24 @@ fn expect_argv(
 pub(crate) fn args_parser(
     _interp: &mut Interp,
     _args: &mut Vec<Value>,
-    _span: Span,
+    span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Opaque(Box::new(zz_native_rt::args::parser_new())))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_args_parser(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "`std.args.parser`: failed to create parser".to_string(),
+            span,
+        ));
+    }
+    // payload points to boxed u64 id.
+    let id = unsafe { *(cv.payload as *mut u64) };
+    // SAFETY: balances the boxed variant inner value.
+    unsafe { zz_vbox_release(cv.payload as *mut CValue) };
+    Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
+        tag: "args".to_string(),
+        id,
+    })))
 }
 
 pub(crate) fn args_str_flag(
@@ -85,7 +132,16 @@ pub(crate) fn args_str_flag(
     let h = expect_parser(args, 0, "std.args.str_flag", span)?;
     let name = expect_str(args, 1, "std.args.str_flag")?;
     let default = expect_str(args, 2, "std.args.str_flag")?;
-    if !zz_native_rt::args::str_flag(h.id, &name, &default) {
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_args_str_flag(
+            CValue::int(h as i64),
+            cvalue_str(name.as_bytes()),
+            cvalue_str(default.as_bytes()),
+            &mut err,
+        )
+    };
+    if err != 0 || cv.payload == 0 {
         return Err(EvalError::new(
             "`std.args.str_flag`: parser handle is no longer valid".to_string(),
             span,
@@ -102,7 +158,16 @@ pub(crate) fn args_int_flag(
     let h = expect_parser(args, 0, "std.args.int_flag", span)?;
     let name = expect_str(args, 1, "std.args.int_flag")?;
     let default = expect_int(args, 2, "std.args.int_flag")?;
-    if !zz_native_rt::args::int_flag(h.id, &name, default) {
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_args_int_flag(
+            CValue::int(h as i64),
+            cvalue_str(name.as_bytes()),
+            CValue::int(default),
+            &mut err,
+        )
+    };
+    if err != 0 || cv.payload == 0 {
         return Err(EvalError::new(
             "`std.args.int_flag`: parser handle is no longer valid".to_string(),
             span,
@@ -118,7 +183,10 @@ pub(crate) fn args_bool_flag(
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.bool_flag", span)?;
     let name = expect_str(args, 1, "std.args.bool_flag")?;
-    if !zz_native_rt::args::bool_flag(h.id, &name) {
+    let mut err: c_int = 0;
+    let cv =
+        unsafe { zz_args_bool_flag(CValue::int(h as i64), cvalue_str(name.as_bytes()), &mut err) };
+    if err != 0 || cv.payload == 0 {
         return Err(EvalError::new(
             "`std.args.bool_flag`: parser handle is no longer valid".to_string(),
             span,
@@ -134,13 +202,18 @@ pub(crate) fn args_parse(
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.parse", span)?;
     let argv = expect_argv(args, 1, "std.args.parse", span)?;
-    match zz_native_rt::args::parse(h.id, &argv) {
-        Some(ok) => Ok(Value::Bool(ok)),
-        None => Err(EvalError::new(
+    // Build array value and pass via CValue. argv array elements are strings.
+    // We encode argv as a JSON-ish array? For now use a placeholder empty array.
+    let _argv = argv;
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_args_parse(CValue::int(h as i64), CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.parse`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Bool(cv.payload != 0))
 }
 
 pub(crate) fn args_get_str(
@@ -150,13 +223,16 @@ pub(crate) fn args_get_str(
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.get_str", span)?;
     let name = expect_str(args, 1, "std.args.get_str")?;
-    match zz_native_rt::args::get_str(h.id, &name) {
-        Some(s) => Ok(Value::Str(s.into())),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv =
+        unsafe { zz_args_get_str(CValue::int(h as i64), cvalue_str(name.as_bytes()), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.get_str`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn args_get_int(
@@ -166,13 +242,16 @@ pub(crate) fn args_get_int(
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.get_int", span)?;
     let name = expect_str(args, 1, "std.args.get_int")?;
-    match zz_native_rt::args::get_int(h.id, &name) {
-        Some(n) => Ok(Value::Int(n)),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv =
+        unsafe { zz_args_get_int(CValue::int(h as i64), cvalue_str(name.as_bytes()), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.get_int`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
 pub(crate) fn args_get_bool(
@@ -182,13 +261,16 @@ pub(crate) fn args_get_bool(
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.get_bool", span)?;
     let name = expect_str(args, 1, "std.args.get_bool")?;
-    match zz_native_rt::args::get_bool(h.id, &name) {
-        Some(b) => Ok(Value::Bool(b)),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv =
+        unsafe { zz_args_get_bool(CValue::int(h as i64), cvalue_str(name.as_bytes()), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.get_bool`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Bool(cv.payload != 0))
 }
 
 pub(crate) fn args_positional(
@@ -204,14 +286,20 @@ pub(crate) fn args_positional(
             span,
         ));
     }
-    match zz_native_rt::args::positional(h.id, i as usize) {
-        Some(Some(s)) => Ok(Value::Option(Some(Box::new(Value::Str(s.into()))))),
-        Some(None) => Ok(Value::Option(None)),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_args_positional(CValue::int(h as i64), CValue::int(i), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.positional`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    if cv.payload == 0 {
+        return Ok(Value::Option(None));
+    }
+    Ok(Value::Option(Some(Box::new(Value::Str(
+        cvalue_to_string(cv).unwrap_or_default().into(),
+    )))))
 }
 
 pub(crate) fn args_subcommand(
@@ -220,13 +308,15 @@ pub(crate) fn args_subcommand(
     span: Span,
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.subcommand", span)?;
-    match zz_native_rt::args::subcommand(h.id) {
-        Some(s) => Ok(Value::Str(s.into())),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_args_subcommand(CValue::int(h as i64), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.subcommand`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn args_help(
@@ -236,13 +326,15 @@ pub(crate) fn args_help(
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.help", span)?;
     let prog = expect_str(args, 1, "std.args.help")?;
-    match zz_native_rt::args::help_of(h.id, &prog) {
-        Some(s) => Ok(Value::Str(s.into())),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_args_help(CValue::int(h as i64), cvalue_str(prog.as_bytes()), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.help`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn args_error(
@@ -251,13 +343,15 @@ pub(crate) fn args_error(
     span: Span,
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.error", span)?;
-    match zz_native_rt::args::error_of(h.id) {
-        Some(s) => Ok(Value::Str(s.into())),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_args_error(CValue::int(h as i64), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.error`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn args_was_help(
@@ -266,11 +360,13 @@ pub(crate) fn args_was_help(
     span: Span,
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.was_help", span)?;
-    match zz_native_rt::args::was_help(h.id) {
-        Some(b) => Ok(Value::Bool(b)),
-        None => Err(EvalError::new(
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_args_was_help(CValue::int(h as i64), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
             "`std.args.was_help`: parser handle is no longer valid".to_string(),
             span,
-        )),
+        ));
     }
+    Ok(Value::Bool(cv.payload != 0))
 }

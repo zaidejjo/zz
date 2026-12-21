@@ -4237,6 +4237,7 @@ dependencies = [
  "sysinfo",
  "uuid",
  "webpki-roots",
+ "zz_codegen_runtime",
 ]
 
 [[package]]
@@ -4380,6 +4381,7 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
+ "serde_json",
  "sha1",
  "socket2",
  "urlencoding",

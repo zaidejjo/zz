@@ -39,6 +39,10 @@ pub const TAG_ARRAY: u32 = 5;
 /// `ZZ_OPTION_NONE` (10): constructed directly — no linkable `none`
 /// constructor exists, and the payload is always zero.
 pub const TAG_OPTION_NONE: u32 = 10;
+/// `ZZ_RESULT_OK` (11): Result inner payload is a boxed `zz_value` pointer.
+pub const TAG_RESULT_OK: u32 = 11;
+/// `ZZ_RESULT_ERR` (12): Result inner payload is a boxed `zz_value` pointer.
+pub const TAG_RESULT_ERR: u32 = 12;
 /// `ZZ_BYTES` (24): byte buffer. Reads go through [`zz_bytes_view`];
 /// construction through [`zz_bytes_new`].
 pub const TAG_BYTES: u32 = 24;
@@ -117,6 +121,8 @@ extern "C" {
     pub fn zz_array_at(arr: CValue, i: usize, err: *mut c_int) -> CValue;
     /// Release one owned `zz_value` (balances a clone from `zz_array_at`).
     pub fn zz_value_release(v: CValue);
+    /// Release a boxed `zz_value` owned by a variant payload (`Zz_box`).
+    pub fn zz_vbox_release(payload: *mut CValue);
 }
 
 /// Build a `ZZ_STR` from Rust bytes via the runtime allocator.

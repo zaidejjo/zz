@@ -5,36 +5,148 @@
 //! queries are infallible from ZZ's perspective (empty string / fallback
 //! values instead of errors).
 
+use std::ffi::c_int;
+
+use zz_native_rt::cabi::{cvalue_to_string, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
-macro_rules! str_native {
-    ($name:ident, $func:ident) => {
-        pub(crate) fn $name(
-            _interp: &mut Interp,
-            _args: &mut Vec<Value>,
-            _span: Span,
-        ) -> Result<Value, EvalError> {
-            Ok(Value::Str(std::sync::Arc::new(
-                zz_native_rt::sys::$func().to_string(),
-            )))
-        }
-    };
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_os(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_arch(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_cpu_count(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_hostname(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_total_mem(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_sys_avail_mem(_unit: CValue, err: *mut c_int) -> CValue;
 }
 
-macro_rules! int_native {
-    ($name:ident, $func:ident) => {
-        pub(crate) fn $name(
-            _interp: &mut Interp,
-            _args: &mut Vec<Value>,
-            _span: Span,
-        ) -> Result<Value, EvalError> {
-            Ok(Value::Int(zz_native_rt::sys::$func()))
-        }
-    };
+/// `std.sys.os() -> str`.
+///
+/// Canonical implementation lives in C (`zz_sys_os` in
+/// `zz_native_rt`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
+pub(crate) fn sys_os(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_os(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("std.sys.os: failed to get OS", _span));
+    }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
-str_native!(sys_os, os);
-str_native!(sys_arch, arch);
-int_native!(sys_cpu_count, cpu_count);
-str_native!(sys_hostname, hostname);
-int_native!(sys_total_mem, total_mem);
-int_native!(sys_avail_mem, avail_mem);
+/// `std.sys.arch() -> str`.
+///
+/// Canonical implementation lives in C (`zz_sys_arch` in
+/// `zz_native_rt`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
+pub(crate) fn sys_arch(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_arch(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("std.sys.arch: failed to get arch", _span));
+    }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+}
+
+/// `std.sys.cpu_count() -> int`.
+///
+/// Canonical implementation lives in C (`zz_sys_cpu_count` in
+/// `zz_native_rt`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
+pub(crate) fn sys_cpu_count(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_cpu_count(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.sys.cpu_count: failed to get cpu count",
+            _span,
+        ));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
+}
+
+/// `std.sys.hostname() -> str`.
+///
+/// Canonical implementation lives in C (`zz_sys_hostname` in
+/// `zz_native_rt`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
+pub(crate) fn sys_hostname(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_hostname(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.sys.hostname: failed to get hostname",
+            _span,
+        ));
+    }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+}
+
+/// `std.sys.total_mem() -> int` (bytes).
+///
+/// Canonical implementation lives in C (`zz_sys_total_mem` in
+/// `zz_native_rt`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
+pub(crate) fn sys_total_mem(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_total_mem(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.sys.total_mem: failed to get total memory",
+            _span,
+        ));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
+}
+
+/// `std.sys.avail_mem() -> int` (bytes).
+///
+/// Canonical implementation lives in C (`zz_sys_avail_mem` in
+/// `zz_native_rt`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
+pub(crate) fn sys_avail_mem(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_sys_avail_mem(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.sys.avail_mem: failed to get available memory",
+            _span,
+        ));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
+}
