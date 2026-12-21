@@ -1,0 +1,30 @@
+// Mandelbrot escape-time benchmark: float arithmetic in a tight loop, used to
+// check the opt-in middle-end causes no regression (VM vs native output must
+// match, and speed should not regress).
+func mandel(cx: float, cy: float) -> int {
+    zx := 0.0
+    zy := 0.0
+    i := 0
+    while i < 100 && zx * zx + zy * zy <= 4.0 {
+        nx := zx * zx - zy * zy + cx
+        ny := 2.0 * zx * zy + cy
+        zx = nx
+        zy = ny
+        i = i + 1
+    }
+    return i
+}
+
+func main() {
+    count := 0
+    y := -1.0
+    while y <= 1.0 {
+        x := -2.0
+        while x <= 1.0 {
+            count = count + mandel(x, y)
+            x = x + 0.05
+        }
+        y = y + 0.1
+    }
+    println("m00={count}")
+}

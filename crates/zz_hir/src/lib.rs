@@ -40,6 +40,9 @@ pub use escape::{
 pub mod repr;
 pub use repr::{analyze as analyze_representations, Representation};
 
+pub mod opt;
+pub use opt::optimize;
+
 /// The typed program: the original AST plus resolved types per span.
 ///
 /// Types are deep-resolved (no inference variables); nodes whose type could

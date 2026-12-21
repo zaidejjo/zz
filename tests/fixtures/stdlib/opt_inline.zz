@@ -1,0 +1,14 @@
+// Exercises the opt-in middle-end (inlining + std.math constant propagation):
+// `inc`/`twice` are small, non-recursive, closure-free, so `--optimize`/release
+// inlines them into `main`. VM and native must agree on the result.
+func inc(x: int) -> int {
+    return x + 1
+}
+
+func twice(x: int) -> int {
+    return inc(x) * 2
+}
+
+func main() {
+    println("m00={twice(inc(3))}")
+}

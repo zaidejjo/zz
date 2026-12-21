@@ -1077,6 +1077,9 @@ parity_strict!(parity_stdlib_ns_collision, "stdlib", "ns_collision.zz");
 // lower to raw `int64_t` without `zz_value`, and VM/native must agree.
 parity_strict!(parity_stdlib_fib_test, "stdlib", "fib_test.zz");
 parity_strict!(parity_stdlib_tak_test, "stdlib", "tak_test.zz");
+// Opt-in middle-end: `inc`/`twice` are small, non-recursive, closure-free, so
+// release/`--optimize` inlines them into `main`; VM and native must agree.
+parity_strict!(parity_stdlib_opt_inline, "stdlib", "opt_inline.zz");
 parity_strict!(parity_syntax_destructuring, "syntax", "destructuring.zz");
 parity_strict!(
     parity_syntax_tuple_unboxed_struct,

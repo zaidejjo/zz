@@ -255,6 +255,9 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     // lower to raw `int64_t` without `zz_value`.
     ("stdlib", "fib_test.zz", true),
     ("stdlib", "tak_test.zz", true),
+    // Opt-in middle-end: small inlinable `inc`/`twice` + `std.math` constant
+    // propagation; exercises the optimizer under release/native builds.
+    ("stdlib", "opt_inline.zz", true),
 ];
 
 /// (category/file, reason). Everything strict outside regression/errors
