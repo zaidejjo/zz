@@ -37,6 +37,9 @@ pub use escape::{
     analyze as escape_analyze, analyze_with as escape_analyze_with, AllocClass, EscapeResult,
 };
 
+pub mod repr;
+pub use repr::{analyze as analyze_representations, Representation};
+
 /// The typed program: the original AST plus resolved types per span.
 ///
 /// Types are deep-resolved (no inference variables); nodes whose type could
