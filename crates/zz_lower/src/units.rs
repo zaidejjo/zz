@@ -298,7 +298,7 @@ impl Lowerer {
                         &mut out,
                         &mut global_init_done,
                     );
-                    buf_for(&ns, &mut order, &mut inits).push_str(&out);
+                    self.push_top_located(stmt, buf_for(&ns, &mut order, &mut inits), &out);
                     drain_closures(
                         closures.entry(ns.clone()).or_default(),
                         closures_fwd.entry(ns.clone()).or_default(),
@@ -328,7 +328,7 @@ impl Lowerer {
                         &mut out,
                         &mut global_init_done,
                     );
-                    buf_for(&ns, &mut order, &mut inits).push_str(&out);
+                    self.push_top_located(stmt, buf_for(&ns, &mut order, &mut inits), &out);
                     drain_closures(
                         closures.entry(ns.clone()).or_default(),
                         closures_fwd.entry(ns.clone()).or_default(),
@@ -425,7 +425,7 @@ impl Lowerer {
                 let mut out = String::new();
                 let val = self.emit_state_value(value, &mut names, &mut out);
                 self.emit_state_write(&gid, &flag, zz_name, &val, &mut out);
-                state_init.push_str(&out);
+                self.push_top_located(stmt, &mut state_init, &out);
             }
         }
 
@@ -889,6 +889,16 @@ impl Lowerer {
             .find(|u| u.ns == entry_ns)
             .map(|u| u.header.clone())
             .unwrap_or_else(|| make_header(entry_ns));
+
+        for u in &units {
+            let tu = format!("{}\n{}", u.header, u.code);
+            debug_assert!(
+                crate::validate::check_emitted_c(&tu).is_ok(),
+                "unit `{}` C failed structural validation: {}",
+                u.ns,
+                crate::validate::check_emitted_c(&tu).unwrap_err()
+            );
+        }
 
         LoweredUnits {
             header,

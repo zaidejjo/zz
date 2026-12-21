@@ -25,6 +25,126 @@ impl Drop for TempDir {
     }
 }
 
+/// Keep at most this many failed-C artifact directories.
+const KEEP_FAILED_C_DIRS: usize = 20;
+
+fn failed_c_disabled() -> bool {
+    let Some(v) = zz_paths::paths::env_var_os("ZZ_KEEP_FAILED_C") else {
+        return false;
+    };
+    let v = v.to_string_lossy();
+    v == "0" || v.eq_ignore_ascii_case("false")
+}
+
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=,+@%".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Shell-quoted clang invocation saved as `cmd.txt` for a failed build.
+pub(crate) fn command_line(cmd: &Command) -> String {
+    let mut line = shell_quote(&cmd.get_program().to_string_lossy());
+    for arg in cmd.get_args() {
+        line.push(' ');
+        line.push_str(&shell_quote(&arg.to_string_lossy()));
+    }
+    line.push('\n');
+    line
+}
+
+fn prune_failed_c_dirs(root: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut dirs: Vec<(std::time::SystemTime, std::ffi::OsString, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| {
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (modified, e.file_name(), e.path())
+        })
+        .collect();
+    if dirs.len() <= keep {
+        return;
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let remove = dirs.len() - keep;
+    for (_, _, path) in dirs.into_iter().take(remove) {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+/// Copy failing generated C files, the clang command, and stderr into
+/// `$ZZ_HOME/errors/<timestamp>-<pid>/`. Returns the directory path, or
+/// `None` when `ZZ_KEEP_FAILED_C=0` or nothing could be preserved.
+pub(crate) fn preserve_failed_c(
+    c_files: &[PathBuf],
+    cmd_line: &str,
+    stderr: &str,
+) -> Option<PathBuf> {
+    if failed_c_disabled() {
+        return None;
+    }
+    let root = zz_paths::paths::zz_home().join("errors");
+    std::fs::create_dir_all(&root).ok()?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let pid = std::process::id();
+    let mut dir = root.join(format!("{ts}-{pid}"));
+    if dir.exists() {
+        for n in 1u32.. {
+            let candidate = root.join(format!("{ts}-{pid}-{n}"));
+            if !candidate.exists() {
+                dir = candidate;
+                break;
+            }
+        }
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut copied = false;
+    for file in c_files {
+        let Some(name) = file.file_name() else {
+            continue;
+        };
+        if std::fs::copy(file, dir.join(name)).is_ok() {
+            copied = true;
+        }
+    }
+    if !copied {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    }
+    let _ = std::fs::write(dir.join("cmd.txt"), cmd_line);
+    let _ = std::fs::write(dir.join("stderr.txt"), stderr);
+    prune_failed_c_dirs(&root, KEEP_FAILED_C_DIRS);
+    Some(dir)
+}
+
+/// Build the `CompileFailed` error, appending the preserved-C path when
+/// one was saved.
+pub(crate) fn compile_failed_error(stderr: String, saved: Option<PathBuf>) -> BuildError {
+    let stderr = match saved {
+        Some(dir) => format!(
+            "{stderr}\n\nfailing generated C preserved in: {}\n\
+             (set ZZ_KEEP_FAILED_C=0 to disable)",
+            dir.display()
+        ),
+        None => stderr,
+    };
+    BuildError::CompileFailed { stderr }
+}
+
 pub mod cache;
 
 pub use zz_codegen_types::*;
@@ -893,9 +1013,93 @@ pub fn build_with(
         eprintln!("zz: timing cc_link={}ms", t_cc.elapsed().as_millis());
     }
     if !out.status.success() {
-        return Err(BuildError::CompileFailed { stderr });
+        let saved = preserve_failed_c(
+            std::slice::from_ref(&src_path),
+            &command_line(&cmd),
+            &stderr,
+        );
+        return Err(compile_failed_error(stderr, saved));
     }
     Ok(clang.clone())
+}
+
+/// Result of a `clang -fsyntax-only` pass over generated C.
+#[derive(Debug, Clone)]
+pub struct SyntaxCheck {
+    pub ok: bool,
+    pub stderr: String,
+}
+
+/// Parse-check generated C with the same compiler and flags as a real
+/// build (`-fsyntax-only`: no object, no link). Returns `Ok(None)` when no
+/// Clang/Zig provider is installed so tests can skip gracefully.
+///
+/// Test/dev helper only: never called from `cargo build` or `build.rs`.
+pub fn syntax_check(
+    source: &str,
+    opts: &BuildOptions,
+    target: Option<&str>,
+) -> Result<Option<SyntaxCheck>, BuildError> {
+    let Some(clang) = detect_clang() else {
+        return Ok(None);
+    };
+    syntax_check_with(source, opts, target, &clang).map(Some)
+}
+
+/// [`syntax_check`] with an explicit provider (mirrors [`build_with`]).
+pub fn syntax_check_with(
+    source: &str,
+    opts: &BuildOptions,
+    target: Option<&str>,
+    clang: &Clang,
+) -> Result<SyntaxCheck, BuildError> {
+    let provider = if clang.zig {
+        ClangProvider::Zig
+    } else {
+        ClangProvider::Clang
+    };
+    validate(opts, target, provider)?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let tmpdir = TempDir(
+        zz_paths::paths::zz_temp_dir().join(format!("zz-syntax-{}-{uniq}", std::process::id())),
+    );
+    std::fs::create_dir_all(&tmpdir.0)?;
+    let src_path = tmpdir.0.join("syntax.c");
+    std::fs::write(&src_path, source)?;
+
+    let mut cmd = Command::new(&clang.path);
+    if clang.zig {
+        cmd.arg("cc");
+        if let Some(t) = target {
+            cmd.arg("-target").arg(t);
+        }
+    }
+    let mut cflags = clang_flags_with(opts, target, !clang.zig);
+    strip_unsupported_lto(&mut cflags, clang.zig, target);
+    for flag in &cflags {
+        // Link-only flags are unused under `-fsyntax-only`; drop them so
+        // the driver does not emit `-Wunused-command-line-argument` noise.
+        if flag == "-s"
+            || flag == "-static"
+            || flag.starts_with("-Wl,")
+            || flag.starts_with("-fuse-ld=")
+            || flag.starts_with("-l")
+        {
+            continue;
+        }
+        cmd.arg(flag);
+    }
+    cmd.arg("-fsyntax-only")
+        .arg(format!("-DZZ_HAS_CURL={}", u8::from(opts.curl_link)))
+        .arg(format!("-DZZ_HAS_SQLITE3={}", u8::from(opts.sqlite_link)))
+        .arg(&src_path);
+    let out = cmd.output().map_err(BuildError::Io)?;
+    Ok(SyntaxCheck {
+        ok: out.status.success(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
 }
 
 /// Linker flag that force-extracts `symbol` from a static archive.
@@ -1464,6 +1668,11 @@ pub fn compile_units_with_sink(
     // `file_done` always runs 1..=total regardless of the hit ratio.
     let completed = std::sync::atomic::AtomicUsize::new(0);
     let t_cc_compile = std::time::Instant::now();
+    let all_src_paths: Vec<PathBuf> = staged
+        .iter()
+        .filter(|(s, _, _)| !s.as_os_str().is_empty())
+        .map(|(s, _, _)| s.clone())
+        .collect();
     let results: Vec<Result<PathBuf, BuildError>> = pool.install(|| {
         use rayon::prelude::*;
         staged
@@ -1481,6 +1690,7 @@ pub fn compile_units_with_sink(
                 // temporary ... : No such file or directory". A retry with
                 // a fresh temp file resolves it without failing the build.
                 let mut last_err: Option<String> = None;
+                let mut last_cmd = String::new();
                 for _ in 0..2 {
                     let mut cmd = Command::new(&clang.path);
                     if clang.zig {
@@ -1501,6 +1711,7 @@ pub fn compile_units_with_sink(
                         .arg(obj)
                         .arg(format!("-DZZ_HAS_CURL={}", u8::from(opts.curl_link)))
                         .arg(format!("-DZZ_HAS_SQLITE3={}", u8::from(opts.sqlite_link)));
+                    last_cmd = command_line(&cmd);
                     let out = match cmd.output() {
                         Ok(o) => o,
                         Err(e) => {
@@ -1515,7 +1726,8 @@ pub fn compile_units_with_sink(
                     last_err = Some(String::from_utf8_lossy(&out.stderr).into_owned());
                 }
                 if let Some(stderr) = last_err {
-                    return Err(BuildError::CompileFailed { stderr });
+                    let saved = preserve_failed_c(&all_src_paths, &last_cmd, &stderr);
+                    return Err(compile_failed_error(stderr, saved));
                 }
                 // Publish the fresh object for future builds (same key =
                 // same bytes). The tmpdir object stays for this link.
@@ -1561,7 +1773,8 @@ pub fn compile_units_with_sink(
     let out = cmd.output().map_err(BuildError::Io)?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        return Err(BuildError::CompileFailed { stderr });
+        let saved = preserve_failed_c(&all_src_paths, &command_line(&cmd), &stderr);
+        return Err(compile_failed_error(stderr, saved));
     }
     if opts.verbose {
         eprintln!("zz: timing units_link={}ms", t_link.elapsed().as_millis());
@@ -1875,6 +2088,89 @@ mod tests {
     }
 
     #[test]
+    fn failed_c_is_preserved_with_cmd_and_stderr() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("zz-failed-c-{}-{nanos}", std::process::id()));
+        let home = base.join("home");
+        let work = base.join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let src = work.join("prog.c");
+        std::fs::write(&src, "int broken(void) { return ; }\n").unwrap();
+        let mut cmd = Command::new("clang");
+        cmd.arg("-O0")
+            .arg("-c")
+            .arg(&src)
+            .arg("-o")
+            .arg(work.join("prog.o"));
+        let _scope = zz_paths::paths::env_scope(&[
+            ("ZZ_HOME", Some(home.clone().into_os_string())),
+            ("ZZ_KEEP_FAILED_C", None),
+        ]);
+        let dir = preserve_failed_c(
+            std::slice::from_ref(&src),
+            &command_line(&cmd),
+            "prog.c:1:26: error: x",
+        )
+        .expect("failed-C directory should be created");
+        assert!(dir.starts_with(home.join("errors")), "{}", dir.display());
+        let saved = std::fs::read_to_string(dir.join("prog.c")).unwrap();
+        assert_eq!(saved, "int broken(void) { return ; }\n");
+        let cmd_txt = std::fs::read_to_string(dir.join("cmd.txt")).unwrap();
+        assert!(cmd_txt.contains("clang"), "{cmd_txt}");
+        assert!(cmd_txt.contains("-O0"), "{cmd_txt}");
+        assert!(cmd_txt.contains("-c"), "{cmd_txt}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("stderr.txt")).unwrap(),
+            "prog.c:1:26: error: x"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failed_c_preservation_honors_zero_and_prunes_old_dirs() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("zz-failed-c-off-{}-{nanos}", std::process::id()));
+        let home = base.join("home");
+        let work = base.join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let src = work.join("prog.c");
+        std::fs::write(&src, "int broken(void) { return ; }\n").unwrap();
+        let mut cmd = Command::new("clang");
+        cmd.arg("-c").arg(&src);
+        let _scope = zz_paths::paths::env_scope(&[
+            ("ZZ_HOME", Some(home.clone().into_os_string())),
+            ("ZZ_KEEP_FAILED_C", Some("0".into())),
+        ]);
+        assert!(
+            preserve_failed_c(std::slice::from_ref(&src), &command_line(&cmd), "error").is_none()
+        );
+        assert!(!home.join("errors").exists());
+
+        let errors = home.join("errors");
+        std::fs::create_dir_all(&errors).unwrap();
+        for i in 0..25u32 {
+            std::fs::create_dir_all(errors.join(format!("{i:03}-old"))).unwrap();
+        }
+        let _scope2 = zz_paths::paths::env_scope(&[("ZZ_KEEP_FAILED_C", None)]);
+        let _ = preserve_failed_c(&[src], &command_line(&cmd), "error");
+        let count = std::fs::read_dir(&errors)
+            .unwrap()
+            .filter(|e| e.as_ref().is_ok_and(|e| e.path().is_dir()))
+            .count();
+        assert!(count <= 20, "expected bounded failed-C dirs, got {count}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn windows_pthread_failure_hints_at_vm_mode() {
         // A Windows target without the POSIX runtime fails on <pthread.h>;
         // the error must name the supported path instead of just dumping
@@ -2180,6 +2476,33 @@ mod tests {
         if let Some(c) = detect_clang() {
             assert!(c.label == "clang" || c.label == "zig cc");
         }
+    }
+
+    #[test]
+    fn syntax_check_skips_without_clang() {
+        let _hidden = zz_paths::paths::env_scope(&[("ZZ_TEST_HIDE_CLANG", Some("1".into()))]);
+        let opts = BuildOptions::dev();
+        let res = syntax_check("int main(void) { return 0; }\n", &opts, None).expect("io");
+        assert!(res.is_none(), "hidden clang must skip, not fail");
+    }
+
+    #[test]
+    fn syntax_check_reports_errors_and_accepts_valid_c() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::dev();
+        let ok =
+            syntax_check_with("int main(void) { return 0; }\n", &opts, None, &clang).expect("io");
+        assert!(ok.ok, "valid C rejected: {}", ok.stderr);
+        let bad =
+            syntax_check_with("int main(void) { return }\n", &opts, None, &clang).expect("io");
+        assert!(!bad.ok, "invalid C accepted");
+        assert!(
+            bad.stderr.contains("error:"),
+            "syntax check must surface clang stderr: {}",
+            bad.stderr
+        );
     }
 
     #[test]

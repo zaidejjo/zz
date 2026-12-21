@@ -1327,6 +1327,8 @@ pub fn typed_program_for_phased(
     // split unit headers into a project section and a dependency section,
     // letting external package units be reused across projects.
     user_tp.program.module_origins = loaded.module_origins.clone();
+    user_tp.program.source_locations =
+        zz_hir::source_locations_for_modules(&loaded.programs, &loaded.files);
     // Detect float use in the *user* program before `merge_typed_programs`
     // drops `<top>` span types (e.g. top-level `println(1.5)` / `println(math.PI)`).
     // `needs_float_fmt` on the merged program only sees reachable scopes, so

@@ -812,6 +812,7 @@ fn merge_detects_scoped_span_collision() {
             resolutions: Default::default(),
             module_origins: Default::default(),
             symbol_map,
+            source_locations: Default::default(),
         }
     };
 
@@ -912,6 +913,7 @@ fn tp_with_types(
         resolutions: Default::default(),
         module_origins: Default::default(),
         symbol_map,
+        source_locations: Default::default(),
     }
 }
 

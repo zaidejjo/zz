@@ -19,6 +19,7 @@ pub use zz_checker::{
 };
 pub use zz_frontend::ast::{Block, Expr, NodeId, Program, Stmt};
 pub use zz_frontend::span::Span;
+use zz_frontend::visitor::{AstVisitor, VisitControl};
 
 pub mod walk;
 
@@ -94,6 +95,83 @@ pub struct TypedProgram {
     /// Reverse map: func name → Symbol id. Enables [`type_at`] to resolve
     /// a func name to its interned `Symbol` for [`SpanKey`] construction.
     pub symbol_map: HashMap<String, u32>,
+    /// Source file/line for statements, keyed by parse-time `NodeId`.
+    /// Populated by `zz_build` from the loader's per-module sources so the
+    /// lowering can emit `#line` directives; `None`/absent for synthetic
+    /// statements and embedded stdlib bodies.
+    pub source_locations: HashMap<NodeId, SourceLoc>,
+}
+
+/// Source file display name and 1-based line for a statement node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceLoc {
+    pub file: String,
+    pub line: u32,
+}
+
+/// Collect `NodeId → SourceLoc` for every statement in `program`, resolving
+/// `Span::start` against `source`. Statements with the synthetic default
+/// `NodeId` are skipped.
+pub fn source_locations_for_program(
+    program: &Program,
+    file: &str,
+    source: &str,
+) -> HashMap<NodeId, SourceLoc> {
+    let mut map = HashMap::new();
+    collect_source_locations(program, file, source, &mut map);
+    map
+}
+
+/// Collect locations for parallel `(program, (file, source))` module lists,
+/// as produced by the loader.
+pub fn source_locations_for_modules(
+    programs: &[Program],
+    files: &[(String, String)],
+) -> HashMap<NodeId, SourceLoc> {
+    let mut map = HashMap::new();
+    for (program, (file, source)) in programs.iter().zip(files) {
+        collect_source_locations(program, file, source, &mut map);
+    }
+    map
+}
+
+fn collect_source_locations(
+    program: &Program,
+    file: &str,
+    source: &str,
+    out: &mut HashMap<NodeId, SourceLoc>,
+) {
+    let mut line_starts = vec![0usize];
+    for (i, b) in source.bytes().enumerate() {
+        if b == b'\n' {
+            line_starts.push(i + 1);
+        }
+    }
+    struct Collector<'a> {
+        file: &'a str,
+        line_starts: Vec<usize>,
+        out: &'a mut HashMap<NodeId, SourceLoc>,
+    }
+    impl AstVisitor for Collector<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) -> VisitControl {
+            let id = stmt.node_id();
+            if id != NodeId::default() {
+                let start = stmt.span().start as usize;
+                let line = self.line_starts.partition_point(|&s| s <= start).max(1) as u32;
+                self.out.entry(id).or_insert_with(|| SourceLoc {
+                    file: self.file.to_string(),
+                    line,
+                });
+            }
+            VisitControl::Recurse
+        }
+    }
+    Collector {
+        file,
+        line_starts,
+        out,
+    }
+    .walk_program(program);
 }
 
 // All field types are `Send + Sync` (see safety audit on the struct).
@@ -201,6 +279,7 @@ pub fn build_program(
             resolutions,
             module_origins: HashMap::new(),
             symbol_map: checked.symbol_map,
+            source_locations: HashMap::new(),
         },
         diagnostics: diags,
     }
@@ -326,6 +405,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
     let mut try_converts: HashMap<Span, Option<String>> = HashMap::new();
     let mut resolutions: Resolutions = HashMap::new();
     let mut module_origins: HashMap<String, String> = HashMap::new();
+    let mut source_locations: HashMap<NodeId, SourceLoc> = HashMap::new();
     let mut span: Span = Span::new(0, 0);
     // Span types are keyed by `(interned scope, span)` and every program's
     // interner restarts at 0, so local ids collide across programs. Re-intern
@@ -414,6 +494,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
         try_converts.extend(tp.try_converts);
         resolutions.extend(tp.resolutions);
         module_origins.extend(tp.module_origins);
+        source_locations.extend(tp.source_locations);
         if tp.program.span.end > span.end {
             span = tp.program.span;
         }
@@ -431,6 +512,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
         resolutions,
         module_origins,
         symbol_map,
+        source_locations,
     }
 }
 

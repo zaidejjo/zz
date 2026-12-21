@@ -1014,6 +1014,7 @@ pub fn prune_program(tp: &TypedProgram, reach: &ReachableSet) -> TypedProgram {
         resolutions: tp.resolutions.clone(),
         module_origins: tp.module_origins.clone(),
         symbol_map: tp.symbol_map.clone(),
+        source_locations: tp.source_locations.clone(),
     }
 }
 

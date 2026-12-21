@@ -504,6 +504,8 @@ fn build_typed_from_loaded(
         loaded.trait_impls.clone(),
     );
     user_tp.program.module_origins = loaded.module_origins.clone();
+    user_tp.program.source_locations =
+        zz_hir::source_locations_for_modules(&loaded.programs, &loaded.files);
 
     let user_float = user_tp.program.needs_float_fmt_all();
 

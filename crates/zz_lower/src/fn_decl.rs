@@ -5,7 +5,22 @@ use zz_frontend::ast::{Block, Param, Stmt};
 use super::*;
 
 impl Lowerer {
+    /// Emit a function definition, bracketed with `#line` directives when the
+    /// function has a user source location.
     pub(crate) fn emit_function(&self, fname: &str, params: &[Param], block: &Block) -> String {
+        let mut o = String::new();
+        let loc = self.fn_locations.get(fname);
+        if let Some(loc) = loc {
+            super::push_line_directive(&mut o, loc);
+        }
+        o.push_str(&self.emit_function_inner(fname, params, block));
+        if loc.is_some() {
+            super::push_generated_line(&mut o);
+        }
+        o
+    }
+
+    fn emit_function_inner(&self, fname: &str, params: &[Param], block: &Block) -> String {
         // Two function shapes:
         //   - Regular funcs: `static zz_value zz_fn_<mangled>(zz_value*, size_t)`
         //   - Impl methods:  `static zz_value zz_fn_<mangled>(<struct>* self, zz_value*, size_t)`
@@ -391,12 +406,26 @@ impl Lowerer {
     pub(crate) fn lower_structs_preamble(&self) -> String {
         let mut preamble = String::new();
         let mut emitted = std::collections::HashSet::new();
+        let locs: std::collections::HashMap<String, zz_hir::SourceLoc> = self
+            .tp
+            .stmts()
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Struct { name, node_id, .. } => self
+                    .tp
+                    .source_locations
+                    .get(node_id)
+                    .map(|loc| (name.join("."), loc.clone())),
+                _ => None,
+            })
+            .collect();
 
         // Emit structs in dependency order (topological sort).
         fn emit_struct<'a>(
             name: &'a str,
             tp: &'a zz_hir::TypedProgram,
             is_unboxed: &dyn Fn(&str) -> bool,
+            locs: &std::collections::HashMap<String, zz_hir::SourceLoc>,
             emitted: &mut std::collections::HashSet<String>,
             preamble: &mut String,
         ) {
@@ -408,11 +437,15 @@ impl Lowerer {
                 for (_, field_type) in &sig.fields {
                     if let zz_checker::Type::Struct(dep_name, _) = field_type {
                         if is_unboxed(dep_name) {
-                            emit_struct(dep_name, tp, is_unboxed, emitted, preamble);
+                            emit_struct(dep_name, tp, is_unboxed, locs, emitted, preamble);
                         }
                     }
                 }
                 // Emit this struct.
+                let loc = locs.get(name);
+                if let Some(loc) = loc {
+                    super::push_line_directive(preamble, loc);
+                }
                 preamble.push_str("typedef struct {\n");
                 for (field_name, field_type) in &sig.fields {
                     let c_type = match field_type {
@@ -431,6 +464,9 @@ impl Lowerer {
                 // identifier (`zz_struct_mod__Rectangle`) instead of
                 // `zz_struct_mod.Rectangle` (illegal in C).
                 preamble.push_str(&format!("}} zz_struct_{};\n\n", mangle(name)));
+                if loc.is_some() {
+                    super::push_generated_line(preamble);
+                }
                 emitted.insert(name.to_string());
             }
         }
@@ -446,6 +482,7 @@ impl Lowerer {
                     name,
                     &self.tp,
                     &|n| self.is_unboxed_struct(n),
+                    &locs,
                     &mut emitted,
                     &mut preamble,
                 );
@@ -488,10 +525,27 @@ impl Lowerer {
         }
         let mut out = String::new();
         out.push_str("// ---- variable-mode enum typedefs (tag + active payload only) ----\n");
+        let locs: std::collections::HashMap<String, zz_hir::SourceLoc> = self
+            .tp
+            .stmts()
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Enum { name, node_id, .. } => self
+                    .tp
+                    .source_locations
+                    .get(node_id)
+                    .map(|loc| (name.join("."), loc.clone())),
+                _ => None,
+            })
+            .collect();
         for name in &names {
             let Some(sig) = self.tp.enums.get(name) else {
                 continue;
             };
+            let loc = locs.get(name);
+            if let Some(loc) = loc {
+                super::push_line_directive(&mut out, loc);
+            }
             let c_type = self.enum_c_type(name);
             // Tag constants, one per variant in declaration order.
             out.push_str("    enum {\n");
@@ -519,6 +573,9 @@ impl Lowerer {
             }
             out.push_str("        } payload;\n");
             out.push_str(&format!("    }} {};\n\n", c_type));
+            if loc.is_some() {
+                super::push_generated_line(&mut out);
+            }
         }
         out
     }

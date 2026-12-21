@@ -286,6 +286,7 @@ fn expression_type_at(
         resolutions: HashMap::new(),
         module_origins: HashMap::new(),
         symbol_map: HashMap::new(),
+        source_locations: HashMap::new(),
     };
     let func = enclosing_function(program, offset);
     let ty = tp.type_at(&func, expr.span())?;
