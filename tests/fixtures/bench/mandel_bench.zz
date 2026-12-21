@@ -1,3 +1,4 @@
+// features: float-arith, print, locals, while-loop, func-call
 // Mandelbrot escape-time benchmark: float arithmetic in a tight loop, used to
 // check the opt-in middle-end causes no regression (VM vs native output must
 // match, and speed should not regress).

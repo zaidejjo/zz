@@ -1,3 +1,4 @@
+// features: int-arith, func-call, print, locals, if-else, recursion
 // Scalar mutual-style recursion: `tak` takes three `int` params and returns
 // `int`. AOT must lower it to raw `int64_t` arithmetic; VM and native must
 // agree on the result.

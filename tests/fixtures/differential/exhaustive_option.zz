@@ -1,3 +1,4 @@
+// features: int-arith, locals, match, option-result, print
 // Phase 8 differential fixture: exhaustive Option match must check and run clean.
 func main() {
     o:Option<int> = .some(1)
