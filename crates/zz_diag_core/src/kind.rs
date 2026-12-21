@@ -113,6 +113,238 @@ pub enum DiagKind {
         path: String,
         span: Span,
     },
+    // --- codes 3, 7, 8, 9, 11 ------------------------------------------------
+    GenericBoundViolation {
+        ty: String,
+        bound: String,
+        span: Span,
+    },
+    UseBeforeInit {
+        name: String,
+        span: Span,
+    },
+    IndexOutOfBounds {
+        span: Span,
+    },
+    DivisionByZero {
+        span: Span,
+    },
+    IndexOnIncompatibleType {
+        ty: String,
+        span: Span,
+    },
+    // --- codes 14–19 ----------------------------------------------------------
+    ControlFlowOutsideContext {
+        keyword: String,
+        span: Span,
+    },
+    ExpectedBoolean {
+        found: String,
+        span: Span,
+    },
+    HttpRequestNoField {
+        name: String,
+        span: Span,
+    },
+    CannotAssignToImmutable {
+        name: String,
+        span: Span,
+    },
+    CannotAssignToFieldOfNonStruct {
+        span: Span,
+    },
+    UnknownParameter {
+        name: String,
+        span: Span,
+    },
+    // --- codes 22–28 ----------------------------------------------------------
+    PatternArgumentError {
+        variant: String,
+        span: Span,
+    },
+    LinkDirectiveError {
+        span: Span,
+    },
+    QuestionMarkOnNonResult {
+        ty: String,
+        span: Span,
+    },
+    DuplicateDefinition {
+        name: String,
+        span: Span,
+    },
+    GenericParameterBoundViolation {
+        ty: String,
+        bound: String,
+        span: Span,
+    },
+    EnumInitError {
+        name: String,
+        span: Span,
+    },
+    TypeInferenceFailed {
+        name: String,
+        span: Span,
+    },
+    // --- codes 29–36 ----------------------------------------------------------
+    DeprecatedTraitBound {
+        trait_name: String,
+        span: Span,
+    },
+    NoSuchMemberOnNamespace {
+        name: String,
+        span: Span,
+    },
+    DeprecatedApiUsage {
+        name: String,
+        span: Span,
+    },
+    FieldAccessOnNonStruct {
+        field: String,
+        ty: String,
+        span: Span,
+    },
+    CannotSliceValue {
+        ty: String,
+        span: Span,
+    },
+    CannotIterateValue {
+        ty: String,
+        span: Span,
+    },
+    CannotCompareDifferentTypes {
+        left: String,
+        right: String,
+        span: Span,
+    },
+    InvalidOperandForUnaryOperator {
+        op: String,
+        ty: String,
+        span: Span,
+    },
+    // --- code 41 --------------------------------------------------------------
+    UnusedConst {
+        name: String,
+        span: Span,
+    },
+    // --- codes 48–59 ----------------------------------------------------------
+    AmbiguousImport {
+        name: String,
+        span: Span,
+    },
+    LifetimeOrBorrowError {
+        span: Span,
+    },
+    StateUsedOutsideModuleLevel {
+        span: Span,
+    },
+    StateHoldsClosureFunctionType {
+        span: Span,
+    },
+    ReadOfStateBeforeInit {
+        name: String,
+        span: Span,
+    },
+    NonWhitelistedNativeInAutoAtomic {
+        name: String,
+        span: Span,
+    },
+    BlockingCallInsideAtomic {
+        name: String,
+        span: Span,
+    },
+    CheckThenActOnState {
+        name: String,
+        span: Span,
+    },
+    PlainGlobalReachableFromTask {
+        name: String,
+        span: Span,
+    },
+    YieldBlockWhileAtomicDepth {
+        name: String,
+        span: Span,
+    },
+    StateReadsSeparatedByCall {
+        span: Span,
+    },
+    ShadowDeclaration {
+        name: String,
+        span: Span,
+    },
+    // --- codes 60–69 ----------------------------------------------------------
+    CannotCallNonCallable {
+        ty: String,
+        span: Span,
+    },
+    DiscardedNonUnitValue {
+        span: Span,
+    },
+    MatchGuardNotNativeEvaluatable {
+        span: Span,
+    },
+    PatternDoesNotMatchScrutinee {
+        pattern: String,
+        ty: String,
+        span: Span,
+    },
+    CannotPrintFunctionValue {
+        span: Span,
+    },
+    CannotUseQuestionMarkHere {
+        span: Span,
+    },
+    MethodTakesNoArguments {
+        method: String,
+        span: Span,
+    },
+    EnumVariantHoldsAValue {
+        variant: String,
+        span: Span,
+    },
+    EnumVariantArgumentCount {
+        variant: String,
+        expected: usize,
+        found: usize,
+        span: Span,
+    },
+    NestedFunctionNotSupported {
+        span: Span,
+    },
+    // --- codes 71–78 ----------------------------------------------------------
+    InferenceHintFromUsage {
+        name: String,
+        suggested: String,
+        span: Span,
+    },
+    PrimitiveCastSuggestion {
+        from: String,
+        to: String,
+        span: Span,
+    },
+    MissingImport {
+        name: String,
+        module: String,
+        span: Span,
+    },
+    MethodShadowingFreeFunction {
+        method: String,
+        span: Span,
+    },
+    AmbiguousTraitMethod {
+        method: String,
+        span: Span,
+    },
+    DiscardedNonUnitFunctionTail {
+        span: Span,
+    },
+    DeferredGenericBoundNotSatisfied {
+        bound: String,
+        span: Span,
+    },
+    HeterogeneousLiteralElementTypes {
+        span: Span,
+    },
 }
 
 impl DiagKind {
@@ -215,6 +447,238 @@ impl DiagKind {
                 path: "a".into(),
                 span: Span::new(0, 3),
             },
+            // codes 3, 7, 8, 9, 11
+            DiagKind::GenericBoundViolation {
+                ty: "String".into(),
+                bound: "Num".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::UseBeforeInit {
+                name: "x".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::IndexOutOfBounds {
+                span: Span::new(0, 3),
+            },
+            DiagKind::DivisionByZero {
+                span: Span::new(0, 3),
+            },
+            DiagKind::IndexOnIncompatibleType {
+                ty: "str".into(),
+                span: Span::new(0, 3),
+            },
+            // codes 14–19
+            DiagKind::ControlFlowOutsideContext {
+                keyword: "break".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::ExpectedBoolean {
+                found: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::HttpRequestNoField {
+                name: "method".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::CannotAssignToImmutable {
+                name: "x".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::CannotAssignToFieldOfNonStruct {
+                span: Span::new(0, 3),
+            },
+            DiagKind::UnknownParameter {
+                name: "y".into(),
+                span: Span::new(0, 3),
+            },
+            // codes 22–28
+            DiagKind::PatternArgumentError {
+                variant: ".some".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::LinkDirectiveError {
+                span: Span::new(0, 3),
+            },
+            DiagKind::QuestionMarkOnNonResult {
+                ty: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::DuplicateDefinition {
+                name: "f".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::GenericParameterBoundViolation {
+                ty: "String".into(),
+                bound: "Num".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::EnumInitError {
+                name: "Point".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::TypeInferenceFailed {
+                name: "x".into(),
+                span: Span::new(0, 3),
+            },
+            // codes 29–36
+            DiagKind::DeprecatedTraitBound {
+                trait_name: "DeprecatedTrait".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::NoSuchMemberOnNamespace {
+                name: "remove".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::DeprecatedApiUsage {
+                name: "legacy_api".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::FieldAccessOnNonStruct {
+                field: "y".into(),
+                ty: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::CannotSliceValue {
+                ty: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::CannotIterateValue {
+                ty: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::CannotCompareDifferentTypes {
+                left: "int".into(),
+                right: "float".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::InvalidOperandForUnaryOperator {
+                op: "-".into(),
+                ty: "str".into(),
+                span: Span::new(0, 3),
+            },
+            // code 41
+            DiagKind::UnusedConst {
+                name: "MAX".into(),
+                span: Span::new(0, 3),
+            },
+            // codes 48–59
+            DiagKind::AmbiguousImport {
+                name: "sin".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::LifetimeOrBorrowError {
+                span: Span::new(0, 3),
+            },
+            DiagKind::StateUsedOutsideModuleLevel {
+                span: Span::new(0, 3),
+            },
+            DiagKind::StateHoldsClosureFunctionType {
+                span: Span::new(0, 3),
+            },
+            DiagKind::ReadOfStateBeforeInit {
+                name: "x".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::NonWhitelistedNativeInAutoAtomic {
+                name: "foo".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::BlockingCallInsideAtomic {
+                name: "ch.recv()".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::CheckThenActOnState {
+                name: "n".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::PlainGlobalReachableFromTask {
+                name: "n".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::YieldBlockWhileAtomicDepth {
+                name: "sleep_ms".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::StateReadsSeparatedByCall {
+                span: Span::new(0, 3),
+            },
+            DiagKind::ShadowDeclaration {
+                name: "x".into(),
+                span: Span::new(0, 3),
+            },
+            // codes 60–69
+            DiagKind::CannotCallNonCallable {
+                ty: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::DiscardedNonUnitValue {
+                span: Span::new(0, 3),
+            },
+            DiagKind::MatchGuardNotNativeEvaluatable {
+                span: Span::new(0, 3),
+            },
+            DiagKind::PatternDoesNotMatchScrutinee {
+                pattern: ".ok(v)".into(),
+                ty: "Option<int>".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::CannotPrintFunctionValue {
+                span: Span::new(0, 3),
+            },
+            DiagKind::CannotUseQuestionMarkHere {
+                span: Span::new(0, 3),
+            },
+            DiagKind::MethodTakesNoArguments {
+                method: "length".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::EnumVariantHoldsAValue {
+                variant: "IntLit".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::EnumVariantArgumentCount {
+                variant: "Point".into(),
+                expected: 2,
+                found: 3,
+                span: Span::new(0, 3),
+            },
+            DiagKind::NestedFunctionNotSupported {
+                span: Span::new(0, 3),
+            },
+            // codes 71–78
+            DiagKind::InferenceHintFromUsage {
+                name: "n".into(),
+                suggested: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::PrimitiveCastSuggestion {
+                from: "str".into(),
+                to: "int".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::MissingImport {
+                name: "sin".into(),
+                module: "std.math".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::MethodShadowingFreeFunction {
+                method: "to_upper".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::AmbiguousTraitMethod {
+                method: "draw".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::DiscardedNonUnitFunctionTail {
+                span: Span::new(0, 3),
+            },
+            DiagKind::DeferredGenericBoundNotSatisfied {
+                bound: "Draw".into(),
+                span: Span::new(0, 3),
+            },
+            DiagKind::HeterogeneousLiteralElementTypes {
+                span: Span::new(0, 3),
+            },
         ]
     }
 
@@ -237,12 +701,77 @@ impl DiagKind {
             DiagKind::UnusedVar { .. } => ErrorCode(37),
             DiagKind::UnusedImport { .. } => ErrorCode(38),
             DiagKind::UnusedFunc { .. } => ErrorCode(39),
-            DiagKind::UnusedStruct { .. } => ErrorCode(42),
+            DiagKind::UnusedStruct { .. } => ErrorCode(41),
             DiagKind::UnusedField { .. } => ErrorCode(42),
             DiagKind::UnusedVariant { .. } => ErrorCode(43),
             DiagKind::UnusedAlias { .. } => ErrorCode(44),
             DiagKind::ModuleNotFound { .. } => ErrorCode(45),
             DiagKind::CircularImport { .. } => ErrorCode(46),
+            // codes 3, 7, 8, 9, 11
+            DiagKind::GenericBoundViolation { .. } => ErrorCode(3),
+            DiagKind::UseBeforeInit { .. } => ErrorCode(7),
+            DiagKind::IndexOutOfBounds { .. } => ErrorCode(8),
+            DiagKind::DivisionByZero { .. } => ErrorCode(9),
+            DiagKind::IndexOnIncompatibleType { .. } => ErrorCode(11),
+            // codes 14–19
+            DiagKind::ControlFlowOutsideContext { .. } => ErrorCode(14),
+            DiagKind::ExpectedBoolean { .. } => ErrorCode(15),
+            DiagKind::HttpRequestNoField { .. } => ErrorCode(16),
+            DiagKind::CannotAssignToImmutable { .. } => ErrorCode(17),
+            DiagKind::CannotAssignToFieldOfNonStruct { .. } => ErrorCode(18),
+            DiagKind::UnknownParameter { .. } => ErrorCode(19),
+            // codes 22–28
+            DiagKind::PatternArgumentError { .. } => ErrorCode(22),
+            DiagKind::LinkDirectiveError { .. } => ErrorCode(23),
+            DiagKind::QuestionMarkOnNonResult { .. } => ErrorCode(24),
+            DiagKind::DuplicateDefinition { .. } => ErrorCode(25),
+            DiagKind::GenericParameterBoundViolation { .. } => ErrorCode(26),
+            DiagKind::EnumInitError { .. } => ErrorCode(27),
+            DiagKind::TypeInferenceFailed { .. } => ErrorCode(28),
+            // codes 29–36
+            DiagKind::DeprecatedTraitBound { .. } => ErrorCode(29),
+            DiagKind::NoSuchMemberOnNamespace { .. } => ErrorCode(30),
+            DiagKind::DeprecatedApiUsage { .. } => ErrorCode(31),
+            DiagKind::FieldAccessOnNonStruct { .. } => ErrorCode(32),
+            DiagKind::CannotSliceValue { .. } => ErrorCode(33),
+            DiagKind::CannotIterateValue { .. } => ErrorCode(34),
+            DiagKind::CannotCompareDifferentTypes { .. } => ErrorCode(35),
+            DiagKind::InvalidOperandForUnaryOperator { .. } => ErrorCode(36),
+            // code 41
+            DiagKind::UnusedConst { .. } => ErrorCode(41),
+            // codes 48–59
+            DiagKind::AmbiguousImport { .. } => ErrorCode(48),
+            DiagKind::LifetimeOrBorrowError { .. } => ErrorCode(49),
+            DiagKind::StateUsedOutsideModuleLevel { .. } => ErrorCode(50),
+            DiagKind::StateHoldsClosureFunctionType { .. } => ErrorCode(51),
+            DiagKind::ReadOfStateBeforeInit { .. } => ErrorCode(52),
+            DiagKind::NonWhitelistedNativeInAutoAtomic { .. } => ErrorCode(53),
+            DiagKind::BlockingCallInsideAtomic { .. } => ErrorCode(54),
+            DiagKind::CheckThenActOnState { .. } => ErrorCode(55),
+            DiagKind::PlainGlobalReachableFromTask { .. } => ErrorCode(56),
+            DiagKind::YieldBlockWhileAtomicDepth { .. } => ErrorCode(57),
+            DiagKind::StateReadsSeparatedByCall { .. } => ErrorCode(58),
+            DiagKind::ShadowDeclaration { .. } => ErrorCode(59),
+            // codes 60–69
+            DiagKind::CannotCallNonCallable { .. } => ErrorCode(60),
+            DiagKind::DiscardedNonUnitValue { .. } => ErrorCode(61),
+            DiagKind::MatchGuardNotNativeEvaluatable { .. } => ErrorCode(62),
+            DiagKind::PatternDoesNotMatchScrutinee { .. } => ErrorCode(63),
+            DiagKind::CannotPrintFunctionValue { .. } => ErrorCode(64),
+            DiagKind::CannotUseQuestionMarkHere { .. } => ErrorCode(65),
+            DiagKind::MethodTakesNoArguments { .. } => ErrorCode(66),
+            DiagKind::EnumVariantHoldsAValue { .. } => ErrorCode(67),
+            DiagKind::EnumVariantArgumentCount { .. } => ErrorCode(68),
+            DiagKind::NestedFunctionNotSupported { .. } => ErrorCode(69),
+            // codes 71–78
+            DiagKind::InferenceHintFromUsage { .. } => ErrorCode(71),
+            DiagKind::PrimitiveCastSuggestion { .. } => ErrorCode(72),
+            DiagKind::MissingImport { .. } => ErrorCode(73),
+            DiagKind::MethodShadowingFreeFunction { .. } => ErrorCode(74),
+            DiagKind::AmbiguousTraitMethod { .. } => ErrorCode(75),
+            DiagKind::DiscardedNonUnitFunctionTail { .. } => ErrorCode(76),
+            DiagKind::DeferredGenericBoundNotSatisfied { .. } => ErrorCode(77),
+            DiagKind::HeterogeneousLiteralElementTypes { .. } => ErrorCode(78),
         }
     }
 
@@ -264,9 +793,7 @@ impl DiagKind {
             }
             DiagKind::UnknownMethod {
                 method, on_type, ..
-            } => {
-                format!("no method `{method}` on `{on_type}`")
-            }
+            } => format!("no method `{method}` on `{on_type}`"),
             DiagKind::UnknownFunction { name, .. } => format!("unknown function `{name}`"),
             DiagKind::CallArity {
                 expected, found, ..
@@ -274,9 +801,7 @@ impl DiagKind {
             DiagKind::UnknownStruct { name, .. } => format!("unknown struct `{name}`"),
             DiagKind::UnknownVariant {
                 variant, on_enum, ..
-            } => {
-                format!("unknown variant `{variant}` on enum `{on_enum}`")
-            }
+            } => format!("unknown variant `{variant}` on enum `{on_enum}`"),
             DiagKind::BoundViolation { ty, bound, .. } => {
                 format!("type `{ty}` does not satisfy bound `{bound}`")
             }
@@ -299,12 +824,182 @@ impl DiagKind {
             } => format!("unused struct field `{struct_name}.{field}`"),
             DiagKind::UnusedVariant {
                 enum_name, variant, ..
-            } => {
-                format!("unused enum variant `{enum_name}::{variant}`")
-            }
+            } => format!("unused enum variant `{enum_name}::{variant}`"),
             DiagKind::UnusedAlias { name, .. } => format!("unused type alias `{name}`"),
             DiagKind::ModuleNotFound { path, .. } => format!("module not found `{path}`"),
             DiagKind::CircularImport { path, .. } => format!("circular import involving `{path}`"),
+            // codes 3, 7, 8, 9, 11
+            DiagKind::GenericBoundViolation { ty, bound, .. } => {
+                format!("type argument `{ty}` does not satisfy bound `{bound}`")
+            }
+            DiagKind::UseBeforeInit { name, .. } => {
+                format!("use of `{name}` before initialization")
+            }
+            DiagKind::IndexOutOfBounds { .. } => "index out of bounds".into(),
+            DiagKind::DivisionByZero { .. } => "division by zero".into(),
+            DiagKind::IndexOnIncompatibleType { ty, .. } => {
+                format!("index operation on incompatible type `{ty}`")
+            }
+            // codes 14–19
+            DiagKind::ControlFlowOutsideContext { keyword, .. } => {
+                format!("`{keyword}` outside of context")
+            }
+            DiagKind::ExpectedBoolean { found, .. } => {
+                format!("expected boolean, found `{found}`")
+            }
+            DiagKind::HttpRequestNoField { name, .. } => {
+                format!("http.request has no field `{name}`")
+            }
+            DiagKind::CannotAssignToImmutable { name, .. } => {
+                format!("cannot assign to immutable variable `{name}`")
+            }
+            DiagKind::CannotAssignToFieldOfNonStruct { .. } => {
+                "cannot assign to field of non-struct value".into()
+            }
+            DiagKind::UnknownParameter { name, .. } => {
+                format!("unknown parameter or named argument `{name}`")
+            }
+            // codes 22–28
+            DiagKind::PatternArgumentError { variant, .. } => {
+                format!("pattern `{variant}` takes a wrong number of arguments")
+            }
+            DiagKind::LinkDirectiveError { .. } => {
+                "link directive requires a non-empty library name".into()
+            }
+            DiagKind::QuestionMarkOnNonResult { ty, .. } => {
+                format!("cannot use `?` on non-`Result`/`Option` type `{ty}`")
+            }
+            DiagKind::DuplicateDefinition { name, .. } => {
+                format!("duplicate definition of `{name}`")
+            }
+            DiagKind::GenericParameterBoundViolation { ty, bound, .. } => {
+                format!("generic parameter `{ty}` does not satisfy bound `{bound}`")
+            }
+            DiagKind::EnumInitError { name, .. } => {
+                format!("enum or struct initialization error for `{name}`")
+            }
+            DiagKind::TypeInferenceFailed { name, .. } => {
+                format!("type inference failed for `{name}`")
+            }
+            // codes 29–36
+            DiagKind::DeprecatedTraitBound { trait_name, .. } => {
+                format!("deprecated trait bound `{trait_name}`")
+            }
+            DiagKind::NoSuchMemberOnNamespace { name, .. } => {
+                format!("no such member `{name}` on namespace")
+            }
+            DiagKind::DeprecatedApiUsage { name, .. } => {
+                format!("deprecated API usage: `{name}`")
+            }
+            DiagKind::FieldAccessOnNonStruct { field, ty, .. } => {
+                format!("field access `{field}` on non-struct value of type `{ty}`")
+            }
+            DiagKind::CannotSliceValue { ty, .. } => {
+                format!("cannot slice value of type `{ty}`")
+            }
+            DiagKind::CannotIterateValue { ty, .. } => {
+                format!("cannot iterate value of type `{ty}`")
+            }
+            DiagKind::CannotCompareDifferentTypes { left, right, .. } => {
+                format!("cannot compare values of different types: `{left}` and `{right}`")
+            }
+            DiagKind::InvalidOperandForUnaryOperator { op, ty, .. } => {
+                format!("invalid operand for unary operator `{op}` on type `{ty}`")
+            }
+            // code 41
+            DiagKind::UnusedConst { name, .. } => format!("unused const `{name}`"),
+            // codes 48–59
+            DiagKind::AmbiguousImport { name, .. } => {
+                format!("ambiguous import: name `{name}` conflicts with another binding")
+            }
+            DiagKind::LifetimeOrBorrowError { .. } => {
+                "lifetime or borrow error: reference outlives borrowed value".into()
+            }
+            DiagKind::StateUsedOutsideModuleLevel { .. } => {
+                "`state` used outside module level".into()
+            }
+            DiagKind::StateHoldsClosureFunctionType { .. } => {
+                "`state` holds closure or function type".into()
+            }
+            DiagKind::ReadOfStateBeforeInit { name, .. } => {
+                format!("read of `state` `{name}` before init")
+            }
+            DiagKind::NonWhitelistedNativeInAutoAtomic { name, .. } => {
+                format!("non-whitelisted native or user call `{name}` in auto-atomic statement")
+            }
+            DiagKind::BlockingCallInsideAtomic { name, .. } => {
+                format!("blocking call `{name}` inside `atomic {{ }}`")
+            }
+            DiagKind::CheckThenActOnState { name, .. } => {
+                format!("check-then-act on `state` `{name}` outside `atomic {{ }}`")
+            }
+            DiagKind::PlainGlobalReachableFromTask { name, .. } => {
+                format!("plain global `{name}` reachable from a task")
+            }
+            DiagKind::YieldBlockWhileAtomicDepth { name, .. } => {
+                format!("yield/block `{name}` while atomic depth > 0")
+            }
+            DiagKind::StateReadsSeparatedByCall { .. } => {
+                "state reads in one statement separated by a call".into()
+            }
+            DiagKind::ShadowDeclaration { name, .. } => {
+                format!("shadow declaration of `{name}`")
+            }
+            // codes 60–69
+            DiagKind::CannotCallNonCallable { ty, .. } => {
+                format!("cannot call a non-callable value of type `{ty}`")
+            }
+            DiagKind::DiscardedNonUnitValue { .. } => "discarded non-unit value".into(),
+            DiagKind::MatchGuardNotNativeEvaluatable { .. } => {
+                "match guard not native-evaluable".into()
+            }
+            DiagKind::PatternDoesNotMatchScrutinee { pattern, ty, .. } => {
+                format!("pattern `{pattern}` does not match scrutinee type `{ty}`")
+            }
+            DiagKind::CannotPrintFunctionValue { .. } => "cannot print a function value".into(),
+            DiagKind::CannotUseQuestionMarkHere { .. } => "cannot use `?` / `try` here".into(),
+            DiagKind::MethodTakesNoArguments { method, .. } => {
+                format!("method `{method}` takes no arguments")
+            }
+            DiagKind::EnumVariantHoldsAValue { variant, .. } => {
+                format!("enum variant `{variant}` holds a value")
+            }
+            DiagKind::EnumVariantArgumentCount {
+                variant,
+                expected,
+                found,
+                ..
+            } => format!(
+                "enum variant `{variant}` argument count: expected {expected}, found {found}"
+            ),
+            DiagKind::NestedFunctionNotSupported { .. } => "nested function not supported".into(),
+            // codes 71–78
+            DiagKind::InferenceHintFromUsage {
+                name, suggested, ..
+            } => {
+                format!("inference hint for `{name}`: use `{suggested}`")
+            }
+            DiagKind::PrimitiveCastSuggestion { from, to, .. } => {
+                format!("primitive cast suggestion: cast `{from}` to `{to}`")
+            }
+            DiagKind::MissingImport { name, module, .. } => {
+                format!("missing import: `{name}` is exported by `{module}`")
+            }
+            DiagKind::MethodShadowingFreeFunction { method, .. } => {
+                format!("method `{method}` shadows free function")
+            }
+            DiagKind::AmbiguousTraitMethod { method, .. } => {
+                format!("ambiguous trait method `{method}`")
+            }
+            DiagKind::DiscardedNonUnitFunctionTail { .. } => {
+                "discarded non-unit function tail".into()
+            }
+            DiagKind::DeferredGenericBoundNotSatisfied { bound, .. } => {
+                format!("deferred generic bound not satisfied: `{bound}`")
+            }
+            DiagKind::HeterogeneousLiteralElementTypes { .. } => {
+                "heterogeneous literal element types".into()
+            }
         }
     }
 
@@ -317,7 +1012,8 @@ impl DiagKind {
             | DiagKind::UnusedStruct { .. }
             | DiagKind::UnusedField { .. }
             | DiagKind::UnusedVariant { .. }
-            | DiagKind::UnusedAlias { .. } => Severity::Warning,
+            | DiagKind::UnusedAlias { .. }
+            | DiagKind::UnusedConst { .. } => Severity::Warning,
             _ => Severity::Error,
         }
     }
