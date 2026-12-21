@@ -166,6 +166,26 @@ pub(crate) fn needs_float_fmt(
     types_hit || bindings_hit || funcs_hit
 }
 
+/// Reachability-aware scan for whether the program needs any float runtime
+/// support: `zz_value` float Display formatting, `std.math` transcendentals
+/// (libm), or JSON paths that route floats through the core float formatter.
+/// Biased to safe: a false positive only pays for a staticlib link; a false
+/// negative breaks `println(1.0)` or math output.
+pub(crate) fn needs_float_runtime(
+    tp: &zz_hir::TypedProgram,
+    reachable_funcs: &std::collections::HashSet<String>,
+) -> bool {
+    if needs_float_fmt(tp, reachable_funcs) {
+        return true;
+    }
+    // A reachable `std.math` function/constant means the C math runtime
+    // (libm twins) is needed to evaluate transcendentals.
+    reachable_funcs.iter().any(|name| {
+        let seg = name.strip_prefix("std.").unwrap_or(name);
+        seg.split('.').next().unwrap_or(seg) == "math"
+    })
+}
+
 /// Like [`type_has_float`] but `Json => false`: used only for function
 /// signature scanning, where a `Json` parameter/return does not imply a
 /// float is formatted.
@@ -979,7 +999,7 @@ impl Lowerer {
             source,
             needs_native_rt,
             needs_pg_link: zz_codegen_ffi::needs_pg_link(&expanded_natives),
-            needs_float_fmt: needs_float_fmt(&self.tp, &self.reachable_funcs),
+            needs_float_fmt: needs_float_runtime(&self.tp, &self.reachable_funcs),
             needs_curl: zz_codegen_ffi::needs_curl_link(&expanded_natives),
             needs_sqlite: zz_codegen_ffi::needs_sqlite_link(&expanded_natives),
             unimplemented_natives: self.unimplemented_natives.borrow().clone(),

@@ -6,13 +6,15 @@
 //! classification helpers shared by the expression and statement
 //! lowerers.
 
-use super::expr::{intern_tag, is_stdlib_cname};
+use super::expr::intern_tag;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
 use zz_frontend::ast::{Expr, ImportItem, Pattern, Stmt};
 
 use zz_codegen_types::{demangle, mangle};
+
+use zz_hir::repr::{analyze as analyze_representations, Representation};
 
 /// Extract the creation counter from a C identifier for scope tracking.
 /// Plain locals are `vN`; owner-cell derefs are `(*_cellN)`; green frame
@@ -982,7 +984,7 @@ impl Lowerer {
         let readonly_params = super::param_escape::analyze(&tp.program, &tp.funcs, &tp.structs);
         let escape = zz_hir::escape_analyze_with(&tp, &readonly_params);
         let (import_fn_aliases, import_ns_aliases) = Self::collect_import_aliases(&tp);
-        // Must exist before `compute_specialized`/`collect_globals`, which
+        // Must exist before `collect_globals`, which
         // consult `is_unboxed_struct` for layout decisions.
         let trait_impl_types: std::collections::HashSet<String> =
             tp.trait_impls.values().flatten().cloned().collect();
@@ -1034,7 +1036,20 @@ impl Lowerer {
             atomic_depth: std::cell::Cell::new(0),
             accumulated_names: std::cell::RefCell::new(std::collections::HashSet::new()),
         };
-        lowerer.specialized = lowerer.compute_specialized();
+        // Scalar representation: which reachable user functions lower to raw
+        // C scalar params/return (`int64_t`/`double`/`bool`) instead of
+        // boxed `zz_value`. Computed on `TypedProgram` after DCE via the
+        // `zz_hir::repr` analysis (single source of truth); the boxed
+        // entry point is still emitted for each, and scalar-provable call
+        // sites route to the `_u` twin directly.
+        let specialized: HashSet<String> = analyze_representations(&lowerer.tp)
+            .into_iter()
+            .filter(|(name, rep)| {
+                matches!(rep, Representation::Unboxed) && lowerer.reachable_funcs.contains(name)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        lowerer.specialized = specialized;
         lowerer.global_list = lowerer.collect_globals();
         lowerer.global_set = lowerer.tp.bindings.keys().cloned().collect();
         lowerer.scalar_fn_list = lowerer.compute_scalar_fn_list();
@@ -1550,68 +1565,6 @@ impl Lowerer {
             }
         }
         None
-    }
-
-    /// Compute the scalar-specialized set: reachable user functions whose
-    /// params and return are all plain scalars, with no defaults/generics,
-    /// non-extern, non-method, and no params captured by nested closures
-    /// (captured params live in heap cells — the `_u` fast path needs
-    /// plain scalar locals).
-    fn compute_specialized(&self) -> HashSet<String> {
-        let mut out = HashSet::new();
-        // Sort for deterministic behavior across runs/platforms.
-        let mut names: Vec<&String> = self.reachable_funcs.iter().collect();
-        names.sort();
-        for fname in names {
-            // Stdlib functions keep the boxed path — their `_u` scalar
-            // variants are not defined in user programs (resolve from
-            // libzz_stdlib.a instead) and would be undefined symbols.
-            if is_stdlib_cname(fname) {
-                continue;
-            }
-            let Some(sig) = self.tp.funcs.get(fname) else {
-                continue;
-            };
-            if sig.is_extern || !sig.generics.is_empty() {
-                continue;
-            }
-            if sig.has_default.iter().any(|d| *d) {
-                continue;
-            }
-            if self.is_impl_method(fname) {
-                continue;
-            }
-            let mut ctypes = Vec::with_capacity(sig.params.len());
-            let mut ok = true;
-            for (_, t) in &sig.params {
-                match Self::scalar_ctype(t) {
-                    Some(c) => ctypes.push(c),
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if !ok || Self::scalar_ctype(&sig.ret).is_none() {
-                continue;
-            }
-            // Captured params would need heap cells: boxed path only.
-            // (The set may also name the function itself on recursion or
-            // globals — only captures of actual params matter here.)
-            if let Some((params, body)) = self.find_body(fname) {
-                let param_names: Vec<String> = params.iter().map(|p| p.name.name.clone()).collect();
-                let caps = self.body_capture_set(&param_names, body);
-                if caps.iter().any(|c| param_names.contains(c)) {
-                    continue;
-                }
-            } else {
-                // No ZZ body (should not happen for reachable user funcs):
-                // stay boxed rather than emitting a dangling `_u` decl.
-                continue;
-            }
-            out.insert(fname.clone());
-        }
-        out
     }
 
     /// Seed a fresh `NameCtx` with the scalar-specialized signatures so
