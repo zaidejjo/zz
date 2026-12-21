@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use zz_checker_core::Checker;
-use zz_diag_core::{error_at, ErrorCode};
+use zz_diag_core::DiagKind;
 use zz_scope::ScopeOps;
 use zz_span_ast::ast::{Block, Expr, FmtPart, Pattern, Stmt};
 use zz_span_ast::span::Span;
@@ -328,17 +328,17 @@ fn report_use_before_init(
     if checker.lookup_opt(name).is_none() {
         return;
     }
-    checker.errors.push(
-        error_at(
-            format!(
-                "use of possibly uninitialized variable `{name}`\n\
-                 hint: initialize `{name}` before this use on every path"
-            ),
-            span,
-        )
-        .with_code(ErrorCode(9))
-        .with_note("variable may not have been assigned on this path"),
-    );
+    let mut diag = DiagKind::DivisionByZero {
+        span,
+        custom_message: Some(format!(
+            "use of possibly uninitialized variable `{name}`\n\
+             hint: initialize `{name}` before this use on every path"
+        )),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    diag = diag.with_note("variable may not have been assigned on this path");
+    checker.errors.push(diag);
 }
 
 /// Add names bound by a pattern to `init` (they are definitely initialized

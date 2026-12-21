@@ -1284,10 +1284,14 @@ fn check_call_path_type_dispatch(
     // Generic method dispatch.
     let (ps, ret, subs) = checker.instantiate(&sig);
     if ps.is_empty() {
-        checker.errors.push(
-            error_at(format!("method `{method}` takes no arguments"), span)
-                .with_code(ErrorCode(66)),
-        );
+        let mut diag = DiagKind::MethodTakesNoArguments {
+            method: method.to_string(),
+            span,
+            custom_message: None,
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
         return Some(Type::Unit);
     }
     if let Some(promoted) = promoted_recv {

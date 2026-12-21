@@ -74,9 +74,11 @@ pub enum DiagKind {
     MissingReturn {
         ret_ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnreachableCode {
         span: Span,
+        custom_message: Option<String>,
     },
     NonExhaustiveMatch {
         scrutinee_ty: String,
@@ -138,6 +140,7 @@ pub enum DiagKind {
     },
     DivisionByZero {
         span: Span,
+        custom_message: Option<String>,
     },
     IndexOnIncompatibleType {
         ty: String,
@@ -147,6 +150,7 @@ pub enum DiagKind {
     ControlFlowOutsideContext {
         keyword: String,
         span: Span,
+        custom_message: Option<String>,
     },
     ExpectedBoolean {
         found: String,
@@ -303,10 +307,12 @@ pub enum DiagKind {
     },
     CannotUseQuestionMarkHere {
         span: Span,
+        custom_message: Option<String>,
     },
     MethodTakesNoArguments {
         method: String,
         span: Span,
+        custom_message: Option<String>,
     },
     EnumVariantHoldsAValue {
         variant: String,
@@ -320,6 +326,7 @@ pub enum DiagKind {
     },
     NestedFunctionNotSupported {
         span: Span,
+        custom_message: Option<String>,
     },
     // --- codes 71–78 ----------------------------------------------------------
     InferenceHintFromUsage {
@@ -347,6 +354,7 @@ pub enum DiagKind {
     },
     DiscardedNonUnitFunctionTail {
         span: Span,
+        custom_message: Option<String>,
     },
     DeferredGenericBoundNotSatisfied {
         bound: String,
@@ -412,9 +420,11 @@ impl DiagKind {
             DiagKind::MissingReturn {
                 ret_ty: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnreachableCode {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::NonExhaustiveMatch {
                 scrutinee_ty: "Option<int>".into(),
@@ -476,6 +486,7 @@ impl DiagKind {
             },
             DiagKind::DivisionByZero {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::IndexOnIncompatibleType {
                 ty: "str".into(),
@@ -485,6 +496,7 @@ impl DiagKind {
             DiagKind::ControlFlowOutsideContext {
                 keyword: "break".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::ExpectedBoolean {
                 found: "int".into(),
@@ -641,10 +653,12 @@ impl DiagKind {
             },
             DiagKind::CannotUseQuestionMarkHere {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::MethodTakesNoArguments {
                 method: "length".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::EnumVariantHoldsAValue {
                 variant: "IntLit".into(),
@@ -658,6 +672,7 @@ impl DiagKind {
             },
             DiagKind::NestedFunctionNotSupported {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // codes 71–78
             DiagKind::InferenceHintFromUsage {
@@ -685,6 +700,7 @@ impl DiagKind {
             },
             DiagKind::DiscardedNonUnitFunctionTail {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::DeferredGenericBoundNotSatisfied {
                 bound: "Draw".into(),
@@ -850,10 +866,22 @@ impl DiagKind {
             DiagKind::BoundViolation { ty, bound, .. } => {
                 format!("type `{ty}` does not satisfy bound `{bound}`")
             }
-            DiagKind::MissingReturn { ret_ty, .. } => {
+            DiagKind::MissingReturn {
+                ret_ty,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("body can fall through; expected `return` of type `{ret_ty}`")
             }
-            DiagKind::UnreachableCode { .. } => "unreachable code".into(),
+            DiagKind::UnreachableCode { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                "unreachable code".into()
+            }
             DiagKind::NonExhaustiveMatch { scrutinee_ty, .. } => {
                 format!("non-exhaustive match: not all `{scrutinee_ty}` values are covered")
             }
@@ -881,12 +909,24 @@ impl DiagKind {
                 format!("use of `{name}` before initialization")
             }
             DiagKind::IndexOutOfBounds { .. } => "index out of bounds".into(),
-            DiagKind::DivisionByZero { .. } => "division by zero".into(),
+            DiagKind::DivisionByZero { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                "division by zero".into()
+            }
             DiagKind::IndexOnIncompatibleType { ty, .. } => {
                 format!("index operation on incompatible type `{ty}`")
             }
             // codes 14–19
-            DiagKind::ControlFlowOutsideContext { keyword, .. } => {
+            DiagKind::ControlFlowOutsideContext {
+                keyword,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("`{keyword}` outside of context")
             }
             DiagKind::ExpectedBoolean { found, .. } => {
@@ -1002,8 +1042,20 @@ impl DiagKind {
                 format!("pattern `{pattern}` does not match scrutinee type `{ty}`")
             }
             DiagKind::CannotPrintFunctionValue { .. } => "cannot print a function value".into(),
-            DiagKind::CannotUseQuestionMarkHere { .. } => "cannot use `?` / `try` here".into(),
-            DiagKind::MethodTakesNoArguments { method, .. } => {
+            DiagKind::CannotUseQuestionMarkHere { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                "cannot use `?` / `try` here".into()
+            }
+            DiagKind::MethodTakesNoArguments {
+                method,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("method `{method}` takes no arguments")
             }
             DiagKind::EnumVariantHoldsAValue { variant, .. } => {
@@ -1017,7 +1069,12 @@ impl DiagKind {
             } => format!(
                 "enum variant `{variant}` argument count: expected {expected}, found {found}"
             ),
-            DiagKind::NestedFunctionNotSupported { .. } => "nested function not supported".into(),
+            DiagKind::NestedFunctionNotSupported { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                "nested function not supported".into()
+            }
             // codes 71–78
             DiagKind::InferenceHintFromUsage {
                 name, suggested, ..
@@ -1036,7 +1093,10 @@ impl DiagKind {
             DiagKind::AmbiguousTraitMethod { method, .. } => {
                 format!("ambiguous trait method `{method}`")
             }
-            DiagKind::DiscardedNonUnitFunctionTail { .. } => {
+            DiagKind::DiscardedNonUnitFunctionTail { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "discarded non-unit function tail".into()
             }
             DiagKind::DeferredGenericBoundNotSatisfied { bound, .. } => {

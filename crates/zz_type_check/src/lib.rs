@@ -1,7 +1,7 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
 use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
-use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt};
+use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt, Severity};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;
@@ -841,13 +841,14 @@ impl TypeCheckOps for Checker {
         let last = block.stmts.len().saturating_sub(1);
         for (i, stmt) in block.stmts.iter().enumerate() {
             if let Some(how) = diverged {
-                self.errors.push(
-                    warning_at(
-                        format!("unreachable code after diverging {how}"),
-                        stmt.span(),
-                    )
-                    .with_code(ErrorCode(40)),
-                );
+                let mut diag = DiagKind::UnreachableCode {
+                    span: stmt.span(),
+                    custom_message: Some(format!("unreachable code after diverging {how}")),
+                }
+                .into_raw();
+                diag.span = Some(stmt.span());
+                diag = diag.with_severity(Severity::Warning);
+                self.errors.push(diag);
             }
             // The tail expression is the block's value — unless the
             // block itself is discarded (loop bodies) or top-level code.
@@ -2009,21 +2010,29 @@ impl TypeCheckOps for Checker {
             }
             Expr::Break { span, .. } => {
                 if self.loop_depth == 0 {
-                    self.errors.push(
-                        error_at("`break` outside of a loop", *span)
-                            .with_code(ErrorCode(14))
-                            .with_note("wrap in `loop`, `while`, or `for`"),
-                    );
+                    let mut diag = DiagKind::ControlFlowOutsideContext {
+                        keyword: "break".into(),
+                        span: *span,
+                        custom_message: Some("`break` outside of a loop".into()),
+                    }
+                    .into_raw();
+                    diag.span = Some(*span);
+                    diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+                    self.errors.push(diag);
                 }
                 Type::Unit
             }
             Expr::Continue { span, .. } => {
                 if self.loop_depth == 0 {
-                    self.errors.push(
-                        error_at("`continue` outside of a loop", *span)
-                            .with_code(ErrorCode(14))
-                            .with_note("wrap in `loop`, `while`, or `for`"),
-                    );
+                    let mut diag = DiagKind::ControlFlowOutsideContext {
+                        keyword: "continue".into(),
+                        span: *span,
+                        custom_message: Some("`continue` outside of a loop".into()),
+                    }
+                    .into_raw();
+                    diag.span = Some(*span);
+                    diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+                    self.errors.push(diag);
                 }
                 Type::Unit
             }
@@ -2418,13 +2427,15 @@ impl TypeCheckOps for Checker {
                         } else {
                             "remainder"
                         };
-                        self.errors.push(
-                            error_at(
-                                format!("integer {what} by zero (divisor is literal `0`)"),
-                                right.span(),
-                            )
-                            .with_code(ErrorCode(9)),
-                        );
+                        let mut diag = DiagKind::DivisionByZero {
+                            span: right.span(),
+                            custom_message: Some(format!(
+                                "integer {what} by zero (divisor is literal `0`)"
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(right.span());
+                        self.errors.push(diag);
                         return Type::Error;
                     }
                 }
@@ -2780,13 +2791,14 @@ impl TypeCheckOps for Checker {
     fn check_method_call(&mut self, call: &MethodCall<'_>) -> Type {
         let (ps, ret, subs) = self.instantiate(call.sig);
         if ps.is_empty() {
-            self.errors.push(
-                error_at(
-                    format!("method `{}` takes no arguments", call.method),
-                    call.span,
-                )
-                .with_code(ErrorCode(66)),
-            );
+            let mut diag = DiagKind::MethodTakesNoArguments {
+                method: call.method.to_string(),
+                span: call.span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(call.span);
+            self.errors.push(diag);
             return Type::Unit;
         }
         if let Some(promoted) = &call.promoted_recv {
@@ -3043,13 +3055,13 @@ impl TypeCheckOps for Checker {
         // `try` inside a closure without an explicit `-> Result/Option`
         // annotation is a compile error (innermost enclosing scope rule).
         if ret_ty.is_none() && Self::expr_contains_try(body) {
-            self.errors.push(
-                error_at(
-                    "closure must declare `-> Result<T, E>` to use `try`",
-                    body.span(),
-                )
-                .with_code(ErrorCode(65)),
-            );
+            let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                span: body.span(),
+                custom_message: Some("closure must declare `-> Result<T, E>` to use `try`".into()),
+            }
+            .into_raw();
+            diag.span = Some(body.span());
+            self.errors.push(diag);
         }
         let ret_var = self.unifier.fresh_var_at(body.span(), "closure return");
         let prev_ret = self.current_ret.replace(ret_var.clone());
@@ -3221,13 +3233,16 @@ impl TypeCheckOps for Checker {
         let ret = match &self.current_ret {
             Some(r) => self.unifier.resolve(r),
             None => {
-                self.errors.push(
-                    error_at(
-                        "`?`/`try` can only be used inside a function returning `Result` or `Option`",
-                        span,
-                    )
-                    .with_code(ErrorCode(65)),
-                );
+                let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                    span,
+                    custom_message: Some(
+                        "`?`/`try` can only be used inside a function returning `Result` or `Option`"
+                            .into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                self.errors.push(diag);
                 return Type::Error;
             }
         };
@@ -3243,15 +3258,18 @@ impl TypeCheckOps for Checker {
                     *t
                 }
                 other => {
-                    self.errors.push(
-                        error_at(
-                            format!("`?` on `Option` cannot propagate through a function returning `{other}`"),
-                            span,
-                        ).with_code(ErrorCode(65))
-                        .with_note(format!(
-                            "to use `?` here, change the return type to `Option<{t}>`"
+                    let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                        span,
+                        custom_message: Some(format!(
+                            "`?` on `Option` cannot propagate through a function returning `{other}`"
                         )),
-                    );
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    diag = diag.with_note(format!(
+                        "to use `?` here, change the return type to `Option<{t}>`"
+                    ));
+                    self.errors.push(diag);
                     *t
                 }
             },
@@ -3312,36 +3330,44 @@ impl TypeCheckOps for Checker {
                     *t
                 }
                 other => {
-                    self.errors.push(
-                        error_at(
-                            format!("`?` on `Result` cannot propagate through a function returning `{other}`"),
-                            span,
-                        ).with_code(ErrorCode(65))
-                        .with_note(format!(
-                            "to use `?` here, change the return type to `Result<{t}, {e}>`"
+                    let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                        span,
+                        custom_message: Some(format!(
+                            "`?` on `Result` cannot propagate through a function returning `{other}`"
                         )),
-                    );
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    diag = diag.with_note(format!(
+                        "to use `?` here, change the return type to `Result<{t}, {e}>`"
+                    ));
+                    self.errors.push(diag);
                     *t
                 }
             },
             Type::Var(_) => {
-                self.errors.push(
-                    error_at(
-                        "cannot use `?` on a value whose type could not be inferred",
-                        span,
-                    )
-                    .with_code(ErrorCode(65)),
-                );
+                let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                    span,
+                    custom_message: Some(
+                        "cannot use `?` on a value whose type could not be inferred".into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                self.errors.push(diag);
                 Type::Error
             }
             other => {
-                self.errors.push(
-                    error_at(format!("cannot use `?` on a value of type `{other}`"), span)
-                        .with_code(ErrorCode(65))
-                        .with_note(format!(
-                            "`?` unwraps `Result`/`Option`; `{other}` is neither — remove the `?`"
-                        )),
-                );
+                let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                    span,
+                    custom_message: Some(format!("cannot use `?` on a value of type `{other}`")),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                diag = diag.with_note(format!(
+                    "`?` unwraps `Result`/`Option`; `{other}` is neither — remove the `?`"
+                ));
+                self.errors.push(diag);
                 Type::Error
             }
         }
@@ -4122,13 +4148,15 @@ impl TypeCheckOps for Checker {
                 ..
             } => (name, params, body, ret.as_ref()),
             _ => {
-                self.errors.push(
-                    error_at(
-                        "internal: check_func_body called with a non-Func statement",
-                        stmt.span(),
-                    )
-                    .with_code(ErrorCode(69)),
-                );
+                let mut diag = DiagKind::NestedFunctionNotSupported {
+                    span: stmt.span(),
+                    custom_message: Some(
+                        "internal: check_func_body called with a non-Func statement".into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(stmt.span());
+                self.errors.push(diag);
                 return;
             }
         };
@@ -4220,16 +4248,18 @@ impl TypeCheckOps for Checker {
             let last = body.stmts.last();
             let span = last.map(|s| s.span()).unwrap_or(body.span);
             let body_ty = self.unifier.resolve(&body_t);
-            let diag = warning_at(
-                format!(
-                    "function has no `->` return type but its body yields `{body_ty}`; the last expression is discarded",
-                ),
+            let mut diag = DiagKind::DiscardedNonUnitFunctionTail {
                 span,
-            )
-            .with_code(ErrorCode(76))
-            .with_note(
-                "add an explicit `->` return type, or end the body with `return` / `()` to silence this warning",
-            );
+                custom_message: Some(format!(
+                    "function has no `->` return type but its body yields `{body_ty}`; the last expression is discarded"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_severity(Severity::Warning)
+                .with_note(
+                    "add an explicit `->` return type, or end the body with `return` / `()` to silence this warning",
+                );
             self.errors.push(diag);
         }
         let ret_takes_value = !matches!(
@@ -4300,12 +4330,16 @@ impl TypeCheckOps for Checker {
             let s = last.map(|stmt| stmt.span()).unwrap_or(body.span).start;
             Some(Span::new(s, s))
         };
-        let mut diag = error_at(
-            format!("function returns `{ret_ty}` but its body can fall through; add `return `"),
+        let mut diag = DiagKind::MissingReturn {
+            ret_ty: format!("{ret_ty}"),
             span,
-        )
-        .with_note("named functions return a value only through `return`; the last expression is discarded")
-        .with_code(ErrorCode(6));
+            custom_message: Some(format!(
+                "function returns `{ret_ty}` but its body can fall through; add `return `"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("named functions return a value only through `return`; the last expression is discarded");
         if let Some(insert_at) = value_tail {
             diag = diag.with_fixit(FixIt::safe(insert_at, "return ", "add `return`"));
         }

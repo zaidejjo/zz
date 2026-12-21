@@ -4,7 +4,7 @@
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
 use zz_checker_core::{is_unresolved_container, Checker, VarData};
-use zz_diag_core::{error_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, DiagKind, ErrorCode, FixIt};
 use zz_infer::{contains_var, default_variant_vars, InferOps};
 use zz_lints::http_lint::HttpLintOps;
 use zz_scope::ScopeOps;
@@ -436,13 +436,15 @@ fn check_stmt_func(checker: &mut Checker, stmt: &Stmt, span: Span) -> Type {
     let sig = match zz_checker_core::lookup_std(&checker.funcs, &fname) {
         Some(s) => s.clone(),
         None => {
-            checker.errors.push(zz_diag_core::error_at(
-                format!(
-                    "nested function `{}` is not supported; use a closure (`|params| body`) instead",
-                    fname
-                ),
+            let mut diag = DiagKind::NestedFunctionNotSupported {
                 span,
-            ).with_code(ErrorCode(69)));
+                custom_message: Some(format!(
+                    "nested function `{fname}` is not supported; use a closure (`|params| body`) instead"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             return Type::Unit;
         }
     };
@@ -494,9 +496,14 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
     let ret = match checker.current_ret.clone() {
         Some(r) => r,
         None => {
-            checker
-                .errors
-                .push(error_at("`return` outside of a function", span).with_code(ErrorCode(14)));
+            let mut diag = DiagKind::ControlFlowOutsideContext {
+                keyword: "return".into(),
+                span,
+                custom_message: Some("`return` outside of a function".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             return Type::Unit;
         }
     };
@@ -595,31 +602,44 @@ fn check_stmt_expr(checker: &mut Checker, e: &Expr) -> Type {
 
 fn check_stmt_break(checker: &mut Checker, span: Span) -> Type {
     if checker.loop_depth == 0 {
-        checker.errors.push(
-            error_at("`break` outside of a loop", span)
-                .with_code(ErrorCode(14))
-                .with_note("wrap in `loop`, `while`, or `for`"),
-        );
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "break".into(),
+            span,
+            custom_message: Some("`break` outside of a loop".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+        checker.errors.push(diag);
     }
     Type::Unit
 }
 
 fn check_stmt_continue(checker: &mut Checker, span: Span) -> Type {
     if checker.loop_depth == 0 {
-        checker.errors.push(
-            error_at("`continue` outside of a loop", span)
-                .with_code(ErrorCode(14))
-                .with_note("wrap in `loop`, `while`, or `for`"),
-        );
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "continue".into(),
+            span,
+            custom_message: Some("`continue` outside of a loop".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+        checker.errors.push(diag);
     }
     Type::Unit
 }
 
 fn check_stmt_defer(checker: &mut Checker, expr: &Expr, span: Span) -> Type {
     if checker.current_ret.is_none() {
-        checker
-            .errors
-            .push(error_at("`defer` outside of a function", span).with_code(ErrorCode(14)));
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "defer".into(),
+            span,
+            custom_message: Some("`defer` outside of a function".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
     }
     let prev_discard = std::mem::replace(
         &mut checker.direct_discard,
