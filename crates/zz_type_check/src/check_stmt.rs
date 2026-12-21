@@ -136,31 +136,35 @@ fn check_stmt_decl(
     }
     // Z0013: read of `state` inside its own initializer.
     if is_state && expr_refers_to_name(checker, value, &name.name) {
-        checker.errors.push(
-            error_at(
-                format!(
-                    "read of `state` `{}` inside its own initializer\n\
-                 hint: initialize `{}` without referencing itself",
-                    name.name, name.name
-                ),
-                name.span,
-            )
-            .with_code(ErrorCode(52)),
-        );
+        let mut diag = DiagKind::ReadOfStateBeforeInit {
+            name: name.name.clone(),
+            span: name.span,
+            custom_message: Some(format!(
+                "read of `state` `{}` inside its own initializer\
+ hint: initialize `{}` without referencing itself",
+                name.name, name.name
+            )),
+        }
+        .into_raw();
+        diag.span = Some(name.span);
+        checker.errors.push(diag);
     }
     let mut vt;
     // D1: `state` is module-level only in v1. At top level the env stack
     // has exactly one entry (the module scope). Inside any function/block
     // it's deeper.
     if is_state && checker.env.len() != 1 {
-        checker.errors.push(
-            error_at(
-                "`state` is only allowed at module level in v1\n\
-             hint: move the declaration to the top level of the module",
-                name.span,
-            )
-            .with_code(ErrorCode(50)),
-        );
+        let mut diag = DiagKind::StateUsedOutsideModuleLevel {
+            span: name.span,
+            custom_message: Some(
+                "`state` is only allowed at module level in v1\
+ hint: move the declaration to the top level of the module"
+                    .into(),
+            ),
+        }
+        .into_raw();
+        diag.span = Some(name.span);
+        checker.errors.push(diag);
     }
     // Phase 2.2: inherit `std.http` route tables across server
     // builder chains (`s2 := s.route_get(...)`, `s2 := s`).
@@ -258,17 +262,17 @@ fn check_stmt_decl(
     if is_state {
         let rt_d6 = checker.unifier.resolve_deep(&vt);
         if type_contains_func(rt_d6) {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "`state` cannot hold a closure or function value ({})\n\
-                     hint: store the data the closure needs instead of the closure itself",
-                        name.name
-                    ),
-                    name.span,
-                )
-                .with_code(ErrorCode(51)),
-            );
+            let mut diag = DiagKind::StateHoldsClosureFunctionType {
+                span: name.span,
+                custom_message: Some(format!(
+                    "`state` cannot hold a closure or function value ({})\\n\\
+                 hint: store the data the closure needs instead of the closure itself",
+                    name.name
+                )),
+            }
+            .into_raw();
+            diag.span = Some(name.span);
+            checker.errors.push(diag);
         }
         checker.state_names.insert(name.name.clone());
     }
@@ -1327,17 +1331,18 @@ fn check_for_blocking_natives(checker: &mut Checker, expr: &Expr, span: Span) {
         } => {
             if let Some(name) = callee_name(callee) {
                 if is_blocking_native(&name) {
-                    checker.errors.push(
-                        error_at(
-                            format!(
+                    let mut diag = DiagKind::BlockingCallInsideAtomic {
+                        name: name.clone(),
+                        span: *s,
+                        custom_message: Some(format!(
                             "`{name}` is a blocking call and cannot be used inside `atomic {{ }}`\n\
                              hint: move the blocking call outside the atomic block",
                             name = name
-                        ),
-                            *s,
-                        )
-                        .with_code(ErrorCode(54)),
-                    );
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(*s);
+                    checker.errors.push(diag);
                 }
             }
             // Recurse into args — a blocking call nested in an argument
@@ -1481,18 +1486,19 @@ fn check_whitelist_only(checker: &mut Checker, expr: &Expr, span: Span) {
         } => {
             if let Some(name) = callee_name(callee) {
                 if !is_whitelisted_native(checker, &name) {
-                    checker.errors.push(
-                        error_at(
-                            format!(
-                                "`{name}` cannot be called in a statement that WRITES `state`\n\
+                    let mut diag = DiagKind::NonWhitelistedNativeInAutoAtomic {
+                        name: name.clone(),
+                        span: *s,
+                        custom_message: Some(format!(
+                            "`{name}` is a non-whitelisted native or user call in auto-atomic statement\n\
                              hint: wrap the statement in `atomic {{ }}` (reads of state are \
                              allowed without `atomic`)",
-                                name = name
-                            ),
-                            *s,
-                        )
-                        .with_code(ErrorCode(53)),
-                    );
+                            name = name
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(*s);
+                    checker.errors.push(diag);
                 }
             }
             // Recurse into arguments — they're part of the same atomic statement.
@@ -1507,12 +1513,16 @@ fn check_whitelist_only(checker: &mut Checker, expr: &Expr, span: Span) {
             // A closure literal inside a state-touching statement is a
             // user function value — not whitelisted.
             checker.errors.push(
-                error_at(
-                    "closure literal cannot appear in a statement that touches `state`\n\
-                 hint: wrap the statement in `atomic { }`",
+                DiagKind::NonWhitelistedNativeInAutoAtomic {
+                    name: "closure literal".into(),
                     span,
-                )
-                .with_code(ErrorCode(53)),
+                    custom_message: Some(
+                        "closure literal cannot appear in a statement that touches `state`\n\
+                         hint: wrap the statement in `atomic { }`"
+                            .into(),
+                    ),
+                }
+                .into_raw(),
             );
         }
         Expr::Binary { left, right, .. } => {
@@ -1644,18 +1654,20 @@ pub(crate) fn check_r1_in_block(checker: &mut Checker, block: &zz_span_ast::ast:
             for &(ri, rspan) in read_entries {
                 for &(wi, _) in write_entries {
                     if ri < wi {
-                        let mut diag = error_at(
-                            format!(
+                        let mut diag = DiagKind::CheckThenActOnState {
+                            name: name.clone(),
+                            span: rspan,
+                            custom_message: Some(format!(
                                 "check-then-act on `state` `{name}`:\n\
                                  read at statement {ri} can reach write at statement {wi}\n\
                                  hint: wrap both in `atomic {{ }}`",
                                 name = name,
                                 ri = ri,
                                 wi = wi,
-                            ),
-                            rspan,
-                        )
-                        .with_code(ErrorCode(55));
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(rspan);
                         diag = diag.with_note(format!(
                             "wrap the read at statement {ri} and write at statement {wi} in `atomic {{ }}`",
                             ri = ri,
@@ -2108,17 +2120,18 @@ fn z0019_exprs(
         // Reads of a single state in several regions are allowed (R3).
         if distinct.len() >= 2 {
             let names = distinct.into_iter().collect::<Vec<_>>().join("`, `");
-            errors.push(
-                error_at(
-                    format!(
-                        "state reads in one statement are separated by a call and may \
-                         observe different snapshots (`{names}`); wrap the statement in \
-                         atomic {{ }} or read them in one expression"
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(58)),
-            );
+            let mut diag = DiagKind::StateReadsSeparatedByCall {
+                span,
+                custom_message: Some(format!(
+                    "state reads in one statement are separated by a call and may \
+                     observe different snapshots (`{names}`); wrap the statement in \
+                     atomic {{ }} or read them in one expression",
+                    names = names
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            errors.push(diag);
         }
     }
     for e in exprs {

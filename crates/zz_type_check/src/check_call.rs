@@ -1603,20 +1603,30 @@ pub(crate) fn check_call_callee_type(
         },
         Type::Var(_) => {
             if !checker.had_undefined_var {
-                checker.errors.push(
-                    error_at("cannot call a value whose type could not be inferred", span)
-                        .with_code(ErrorCode(60)),
-                );
+                let mut diag = DiagKind::CannotCallNonCallable {
+                    ty: "unknown".into(),
+                    span,
+                    custom_message: Some(
+                        "cannot call a value whose type could not be inferred".into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                checker.errors.push(diag);
             }
             Type::Error
         }
         Type::Error => Type::Error,
         other => {
             if !checker.had_undefined_var {
-                checker.errors.push(
-                    error_at(format!("cannot call a value of type `{other}`"), span)
-                        .with_code(ErrorCode(60)),
-                );
+                let mut diag = DiagKind::CannotCallNonCallable {
+                    ty: format!("`{other}`"),
+                    span,
+                    custom_message: Some(format!("cannot call a value of type `{other}`")),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                checker.errors.push(diag);
             }
             Type::Error
         }

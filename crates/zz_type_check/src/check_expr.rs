@@ -130,13 +130,16 @@ fn check_expr_path(checker: &mut Checker, parts: &[String], span: Span) -> Type 
                 .enum_variant_payload(&canonical_head, &variant, span)
                 .is_some_and(|p| p.is_some())
             {
-                checker.errors.push(error_at(
-                    format!(
-                        "variant `{canonical_head}.{variant}` holds a value: construct it as `{canonical_head}.{variant}(...)`"
-                    ),
+                let mut diag = DiagKind::EnumVariantHoldsAValue {
+                    variant: format!("{canonical_head}.{variant}"),
                     span,
-                )
-                .with_code(ErrorCode(67)));
+                    custom_message: Some(format!(
+                        "variant `{canonical_head}.{variant}` holds a value: construct it as `{canonical_head}.{variant}(...)`"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                checker.errors.push(diag);
             }
             if canonical_head.contains('.') {
                 checker.used_names.insert(canonical_head.clone());
@@ -322,9 +325,9 @@ fn check_expr_struct_init(
             s.clone()
         }
         None => {
-            checker
-                .errors
-                .push(error_at(format!("unknown struct `{name}`"), span).with_code(ErrorCode(12)));
+            let mut diag = DiagKind::UnknownStruct { name, span }.into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             return Type::Error;
         }
     };
@@ -540,22 +543,30 @@ fn check_expr_list_comp(
 
 fn check_expr_break(checker: &mut Checker, span: Span) -> Type {
     if checker.loop_depth == 0 {
-        checker.errors.push(
-            error_at("`break` outside of a loop", span)
-                .with_code(ErrorCode(14))
-                .with_note("wrap in `loop`, `while`, or `for`"),
-        );
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "break".into(),
+            span,
+            custom_message: Some("`break` outside of a loop".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+        checker.errors.push(diag);
     }
     Type::Unit
 }
 
 fn check_expr_continue(checker: &mut Checker, span: Span) -> Type {
     if checker.loop_depth == 0 {
-        checker.errors.push(
-            error_at("`continue` outside of a loop", span)
-                .with_code(ErrorCode(14))
-                .with_note("wrap in `loop`, `while`, or `for`"),
-        );
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "continue".into(),
+            span,
+            custom_message: Some("`continue` outside of a loop".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+        checker.errors.push(diag);
     }
     Type::Unit
 }
@@ -611,9 +622,15 @@ fn check_expr_variant(
             Type::Option(Box::new(checker.unifier.fresh_var()))
         }
         _ => {
-            checker.errors.push(
-                error_at(format!("unknown variant `.{name}`"), span).with_code(ErrorCode(13)),
-            );
+            let mut diag = DiagKind::UnknownVariant {
+                variant: format!(".{name}"),
+                on_enum: "".into(),
+                span,
+                custom_message: Some(format!("unknown variant `.{name}`")),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Unit
         }
     }

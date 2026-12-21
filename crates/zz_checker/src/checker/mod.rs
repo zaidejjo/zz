@@ -1283,17 +1283,18 @@ fn check_program_impl(
     for (i, stmt) in program.stmts.iter().enumerate() {
         for (sname, decl_idx) in &state_decl_idx {
             if *decl_idx > i && stmt_reads_state_name(stmt, sname) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!(
-                            "read of `state` `{sname}` before its initializer ran\n\
+                let mut diag = DiagKind::ReadOfStateBeforeInit {
+                    name: sname.clone(),
+                    span: stmt.span(),
+                    custom_message: Some(format!(
+                        "read of `state` `{sname}` before its initializer ran\n\
                          hint: move the `state {sname}` declaration before this statement",
-                            sname = sname
-                        ),
-                        stmt.span(),
-                    )
-                    .with_code(ErrorCode(52)),
-                );
+                        sname = sname
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(stmt.span());
+                checker.errors.push(diag);
             }
         }
     }

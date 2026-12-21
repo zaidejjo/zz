@@ -258,45 +258,56 @@ pub enum DiagKind {
     },
     StateUsedOutsideModuleLevel {
         span: Span,
+        custom_message: Option<String>,
     },
     StateHoldsClosureFunctionType {
         span: Span,
+        custom_message: Option<String>,
     },
     ReadOfStateBeforeInit {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     NonWhitelistedNativeInAutoAtomic {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     BlockingCallInsideAtomic {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CheckThenActOnState {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     PlainGlobalReachableFromTask {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     YieldBlockWhileAtomicDepth {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     StateReadsSeparatedByCall {
         span: Span,
+        custom_message: Option<String>,
     },
     ShadowDeclaration {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     // --- codes 60–69 ----------------------------------------------------------
     CannotCallNonCallable {
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     DiscardedNonUnitValue {
         span: Span,
@@ -614,45 +625,56 @@ impl DiagKind {
             },
             DiagKind::StateUsedOutsideModuleLevel {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::StateHoldsClosureFunctionType {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::ReadOfStateBeforeInit {
                 name: "x".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::NonWhitelistedNativeInAutoAtomic {
                 name: "foo".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::BlockingCallInsideAtomic {
                 name: "ch.recv()".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CheckThenActOnState {
                 name: "n".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::PlainGlobalReachableFromTask {
                 name: "n".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::YieldBlockWhileAtomicDepth {
                 name: "sleep_ms".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::StateReadsSeparatedByCall {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::ShadowDeclaration {
                 name: "x".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // codes 60–69
             DiagKind::CannotCallNonCallable {
                 ty: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::DiscardedNonUnitValue {
                 span: Span::new(0, 3),
@@ -1074,38 +1096,101 @@ impl DiagKind {
             DiagKind::LifetimeOrBorrowError { .. } => {
                 "lifetime or borrow error: reference outlives borrowed value".into()
             }
-            DiagKind::StateUsedOutsideModuleLevel { .. } => {
+            DiagKind::StateUsedOutsideModuleLevel { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "`state` used outside module level".into()
             }
-            DiagKind::StateHoldsClosureFunctionType { .. } => {
+            DiagKind::StateHoldsClosureFunctionType { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "`state` holds closure or function type".into()
             }
-            DiagKind::ReadOfStateBeforeInit { name, .. } => {
+            DiagKind::ReadOfStateBeforeInit {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("read of `state` `{name}` before init")
             }
-            DiagKind::NonWhitelistedNativeInAutoAtomic { name, .. } => {
+            DiagKind::NonWhitelistedNativeInAutoAtomic {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("non-whitelisted native or user call `{name}` in auto-atomic statement")
             }
-            DiagKind::BlockingCallInsideAtomic { name, .. } => {
+            DiagKind::BlockingCallInsideAtomic {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("blocking call `{name}` inside `atomic {{ }}`")
             }
-            DiagKind::CheckThenActOnState { name, .. } => {
+            DiagKind::CheckThenActOnState {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("check-then-act on `state` `{name}` outside `atomic {{ }}`")
             }
-            DiagKind::PlainGlobalReachableFromTask { name, .. } => {
+            DiagKind::PlainGlobalReachableFromTask {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("plain global `{name}` reachable from a task")
             }
-            DiagKind::YieldBlockWhileAtomicDepth { name, .. } => {
+            DiagKind::YieldBlockWhileAtomicDepth {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("yield/block `{name}` while atomic depth > 0")
             }
-            DiagKind::StateReadsSeparatedByCall { .. } => {
+            DiagKind::StateReadsSeparatedByCall { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "state reads in one statement separated by a call".into()
             }
-            DiagKind::ShadowDeclaration { name, .. } => {
+            DiagKind::ShadowDeclaration {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("shadow declaration of `{name}`")
             }
             // codes 60–69
-            DiagKind::CannotCallNonCallable { ty, .. } => {
+            DiagKind::CannotCallNonCallable {
+                ty, custom_message, ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("cannot call a non-callable value of type `{ty}`")
             }
             DiagKind::DiscardedNonUnitValue { .. } => "discarded non-unit value".into(),
@@ -1214,7 +1299,8 @@ impl DiagKind {
             | DiagKind::UnusedVariant { .. }
             | DiagKind::UnusedAlias { .. }
             | DiagKind::UnusedConst { .. }
-            | DiagKind::RedundantArm { .. } => Severity::Warning,
+            | DiagKind::RedundantArm { .. }
+            | DiagKind::ShadowDeclaration { .. } => Severity::Warning,
             _ => Severity::Error,
         }
     }

@@ -536,11 +536,15 @@ impl TypeCheckOps for Checker {
             return;
         };
         let name = probe.name;
-        let mut diag = warning_at(
-            format!("`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"),
-            probe.span,
-        ).with_code(ErrorCode(59))
-        .with_note(format!(
+        let mut diag = DiagKind::ShadowDeclaration {
+            name: name.clone(),
+            span: probe.span,
+            custom_message: Some(format!(
+                "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
+            )),
+        }
+        .into_raw();
+        diag = diag.with_note(format!(
             "the declaration is scoped to the surrounding block; each pass re-reads the outer value — `{name} = …` updates it instead"
         ));
         // `x := x + 1` → `x = x + 1` is a one-token fix. A `const` binding and
@@ -562,17 +566,18 @@ impl TypeCheckOps for Checker {
     fn warn_if_shadowed_destructure(&mut self, mark: usize) {
         for probe in self.finish_shadow_probes(mark) {
             let name = probe.name;
-            self.errors.push(
-                warning_at(
-                    format!(
-                        "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
-                    ),
-                    probe.span,
-                ).with_code(ErrorCode(59))
-                .with_note(format!(
-                    "destructuring binds fresh names in this block: keep the result (`p := …`) and assign the outer binding separately (`{name} = p[1]`)"
+            let mut diag = DiagKind::ShadowDeclaration {
+                name: name.clone(),
+                span: probe.span,
+                custom_message: Some(format!(
+                    "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
                 )),
-            );
+            }
+            .into_raw();
+            diag = diag.with_note(format!(
+                "destructuring binds fresh names in this block: keep the result (`p := …`) and assign the outer binding separately (`{name} = p[1]`)"
+            ));
+            self.errors.push(diag);
         }
     }
 
