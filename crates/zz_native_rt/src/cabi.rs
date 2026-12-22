@@ -78,6 +78,20 @@ impl CValue {
         }
     }
 
+    /// Build a `ZZ_FLOAT` value.
+    pub fn float(f: f64) -> Self {
+        CValue {
+            tag: TAG_FLOAT,
+            _pad: 0,
+            payload: f.to_bits(),
+        }
+    }
+
+    /// The `ZZ_FLOAT` payload as `f64` (`None` for other tags).
+    pub fn as_f64(self) -> Option<f64> {
+        (self.tag == TAG_FLOAT).then(|| f64::from_bits(self.payload))
+    }
+
     /// The `ZZ_INT` payload as `i64` (`None` for other tags).
     pub fn as_i64(self) -> Option<i64> {
         (self.tag == TAG_INT).then_some(self.payload as i64)

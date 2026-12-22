@@ -46,20 +46,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.test.tmp_dir" => Some("zz_test_temp_dir"),
         "std.test.free_port" => Some("zz_test_free_port"),
         "std.test.black_box" => Some("zz_black_box"),
-        // uuid — canonical C implementation shared with VM via FFI
-        // (single source of truth in zz_native_rt; #716).
-        "std.uuid.v4" => Some("zz_uuid_v4"),
-        "std.uuid.v7" => Some("zz_uuid_v7"),
-        "std.uuid.parse" => Some("zz_uuid_parse"),
-        "std.uuid.is_valid" => Some("zz_uuid_is_valid"),
-        // sys — canonical C implementation shared with VM via FFI
-        // (single source of truth in zz_native_rt).
-        "std.sys.os" => Some("zz_sys_os"),
-        "std.sys.arch" => Some("zz_sys_arch"),
-        "std.sys.cpu_count" => Some("zz_sys_cpu_count"),
-        "std.sys.hostname" => Some("zz_sys_hostname"),
-        "std.sys.total_mem" => Some("zz_sys_total_mem"),
-        "std.sys.avail_mem" => Some("zz_sys_avail_mem"),
         // Debug print preserving Option wrappers; returns its argument.
         "dbg" => Some("zz_dbg"),
         "len" => Some("zz_len"),
@@ -268,10 +254,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         // time
         "std.time.now_ms" => Some("zz_time_now_ms"),
         "std.time.sleep_ms" => Some("zz_time_sleep_ms"),
-        "std.time.now_nanos" => Some("zz_time_now_nanos"),
-        "std.time.now_micros" => Some("zz_time_now_micros"),
-        "std.time.monotonic_nanos" => Some("zz_time_monotonic_nanos"),
-        "std.time.sleep_micros" => Some("zz_time_sleep_micros"),
         // net tcp
         // net tcp — canonical spellings only.
         "std.net.tcp_connect" => Some("zz_tcp_connect"),
@@ -297,39 +279,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.net.tcp_shutdown" => Some("zz_tcp_shutdown"),
         "std.net.shutdown" => Some("zz_tcp_shutdown"),
         // net tls — canonical `std.net.tls.*` spellings only.
-        "std.net.tls_connect" => Some("zz_tls_connect"),
-        "std.net.tls_connect_with_ca" => Some("zz_tls_connect_with_ca"),
-        "std.net.tls_connect_insecure" => Some("zz_tls_connect_insecure"),
-        "std.net.tls_write" => Some("zz_tls_write"),
-        "std.net.tls_write_bytes" => Some("zz_tls_write_bytes"),
-        "std.net.tls_read" => Some("zz_tls_read"),
-        "std.net.tls_read_bytes" => Some("zz_tls_read_bytes"),
-        "std.net.tls_read_exact" => Some("zz_tls_read_exact"),
-        "std.net.tls_readline" => Some("zz_tls_read_line"),
-        "std.net.tls_set_read_timeout" => Some("zz_tls_set_read_timeout"),
-        "std.net.tls_set_write_timeout" => Some("zz_tls_set_write_timeout"),
-        "std.net.tls_close" => Some("zz_tls_close"),
-        "std.net.tls_peer_addr" => Some("zz_tls_peer_addr"),
-        "std.net.tls_listen" => Some("zz_tls_listen"),
-        "std.net.tls_accept" => Some("zz_tls_accept"),
-        // regexp
-        "std.regexp.compile" => Some("zz_regexp_compile"),
-        "std.regexp.is_match" => Some("zz_regexp_is_match"),
-        "std.regexp.find" => Some("zz_regexp_find"),
-        "std.regexp.replace_all" => Some("zz_regexp_replace_all"),
-        "std.regexp.captures" => Some("zz_regexp_captures"),
-        // net unix
-        "std.net.unix_connect" => Some("zz_unix_connect"),
-        "std.net.unix_listen" => Some("zz_unix_listen"),
-        "std.net.unix_accept" => Some("zz_unix_accept"),
-        "std.net.unix_listener_close" => Some("zz_unix_listener_close"),
-        "std.net.unix_write" => Some("zz_unix_write"),
-        "std.net.unix_write_bytes" => Some("zz_unix_write_bytes"),
-        "std.net.unix_read" => Some("zz_unix_read"),
-        "std.net.unix_read_bytes" => Some("zz_unix_read_bytes"),
-        "std.net.unix_read_exact" => Some("zz_unix_read_exact"),
-        "std.net.unix_read_line" => Some("zz_unix_read_line"),
-        "std.net.unix_close" => Some("zz_unix_close"),
         // net connection methods.
         "std.net.peer_addr" => Some("zz_tcp_peer_addr"),
         "std.net.local_addr" => Some("zz_tcp_local_addr"),
@@ -420,9 +369,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.http.fetch" => Some("zz_http_fetch"),
         "std.http.fetch_insecure" => Some("zz_http_fetch_insecure"),
         "std.http.post_json" => Some("zz_http_post_json"),
-        // process — canonical `std.process.*` spellings only; VM calls the
-        // same `zz_process_*` symbol via FFI (single source of truth in C).
-        "std.process.pid" => Some("zz_process_pid"),
         _ => None,
     }
 }

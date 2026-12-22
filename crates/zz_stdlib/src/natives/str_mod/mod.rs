@@ -1,19 +1,36 @@
+use std::ffi::c_int;
+
 use crate::natives::{arg, expect_array, expect_int, expect_str};
+use zz_native_rt::cabi::{cvalue_str, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth
+    /// in `zz_codegen_runtime/src/runtime/strings.c`).
+    fn zz_str_length(s: CValue, err: *mut c_int) -> CValue;
+}
+
+/// `std.str.length(s) -> int`.
+///
+/// Canonical implementation lives in C (`zz_str_length` in
+/// `zz_codegen_runtime`); the VM calls it via FFI so there is exactly one
+/// source of truth. AOT binaries reach the same symbol through
+/// `native_impl` (`crates/zz_stdlib_meta/src/c_impl.rs`).
 pub(crate) fn str_length(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let s = expect_str(args, 0, "std.str.length")?;
-    // ASCII fast path: byte length == char count (O(1), no scan of
-    // graphemes needed — `is_ascii` itself is the only pass).
-    Ok(Value::Int(if s.is_ascii() {
-        s.len()
-    } else {
-        s.chars().count()
-    } as i64))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_str_length(cvalue_str(s.as_bytes()), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new(
+            "std.str.length: failed to get length",
+            _span,
+        ));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
 pub(crate) fn str_split(
