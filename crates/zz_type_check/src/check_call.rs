@@ -253,11 +253,14 @@ pub(crate) fn check_call_print_builtin(
             continue;
         }
         let Some(fname) = fname else { continue };
-        let mut diag = error_at(
-            format!("cannot print function `{fname}`: call it with arguments"),
-            arg_expr.span(),
-        )
-        .with_code(ErrorCode(64));
+        let mut diag = DiagKind::CannotPrintFunctionValue {
+            span: arg_expr.span(),
+            custom_message: Some(format!(
+                "cannot print function `{fname}`: call it with arguments"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(arg_expr.span());
         diag = diag.with_note(format!("did you mean `{fname}()`?"));
         checker.errors.push(diag);
     }
@@ -267,17 +270,24 @@ pub(crate) fn check_call_print_builtin(
     //   println("path={path} size={size}")                  // right
     if !named.is_empty() {
         let names: Vec<String> = named.iter().map(|(ident, _)| ident.name.clone()).collect();
-        let mut diag = error_at(
-            format!(
+        let mut diag = DiagKind::UnknownParameter {
+            name: name.to_string(),
+            span: named
+                .first()
+                .map(|(ident, _)| ident.span)
+                .unwrap_or(Span::new(0, 0)),
+            custom_message: Some(format!(
                 "`{name}` does not take named arguments; interpolate with `{{name}}` instead",
                 name = name
-            ),
+            )),
+        }
+        .into_raw();
+        diag.span = Some(
             named
                 .first()
                 .map(|(ident, _)| ident.span)
                 .unwrap_or(Span::new(0, 0)),
-        )
-        .with_code(ErrorCode(19));
+        );
         diag = diag.with_note(format!(
             "use `{}={{{}}}` inside the string, e.g. `println(\"{}\")`",
             names.join(", "),
@@ -698,16 +708,18 @@ pub(crate) fn check_call_input_range(
     checker.used_names.insert(name.to_string());
     if name == "input" {
         if args.len() + named.len() > 1 {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "expected 0 or 1 arguments, found {}",
-                        args.len() + named.len()
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(21)),
-            );
+            let mut diag = DiagKind::CallArity {
+                expected: 1,
+                found: args.len() + named.len(),
+                span,
+                custom_message: Some(format!(
+                    "expected 0 or 1 arguments, found {}",
+                    args.len() + named.len()
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         } else if args.len() + named.len() == 1 {
             let arg_expr = if !args.is_empty() {
                 &args[0]
@@ -723,13 +735,15 @@ pub(crate) fn check_call_input_range(
     if name == "range" {
         let total = args.len() + named.len();
         if total == 0 || total > 3 {
-            checker.errors.push(
-                error_at(
-                    format!("range expects 1, 2, or 3 arguments, found {total}"),
-                    span,
-                )
-                .with_code(ErrorCode(21)),
-            );
+            let mut diag = DiagKind::CallArity {
+                expected: 3,
+                found: total,
+                span,
+                custom_message: Some(format!("range expects 1, 2, or 3 arguments, found {total}")),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         } else {
             for arg in args {
                 let at = checker.check_expr(arg);
@@ -1359,13 +1373,15 @@ fn check_call_path_sqlz_method(
     let expected = ps.len().saturating_sub(1);
     let actual = args.len() + named.len();
     if actual != expected {
-        checker.errors.push(
-            error_at(
-                format!("expected {expected} argument(s), found {actual}"),
-                span,
-            )
-            .with_code(ErrorCode(21)),
-        );
+        let mut diag = DiagKind::CallArity {
+            expected,
+            found: actual,
+            span,
+            custom_message: Some(format!("expected {expected} argument(s), found {actual}")),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
     } else if expected >= 1 {
         for (i, arg) in args.iter().enumerate() {
             if ps.len() >= 2 + i {
@@ -1784,18 +1800,23 @@ pub(crate) fn check_call_direct_name(
                     if let Some(replaced_by) = meta.replaced_by {
                         let display = zz_checker_core::canonical_std_name(&used)
                             .unwrap_or_else(|| used.clone());
-                        checker.errors.push(
-                            warning_at(format!("`{display}` is deprecated"), span)
-                                .with_code(ErrorCode(31))
-                                .with_note(format!(
-                                    "`{display}` is deprecated; use `{replaced_by}` instead"
-                                ))
-                                .with_fixit(FixIt::safe(
-                                    span,
-                                    replaced_by.to_string(),
-                                    "replace with successor",
-                                )),
-                        );
+                        let mut diag = DiagKind::DeprecatedApiUsage {
+                            name: used.clone(),
+                            span,
+                            custom_message: Some(format!("`{display}` is deprecated")),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        diag = diag
+                            .with_note(format!(
+                                "`{display}` is deprecated; use `{replaced_by}` instead"
+                            ))
+                            .with_fixit(FixIt::safe(
+                                span,
+                                replaced_by.to_string(),
+                                "replace with successor",
+                            ));
+                        checker.errors.push(diag);
                     }
                 }
                 let (ps, ret, subs) = checker.instantiate(&sig);

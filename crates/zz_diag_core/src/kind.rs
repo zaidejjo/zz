@@ -31,11 +31,13 @@ pub enum DiagKind {
     UndefinedVar {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnknownField {
         field: String,
         on_type: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnknownMethod {
         method: String,
@@ -52,24 +54,24 @@ pub enum DiagKind {
         expected: usize,
         found: usize,
         span: Span,
+        custom_message: Option<String>,
     },
     UnknownStruct {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnknownVariant {
         variant: String,
         on_enum: String,
         span: Span,
-        /// Optional free-form message override. When `Some`, `message()` returns
-        /// it verbatim so emission sites without an enum context keep
-        /// byte-identical snapshot output.
         custom_message: Option<String>,
     },
     BoundViolation {
         ty: String,
         bound: String,
         span: Span,
+        custom_message: Option<String>,
     },
     MissingReturn {
         ret_ty: String,
@@ -97,10 +99,12 @@ pub enum DiagKind {
     UnusedImport {
         path: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnusedFunc {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnusedStruct {
         name: String,
@@ -117,6 +121,7 @@ pub enum DiagKind {
         enum_name: String,
         variant: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnusedAlias {
         name: String,
@@ -126,23 +131,28 @@ pub enum DiagKind {
     ModuleNotFound {
         path: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CircularImport {
         path: String,
         span: Span,
+        custom_message: Option<String>,
     },
     // --- codes 3, 7, 8, 9, 11 ------------------------------------------------
     GenericBoundViolation {
         ty: String,
         bound: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UseBeforeInit {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     IndexOutOfBounds {
         span: Span,
+        custom_message: Option<String>,
     },
     DivisionByZero {
         span: Span,
@@ -151,6 +161,7 @@ pub enum DiagKind {
     IndexOnIncompatibleType {
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     // --- codes 14–19 ----------------------------------------------------------
     ControlFlowOutsideContext {
@@ -161,86 +172,108 @@ pub enum DiagKind {
     ExpectedBoolean {
         found: String,
         span: Span,
+        custom_message: Option<String>,
     },
     HttpRequestNoField {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CannotAssignToImmutable {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CannotAssignToFieldOfNonStruct {
+        field: String,
+        ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     UnknownParameter {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     // --- codes 22–28 ----------------------------------------------------------
     PatternArgumentError {
         variant: String,
         span: Span,
+        custom_message: Option<String>,
     },
     LinkDirectiveError {
         span: Span,
+        custom_message: Option<String>,
     },
     QuestionMarkOnNonResult {
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     DuplicateDefinition {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     GenericParameterBoundViolation {
         ty: String,
         bound: String,
         span: Span,
+        custom_message: Option<String>,
     },
     EnumInitError {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     TypeInferenceFailed {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     // --- codes 29–36 ----------------------------------------------------------
     DeprecatedTraitBound {
         trait_name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     NoSuchMemberOnNamespace {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     DeprecatedApiUsage {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     FieldAccessOnNonStruct {
         field: String,
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CannotSliceValue {
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CannotIterateValue {
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     CannotCompareDifferentTypes {
         left: String,
         right: String,
         span: Span,
+        custom_message: Option<String>,
     },
     InvalidOperandForUnaryOperator {
         op: String,
         ty: String,
         span: Span,
+        custom_message: Option<String>,
     },
     // --- code 41 --------------------------------------------------------------
     UnusedConst {
@@ -252,9 +285,11 @@ pub enum DiagKind {
     AmbiguousImport {
         name: String,
         span: Span,
+        custom_message: Option<String>,
     },
     LifetimeOrBorrowError {
         span: Span,
+        custom_message: Option<String>,
     },
     StateUsedOutsideModuleLevel {
         span: Span,
@@ -311,9 +346,11 @@ pub enum DiagKind {
     },
     DiscardedNonUnitValue {
         span: Span,
+        custom_message: Option<String>,
     },
     MatchGuardNotNativeEvaluatable {
         span: Span,
+        custom_message: Option<String>,
     },
     PatternDoesNotMatchScrutinee {
         pattern: String,
@@ -323,6 +360,7 @@ pub enum DiagKind {
     },
     CannotPrintFunctionValue {
         span: Span,
+        custom_message: Option<String>,
     },
     CannotUseQuestionMarkHere {
         span: Span,
@@ -354,24 +392,29 @@ pub enum DiagKind {
         name: String,
         suggested: String,
         span: Span,
+        custom_message: Option<String>,
     },
     PrimitiveCastSuggestion {
         from: String,
         to: String,
         span: Span,
+        custom_message: Option<String>,
     },
     MissingImport {
         name: String,
         module: String,
         span: Span,
+        custom_message: Option<String>,
     },
     MethodShadowingFreeFunction {
         method: String,
         span: Span,
+        custom_message: Option<String>,
     },
     AmbiguousTraitMethod {
         method: String,
         span: Span,
+        custom_message: Option<String>,
     },
     DiscardedNonUnitFunctionTail {
         span: Span,
@@ -380,9 +423,12 @@ pub enum DiagKind {
     DeferredGenericBoundNotSatisfied {
         bound: String,
         span: Span,
+        custom_message: Option<String>,
     },
     HeterogeneousLiteralElementTypes {
         span: Span,
+        element_types: Vec<String>,
+        custom_message: Option<String>,
     },
 }
 
@@ -401,11 +447,13 @@ impl DiagKind {
             DiagKind::UndefinedVar {
                 name: "foo".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnknownField {
                 field: "z".into(),
                 on_type: "P".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnknownMethod {
                 method: "lenght".into(),
@@ -422,10 +470,12 @@ impl DiagKind {
                 expected: 2,
                 found: 1,
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnknownStruct {
                 name: "Nope".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnknownVariant {
                 variant: ".nope".into(),
@@ -437,6 +487,7 @@ impl DiagKind {
                 ty: "Circle".into(),
                 bound: "Draw".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::MissingReturn {
                 ret_ty: "int".into(),
@@ -464,10 +515,12 @@ impl DiagKind {
             DiagKind::UnusedImport {
                 path: "std.math".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnusedFunc {
                 name: "unused".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnusedStruct {
                 name: "Circle".into(),
@@ -484,6 +537,7 @@ impl DiagKind {
                 enum_name: "E".into(),
                 variant: "B".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnusedAlias {
                 name: "Id".into(),
@@ -493,23 +547,28 @@ impl DiagKind {
             DiagKind::ModuleNotFound {
                 path: "std.nope".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CircularImport {
                 path: "a".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // codes 3, 7, 8, 9, 11
             DiagKind::GenericBoundViolation {
                 ty: "String".into(),
                 bound: "Num".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UseBeforeInit {
                 name: "x".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::IndexOutOfBounds {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::DivisionByZero {
                 span: Span::new(0, 3),
@@ -518,6 +577,7 @@ impl DiagKind {
             DiagKind::IndexOnIncompatibleType {
                 ty: "str".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // codes 14–19
             DiagKind::ControlFlowOutsideContext {
@@ -528,86 +588,98 @@ impl DiagKind {
             DiagKind::ExpectedBoolean {
                 found: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::HttpRequestNoField {
                 name: "method".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CannotAssignToImmutable {
                 name: "x".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CannotAssignToFieldOfNonStruct {
+                field: "x".into(),
+                ty: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::UnknownParameter {
                 name: "y".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // codes 22–28
             DiagKind::PatternArgumentError {
                 variant: ".some".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::LinkDirectiveError {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::QuestionMarkOnNonResult {
                 ty: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::DuplicateDefinition {
                 name: "f".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::GenericParameterBoundViolation {
                 ty: "String".into(),
                 bound: "Num".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::EnumInitError {
                 name: "Point".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::TypeInferenceFailed {
                 name: "x".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // codes 29–36
             DiagKind::DeprecatedTraitBound {
                 trait_name: "DeprecatedTrait".into(),
                 span: Span::new(0, 3),
-            },
-            DiagKind::NoSuchMemberOnNamespace {
-                name: "remove".into(),
-                span: Span::new(0, 3),
-            },
-            DiagKind::DeprecatedApiUsage {
-                name: "legacy_api".into(),
-                span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::FieldAccessOnNonStruct {
                 field: "y".into(),
                 ty: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CannotSliceValue {
                 ty: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CannotIterateValue {
                 ty: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CannotCompareDifferentTypes {
                 left: "int".into(),
                 right: "float".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::InvalidOperandForUnaryOperator {
                 op: "-".into(),
                 ty: "str".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             // code 41
             DiagKind::UnusedConst {
@@ -619,9 +691,11 @@ impl DiagKind {
             DiagKind::AmbiguousImport {
                 name: "sin".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::LifetimeOrBorrowError {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::StateUsedOutsideModuleLevel {
                 span: Span::new(0, 3),
@@ -678,9 +752,11 @@ impl DiagKind {
             },
             DiagKind::DiscardedNonUnitValue {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::MatchGuardNotNativeEvaluatable {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::PatternDoesNotMatchScrutinee {
                 pattern: ".ok(v)".into(),
@@ -690,6 +766,7 @@ impl DiagKind {
             },
             DiagKind::CannotPrintFunctionValue {
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::CannotUseQuestionMarkHere {
                 span: Span::new(0, 3),
@@ -721,24 +798,29 @@ impl DiagKind {
                 name: "n".into(),
                 suggested: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::PrimitiveCastSuggestion {
                 from: "str".into(),
                 to: "int".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::MissingImport {
                 name: "sin".into(),
                 module: "std.math".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::MethodShadowingFreeFunction {
                 method: "to_upper".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::AmbiguousTraitMethod {
                 method: "draw".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::DiscardedNonUnitFunctionTail {
                 span: Span::new(0, 3),
@@ -747,9 +829,22 @@ impl DiagKind {
             DiagKind::DeferredGenericBoundNotSatisfied {
                 bound: "Draw".into(),
                 span: Span::new(0, 3),
+                custom_message: None,
             },
             DiagKind::HeterogeneousLiteralElementTypes {
                 span: Span::new(0, 3),
+                element_types: vec!["int".into(), "str".into()],
+                custom_message: None,
+            },
+            DiagKind::NoSuchMemberOnNamespace {
+                name: "nonexistent".into(),
+                span: Span::new(0, 3),
+                custom_message: None,
+            },
+            DiagKind::DeprecatedApiUsage {
+                name: "old_api".into(),
+                span: Span::new(0, 3),
+                custom_message: None,
             },
         ]
     }
@@ -773,7 +868,7 @@ impl DiagKind {
             DiagKind::UnusedVar { .. } => ErrorCode(37),
             DiagKind::UnusedImport { .. } => ErrorCode(38),
             DiagKind::UnusedFunc { .. } => ErrorCode(39),
-            DiagKind::UnusedStruct { .. } => ErrorCode(41),
+            DiagKind::UnusedStruct { .. } => ErrorCode(79),
             DiagKind::UnusedField { .. } => ErrorCode(42),
             DiagKind::UnusedVariant { .. } => ErrorCode(43),
             DiagKind::UnusedAlias { .. } => ErrorCode(44),
@@ -865,8 +960,25 @@ impl DiagKind {
                     None => format!("expected `{expected}`, found `{found}`"),
                 }
             }
-            DiagKind::UndefinedVar { name, .. } => format!("undefined variable `{name}`"),
-            DiagKind::UnknownField { field, on_type, .. } => {
+            DiagKind::UndefinedVar {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("undefined variable `{name}`")
+            }
+            DiagKind::UnknownField {
+                field,
+                on_type,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("has no field `{field}` on `{on_type}`")
             }
             DiagKind::UnknownMethod {
@@ -891,8 +1003,16 @@ impl DiagKind {
                 format!("unknown function `{name}`")
             }
             DiagKind::CallArity {
-                expected, found, ..
-            } => format!("expected {expected} arguments, found {found}"),
+                expected,
+                found,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("expected {expected} arguments, found {found}")
+            }
             DiagKind::UnknownStruct { name, .. } => format!("unknown struct `{name}`"),
             DiagKind::UnknownVariant {
                 variant,
@@ -989,21 +1109,46 @@ impl DiagKind {
             DiagKind::ModuleNotFound { path, .. } => format!("module not found `{path}`"),
             DiagKind::CircularImport { path, .. } => format!("circular import involving `{path}`"),
             // codes 3, 7, 8, 9, 11
-            DiagKind::GenericBoundViolation { ty, bound, .. } => {
+            DiagKind::GenericBoundViolation {
+                ty,
+                bound,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("type argument `{ty}` does not satisfy bound `{bound}`")
             }
-            DiagKind::UseBeforeInit { name, .. } => {
+            DiagKind::UseBeforeInit {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("use of `{name}` before initialization")
             }
-            DiagKind::IndexOutOfBounds { .. } => "index out of bounds".into(),
+            DiagKind::IndexOutOfBounds { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                "index out of bounds".into()
+            }
             DiagKind::DivisionByZero { custom_message, .. } => {
                 if let Some(msg) = custom_message {
                     return msg.clone();
                 }
                 "division by zero".into()
             }
-            DiagKind::IndexOnIncompatibleType { ty, .. } => {
-                format!("index operation on incompatible type `{ty}`")
+            DiagKind::IndexOnIncompatibleType {
+                ty, custom_message, ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("cannot index a value of type `{ty}`")
             }
             // codes 14–19
             DiagKind::ControlFlowOutsideContext {
@@ -1016,66 +1161,172 @@ impl DiagKind {
                 }
                 format!("`{keyword}` outside of context")
             }
-            DiagKind::ExpectedBoolean { found, .. } => {
+            DiagKind::ExpectedBoolean {
+                found,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("expected boolean, found `{found}`")
             }
-            DiagKind::HttpRequestNoField { name, .. } => {
+            DiagKind::HttpRequestNoField {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("http.request has no field `{name}`")
             }
             DiagKind::CannotAssignToImmutable { name, .. } => {
                 format!("cannot assign to immutable variable `{name}`")
             }
-            DiagKind::CannotAssignToFieldOfNonStruct { .. } => {
-                "cannot assign to field of non-struct value".into()
+            DiagKind::CannotAssignToFieldOfNonStruct {
+                field,
+                ty,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("cannot access field `{field}` on a value of type `{ty}`")
             }
-            DiagKind::UnknownParameter { name, .. } => {
-                format!("unknown parameter or named argument `{name}`")
+            DiagKind::UnknownParameter {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("unknown parameter `{name}`")
             }
             // codes 22–28
-            DiagKind::PatternArgumentError { variant, .. } => {
+            DiagKind::PatternArgumentError {
+                variant,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("pattern `{variant}` takes a wrong number of arguments")
             }
-            DiagKind::LinkDirectiveError { .. } => {
+            DiagKind::LinkDirectiveError { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "link directive requires a non-empty library name".into()
             }
-            DiagKind::QuestionMarkOnNonResult { ty, .. } => {
+            DiagKind::QuestionMarkOnNonResult {
+                ty, custom_message, ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("cannot use `?` on non-`Result`/`Option` type `{ty}`")
             }
             DiagKind::DuplicateDefinition { name, .. } => {
                 format!("duplicate definition of `{name}`")
             }
-            DiagKind::GenericParameterBoundViolation { ty, bound, .. } => {
+            DiagKind::GenericParameterBoundViolation {
+                ty,
+                bound,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("generic parameter `{ty}` does not satisfy bound `{bound}`")
             }
-            DiagKind::EnumInitError { name, .. } => {
+            DiagKind::EnumInitError {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("enum or struct initialization error for `{name}`")
             }
-            DiagKind::TypeInferenceFailed { name, .. } => {
+            DiagKind::TypeInferenceFailed {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("type inference failed for `{name}`")
             }
             // codes 29–36
             DiagKind::DeprecatedTraitBound { trait_name, .. } => {
                 format!("deprecated trait bound `{trait_name}`")
             }
-            DiagKind::NoSuchMemberOnNamespace { name, .. } => {
+            DiagKind::NoSuchMemberOnNamespace {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("no such member `{name}` on namespace")
             }
-            DiagKind::DeprecatedApiUsage { name, .. } => {
+            DiagKind::DeprecatedApiUsage {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("deprecated API usage: `{name}`")
             }
             DiagKind::FieldAccessOnNonStruct { field, ty, .. } => {
                 format!("field access `{field}` on non-struct value of type `{ty}`")
             }
-            DiagKind::CannotSliceValue { ty, .. } => {
-                format!("cannot slice value of type `{ty}`")
+            DiagKind::CannotSliceValue {
+                ty, custom_message, ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("cannot slice a value of type `{ty}`")
             }
-            DiagKind::CannotIterateValue { ty, .. } => {
-                format!("cannot iterate value of type `{ty}`")
+            DiagKind::CannotIterateValue {
+                ty, custom_message, ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!("cannot iterate a value of type `{ty}`")
             }
-            DiagKind::CannotCompareDifferentTypes { left, right, .. } => {
+            DiagKind::CannotCompareDifferentTypes {
+                left,
+                right,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("cannot compare values of different types: `{left}` and `{right}`")
             }
-            DiagKind::InvalidOperandForUnaryOperator { op, ty, .. } => {
+            DiagKind::InvalidOperandForUnaryOperator {
+                op,
+                ty,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("invalid operand for unary operator `{op}` on type `{ty}`")
             }
             // code 41
@@ -1090,10 +1341,20 @@ impl DiagKind {
                 format!("unused const `{name}`")
             }
             // codes 48–59
-            DiagKind::AmbiguousImport { name, .. } => {
+            DiagKind::AmbiguousImport {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("ambiguous import: name `{name}` conflicts with another binding")
             }
-            DiagKind::LifetimeOrBorrowError { .. } => {
+            DiagKind::LifetimeOrBorrowError { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "lifetime or borrow error: reference outlives borrowed value".into()
             }
             DiagKind::StateUsedOutsideModuleLevel { custom_message, .. } => {
@@ -1193,8 +1454,16 @@ impl DiagKind {
                 }
                 format!("cannot call a non-callable value of type `{ty}`")
             }
-            DiagKind::DiscardedNonUnitValue { .. } => "discarded non-unit value".into(),
-            DiagKind::MatchGuardNotNativeEvaluatable { .. } => {
+            DiagKind::DiscardedNonUnitValue { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                "discarded non-unit value".into()
+            }
+            DiagKind::MatchGuardNotNativeEvaluatable { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 "match guard not native-evaluable".into()
             }
             DiagKind::PatternDoesNotMatchScrutinee {
@@ -1208,7 +1477,12 @@ impl DiagKind {
                 }
                 format!("pattern `{pattern}` does not match scrutinee type `{ty}`")
             }
-            DiagKind::CannotPrintFunctionValue { .. } => "cannot print a function value".into(),
+            DiagKind::CannotPrintFunctionValue { custom_message, .. } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                "cannot print a function value".into()
+            }
             DiagKind::CannotUseQuestionMarkHere { custom_message, .. } => {
                 if let Some(msg) = custom_message {
                     return msg.clone();
@@ -1257,20 +1531,56 @@ impl DiagKind {
             }
             // codes 71–78
             DiagKind::InferenceHintFromUsage {
-                name, suggested, ..
+                name,
+                suggested,
+                custom_message,
+                ..
             } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("inference hint for `{name}`: use `{suggested}`")
             }
-            DiagKind::PrimitiveCastSuggestion { from, to, .. } => {
+            DiagKind::PrimitiveCastSuggestion {
+                from,
+                to,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("primitive cast suggestion: cast `{from}` to `{to}`")
             }
-            DiagKind::MissingImport { name, module, .. } => {
+            DiagKind::MissingImport {
+                name,
+                module,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("missing import: `{name}` is exported by `{module}`")
             }
-            DiagKind::MethodShadowingFreeFunction { method, .. } => {
+            DiagKind::MethodShadowingFreeFunction {
+                method,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("method `{method}` shadows free function")
             }
-            DiagKind::AmbiguousTraitMethod { method, .. } => {
+            DiagKind::AmbiguousTraitMethod {
+                method,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("ambiguous trait method `{method}`")
             }
             DiagKind::DiscardedNonUnitFunctionTail { custom_message, .. } => {
@@ -1279,11 +1589,28 @@ impl DiagKind {
                 }
                 "discarded non-unit function tail".into()
             }
-            DiagKind::DeferredGenericBoundNotSatisfied { bound, .. } => {
+            DiagKind::DeferredGenericBoundNotSatisfied {
+                bound,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("deferred generic bound not satisfied: `{bound}`")
             }
-            DiagKind::HeterogeneousLiteralElementTypes { .. } => {
-                "heterogeneous literal element types".into()
+            DiagKind::HeterogeneousLiteralElementTypes {
+                element_types,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
+                format!(
+                    "heterogeneous literal element types: {}",
+                    element_types.join(" and ")
+                )
             }
         }
     }
@@ -1299,6 +1626,7 @@ impl DiagKind {
             | DiagKind::UnusedVariant { .. }
             | DiagKind::UnusedAlias { .. }
             | DiagKind::UnusedConst { .. }
+            | DiagKind::DiscardedNonUnitValue { .. }
             | DiagKind::RedundantArm { .. }
             | DiagKind::ShadowDeclaration { .. } => Severity::Warning,
             _ => Severity::Error,

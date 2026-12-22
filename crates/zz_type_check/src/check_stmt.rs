@@ -239,17 +239,14 @@ fn check_stmt_decl(
         // expected-type site (they emit "type mismatch" against the
         // annotation/target instead).
         if let Some(kinds) = heterogeneous_container_kinds(&vt) {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "literal mixes element types {} — make all elements the same type, or annotate as `[{}]` and convert the outlier",
-                        kinds.join(" | "),
-                        kinds.first().cloned().unwrap_or_default()
-                    ),
-                    value.span(),
-                )
-                .with_code(ErrorCode(78)),
-            );
+            let mut diag = DiagKind::HeterogeneousLiteralElementTypes {
+                span: value.span(),
+                element_types: kinds,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(value.span());
+            checker.errors.push(diag);
             vt = Type::Error;
         }
         // Warn about shadowing - value has been checked, probe should be marked
@@ -342,19 +339,24 @@ fn check_stmt_decl(
             suggested_type,
             value_to_string(value)
         );
-        checker.errors.push(
-            error_at(format!("cannot infer type of `{}`", name.name), name.span)
-                .with_code(ErrorCode(28))
-                .with_note(format!(
-                    "write `{} := {}` or add a type annotation",
-                    name.name, suggested_type
-                ))
-                .with_fixit(FixIt::safe(
-                    name.span,
-                    fixit_replacement,
-                    "add type annotation",
-                )),
-        );
+        let mut diag = DiagKind::TypeInferenceFailed {
+            name: name.name.clone(),
+            span: name.span,
+            custom_message: Some(format!("cannot infer type of `{}`", name.name)),
+        }
+        .into_raw();
+        diag.span = Some(name.span);
+        diag = diag
+            .with_note(format!(
+                "write `{} := {}` or add a type annotation",
+                name.name, suggested_type
+            ))
+            .with_fixit(FixIt::safe(
+                name.span,
+                fixit_replacement,
+                "add type annotation",
+            ));
+        checker.errors.push(diag);
     }
     if is_const && checker.env.len() == 1 {
         checker.local_consts.insert(name.name.clone());
@@ -466,9 +468,13 @@ fn check_stmt_func(checker: &mut Checker, stmt: &Stmt, span: Span) -> Type {
 
 fn check_stmt_link(checker: &mut Checker, lib: &str, span: Span) -> Type {
     if lib.trim().is_empty() {
-        checker.errors.push(
-            error_at("`@link` requires a non-empty library name", span).with_code(ErrorCode(23)),
-        );
+        let mut diag = DiagKind::LinkDirectiveError {
+            span,
+            custom_message: Some("`@link` requires a non-empty library name".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
     } else if !checker.link_libs.iter().any(|l| l == lib) {
         checker.link_libs.push(lib.to_string());
     }
@@ -999,18 +1005,28 @@ fn check_stmt_for(
     let it = checker.unifier.resolve(&it);
     match vars.len() {
         0 => {
-            checker.errors.push(
-                error_at("internal: for-loop with no variables", span).with_code(ErrorCode(27)),
-            );
+            let mut diag = DiagKind::EnumInitError {
+                name: "for-loop".into(),
+                span,
+                custom_message: Some("internal: for-loop with no variables".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         }
         1 => check_for_single(checker, vars, it, body, span),
         2 => check_for_pair(checker, vars, it, body, span),
         _ => {
-            checker.errors.push(error_at(
-                "for loop supports at most 2 variables (e.g. `for k, v in dict` or `for i, x in xs.enumerate()`)",
+            let mut diag = DiagKind::EnumInitError {
+                name: "for-loop".into(),
                 span,
-            )
-            .with_code(ErrorCode(27)));
+                custom_message: Some(
+                    "for loop supports at most 2 variables (e.g. `for k, v in dict` or `for i, x in xs.enumerate()`)".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         }
     }
     Type::Unit
@@ -1032,20 +1048,27 @@ fn check_for_single(
             *_k
         }
         Type::Var(_) => {
-            checker.errors.push(
-                error_at(
-                    "cannot iterate a value whose type could not be inferred",
-                    span,
-                )
-                .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: "<inferred>".into(),
+                span,
+                custom_message: Some(
+                    "cannot iterate a value whose type could not be inferred".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Unit
         }
         other => {
-            checker.errors.push(
-                error_at(format!("cannot iterate a value of type `{other}`"), span)
-                    .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: format!("{other}"),
+                span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Unit
         }
     };
@@ -1100,13 +1123,16 @@ fn check_for_pair(
                     checker.pop_scope();
                 }
                 other => {
-                    checker.errors.push(error_at(
-                        format!(
-                            "expected a dictionary or an array of tuples for `for k, v in ...`, got `{other}`"
-                        ),
+                    let mut diag = DiagKind::CannotIterateValue {
+                        ty: format!("{other}"),
                         span,
-                    )
-                    .with_code(ErrorCode(11)));
+                        custom_message: Some(format!(
+                            "expected a dictionary or an array of tuples for `for k, v in ...`, got `{other}`"
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    checker.errors.push(diag);
                     checker.push_scope();
                     checker.define_binding_at(&vars[0].name, Type::Unit, vars[0].span, false);
                     checker.define_binding_at(&vars[1].name, Type::Unit, vars[1].span, false);
@@ -1118,13 +1144,16 @@ fn check_for_pair(
             }
         }
         Type::Var(_) => {
-            checker.errors.push(
-                error_at(
-                    "cannot iterate a value whose type could not be inferred",
-                    span,
-                )
-                .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: "<inferred>".into(),
+                span,
+                custom_message: Some(
+                    "cannot iterate a value whose type could not be inferred".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             checker.push_scope();
             checker.define_binding_at(&vars[0].name, Type::Unit, vars[0].span, false);
             checker.define_binding_at(&vars[1].name, Type::Unit, vars[1].span, false);
@@ -1134,13 +1163,16 @@ fn check_for_pair(
             checker.pop_scope();
         }
         other => {
-            checker.errors.push(
-                error_at(
-                    format!("expected a dictionary for `for k, v in ...`, got `{other}`"),
-                    span,
-                )
-                .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: format!("{other}"),
+                span,
+                custom_message: Some(format!(
+                    "expected a dictionary for `for k, v in ...`, got `{other}`"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             checker.push_scope();
             checker.define_binding_at(&vars[0].name, Type::Unit, vars[0].span, false);
             checker.define_binding_at(&vars[1].name, Type::Unit, vars[1].span, false);

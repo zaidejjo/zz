@@ -42,10 +42,12 @@ fn main() {
         zz_codegen_runtime::RUNTIME_H,
         zz_codegen_runtime::RUNTIME_C
     );
-    let mut stripped = zz_codegen_runtime::strip_quoted_includes(&combined);
+    // `RUNTIME_H` and `RUNTIME_C` are already `include_str!` of generated
+    // single-TU files whose quoted `#include "..."` directives were removed
+    // by `zz_codegen_runtime`'s build.rs, so no stripping is needed here.
     // The C runtime defines its own `main()` which would conflict with the
     // VM binary's entry point. Strip it out for VM linking.
-    stripped = strip_main_function(&stripped);
+    let stripped = strip_main_function(&combined);
     let out =
         std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("zz_rt.c");
     std::fs::write(&out, stripped).expect("write zz_rt C source");

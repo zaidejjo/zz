@@ -2,7 +2,7 @@
 //! Free functions following the `definite_assignment.rs` pattern.
 
 use zz_checker_core::{Checker, Coercion, Resolution, VarData};
-use zz_diag_core::{error_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, DiagKind, ErrorCode, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Expr, Ident};
 use zz_span_ast::span::Span;
@@ -51,8 +51,14 @@ pub(crate) fn check_arg_count(
             Some(name) => format!("`{name}` {count}"),
             None => count,
         };
-        let mut diag = error_at(format!("{head} ({sig}), found {total_provided}"), span)
-            .with_code(ErrorCode(21));
+        let mut diag = DiagKind::CallArity {
+            expected: total_params,
+            found: total_provided,
+            span,
+            custom_message: Some(format!("{head} ({sig}), found {total_provided}")),
+        }
+        .into_raw();
+        diag.span = Some(span);
         let missing: Vec<String> = param_names
             .iter()
             .zip(ps.iter())
@@ -80,23 +86,32 @@ pub(crate) fn assign_positional_slots<'a>(
 ) -> bool {
     for (i, arg) in args.iter().enumerate() {
         if i >= total_params {
-            checker.errors.push(
-                error_at(
-                    format!("too many positional arguments (max {})", total_params),
-                    arg.span(),
-                )
-                .with_code(ErrorCode(21)),
-            );
+            let mut diag = DiagKind::CallArity {
+                expected: total_params,
+                found: total_params + 1,
+                span: arg.span(),
+                custom_message: Some(format!(
+                    "too many positional arguments (max {})",
+                    total_params
+                )),
+            }
+            .into_raw();
+            diag.span = Some(arg.span());
+            checker.errors.push(diag);
             return true;
         }
         if slots[i].is_some() {
-            checker.errors.push(
-                error_at(
-                    format!("positional argument `{}` conflicts with named argument", i),
-                    arg.span(),
-                )
-                .with_code(ErrorCode(19)),
-            );
+            let mut diag = DiagKind::UnknownParameter {
+                name: i.to_string(),
+                span: arg.span(),
+                custom_message: Some(format!(
+                    "positional argument `{}` conflicts with named argument",
+                    i
+                )),
+            }
+            .into_raw();
+            diag.span = Some(arg.span());
+            checker.errors.push(diag);
             return true;
         }
         slots[i] = Some(arg);
@@ -118,20 +133,29 @@ pub(crate) fn check_named_args<'a>(
         match pos {
             Some(i) => {
                 if slots[i].is_some() {
-                    checker.errors.push(
-                        error_at(
-                            format!("argument `{}` already provided positionally", name.name),
-                            val.span(),
-                        )
-                        .with_code(ErrorCode(19)),
-                    );
+                    let mut diag = DiagKind::UnknownParameter {
+                        name: name.name.clone(),
+                        span: val.span(),
+                        custom_message: Some(format!(
+                            "argument `{}` already provided positionally",
+                            name.name
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(val.span());
+                    checker.errors.push(diag);
                     return true;
                 }
                 slots[i] = Some(val);
             }
             None => {
-                let mut diag = error_at(format!("unknown parameter `{}`", name.name), name.span)
-                    .with_code(ErrorCode(19));
+                let mut diag = DiagKind::UnknownParameter {
+                    name: name.name.clone(),
+                    span: name.span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(name.span);
                 let refs: Vec<&str> = param_names.iter().map(|s| s.as_str()).collect();
                 let top = suggest_top3(&name.name, &refs);
                 if top.len() == 1 {

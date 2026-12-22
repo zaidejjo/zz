@@ -174,10 +174,14 @@ fn check_expr_field(checker: &mut Checker, obj: &Expr, name: &str, span: Span) -
                     Type::Dict(Box::new(Type::Str), Box::new(Type::Str))
                 }
                 _ => {
-                    checker.errors.push(
-                        error_at(format!("http.request has no field `{name}`"), span)
-                            .with_code(ErrorCode(16)),
-                    );
+                    let mut diag = DiagKind::HttpRequestNoField {
+                        name,
+                        span,
+                        custom_message: None,
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    checker.errors.push(diag);
                     Type::Unit
                 }
             }
@@ -246,19 +250,22 @@ fn check_expr_field(checker: &mut Checker, obj: &Expr, name: &str, span: Span) -
                         };
                         let field_span =
                             Span::new(span.end - method.len() as u32, span.end);
-                        checker.errors.push(
-                            error_at(
-                                format!("cannot access field `{method}` on a value of type `{other}`"),
-                                span,
-                            )
-                            .with_code(ErrorCode(18))
-                            .with_note(note)
-                            .with_fixit(FixIt::safe(
-                                field_span,
-                                suggestion.to_string(),
-                                "replace method name",
+                        let mut diag = DiagKind::FieldAccessOnNonStruct {
+                            field: method.to_string(),
+                            ty: format!("{other}"),
+                            span,
+                            custom_message: Some(format!(
+                                "cannot access field `{method}` on a value of type `{other}`"
                             )),
-                        );
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        diag = diag.with_note(note).with_fixit(FixIt::safe(
+                            field_span,
+                            suggestion.to_string(),
+                            "replace method name",
+                        ));
+                        checker.errors.push(diag);
                     }
                     Type::Error
                 }
@@ -347,13 +354,15 @@ fn check_expr_struct_init(
                 }
             }
             None => {
-                checker.errors.push(
-                    error_at(
-                        format!("struct `{name}` has no field `{fname}`"),
-                        fval.span(),
-                    )
-                    .with_code(ErrorCode(10)),
-                );
+                let mut diag = DiagKind::UnknownField {
+                    field: fname.clone(),
+                    on_type: name.clone(),
+                    span: fval.span(),
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(fval.span());
+                checker.errors.push(diag);
             }
         }
         field_types.push(fvt);
@@ -391,51 +400,66 @@ fn check_expr_index(checker: &mut Checker, obj: &Expr, index: &Expr, span: Span)
             *v
         }
         Type::Str => {
-            checker.errors.push(
-                error_at("cannot index into a string", span)
-                    .with_code(ErrorCode(11))
-                    .with_secondary(zz_diag_core::SecondaryLabel {
-                        span: obj.span(),
-                        message: "this `str` value is not indexable".to_string(),
-                    }),
-            );
+            let mut diag = DiagKind::IndexOnIncompatibleType {
+                ty: "str".into(),
+                span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_secondary(zz_diag_core::SecondaryLabel {
+                span: obj.span(),
+                message: "this `str` value is not indexable".to_string(),
+            });
+            checker.errors.push(diag);
             Type::Unit
         }
         Type::Tuple(elems) => checker.check_tuple_index(&elems, index),
         Type::Bytes => {
-            checker.errors.push(
-                error_at("cannot index into bytes", span)
-                    .with_code(ErrorCode(11))
-                    .with_secondary(zz_diag_core::SecondaryLabel {
-                        span: obj.span(),
-                        message: "this `bytes` value is not indexable".to_string(),
-                    }),
-            );
+            let mut diag = DiagKind::IndexOnIncompatibleType {
+                ty: "bytes".into(),
+                span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_secondary(zz_diag_core::SecondaryLabel {
+                span: obj.span(),
+                message: "this `bytes` value is not indexable".to_string(),
+            });
+            checker.errors.push(diag);
             Type::Unit
         }
         Type::Var(_) => {
-            checker.errors.push(
-                error_at(
-                    "cannot index into a value whose type could not be inferred",
-                    span,
-                )
-                .with_code(ErrorCode(11))
-                .with_secondary(zz_diag_core::SecondaryLabel {
-                    span: obj.span(),
-                    message: "indexed value's type could not be inferred here".to_string(),
-                }),
-            );
+            let mut diag = DiagKind::IndexOnIncompatibleType {
+                ty: "<inferred>".into(),
+                span,
+                custom_message: Some(
+                    "cannot index into a value whose type could not be inferred".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_secondary(zz_diag_core::SecondaryLabel {
+                span: obj.span(),
+                message: "indexed value's type could not be inferred here".to_string(),
+            });
+            checker.errors.push(diag);
             Type::Unit
         }
         other => {
-            checker.errors.push(
-                error_at(format!("cannot index into a value of type `{other}`"), span)
-                    .with_code(ErrorCode(11))
-                    .with_secondary(zz_diag_core::SecondaryLabel {
-                        span: obj.span(),
-                        message: format!("indexed value of type `{other}` here"),
-                    }),
-            );
+            let mut diag = DiagKind::IndexOnIncompatibleType {
+                ty: format!("{other}"),
+                span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_secondary(zz_diag_core::SecondaryLabel {
+                span: obj.span(),
+                message: format!("indexed value of type `{other}` here"),
+            });
+            checker.errors.push(diag);
             Type::Unit
         }
 }
@@ -502,28 +526,35 @@ fn check_expr_list_comp(
         Type::Array(elem) => *elem,
         Type::Range(elem) => *elem,
         Type::Var(_) => {
-            checker.errors.push(
-                error_at(
-                    "cannot iterate a value whose type could not be inferred",
-                    span,
-                )
-                .with_code(ErrorCode(28))
-                .with_secondary(zz_diag_core::SecondaryLabel {
-                    span: iter.span(),
-                    message: "iterated value's type could not be inferred here".to_string(),
-                }),
-            );
+            let mut diag = DiagKind::TypeInferenceFailed {
+                name: "iterated value".into(),
+                span,
+                custom_message: Some(
+                    "cannot iterate a value whose type could not be inferred".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_secondary(zz_diag_core::SecondaryLabel {
+                span: iter.span(),
+                message: "iterated value's type could not be inferred here".to_string(),
+            });
+            checker.errors.push(diag);
             Type::Unit
         }
         other => {
-            checker.errors.push(
-                error_at(format!("cannot iterate a value of type `{other}`"), span)
-                    .with_code(ErrorCode(34))
-                    .with_secondary(zz_diag_core::SecondaryLabel {
-                        span: iter.span(),
-                        message: format!("iterated value of type `{other}` here"),
-                    }),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: format!("{other}"),
+                span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_secondary(zz_diag_core::SecondaryLabel {
+                span: iter.span(),
+                message: format!("iterated value of type `{other}` here"),
+            });
+            checker.errors.push(diag);
             Type::Unit
         }
     };
@@ -584,9 +615,14 @@ fn check_expr_variant(
             Box::new(checker.unifier.fresh_var_at(span, ".ok error")),
         ),
         ("ok", None) => {
-            checker
-                .errors
-                .push(error_at("`.ok` requires an argument", span).with_code(ErrorCode(22)));
+            let mut diag = DiagKind::PatternArgumentError {
+                variant: ".ok".into(),
+                span,
+                custom_message: Some("`.ok` requires an argument".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Result(
                 Box::new(Type::Unit),
                 Box::new(checker.unifier.fresh_var_at(span, ".ok error")),
@@ -597,9 +633,14 @@ fn check_expr_variant(
             Box::new(e),
         ),
         ("err", None) => {
-            checker
-                .errors
-                .push(error_at("`.err` requires an argument", span).with_code(ErrorCode(22)));
+            let mut diag = DiagKind::PatternArgumentError {
+                variant: ".err".into(),
+                span,
+                custom_message: Some("`.err` requires an argument".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Result(
                 Box::new(checker.unifier.fresh_var_at(span, ".err ok")),
                 Box::new(Type::Unit),
@@ -607,18 +648,28 @@ fn check_expr_variant(
         }
         ("some", Some(t)) => Type::Option(Box::new(t)),
         ("some", None) => {
-            checker
-                .errors
-                .push(error_at("`.some` requires an argument", span).with_code(ErrorCode(22)));
+            let mut diag = DiagKind::PatternArgumentError {
+                variant: ".some".into(),
+                span,
+                custom_message: Some("`.some` requires an argument".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Option(Box::new(Type::Unit))
         }
         ("none", None) => {
             Type::Option(Box::new(checker.unifier.fresh_var_at(span, ".none")))
         }
         ("none", Some(_)) => {
-            checker
-                .errors
-                .push(error_at("`.none` takes no argument", span).with_code(ErrorCode(22)));
+            let mut diag = DiagKind::PatternArgumentError {
+                variant: ".none".into(),
+                span,
+                custom_message: Some("`.none` takes no argument".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Option(Box::new(checker.unifier.fresh_var()))
         }
         _ => {
@@ -811,25 +862,32 @@ fn check_expr_slice(
         Type::Bytes => Type::Bytes,
         Type::Str => Type::Str,
         Type::Var(_) => {
-            checker.errors.push(
-                error_at(
-                    "cannot slice a value whose type could not be inferred",
-                    span,
-                )
-                .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotSliceValue {
+                ty: "<inferred>".into(),
+                span,
+                custom_message: Some(
+                    "cannot slice a value whose type could not be inferred".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Unit
         }
         Type::Error => Type::Unit,
         other => {
-            checker.errors.push(
-                error_at(format!("cannot slice a value of type `{other}`"), span)
-                    .with_code(ErrorCode(11))
-                    .with_secondary(zz_diag_core::SecondaryLabel {
-                        span: obj.span(),
-                        message: format!("sliced value of type `{other}` here"),
-                    }),
-            );
+            let mut diag = DiagKind::CannotSliceValue {
+                ty: format!("{other}"),
+                span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_secondary(zz_diag_core::SecondaryLabel {
+                span: obj.span(),
+                message: format!("sliced value of type `{other}` here"),
+            });
+            checker.errors.push(diag);
             Type::Unit
         }
 }
