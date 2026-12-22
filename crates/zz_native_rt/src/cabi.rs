@@ -213,6 +213,33 @@ pub fn cvalue_bytes(data: &[u8]) -> CValue {
     unsafe { zz_bytes_new(data.as_ptr(), data.len()) }
 }
 
+/// Build a `ZZ_INT` CValue from an i64.
+pub fn cvalue_int(i: i64) -> CValue {
+    CValue {
+        tag: TAG_INT,
+        _pad: 0,
+        payload: i as u64,
+    }
+}
+
+/// Build a `ZZ_FLOAT` CValue from an f64.
+pub fn cvalue_float(f: f64) -> CValue {
+    CValue {
+        tag: TAG_FLOAT,
+        _pad: 0,
+        payload: f.to_bits(),
+    }
+}
+
+/// Build a `ZZ_BOOL` CValue from a bool.
+pub fn cvalue_bool(b: bool) -> CValue {
+    CValue {
+        tag: TAG_BOOL,
+        _pad: 0,
+        payload: u64::from(b),
+    }
+}
+
 /// Push a Rust string into a `ZZ_ARRAY` built by [`zz_array_new`].
 pub fn array_push_str(arr: CValue, s: &str) {
     if let Some(ptr) = arr.as_array_ptr() {
@@ -319,3 +346,4 @@ pub fn cvalue_to_flat_str_vec(v: CValue) -> Option<Vec<String>> {
     unsafe { zz_release_flat_str_array(v.payload as *mut ZzFlatStrArray) };
     Some(out)
 }
+
