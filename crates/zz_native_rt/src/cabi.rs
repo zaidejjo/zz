@@ -49,6 +49,8 @@ pub const TAG_RESULT_ERR: u32 = 12;
 /// `ZZ_BYTES` (24): byte buffer. Reads go through [`zz_bytes_view`];
 /// construction through [`zz_bytes_new`].
 pub const TAG_BYTES: u32 = 24;
+/// `ZZ_FLAT_STR_ARRAY` (27): flat string array from `str.split`.
+pub const TAG_FLAT_STR_ARRAY: u32 = 27;
 
 impl CValue {
     /// Build a `ZZ_UNIT` value.
@@ -92,6 +94,11 @@ impl CValue {
         (self.tag == TAG_FLOAT).then(|| f64::from_bits(self.payload))
     }
 
+    /// The `ZZ_BOOL` payload as `bool` (`None` for other tags).
+    pub fn as_bool(self) -> Option<bool> {
+        (self.tag == TAG_BOOL).then_some(self.payload != 0)
+    }
+
     /// The `ZZ_INT` payload as `i64` (`None` for other tags).
     pub fn as_i64(self) -> Option<i64> {
         (self.tag == TAG_INT).then_some(self.payload as i64)
@@ -119,6 +126,8 @@ extern "C" {
     pub fn zz_array_new() -> CValue;
     /// Push (clones ARC payloads as needed).
     pub fn zz_array_push(a: *mut c_void, v: CValue);
+    /// Release a flat string array produced by `zz_str_split`.
+    pub fn zz_release_flat_str_array(f: *mut ZzFlatStrArray);
     /// Array header length (null-safe on the C side).
     pub fn zz_array_len(a: *const c_void) -> usize;
     /// Option/Result variant constructors.
@@ -235,5 +244,78 @@ pub fn cvalue_to_str_vec(v: CValue) -> Option<Vec<String>> {
         unsafe { zz_value_release(item) };
         out.push(s);
     }
+    Some(out)
+}
+
+/// Read a `ZZ_ARRAY` of ints into owned Rust ints.
+///
+/// Non-int items become `0` (never fail the whole read on one bad
+/// item); non-arrays yield `None`. Every clone taken through
+/// `zz_array_at` is released after conversion, so no refs leak.
+pub fn cvalue_to_int_vec(v: CValue) -> Option<Vec<i64>> {
+    if v.tag != TAG_ARRAY {
+        return None;
+    }
+    let ptr = v.as_array_ptr()?;
+    let len = unsafe { zz_array_len(ptr) };
+    let mut out = Vec::with_capacity(len.min(1_000_000));
+    for i in 0..len.min(1_000_000) {
+        let mut err: c_int = 0;
+        let item = unsafe { zz_array_at(v, i, &mut err) };
+        debug_assert_eq!(err, 0, "in-range array read must not set err");
+        let val = item.as_i64().unwrap_or(0);
+        unsafe { zz_value_release(item) };
+        out.push(val);
+    }
+    Some(out)
+}
+
+/// Mirror of the C `zz_flat_str_array` struct (see `core.h`).
+#[repr(C)]
+pub struct ZzFlatStrArray {
+    pub refs: usize,
+    pub len: usize,
+    pub total_len: usize,
+    pub pairs: *mut ZzFlatStrPair,
+    pub owned: *mut c_void,
+}
+
+/// Mirror of the C `zz_flat_str_pair` struct (see `core.h`).
+#[repr(C)]
+pub struct ZzFlatStrPair {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+/// Read a `ZZ_FLAT_STR_ARRAY` (from `str.split`) into owned Rust strings.
+///
+/// The VM's `split` returns a flat array of zero-copy string views into
+/// the original buffer; this copies each part out before releasing the
+/// array.
+pub fn cvalue_to_flat_str_vec(v: CValue) -> Option<Vec<String>> {
+    if v.tag != TAG_FLAT_STR_ARRAY {
+        return None;
+    }
+    let arr = unsafe { &*(v.payload as *const ZzFlatStrArray) };
+    if arr.pairs.is_null() {
+        return Some(Vec::new());
+    }
+    let pairs = unsafe { std::slice::from_raw_parts(arr.pairs, arr.len.min(1_000_000)) };
+    let mut out = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        if pair.ptr.is_null() {
+            out.push(String::new());
+            continue;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(pair.ptr, pair.len) };
+        out.push(
+            std::str::from_utf8(bytes)
+                .ok()
+                .unwrap_or_default()
+                .to_string(),
+        );
+    }
+    // Release the flat array (balances the C-side retain from `split`).
+    unsafe { zz_release_flat_str_array(v.payload as *mut ZzFlatStrArray) };
     Some(out)
 }
