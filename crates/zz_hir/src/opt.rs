@@ -190,13 +190,15 @@ fn is_stdlib(name: &str) -> bool {
 }
 
 /// True when the expression contains no control flow, bindings, closures,
-/// `try`/`?` (early return), or break/continue — so moving it into a caller
-/// cannot change which function a `return`/`break`/`continue` exits.
+/// `try`/`?` (early return), break/continue, or calls — so moving it into a
+/// caller cannot change which function a `return`/`break`/`continue` exits
+/// or drop a call-argument coercion recorded on a parameter node.
 fn is_straight_line(e: &Expr) -> bool {
     !expr_any(e, &mut |x| {
         matches!(
             x,
-            Expr::Closure { .. }
+            Expr::Call { .. }
+                | Expr::Closure { .. }
                 | Expr::Block(_)
                 | Expr::If { .. }
                 | Expr::While { .. }
@@ -834,14 +836,41 @@ fn fold_expr(e: &mut Expr) {
             }
         }
         Expr::Field { obj, .. } => fold_expr(obj),
-        Expr::Paren { expr: inner, .. } => {
+        Expr::Paren {
+            expr: inner,
+            span,
+            node_id,
+        } => {
             fold_expr(inner);
-            // Drop parens around a folded literal so the parent op can fold.
-            if matches!(
-                **inner,
-                Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::Str { .. }
-            ) {
-                *e = (**inner).clone();
+            // Drop parens around a folded literal so the parent op can fold,
+            // keeping the paren's span/node id: call-argument coercions are
+            // keyed by the argument node id (which is the paren node).
+            let (span, node_id) = (*span, *node_id);
+            let replacement = match inner.as_ref() {
+                Expr::Int { value, .. } => Some(Expr::Int {
+                    value: *value,
+                    span,
+                    node_id,
+                }),
+                Expr::Float { value, .. } => Some(Expr::Float {
+                    value: *value,
+                    span,
+                    node_id,
+                }),
+                Expr::Str { value, .. } => Some(Expr::Str {
+                    value: value.clone(),
+                    span,
+                    node_id,
+                }),
+                Expr::Bool { value, .. } => Some(Expr::Bool {
+                    value: *value,
+                    span,
+                    node_id,
+                }),
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                *e = replacement;
             }
         }
         Expr::Range { start, end, .. } => {
@@ -1144,6 +1173,76 @@ mod tests {
         );
         let inlineable = compute_inlineable(&tp, &reach(&["count", "main"]));
         assert!(!inlineable.contains_key("count"));
+    }
+
+    #[test]
+    fn function_with_call_body_is_not_inlined() {
+        let tp = tp_from(
+            "func helper(x: int) -> int { return x }\nfunc wrap(x: int) -> int { return helper(x) }\nfunc main() { println(wrap(1)) }",
+        );
+        let inlineable = compute_inlineable(&tp, &reach(&["helper", "wrap", "main"]));
+        assert!(!inlineable.contains_key("wrap"));
+    }
+
+    #[test]
+    fn dropped_paren_keeps_argument_node_id() {
+        let mut tp = tp_from("x := (1 + 2)");
+        let Stmt::Decl { value, .. } = &tp.program.stmts[0] else {
+            panic!("expected top-level decl");
+        };
+        let Expr::Paren { node_id, .. } = value else {
+            panic!("expected paren, got {value:?}");
+        };
+        let paren_id = *node_id;
+        optimize(&mut tp, &ReachableSet::default(), OptLevel::Inline);
+        let Stmt::Decl { value, .. } = &tp.program.stmts[0] else {
+            panic!("expected top-level decl");
+        };
+        assert_eq!(const_int(value), Some(3));
+        assert_eq!(
+            value.node_id(),
+            paren_id,
+            "folding must preserve the paren node id used for coercion lookups"
+        );
+    }
+
+    #[test]
+    fn folded_paren_argument_keeps_coercion_resolution() {
+        let mut tp =
+            tp_from("func f(x: float) -> float { return x }\nfunc main() { println(f((1))) }");
+        let Stmt::Func { body, .. } = &tp.program.stmts[1] else {
+            panic!("expected main func");
+        };
+        let Stmt::Expr(Expr::Call { args, .. }) = &body.stmts[0] else {
+            panic!("expected println call");
+        };
+        let Expr::Call { args: f_args, .. } = &args[0] else {
+            panic!("expected f call");
+        };
+        let Expr::Paren { node_id, .. } = &f_args[0] else {
+            panic!("expected paren argument, got {:?}", f_args[0]);
+        };
+        let paren_id = *node_id;
+        assert!(matches!(
+            tp.resolutions.get(&paren_id),
+            Some(Resolution::Coercion { .. })
+        ));
+        optimize(&mut tp, &reach(&["f", "main"]), OptLevel::Inline);
+        let Stmt::Func { body, .. } = &tp.program.stmts[1] else {
+            panic!("expected main func");
+        };
+        let Stmt::Expr(Expr::Call { args, .. }) = &body.stmts[0] else {
+            panic!("expected println call");
+        };
+        let Expr::Call { args: f_args, .. } = &args[0] else {
+            panic!("expected f call");
+        };
+        assert!(matches!(f_args[0], Expr::Int { .. }), "got {:?}", f_args[0]);
+        assert_eq!(f_args[0].node_id(), paren_id);
+        assert!(matches!(
+            tp.resolutions.get(&paren_id),
+            Some(Resolution::Coercion { .. })
+        ));
     }
 
     #[test]
