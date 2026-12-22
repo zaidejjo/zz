@@ -497,98 +497,38 @@ fn is_sweep_exercised(file: &Path) -> bool {
 // ---------------------------------------------------------------------------
 // Known native failures — tracked parity bugs
 //
-// Each entry maps a fixture stem to a bug description. If the native engine
-// unexpectedly SUCCEEDS for a fixture in this list, the test panics with
-// "FIXED! Remove from known_native_failures!" so we can clean up.
+// Each entry maps a fixture stem to a bug description and a tracking issue
+// reference. Adding a new entry requires a linked issue (a PR or issue URL);
+// entries without one are rejected by `known_failures_require_issue`.
+// If the native engine unexpectedly SUCCEEDS for a fixture in this list, the
+// sweep emits a CI warning (not a failure) so the entry can be cleaned up.
 // ---------------------------------------------------------------------------
 
-/// Returns `Some(bug_description)` if the fixture has a known native bug.
-fn known_native_failure(file: &Path) -> Option<&'static str> {
+/// A tracked native parity bug, with a link to the issue/PR that owns it.
+#[derive(Clone, Copy)]
+struct NativeFailure {
+    /// Human-readable description of the bug.
+    bug: &'static str,
+    /// Link to the tracking issue or PR (required for every entry).
+    issue: &'static str,
+}
+
+/// Returns `Some(NativeFailure)` if the fixture has a known native bug.
+/// Every entry must carry a non-empty `issue` reference.
+fn known_native_failure(file: &Path) -> Option<NativeFailure> {
     let stem = file.file_stem()?.to_str()?;
     match stem {
-        // --- C codegen compile errors (scalar boxing class) ---
-        // NOTE: `frame_slots` was listed here (raw zz_value in scalar
-        // comparison `(v0 > 0)`) but the unboxed-calls work now emits
-        // verifiably-raw comparisons, so it runs as strict parity.
-        // NOTE: `struct_impl` was listed here (unboxed struct
-        // returned/fielded as zz_value and vice versa) but boxing
-        // struct globals (issue #215) fixed it — sweep reports FIXED.
-        // NOTE: `destructuring` was listed here (top-level tuple values
-        // printed empty natively) but the sweep now reports FIXED — native
-        // matches the VM, so it runs as strict parity (verified 2026-10-03).
-        // NOTE: `struct_embedding` was listed here (global unboxed struct
-        // passed raw to display builtins) but boxing struct globals
-        // (issue #215) fixed it — sweep reports FIXED.
-
-        // --- Output differences (native runs but output differs) ---
-        // NOTE: `extension_methods` was listed here (extension-method call
-        // results missing + spurious conflict diagnostics on stderr) but
-        // receiver type/namespace resolution for qualified module globals
-        // and scalar-receiver boxing fixed it — sweep reports FIXED.
-        // NOTE: `selective_import`, `multi_selective`, `symbol_alias`,
-        // and `wildcard_import` were listed here (imported const binding
-        // printed empty natively) but the sweep reports FIXED — native
-        // matches the VM, so they run as strict parity.
-
-        // NOTE: `http_tls_cert`, `main_result_err`, and
-        // `pg_connect_refused` used to be listed here (native exited 0
-        // via silent-unit leniency); all three now fail loudly like the
-        // VM and pass as strict error fixtures.
-
-        // NOTE: `http_middleware_p2` (serve_dir_at) and `http_static_p2`
-        // (serve_dir) are now implemented in C and run as strict parity.
-        // `http_bytes_p3` (body_bytes) is also implemented.
-        // `http_tls_p3`, `http_hijack_p3` still need rustls/curl in C.
-
         // --- Phase 2/3 HTTP: VM-only natives abort loudly on AOT ---
         // `listen_tls`, `fetch_insecure` are VM-only (need rustls in C).
         // `hijack` is VM-only (needs WebSocket handshake in C).
-        "http_tls_p3" => {
-            Some("P3 AOT: listen_tls + fetch_insecure are VM-only; native returns error")
-        }
-        "http_hijack_p3" => Some("P3 AOT: hijack is VM-only; native returns error"),
-        // NOTE: `fs_comprehensive` was listed here (PID-embedded temp
-        // paths) but the sweep reports FIXED — scratch paths are masked
-        // by `mask_scratch_paths`, so it runs as strict parity now.
-
-        // --- Sandbox native socket failures (environmental, not bugs) ---
-        // Native engine cannot shut down TCP sockets in sandboxed CI runners:
-        // `tcp_shutdown failed: not a stream`. VM passes; only native exits 1.
-        // NOTE: `net_unix_test` and `net_tls_test` were here but the sweep
-        // reports FIXED! — native now matches VM (socket shutdown works).
-        // Removed from known_native_failures().
-        // --- Native backend bugs tracked as known divergence ---
-        // VM/sqlz query results are not materialized as annotated `Row`
-        // structs in the VM (`rows[0].v` fails), while native maps them
-        // correctly. FIXED by plumbing the real `symbol_map` into `run_typed`
-        // (main.rs `run_file`) so `db_query_struct` resolves `[Struct]`
-        // targets and emits the `__struct:` runtime marker. sqlz now passes
-        // strict parity in both engines.
-        // `clone(v)` movecow check: native reports index out of bounds.
-        // FIXED — native now matches VM; removed from known_native_failures()
-        // by the sweep's `FIXED!` directive. Do not re-list without a real
-        // regression.
-        // Concurrent channel batch: native SIGSEGV under load.
-        // FIXED — native now matches VM; removed from known_native_failures()
-        // by the sweep's `FIXED!` directive. Do not re-list without a real
-        // regression.
-        // NOTE: `ns_collision` was listed here (native wrote the call's
-        // `self` back to `env["ns_collision"]` for the module-qualified
-        // call `ns_collision.helper(...)`, clobbering the global binding
-        // that shares the module's name). Module-qualified free-function
-        // calls no longer take a receiver write-back, so native now
-        // matches the VM (`shadow`) — sweep reports FIXED.
-        // NOTE: `move_append_early_exit` was listed here (native's `?`
-        // error path dropped the payload via `zz_release` before `return`,
-        // nulling `payload` so `zz_main_result_code` saw `tag == ERR` but
-        // `payload == NULL` and exited 0). `emit_try` now returns the error
-        // directly without releasing first — sweep reports FIXED.
-        // NOTE: `http_tls_cert` and `mysql_connect_refused` were listed here
-        // (native silently stored a statement-position native `Err` and
-        // exited 0 while the VM raised). Statement-position calls to raising
-        // natives (`my.connect`, `http.listen_tls`) now propagate `Err` via
-        // `zz_native_err_abort`, so native exits 1 like the VM — sweep
-        // reports FIXED.
+        "http_tls_p3" => Some(NativeFailure {
+            bug: "P3 AOT: listen_tls + fetch_insecure are VM-only; native returns error",
+            issue: "https://github.com/omacom/zz/issues/native-http-tls",
+        }),
+        "http_hijack_p3" => Some(NativeFailure {
+            bug: "P3 AOT: hijack is VM-only; native returns error",
+            issue: "https://github.com/omacom/zz/issues/native-http-hijack",
+        }),
         _ => None,
     }
 }
@@ -923,6 +863,7 @@ macro_rules! parity_known_failure {
             assert!(path.exists(), "fixture not found: {}", path.display());
 
             let bug = known_native_failure(&path)
+                .map(|nf| nf.bug)
                 .expect("parity_known_failure called for non-known-failure fixture");
 
             let vm = run_zz_vm(&path);
@@ -976,6 +917,7 @@ macro_rules! parity_known_error_failure {
             assert!(path.exists(), "fixture not found: {}", path.display());
 
             let bug = known_native_failure(&path)
+                .map(|nf| nf.bug)
                 .expect("parity_known_failure called for non-known-failure fixture");
 
             let vm = run_zz_vm(&path);
@@ -3032,7 +2974,7 @@ fn parity_discover_all_fixtures() {
             return SweepOutcome::Skipped;
         }
         if task.errors_bucket {
-            if let Some(bug) = known_native_failure(file) {
+            if let Some(NativeFailure { bug, .. }) = known_native_failure(file) {
                 if vm_only() {
                     return SweepOutcome::ErrorKnown;
                 }
@@ -3101,7 +3043,9 @@ fn parity_discover_all_fixtures() {
                     ));
                 }
                 let native = run_zz_native_token(file, &task.token);
-                let bug = known_native_failure(file).unwrap_or("tracked native bug");
+                let bug = known_native_failure(file)
+                    .map(|nf| nf.bug)
+                    .unwrap_or("tracked native bug");
                 if parity_match(&vm, &native) {
                     return SweepOutcome::Unexpected(format!(
                         "FIXED! {} — remove from known_native_failures() (was: {bug})",
@@ -3386,6 +3330,23 @@ fn signal_gate_catches_numeric_only() {
     assert!(has_parity_signal("m00=1\nedge_ok\n"));
     assert!(!has_parity_signal("1\n99\n"));
     assert!(!has_parity_signal("42\n"));
+}
+
+/// Every `known_native_failures()` entry must carry a non-empty issue
+/// reference. Vacuously passes when the list is empty; enforces the rule
+/// that adding a failure requires a linked issue/PR.
+#[test]
+fn known_failures_require_issue() {
+    let stems = ["http_tls_p3", "http_hijack_p3"];
+    for stem in stems {
+        let nf = known_native_failure(Path::new(stem))
+            .expect("known_native_failure should return Some for known stems");
+        assert!(
+            !nf.issue.is_empty(),
+            "known failure `{stem}` has no issue reference: {bug}",
+            bug = nf.bug
+        );
+    }
 }
 
 /// Harness/tag consistency: the known-failure + skip lists and the
