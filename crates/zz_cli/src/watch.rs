@@ -610,7 +610,7 @@ pub fn check_watch(
     features: &zz_pm::manifest::FeatureSelection,
     flags: WatchFlags,
 ) -> Result<(), String> {
-    use crate::check_or_fix_path;
+    use crate::commands::check_fix::check_or_fix_path;
 
     let raw = path_arg.as_deref().unwrap_or(".");
     let base = std::path::PathBuf::from(raw);

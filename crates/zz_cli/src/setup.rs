@@ -191,7 +191,15 @@ pub fn detect_shell() -> &'static str {
         "zsh" => "zsh",
         "fish" => "fish",
         "powershell" | "pwsh" => "powershell",
-        _ => "bash",
+        _ => {
+            // On Windows, $SHELL is typically unset; default to PowerShell
+            // so `zz completion` works out of the box.
+            if cfg!(windows) {
+                "powershell"
+            } else {
+                "bash"
+            }
+        }
     }
 }
 

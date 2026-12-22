@@ -268,6 +268,10 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         // time
         "std.time.now_ms" => Some("zz_time_now_ms"),
         "std.time.sleep_ms" => Some("zz_time_sleep_ms"),
+        "std.time.now_nanos" => Some("zz_time_now_nanos"),
+        "std.time.now_micros" => Some("zz_time_now_micros"),
+        "std.time.monotonic_nanos" => Some("zz_time_monotonic_nanos"),
+        "std.time.sleep_micros" => Some("zz_time_sleep_micros"),
         // net tcp
         // net tcp — canonical spellings only.
         "std.net.tcp_connect" => Some("zz_tcp_connect"),
@@ -308,6 +312,24 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.net.tls_peer_addr" => Some("zz_tls_peer_addr"),
         "std.net.tls_listen" => Some("zz_tls_listen"),
         "std.net.tls_accept" => Some("zz_tls_accept"),
+        // regexp
+        "std.regexp.compile" => Some("zz_regexp_compile"),
+        "std.regexp.is_match" => Some("zz_regexp_is_match"),
+        "std.regexp.find" => Some("zz_regexp_find"),
+        "std.regexp.replace_all" => Some("zz_regexp_replace_all"),
+        "std.regexp.captures" => Some("zz_regexp_captures"),
+        // net unix
+        "std.net.unix_connect" => Some("zz_unix_connect"),
+        "std.net.unix_listen" => Some("zz_unix_listen"),
+        "std.net.unix_accept" => Some("zz_unix_accept"),
+        "std.net.unix_listener_close" => Some("zz_unix_listener_close"),
+        "std.net.unix_write" => Some("zz_unix_write"),
+        "std.net.unix_write_bytes" => Some("zz_unix_write_bytes"),
+        "std.net.unix_read" => Some("zz_unix_read"),
+        "std.net.unix_read_bytes" => Some("zz_unix_read_bytes"),
+        "std.net.unix_read_exact" => Some("zz_unix_read_exact"),
+        "std.net.unix_read_line" => Some("zz_unix_read_line"),
+        "std.net.unix_close" => Some("zz_unix_close"),
         // net connection methods.
         "std.net.peer_addr" => Some("zz_tcp_peer_addr"),
         "std.net.local_addr" => Some("zz_tcp_local_addr"),

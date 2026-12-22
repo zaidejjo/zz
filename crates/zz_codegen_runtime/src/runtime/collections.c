@@ -761,6 +761,26 @@ size_t zz_dict_len(const zz_dict *d) {
     return d ? d->len : 0;
 }
 
+zz_value zz_dict_get_val(zz_value d, zz_value key, int *err) {
+    *err = 0;
+    if (d.tag != ZZ_DICT || !d.dict) { *err = 1; return zz_unit(); }
+    return zz_dict_get(d.dict, key, err);
+}
+
+zz_value zz_dict_entries(zz_value d, int *err) {
+    *err = 0;
+    if (d.tag != ZZ_DICT || !d.dict) { *err = 1; return zz_unit(); }
+    zz_dict *dict = d.dict;
+    zz_value out = zz_array_new();
+    for (size_t i = 0; i < dict->len; i++) {
+        zz_value pair = zz_array_new();
+        zz_array_push(pair.arr, zz_clone(dict->entries[i].key));
+        zz_array_push(pair.arr, zz_clone(dict->entries[i].val));
+        zz_array_push(out.arr, pair);
+    }
+    return out;
+}
+
 void zz_dict_reserve(zz_value d, size_t hint, int *err) {
     *err = 0;
     if (d.tag != ZZ_DICT || !d.dict) {

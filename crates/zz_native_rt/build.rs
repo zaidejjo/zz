@@ -45,8 +45,6 @@ fn main() {
     // `RUNTIME_H` and `RUNTIME_C` are already `include_str!` of generated
     // single-TU files whose quoted `#include "..."` directives were removed
     // by `zz_codegen_runtime`'s build.rs, so no stripping is needed here.
-    // The C runtime defines its own `main()` which would conflict with the
-    // VM binary's entry point. Strip it out for VM linking.
     let stripped = strip_main_function(&combined);
     let out =
         std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("zz_rt.c");

@@ -44,8 +44,17 @@ void zz_cabi_missing(void) { abort(); }
 #pragma comment(linker, "/alternatename:zz_bytes_new=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_bytes_view=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_value_release=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_vbox_release=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_vbox_take=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_dict_new=zz_cabi_missing")
 #pragma comment(linker, "/alternatename:zz_index_set=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_db_release_handle=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_release_file_handle=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_closure_release=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_values_equal=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_db_retain_handle=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_time_now_ms=zz_cabi_missing")
+#pragma comment(linker, "/alternatename:zz_time_sleep_ms=zz_cabi_missing")
 
 #else /* GNU-compatible Windows toolchains (weak definitions) */
 
@@ -65,7 +74,45 @@ ZZ_CABI_FALLBACK(zz_str_view)
 ZZ_CABI_FALLBACK(zz_bytes_new)
 ZZ_CABI_FALLBACK(zz_bytes_view)
 ZZ_CABI_FALLBACK(zz_value_release)
+ZZ_CABI_FALLBACK(zz_vbox_release)
+ZZ_CABI_FALLBACK(zz_vbox_take)
 ZZ_CABI_FALLBACK(zz_dict_new)
 ZZ_CABI_FALLBACK(zz_index_set)
+
+// Proper-signature weak stubs for core.c-only symbols referenced by
+// collections.c's zz_release(). Only ever hit if collections.c is linked
+// without core.c — abort loudly so it's caught rather than silently UB.
+void zz_db_release_handle(void *db) __attribute__((weak));
+void zz_db_release_handle(void *db) { (void)db; abort(); }
+
+void zz_release_file_handle(void *v) __attribute__((weak));
+void zz_release_file_handle(void *v) { (void)v; abort(); }
+
+void zz_closure_release(void *v) __attribute__((weak));
+void zz_closure_release(void *v) { (void)v; abort(); }
+
+// Proper-signature weak stubs for time functions. Return unit instead of
+// aborting so the VM can actually call time.now_ms()/time.sleep_ms() when
+// core.c isn't linked. These are overridden by strong core.c definitions
+// at link time when the full C runtime is present.
+struct zz_value { unsigned tag; unsigned pad; unsigned long long payload; };
+typedef struct zz_value zz_value;
+
+static zz_value zz_unit_stub() {
+    zz_value v = {0, 0, 0}; // TAG_UNIT = 0
+    return v;
+}
+
+zz_value zz_time_now_ms(zz_value unused, int *err) __attribute__((weak));
+zz_value zz_time_now_ms(zz_value unused, int *err) {
+    (void)unused; (void)err;
+    return zz_unit_stub();
+}
+
+zz_value zz_time_sleep_ms(zz_value ms, int *err) __attribute__((weak));
+zz_value zz_time_sleep_ms(zz_value ms, int *err) {
+    (void)ms; (void)err;
+    return zz_unit_stub();
+}
 
 #endif

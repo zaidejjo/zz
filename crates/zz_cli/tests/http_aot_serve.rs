@@ -35,15 +35,17 @@ func main() {
 }
 "#;
 
-/// Skip helper: native backend needs Linux (fork+epoll) and a C toolchain.
-/// Windows is unsupported (POSIX C runtime); skip via `native_unsupported()`.
+/// Skip helper: native backend needs a poll/epoll-capable C runtime and
+/// a C toolchain. Linux uses epoll, macOS uses poll, Windows uses a
+/// single-threaded blocking accept loop.
 fn require_native_serve() -> bool {
-    if std::env::consts::OS != "linux" {
-        eprintln!("skip: AOT serve tests need Linux (fork+epoll)");
+    let os = std::env::consts::OS;
+    if os != "linux" && os != "macos" && os != "windows" {
+        eprintln!("skip: AOT serve tests need Linux/macOS/Windows (poll/epoll)");
         return false;
     }
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend unsupported (ZZ_SKIP_NATIVE=1)");
         return false;
     }
     true
@@ -83,8 +85,12 @@ fn aot_server_bin() -> PathBuf {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        // `zz build <dir>/srv.zz` (standalone) publishes to `<dir>/srv`.
-        let bin = dir.join("srv");
+        // `zz build <dir>/srv.zz` (standalone) publishes to `<dir>/srv`
+        // (`.exe` on Windows).
+        let mut bin = dir.join("srv");
+        if cfg!(windows) {
+            bin.set_extension("exe");
+        }
         assert!(bin.exists(), "built binary missing: {}", bin.display());
         bin
     })
@@ -112,7 +118,13 @@ fn start_server() -> Server {
         // path (spawn fails with ETXTBSY "Text file busy"). pid + counter
         // makes every attempt's copy exclusive.
         let uniq = SERVER_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let bin = base.with_extension(format!("t{port}.{}-{uniq}", std::process::id()));
+        // Preserve `.exe` on Windows so `Command::new` can execute it.
+        let mut bin = base.clone();
+        if cfg!(windows) {
+            bin.set_extension(format!("t{port}.{}-{uniq}.exe", std::process::id()));
+        } else {
+            bin.set_extension(format!("t{port}.{}-{uniq}", std::process::id()));
+        }
         std::fs::copy(&base, &bin).expect("copy AOT server");
         #[cfg(unix)]
         {
@@ -179,10 +191,19 @@ fn start_server() -> Server {
 /// Kill leftover fork workers by exact binary path (unique per test).
 /// Best-effort: only matches this test's server family.
 fn kill_family(bin: &std::path::Path) {
-    let _ = Command::new("pkill")
-        .arg("-f")
-        .arg(format!("^{}$", bin.display()))
-        .output();
+    if cfg!(windows) {
+        // taskkill /IM matches by image name (filename only).
+        let _ = Command::new("taskkill")
+            .arg("/F")
+            .arg("/IM")
+            .arg(bin.file_name().unwrap())
+            .output();
+    } else {
+        let _ = Command::new("pkill")
+            .arg("-f")
+            .arg(format!("^{}$", bin.display()))
+            .output();
+    }
 }
 
 impl Drop for Server {

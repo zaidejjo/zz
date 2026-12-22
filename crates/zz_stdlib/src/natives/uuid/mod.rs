@@ -85,19 +85,22 @@ pub(crate) fn uuid_parse(
         // cv.payload points to the boxed inner CValue.
         11 => {
             // SAFETY: payload is a pointer to a boxed inner CValue we own.
+            // Convert the inner value to a String BEFORE releasing the box,
+            // otherwise zz_vbox_release frees the inner CValue's Arc<String>
+            // first and cvalue_to_string reads dangling memory.
             let inner = unsafe { *(cv.payload as *mut CValue) };
+            let inner_s = cvalue_to_string(inner).unwrap_or_default();
             // SAFETY: balances the boxed variant inner value.
             unsafe { zz_vbox_release(cv.payload as *mut CValue) };
-            let inner_s = cvalue_to_string(inner).unwrap_or_default();
             Ok(Value::Result(Box::new(Ok(Value::Str(inner_s.into())))))
         }
         // ZZ_RESULT_ERR with inner string payload boxed.
         12 => {
             // SAFETY: payload is a pointer to a boxed inner CValue we own.
             let inner = unsafe { *(cv.payload as *mut CValue) };
+            let inner_s = cvalue_to_string(inner).unwrap_or_default();
             // SAFETY: balances the boxed variant inner value.
             unsafe { zz_vbox_release(cv.payload as *mut CValue) };
-            let inner_s = cvalue_to_string(inner).unwrap_or_default();
             Ok(Value::Result(Box::new(Err(Value::Str(inner_s.into())))))
         }
         _ => Err(EvalError::new(

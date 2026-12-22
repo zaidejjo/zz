@@ -36,6 +36,9 @@ pub const TAG_FLOAT: u32 = 2;
 pub const TAG_BOOL: u32 = 3;
 pub const TAG_STR: u32 = 4;
 pub const TAG_ARRAY: u32 = 5;
+/// `ZZ_DICT` (6): dict payload is a boxed `zz_dict` pointer.
+pub const TAG_DICT: u32 = 6;
+
 /// `ZZ_OPTION_NONE` (10): constructed directly — no linkable `none`
 /// constructor exists, and the payload is always zero.
 pub const TAG_OPTION_NONE: u32 = 10;
@@ -123,6 +126,18 @@ extern "C" {
     pub fn zz_value_release(v: CValue);
     /// Release a boxed `zz_value` owned by a variant payload (`Zz_box`).
     pub fn zz_vbox_release(payload: *mut CValue);
+    /// Value equality comparison (core.c-only symbol).
+    pub fn zz_values_equal(a: CValue, b: CValue) -> c_int;
+    /// Retain a db handle (core.c-only symbol).
+    pub fn zz_db_retain_handle(db: *mut c_void);
+    /// Get a dict value by key (external symbol).
+    pub fn zz_dict_get_val(d: CValue, key: CValue, err: *mut c_int) -> CValue;
+    /// Return dict entries as an array of [key, value] pairs (external symbol).
+    pub fn zz_dict_entries(d: CValue, err: *mut c_int) -> CValue;
+    /// Current time in ms (core.c-only symbol).
+    pub fn zz_time_now_ms(unused: CValue, err: *mut c_int) -> CValue;
+    /// Sleep for ms (core.c-only symbol).
+    pub fn zz_time_sleep_ms(ms: CValue, err: *mut c_int) -> CValue;
 }
 
 /// Build a `ZZ_STR` from Rust bytes via the runtime allocator.
