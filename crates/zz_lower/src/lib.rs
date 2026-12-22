@@ -105,7 +105,7 @@ pub struct LoweredC {
     /// that object (`-u`). The type scan is sound — there is no `Any` /
     /// dynamic type, and JSON values print through their own (already
     /// agreeing) stringify path, never float Display.
-    pub needs_float_fmt: bool,
+    pub needs_float_runtime: bool,
     /// True when reachable natives lower to curl-backed C client calls:
     /// the link must add `-lcurl`. Server/route-only programs skip it.
     pub needs_curl: bool,
@@ -137,7 +137,7 @@ impl LoweredC {
             opts,
             self.needs_native_rt,
             self.needs_pg_link,
-            self.needs_float_fmt,
+            self.needs_float_runtime,
             self.needs_curl,
             self.needs_sqlite,
         );
@@ -160,8 +160,8 @@ fn merge_link_needs(
     opts.sqlite_link |= sqlite;
 }
 
-/// Whether the program must link the Rust-core float formatter
-/// (`zz_float_format_raw`).
+/// Whether the program needs float runtime support (links the Rust-core
+/// float formatter `zz_float_format_raw`).
 ///
 /// A naive scan over [`zz_hir::TypedProgram`] is *sound* but far too
 /// broad: the merged program carries every precompiled stdlib signature
@@ -181,7 +181,7 @@ fn merge_link_needs(
 /// conservative on purpose: the value may flow to a Display site that
 /// this cheap analysis does not follow. False positives cost a staticlib
 /// link; false negatives break `println(1.0)`, so we bias to safe.
-pub(crate) fn needs_float_fmt(
+pub(crate) fn needs_float_runtime(
     tp: &zz_hir::TypedProgram,
     reachable_funcs: &std::collections::HashSet<String>,
 ) -> bool {
@@ -1035,7 +1035,7 @@ impl Lowerer {
             source,
             needs_native_rt,
             needs_pg_link: zz_codegen_ffi::needs_pg_link(&expanded_natives),
-            needs_float_fmt: needs_float_fmt(&self.tp, &self.reachable_funcs),
+            needs_float_runtime: needs_float_runtime(&self.tp, &self.reachable_funcs),
             needs_curl: zz_codegen_ffi::needs_curl_link(&expanded_natives),
             needs_sqlite: zz_codegen_ffi::needs_sqlite_link(&expanded_natives),
             unimplemented_natives: self.unimplemented_natives.borrow().clone(),
@@ -1327,7 +1327,7 @@ mod link_need_tests {
             source: String::new(),
             needs_native_rt: needs[0],
             needs_pg_link: needs[1],
-            needs_float_fmt: needs[2],
+            needs_float_runtime: needs[2],
             needs_curl: needs[3],
             needs_sqlite: needs[4],
             unimplemented_natives: Vec::new(),
@@ -1369,7 +1369,7 @@ mod link_need_tests {
             entry_ns: "main".to_string(),
             needs_native_rt: true,
             needs_pg_link: true,
-            needs_float_fmt: true,
+            needs_float_runtime: true,
             needs_curl: true,
             needs_sqlite: true,
             unimplemented_natives: Vec::new(),
@@ -1397,7 +1397,7 @@ mod link_need_tests {
         );
     }
 
-    /// Build a minimal [`TypedProgram`] for `needs_float_fmt` tests.
+    /// Build a minimal [`TypedProgram`] for `needs_float_runtime` tests.
     fn test_tp(
         types: Vec<(&'static str, u32, zz_checker::Type)>,
         bindings: Vec<(&'static str, zz_checker::Type)>,
@@ -1466,58 +1466,58 @@ mod link_need_tests {
     }
 
     #[test]
-    fn needs_float_fmt_int_only_is_false() {
+    fn needs_float_runtime_int_only_is_false() {
         let (tp, reach) = test_tp(
             vec![("main", 0, zz_checker::Type::Int)],
             vec![],
             vec![("main", zz_checker::Type::Int)],
         );
-        assert!(!super::needs_float_fmt(&tp, &reach));
+        assert!(!super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_float_local_is_true() {
+    fn needs_float_runtime_float_local_is_true() {
         let (tp, reach) = test_tp(
             vec![("main", 0, zz_checker::Type::Float)],
             vec![],
             vec![("main", zz_checker::Type::Unit)],
         );
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_reachable_float_return_is_true() {
+    fn needs_float_runtime_reachable_float_return_is_true() {
         let (tp, reach) = test_tp(vec![], vec![], vec![("math.pow", zz_checker::Type::Float)]);
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_unreachable_float_return_is_false() {
+    fn needs_float_runtime_unreachable_float_return_is_false() {
         let (tp, _reach) = test_tp(vec![], vec![], vec![("unused", zz_checker::Type::Float)]);
         let reach: std::collections::HashSet<String> = std::collections::HashSet::new();
-        assert!(!super::needs_float_fmt(&tp, &reach));
+        assert!(!super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_json_binding_is_true() {
+    fn needs_float_runtime_json_binding_is_true() {
         let (tp, reach) = test_tp(
             vec![],
             vec![("j", zz_checker::Type::Json)],
             vec![("main", zz_checker::Type::Unit)],
         );
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_json_signature_alone_is_false() {
+    fn needs_float_runtime_json_signature_alone_is_false() {
         // `json.parse`-like: returns Json but no float is formatted unless
         // a Json-typed value is actually bound/printed.
         let (tp, reach) = test_tp(vec![], vec![], vec![("json.parse", zz_checker::Type::Json)]);
-        assert!(!super::needs_float_fmt(&tp, &reach));
+        assert!(!super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_float_array_is_true() {
+    fn needs_float_runtime_float_array_is_true() {
         let (tp, reach) = test_tp(
             vec![(
                 "main",
@@ -1527,7 +1527,7 @@ mod link_need_tests {
             vec![],
             vec![("main", zz_checker::Type::Unit)],
         );
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 }
 

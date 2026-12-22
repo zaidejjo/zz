@@ -59,7 +59,7 @@ fn native_run(src: &str) -> (i32, String) {
     std::fs::create_dir_all(&tmp).unwrap();
     let bin = native_bin(&tmp, "zz_out");
     let mut opts = BuildOptions::dev();
-    // Tests need full float support to match VM behavior. needs_float_fmt is
+    // Tests need full float support to match VM behavior. needs_float_runtime is
     // intentionally conservative and misses floats embedded inside JSON
     // values that json.pretty formats via zz_canonical_double at runtime;
     // mirror the chunk backend (zz_build/src/lib.rs) and link unconditionally.
@@ -914,7 +914,7 @@ func main() {
     std::fs::create_dir_all(&tmp).unwrap();
     let bin = native_bin(&tmp, "zz_out");
     let mut opts = BuildOptions::dev();
-    // Tests need full float support to match VM behavior. needs_float_fmt is
+    // Tests need full float support to match VM behavior. needs_float_runtime is
     // intentionally conservative and misses floats embedded inside JSON
     // values that json.pretty formats via zz_canonical_double at runtime;
     // mirror the chunk backend (zz_build/src/lib.rs) and link unconditionally.
@@ -969,7 +969,7 @@ func main() {
     std::fs::create_dir_all(&tmp).unwrap();
     let bin = native_bin(&tmp, "zz_out");
     let mut opts = BuildOptions::dev();
-    // Tests need full float support to match VM behavior. needs_float_fmt is
+    // Tests need full float support to match VM behavior. needs_float_runtime is
     // intentionally conservative and misses floats embedded inside JSON
     // values that json.pretty formats via zz_canonical_double at runtime;
     // mirror the chunk backend (zz_build/src/lib.rs) and link unconditionally.
@@ -1673,7 +1673,7 @@ func main() {
     std::fs::create_dir_all(&tmp).unwrap();
     let bin = native_bin(&tmp, "zz_out");
     let mut opts = BuildOptions::dev();
-    // Tests need full float support to match VM behavior. needs_float_fmt is
+    // Tests need full float support to match VM behavior. needs_float_runtime is
     // intentionally conservative and misses floats embedded inside JSON
     // values that json.pretty formats via zz_canonical_double at runtime;
     // mirror the chunk backend (zz_build/src/lib.rs) and link unconditionally.
