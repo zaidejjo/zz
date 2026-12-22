@@ -56,3 +56,111 @@ fn undefined_var_has_code_1() {
         r.errors
     );
 }
+
+/// `@lint(allow = match)` suppresses redundant-arm warnings inside the
+/// decorated body only; a plain function immediately after still warns.
+#[test]
+fn lint_allow_suppresses_redundant_arm_inside_body_only() {
+    let src = r#"
+@lint(allow = "match")
+func a(x: int) -> int {
+    match x {
+        1 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+
+func b(x: int) -> int {
+    match x {
+        1 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+"#;
+    let r = check_src(src);
+    // decorated `a` suppresses the redundant-arm warning; plain `b` still warns
+    let count = r
+        .errors
+        .iter()
+        .filter(|e| e.message.contains("unreachable match arm"))
+        .count();
+    assert_eq!(
+        count, 1,
+        "only the plain function warns about redundant arm, got {count}"
+    );
+}
+
+/// `@lint(deny = match)` upgrades a redundant match arm to a hard error.
+#[test]
+fn lint_deny_upgrades_redundant_arm_to_error() {
+    let src = r#"
+@lint(deny = "match")
+func f(x: int) -> int {
+    match x {
+        1 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+"#;
+    let r = check_src(src);
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("unreachable match arm")),
+        "redundant arm should be an error under @lint(deny = match), got: {r:?}"
+    );
+}
+
+/// `@lint` levels do not leak between declarations: `deny` on the first
+/// function does not change the default `Warn` of the second.
+#[test]
+fn lint_levels_do_not_leak_between_declarations() {
+    let src = r#"
+@lint(deny = "match")
+func a(x: int) -> int {
+    match x {
+        1 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+
+func b(x: int) -> int {
+    match x {
+        1 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+"#;
+    let r = check_src(src);
+    // `a`: redundant arm is an error (Deny)
+    let error_count = r
+        .errors
+        .iter()
+        .filter(|e| {
+            e.message.contains("unreachable match arm")
+                && e.severity == zz_diag_core::Severity::Error
+        })
+        .count();
+    assert_eq!(
+        error_count, 1,
+        "only the @lint(deny=match) function errors, got {error_count}"
+    );
+    // `b`: redundant arm is only a warning (default Warn)
+    let warning_count = r
+        .errors
+        .iter()
+        .filter(|e| {
+            e.message.contains("unreachable match arm")
+                && e.severity == zz_diag_core::Severity::Warning
+        })
+        .count();
+    assert_eq!(
+        warning_count, 1,
+        "plain function still warns, got {warning_count}"
+    );
+}

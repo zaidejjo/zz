@@ -4424,14 +4424,15 @@ impl TypeCheckOps for Checker {
     }
 
     fn check_func_body(&mut self, stmt: &Stmt, sig: &FuncSig) {
-        let (name, params, body, ret_ty) = match stmt {
+        let (name, params, body, ret_ty, decorators) = match stmt {
             Stmt::Func {
                 name,
                 params,
                 body,
                 ret,
+                decorators,
                 ..
-            } => (name, params, body, ret.as_ref()),
+            } => (name, params, body, ret.as_ref(), decorators),
             _ => {
                 let mut diag = DiagKind::NestedFunctionNotSupported {
                     span: stmt.span(),
@@ -4474,7 +4475,79 @@ impl TypeCheckOps for Checker {
             &mut self.current_bounds,
             sig.bounds.iter().cloned().collect(),
         );
+        // Apply `@lint` decorator levels around body checking so one
+        // declaration's allow/deny never leaks into the next.
+        let prev_levels = if decorators.iter().any(|d| d.path == ["lint"]) {
+            let prev = self.levels.clone();
+            let mut seen_keys: Vec<String> = Vec::new();
+            for d in decorators {
+                if d.path != ["lint"] {
+                    continue;
+                }
+                if !d.args.is_empty() {
+                    let diag = error_at("@lint does not accept positional arguments", d.span);
+                    self.errors.push(diag);
+                    continue;
+                }
+                for (key, value) in &d.named {
+                    let action = key.name.as_str();
+                    let level = match action {
+                        "allow" => LintLevel::Allow,
+                        "deny" => LintLevel::Deny,
+                        other => {
+                            let diag = error_at(format!("unknown lint action '{other}'"), d.span)
+                                .with_code(ErrorCode(80));
+                            self.errors.push(diag);
+                            continue;
+                        }
+                    };
+                    if seen_keys.contains(&action.to_string()) {
+                        let diag = error_at(format!("duplicate lint key '{action}'"), d.span)
+                            .with_code(ErrorCode(82));
+                        self.errors.push(diag);
+                        continue;
+                    }
+                    seen_keys.push(action.to_string());
+                    let target = match value {
+                        Expr::Ident { name, .. } => name.as_str(),
+                        Expr::Str { value, .. } => value.as_str(),
+                        _ => {
+                            let diag = error_at(
+                                format!("invalid lint target for action '{action}'"),
+                                d.span,
+                            )
+                            .with_code(ErrorCode(81));
+                            self.errors.push(diag);
+                            continue;
+                        }
+                    };
+                    let group = match target {
+                        "unused" => LintGroup::Unused,
+                        "match" => LintGroup::Match,
+                        "naming" => LintGroup::Naming,
+                        "style" => LintGroup::Style,
+                        other => {
+                            let diag = error_at(
+                                format!("invalid lint target '{other}' for action '{action}'"),
+                                d.span,
+                            )
+                            .with_code(ErrorCode(81));
+                            self.errors.push(diag);
+                            continue;
+                        }
+                    };
+                    self.levels.set(group, level);
+                }
+            }
+            Some(prev)
+        } else {
+            None
+        };
+
         let body_t = self.check_named_fn_body(body);
+        if let Some(prev) = prev_levels {
+            self.levels = prev;
+        }
         self.current_ret = prev_ret;
         self.current_ret_span = prev_ret_span;
         self.current_generics = prev_gen;
