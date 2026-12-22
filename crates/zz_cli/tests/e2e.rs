@@ -3248,6 +3248,108 @@ stderr:
 }
 
 #[test]
+fn warn_dead_suppression_with_fix_fires_once() {
+    // `--fix --warn-dead-suppression` must emit the Z0083 dead-suppression
+    // warning exactly once, not duplicated across fix iterations, and not
+    // silently dropped because `--fix` skips dedupe.
+    let dir = std::env::temp_dir().join(format!("zz-warn-dead-fix-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("dead_fix.zz");
+    std::fs::write(
+        &file,
+        "@lint(allow = unused)
+func main() -> int {
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, stdout, stderr) = run_zz_in_dir(
+        &dir,
+        &["check", "--fix", "--warn-dead-suppression", file_str],
+    );
+    assert_eq!(
+        exit, 0,
+        "`zz check --fix --warn-dead-suppression` should exit 0 (warning only).
+stderr:
+{stderr}
+stdout:
+{stdout}"
+    );
+    // Z0083 fires exactly once: once for the single check (no fixits apply,
+    // so the fix loop does not re-check).
+    let count = stderr.matches("suppresses nothing").count();
+    assert_eq!(
+        count, 1,
+        "Z0083 should fire exactly once with --fix, got {count}:
+{stderr}"
+    );
+    let code_count = stderr.matches("Z0083").count();
+    assert_eq!(
+        code_count, 1,
+        "Z0083 code should appear exactly once with --fix, got {code_count}:
+{stderr}"
+    );
+    // The file must not be modified (no fixits apply to a warning).
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        after,
+        "@lint(allow = unused)
+func main() -> int {
+    return 0
+}
+",
+        "--fix should not rewrite a file whose only diagnostic is a warning:
+{after}"
+    );
+}
+
+#[test]
+fn warn_dead_suppression_watch_threads_flag() {
+    // `--warn-dead-suppression` must be accepted together with `--watch` and
+    // threaded into `check_watch` → `check_or_fix_path` → the initial check,
+    // so a dead `@lint(allow = unused)` emits Z0083 on the first check.
+    let dir = std::env::temp_dir().join(format!("zz-warn-dead-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("watch_dead.zz");
+    std::fs::write(
+        &file,
+        "@lint(allow = unused)
+func main() -> int {
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let zz_bin = env!("CARGO_BIN_EXE_zz");
+    let mut child = Command::new(zz_bin)
+        .args(&["check", "--watch", "--warn-dead-suppression", file_str])
+        .current_dir(&dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn `zz check --watch --warn-dead-suppression`");
+
+    // Give watch enough time to perform the initial check (which emits
+    // Z0083 for the dead suppression) and enter the watch loop.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    // Watch should still be running (it loops forever). If it exited
+    // immediately, the flags were rejected or the initial check failed.
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "`zz check --watch --warn-dead-suppression` exited immediately;          the flag may be rejected or the initial check failed"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn lint_unknown_group_is_rejected() {
     // An unknown lint group is a hard usage error, not a silent pass.
     let dir = std::env::temp_dir().join(format!("zz-lint-bad-{}", std::process::id()));

@@ -1,3 +1,4 @@
+// features: decorators, error-case
 @lint(deny = unused)
 func main() -> int {
     x := 1

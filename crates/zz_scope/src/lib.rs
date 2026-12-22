@@ -403,6 +403,15 @@ impl ScopeOps for Checker {
                     })
                 });
             if !used {
+                // Respect the `style` lint group (`@lint(allow/deny = style)`
+                // and CLI `--allow/--deny style`). The `LevelSet` doc lists
+                // "import hygiene" under Style, so unused imports are
+                // suppressed when Style is Allow. Count suppressed
+                // diagnostics so dead suppressions can be detected.
+                if !self.levels.is_enabled(LintGroup::Style) {
+                    self.note_lint_suppressed(LintGroup::Style);
+                    continue;
+                }
                 let mut diag = DiagKind::UnusedImport {
                     path: alias.clone(),
                     span: *span,

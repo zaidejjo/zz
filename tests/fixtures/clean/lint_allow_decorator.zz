@@ -1,3 +1,4 @@
+// features: decorators
 @lint(allow = unused)
 func main() -> int {
     x := 1

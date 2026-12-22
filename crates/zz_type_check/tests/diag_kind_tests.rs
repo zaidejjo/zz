@@ -254,3 +254,64 @@ func b() -> int {
         "plain function still warns, got {warning_count}"
     );
 }
+
+/// Unused imports are suppressed when `Style` is `Allow` (e.g. `@lint(allow =
+/// style)` or CLI `--allow style`), consistent with the `LevelSet` doc
+/// listing "import hygiene" under `Style` (`crates/zz_diag_core/src/level.rs:16`).
+#[test]
+fn unused_import_suppressed_when_style_allow() {
+    use zz_checker::check_program_with_module_ns;
+    use zz_diag_core::{LevelSet, LintGroup, LintLevel};
+
+    let src = "import std.fs
+func main() -> int { return 0 }
+";
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+
+    // Default: Style = Warn → unused import warns.
+    let mut levels = LevelSet::default();
+    let (r, _) = zz_checker::check_program_with_module_ns_typed(
+        &parsed.program,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        "",
+        &[],
+        levels.clone(),
+        Default::default(),
+    );
+    assert!(
+        r.errors.iter().any(|e| e.message.contains("unused import")),
+        "default should warn about unused import, got: {r:?}"
+    );
+
+    // Style = Allow → unused import suppressed.
+    levels.set(LintGroup::Style, LintLevel::Allow);
+    let (r, _) = zz_checker::check_program_with_module_ns_typed(
+        &parsed.program,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        "",
+        &[],
+        levels,
+        Default::default(),
+    );
+    assert!(
+        !r.errors.iter().any(|e| e.message.contains("unused import")),
+        "Style=Allow should suppress unused import, got: {r:?}"
+    );
+}

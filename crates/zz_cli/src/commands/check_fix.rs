@@ -774,6 +774,15 @@ pub(crate) fn check_or_fix_path(
                     .map_err(|e| format!("cannot re-check `{path_str}`: {e}"))?;
             loaded = reloaded;
         }
+
+        // Fix mode: print remaining diagnostics (warnings without fixits,
+        // errors that could not be fixed) after the fix fixed-point, so they
+        // are not silently dropped when `--fix` changes nothing.
+        for e in &loaded.errors {
+            let mut files_ctx = Files::new();
+            let id = files_ctx.add(e.name.clone(), e.source.clone());
+            eprint!("{}", render_to_string(&files_ctx, id, &e.diags, color_mode));
+        }
     }
 
     // Machine-readable report for `--format json` (#264): stdout
