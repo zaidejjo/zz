@@ -31,7 +31,13 @@ use std::sync::{
 };
 use std::time::UNIX_EPOCH;
 
-use zz_runtime::{EvalError, Interp, Span, Value};
+use std::ffi::c_int;
+
+use zz_native_rt::cabi::{
+    cvalue_str, cvalue_to_bytes, cvalue_to_string, zz_vbox_release, CValue, TAG_ARRAY, TAG_BOOL,
+    TAG_BYTES, TAG_DICT, TAG_INT, TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
+};
+use zz_runtime::{BytesData, EvalError, Interp, Span, Value};
 
 use crate::natives::expect_str;
 
@@ -39,6 +45,138 @@ mod cache;
 mod dir_cache;
 pub(crate) mod path;
 pub mod vfs;
+
+pub(crate) const FILE_TAG: &str = "file";
+
+/// Decode a C result variant into `Option<Result<Value, Value>>`.
+/// Mirrors `net/tls.rs::decode_result` but also handles arrays, dicts, bytes.
+fn decode_result(cv: CValue) -> Option<Result<Value, Value>> {
+    match cv.tag {
+        TAG_RESULT_OK => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                return None;
+            }
+            let inner = unsafe { inner_ptr.read_unaligned() };
+            let v = decode_inner(inner);
+            unsafe { zz_vbox_release(inner_ptr) };
+            v.map(Ok)
+        }
+        TAG_RESULT_ERR => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                return None;
+            }
+            let inner = unsafe { inner_ptr.read_unaligned() };
+            let msg = cvalue_to_string(inner).unwrap_or_default();
+            unsafe { zz_vbox_release(inner_ptr) };
+            Some(Err(Value::Str(msg.into())))
+        }
+        _ => None,
+    }
+}
+
+/// Decode a plain (non-variant) CValue into a Value (may return None for
+/// unsupported tags).
+fn decode_inner(cv: CValue) -> Option<Value> {
+    match cv.tag {
+        TAG_UNIT => Some(Value::Unit),
+        TAG_INT => Some(Value::Int(cv.payload as i64)),
+        TAG_BOOL => Some(Value::Bool(cv.payload != 0)),
+        TAG_STR => Some(Value::Str(cvalue_to_string(cv).unwrap_or_default().into())),
+        TAG_BYTES => {
+            let b = cvalue_to_bytes(cv).unwrap_or_default();
+            Some(Value::Bytes(Box::new(BytesData::from_vec(b))))
+        }
+        TAG_ARRAY => {
+            let mut out = Vec::new();
+            if let Some(ptr) = cv.as_array_ptr() {
+                let len = unsafe { zz_native_rt::cabi::zz_array_len(ptr) };
+                for i in 0..len {
+                    let mut err: c_int = 0;
+                    let item = unsafe { zz_native_rt::cabi::zz_array_at(cv, i, &mut err) };
+                    if let Some(v) = decode_inner(item) {
+                        unsafe { zz_native_rt::cabi::zz_value_release(item) };
+                        out.push(v);
+                    }
+                }
+            }
+            Some(Value::Array(std::sync::Arc::new(out)))
+        }
+        TAG_DICT => {
+            let mut err_out: c_int = 0;
+            let entries_cv = unsafe { zz_native_rt::cabi::zz_dict_entries(cv, &mut err_out) };
+            let mut pairs = Vec::new();
+            if let Some(Value::Array(items)) = decode_inner(entries_cv) {
+                unsafe { zz_native_rt::cabi::zz_value_release(entries_cv) };
+                let items = std::sync::Arc::try_unwrap(items).unwrap_or_else(|a| (*a).clone());
+                for kv in items {
+                    if let Value::Array(kvs) = kv {
+                        if kvs.len() >= 2 {
+                            pairs.push((kvs[0].clone(), kvs[1].clone()));
+                        }
+                    }
+                }
+            } else {
+                unsafe { zz_native_rt::cabi::zz_value_release(entries_cv) };
+                return None;
+            }
+            Some(Value::Dict(std::sync::Arc::new(
+                zz_runtime::DictData::from_entries(pairs),
+            )))
+        }
+        _ => None,
+    }
+}
+
+/// Call a `zz_fs_*` FFI function returning a result variant; map err/closed.
+fn call_fs(name: &str, span: Span, cv: CValue, err: c_int) -> Result<Value, EvalError> {
+    if err != 0 {
+        return Err(EvalError::new(format!("{name}: native call failed"), span));
+    }
+    match decode_result(cv) {
+        Some(Ok(v)) => Ok(Value::Result(Box::new(Ok(v)))),
+        Some(Err(Value::Str(msg))) => Ok(Value::Result(Box::new(Err(Value::Str(msg.clone()))))),
+        Some(Err(_)) => Err(EvalError::new(
+            format!("`{name}`: unexpected error value from fs FFI"),
+            span,
+        )),
+        None => Err(EvalError::new(
+            format!("`{name}`: unexpected result from fs FFI"),
+            span,
+        )),
+    }
+}
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_fs_read(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_read_bytes(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_write(path: CValue, data: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_append(path: CValue, data: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_copy(src: CValue, dst: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_move(src: CValue, dst: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_exists(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_is_file(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_is_dir(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_remove(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_mkdir(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_mkdir_all(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_readdir(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_remove_dir_all(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_walk_dir(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_stat(path: CValue, err: *mut c_int) -> CValue;
+    fn zz_fs_scan_counts(
+        path: CValue,
+        markers: CValue,
+        bstart: CValue,
+        bend: CValue,
+        nested: CValue,
+        whole: CValue,
+        err: *mut c_int,
+    ) -> CValue;
+    fn zz_fs_is_generated(path: CValue, markers: CValue, err: *mut c_int) -> CValue;
+}
 
 // ── Unified error codes ────────────────────────────────────────────────────
 
@@ -70,11 +208,6 @@ fn fs_code(e: &std::io::Error) -> &'static str {
 /// Build the unified `.err` payload: `fs:<op>:<code>: <path>`.
 fn fs_err(op: &str, path: &str, e: &std::io::Error) -> Value {
     err_str(format!("fs:{op}:{}: {path}", fs_code(e)))
-}
-
-/// Unified error for two-path ops: `fs:<op>:<code>: <src> -> <dst>`.
-fn fs_err2(op: &str, src: &str, dst: &str, e: &std::io::Error) -> Value {
-    err_str(format!("fs:{op}:{}: {src} -> {dst}", fs_code(e)))
 }
 
 fn ok_unit() -> Value {
@@ -268,9 +401,6 @@ fn run_fs(
 // `file.*` method namespace). The pool owns an `Arc<FsFile>` each; `close`
 // shuts the OS file and removes the entry so later uses report `closed`.
 
-/// Pool tag for open file handles. Selects the `file.*` method namespace.
-pub(crate) const FILE_TAG: &str = "file";
-
 /// An open streaming file: the OS handle plus its origin path.
 pub(crate) struct FsFile {
     file: Mutex<Option<std::fs::File>>,
@@ -357,50 +487,30 @@ fn file_value(id: u64) -> Value {
 
 // ── Basic operations ───────────────────────────────────────────────────────
 
+/// `std.fs.read_file(path) -> Result<str>`.
+/// Canonical implementation lives in C (`zz_fs_read`); the VM calls it via FFI.
 pub(crate) fn fs_read_file(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.read_file")?;
-    // Hot path: unchanged file already in the content cache. One stat +
-    // Arc bump instead of open/read/validate, on the caller's thread.
-    if let Some(file) = probe_cached(&path) {
-        return Ok(text_result_for(&file, &path));
-    }
-    // Inline read: avoids I/O-pool hop + channel round-trip (~10-50µs
-    // saved per file). Local FS reads complete in microseconds; blocking
-    // an executor thread briefly is far cheaper than the pool hop.
-    match std::fs::read(&path) {
-        Ok(bytes) => Ok(match String::from_utf8(bytes) {
-            Ok(text) => ok_str(text),
-            Err(_) => err_str(format!("fs:read:invalid_input: {path}")),
-        }),
-        Err(e) => Ok(fs_err("read", &path, &e)),
-    }
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_read(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.read_file", Span::new(0, 0), cv, err)
 }
 
+/// `std.fs.read_bytes(path) -> Result<bytes>`.
+/// Canonical implementation lives in C (`zz_fs_read_bytes`).
 pub(crate) fn fs_read_bytes(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.read_bytes")?;
-    if let Some(file) = probe_cached(&path) {
-        return Ok(bytes_result(&file));
-    }
-    // Inline read: avoids I/O-pool hop + channel round-trip.
-    match std::fs::read(&path) {
-        Ok(bytes) => Ok(bytes_result_bytes(&bytes)),
-        Err(e) => Ok(fs_err("read_bytes", &path, &e)),
-    }
-}
-
-/// Build a bytes result from raw bytes without cache lookup.
-fn bytes_result_bytes(bytes: &[u8]) -> Value {
-    ok_value(Value::Bytes(Box::new(zz_runtime::BytesData::from_shared(
-        Arc::new(bytes.to_vec()),
-    ))))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_read_bytes(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.read_bytes", Span::new(0, 0), cv, err)
 }
 
 // std.fs.scan_counts(path, markers, bstart, bend, nested, whole) —
@@ -430,8 +540,10 @@ fn parse_markers(raw: &[Value], op: &str) -> Result<Vec<String>, EvalError> {
     Ok(markers)
 }
 
+/// `std.fs.scan_counts(path, markers, bstart, bend, nested, whole) -> Result<[lines, code, comments, blanks, binary]>`.
+/// Canonical implementation lives in C (`zz_fs_scan_counts`).
 pub(crate) fn fs_scan_counts(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
@@ -459,102 +571,26 @@ pub(crate) fn fs_scan_counts(
         }
     };
     let markers: Vec<String> = parse_markers(&raw_markers, OP)?;
-    // Cache hit: the classify pass is pure CPU, so run it on the caller's
-    // thread instead of paying an I/O-pool round-trip for no I/O.
-    if let Some(file) = probe_cached(&path) {
-        return Ok(scan_counts_from(
-            &file, &path, &markers, &bstart, &bend, nested, whole,
-        ));
-    }
-    run_fs(interp, span, move || match cache::read_uncached(&path) {
-        Ok(file) => scan_counts_from(&file, &path, &markers, &bstart, &bend, nested, whole),
-        Err(e) => fs_err("scan_counts", &path, &e),
-    })
+    let markers_cv = markers_array(&markers);
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_fs_scan_counts(
+            cvalue_str(path.as_bytes()),
+            markers_cv,
+            cvalue_str(bstart.as_bytes()),
+            cvalue_str(bend.as_bytes()),
+            CValue::boolean(nested),
+            CValue::boolean(whole),
+            &mut err,
+        )
+    };
+    call_fs(OP, span, cv, err)
 }
 
-/// Classify one cached file. Shared by the synchronous cache-hit path and
-/// the I/O-pool miss path so both produce byte-identical results.
-fn scan_counts_from(
-    file: &cache::CachedFile,
-    path: &str,
-    markers: &[String],
-    bstart: &str,
-    bend: &str,
-    nested: bool,
-    whole: bool,
-) -> Value {
-    // NUL is valid UTF-8 but marks binary (same skip as `has_nul`).
-    // Both checks are memoized in the cache entry.
-    if file.has_nul() {
-        return ok_value(Value::Array(std::sync::Arc::new(vec![
-            Value::Int(0),
-            Value::Int(0),
-            Value::Int(0),
-            Value::Int(0),
-            Value::Int(1),
-        ])));
-    }
-    // Strict UTF-8 like `read_to_string`: non-UTF8 is unreadable.
-    if !file.is_utf8() {
-        return err_str(format!("fs:scan_counts:invalid_input: {path}"));
-    }
-    let bytes = file.bytes();
-    let marker_refs: Vec<&[u8]> = markers.iter().map(|m| m.as_bytes()).collect();
-    // `is_utf8` already validated this exact immutable buffer.
-    let (lines, code, comments, blanks) = super::str_mod::classify_bytes(
-        bytes,
-        &marker_refs,
-        bstart.as_bytes(),
-        bend.as_bytes(),
-        nested,
-        whole,
-    );
-    ok_value(Value::Array(std::sync::Arc::new(vec![
-        Value::Int(lines),
-        Value::Int(code),
-        Value::Int(comments),
-        Value::Int(blanks),
-        Value::Int(0),
-    ])))
-}
-
-// Thresholds for the generated-content heuristic (mirror zcc's
-// `walker.is_generated_content`, the spec): minified gate fires only
-// on tiny files, header scan covers at most the first lines.
-const GEN_MIN_LINE_LEN: usize = 2000;
-const GEN_TINY_LINES: usize = 3;
-const GEN_HEAD_LINES: usize = 5;
-
-/// ASCII lowercase one byte (C twin does the same; equivalent to full
-/// Unicode lowering for ASCII-only marker sets — see below).
-fn ascii_lower_byte(c: u8) -> u8 {
-    if c.is_ascii_uppercase() {
-        c + 32
-    } else {
-        c
-    }
-}
-
-/// Char count of valid UTF-8 (continuation bytes skipped).
-fn utf8_char_count(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|b| **b & 0xC0 != 0x80).count()
-}
-
-// std.fs.is_generated(path, markers) — whole-file generated-content
-// heuristic in one native call: minified tiny files (longest line over
-// the gate) and case-insensitive header markers in the first lines.
-// Returns `Result<bool>`: unreadable files are `.err`
-// (`fs:is_generated:<code>: <path>`, same codes as `read_to_string`);
-// NUL bytes and invalid UTF-8 report `false` (callers check those via
-// `scan_counts` first; both are deterministic here).
-// Byte-exact port of zcc's `walker.is_generated_content`, including
-// split_lines artifact-drop (trailing newline adds no line) and
-// char-count longest lines. The markers are matched ASCII-lowercased:
-// safe because the marker set is ASCII-only — non-ASCII bytes never
-// equal ASCII marker bytes, and no casing pair unfolds a non-ASCII
-// char into marker-continuing ASCII (pinned: İ/ﬁ/ß/Kelvin headers).
+/// `std.fs.is_generated(path, markers) -> Result<bool>`.
+/// Canonical implementation lives in C (`zz_fs_is_generated`).
 pub(crate) fn fs_is_generated(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
@@ -562,87 +598,29 @@ pub(crate) fn fs_is_generated(
     let path = crate::natives::expect_str(args, 0, OP)?;
     let raw_markers = crate::natives::expect_array(args, 1, OP)?;
     let markers: Vec<String> = parse_markers(&raw_markers, OP)?;
-    // Cache hit after `scan_counts` is pure CPU (checks memoized): stay on
-    // the caller's thread instead of round-tripping through the I/O pool.
-    if let Some(file) = probe_cached(&path) {
-        return Ok(is_generated_from(&file, &markers));
-    }
-    run_fs(interp, span, move || match cache::read_uncached(&path) {
-        Ok(file) => is_generated_from(&file, &markers),
-        Err(e) => fs_err("is_generated", &path, &e),
-    })
+    let markers_cv = markers_array(&markers);
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_is_generated(cvalue_str(path.as_bytes()), markers_cv, &mut err) };
+    call_fs(OP, span, cv, err)
 }
 
-/// Whole-file heuristic on an immutable cached buffer. Shared by the
-/// synchronous cache-hit path and the I/O-pool miss path.
-fn is_generated_from(file: &cache::CachedFile, markers: &[String]) -> Value {
-    // NUL / invalid UTF-8 / empty all report false. Checks are memoized,
-    // so a repeat call after `scan_counts` does no I/O and no re-scan of
-    // the buffer. `bytes` stays alive for the whole heuristic.
-    let bytes = file.bytes();
-    if file.has_nul() || !file.is_utf8() || bytes.is_empty() {
-        return ok_value(Value::Bool(false));
+/// Build a `ZZ_ARRAY` of `ZZ_STR` values from Rust strings.
+fn markers_array(markers: &[String]) -> CValue {
+    let arr = unsafe { zz_native_rt::cabi::zz_array_new() };
+    for m in markers {
+        zz_native_rt::cabi::array_push_str(arr, m);
     }
-    // Line ends walked once (head gate needs at most GEN_HEAD_LINES).
-    let mut eols: Vec<usize> = Vec::new();
-    let mut pos = 0;
-    while eols.len() < GEN_HEAD_LINES {
-        match memchr::memmem::find(&bytes[pos..], b"\n") {
-            Some(rel) => {
-                pos += rel + 1;
-                eols.push(pos - 1);
-                if pos >= bytes.len() {
-                    break;
-                }
-            }
-            None => break,
-        }
+    CValue {
+        tag: TAG_ARRAY,
+        _pad: 0,
+        payload: arr.as_array_ptr().map_or(0, |p| p as u64),
     }
-    // Total lines with artifact-drop: trailing newline adds no line.
-    // Fewer than GEN_HEAD_LINES newlines means the tail was seen, so
-    // the count is exact; 5 found guarantees more than tiny either way.
-    let mut tiny = false;
-    let mut n = 0usize;
-    if eols.len() < GEN_HEAD_LINES {
-        n = if bytes.ends_with(b"\n") {
-            eols.len()
-        } else {
-            eols.len() + 1
-        };
-        tiny = true;
-    }
-    if tiny && n <= GEN_TINY_LINES {
-        // Longest line in chars (ZZ `len()` counts chars, and bytes
-        // overcount multibyte text).
-        let mut longest = 0usize;
-        let mut prev = 0usize;
-        for &e in &eols {
-            longest = longest.max(utf8_char_count(&bytes[prev..e]));
-            prev = e + 1;
-        }
-        longest = longest.max(utf8_char_count(&bytes[prev..]));
-        if longest > GEN_MIN_LINE_LEN {
-            return ok_value(Value::Bool(true));
-        }
-        // Tiny file: the head below covers all of its lines.
-    }
-    let head_end = if eols.len() == GEN_HEAD_LINES {
-        eols[GEN_HEAD_LINES - 1] + 1
-    } else {
-        bytes.len()
-    };
-    let low: Vec<u8> = bytes[..head_end]
-        .iter()
-        .map(|b| ascii_lower_byte(*b))
-        .collect();
-    let hit = markers
-        .iter()
-        .any(|m| !m.is_empty() && memchr::memmem::find(&low, m.as_bytes()).is_some());
-    ok_value(Value::Bool(hit))
 }
 
+/// `std.fs.write_file(path, contents) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_write`).
 pub(crate) fn fs_write_file(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
@@ -650,16 +628,21 @@ pub(crate) fn fs_write_file(
     let contents = expect_str(args, 1, "std.fs.write_file")?;
     cache::invalidate(&path);
     dir_cache::invalidate(&path);
-    run_fs(interp, span, move || {
-        match std::fs::write(&path, contents) {
-            Ok(()) => ok_unit(),
-            Err(e) => fs_err("write", &path, &e),
-        }
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_fs_write(
+            cvalue_str(path.as_bytes()),
+            cvalue_str(contents.as_bytes()),
+            &mut err,
+        )
+    };
+    call_fs("std.fs.write_file", span, cv, err)
 }
 
+/// `std.fs.append(path, contents) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_append`).
 pub(crate) fn fs_append(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
@@ -667,21 +650,21 @@ pub(crate) fn fs_append(
     let contents = expect_str(args, 1, "std.fs.append")?;
     cache::invalidate(&path);
     dir_cache::invalidate(&path);
-    run_fs(interp, span, move || {
-        let res = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(contents.as_bytes()));
-        match res {
-            Ok(()) => ok_unit(),
-            Err(e) => fs_err("append", &path, &e),
-        }
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_fs_append(
+            cvalue_str(path.as_bytes()),
+            cvalue_str(contents.as_bytes()),
+            &mut err,
+        )
+    };
+    call_fs("std.fs.append", span, cv, err)
 }
 
+/// `std.fs.copy(src, dst) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_copy`).
 pub(crate) fn fs_copy(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
@@ -690,14 +673,21 @@ pub(crate) fn fs_copy(
     cache::invalidate(&dst);
     dir_cache::invalidate(&dst);
     dir_cache::invalidate(&src);
-    run_fs(interp, span, move || match std::fs::copy(&src, &dst) {
-        Ok(_) => ok_unit(),
-        Err(e) => fs_err2("copy", &src, &dst, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_fs_copy(
+            cvalue_str(src.as_bytes()),
+            cvalue_str(dst.as_bytes()),
+            &mut err,
+        )
+    };
+    call_fs("std.fs.copy", span, cv, err)
 }
 
+/// `std.fs.move(src, dst) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_move`).
 pub(crate) fn fs_move(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
@@ -707,260 +697,173 @@ pub(crate) fn fs_move(
     cache::invalidate(&dst);
     dir_cache::invalidate(&src);
     dir_cache::invalidate(&dst);
-    run_fs(interp, span, move || match std::fs::rename(&src, &dst) {
-        Ok(()) => ok_unit(),
-        Err(e) => fs_err2("move", &src, &dst, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_fs_move(
+            cvalue_str(src.as_bytes()),
+            cvalue_str(dst.as_bytes()),
+            &mut err,
+        )
+    };
+    call_fs("std.fs.move", span, cv, err)
 }
 
+/// `std.fs.exists(path) -> bool`.
+/// Canonical implementation lives in C (`zz_fs_exists`).
 pub(crate) fn fs_exists(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.exists")?;
-    // Metadata probe: no pool hop needed (single stat syscall, no content).
-    Ok(Value::Bool(std::path::Path::new(&path).exists()))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_exists(cvalue_str(path.as_bytes()), &mut err) };
+    Ok(match decode_inner(cv) {
+        Some(Value::Bool(b)) => Value::Bool(b),
+        _ => Value::Bool(false),
+    })
 }
 
+/// `std.fs.is_file(path) -> bool`.
+/// Canonical implementation lives in C (`zz_fs_is_file`).
 pub(crate) fn fs_is_file(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.is_file")?;
-    Ok(Value::Bool(
-        std::fs::metadata(&path).is_ok_and(|m| m.is_file()),
-    ))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_is_file(cvalue_str(path.as_bytes()), &mut err) };
+    Ok(match decode_inner(cv) {
+        Some(Value::Bool(b)) => Value::Bool(b),
+        _ => Value::Bool(false),
+    })
 }
 
+/// `std.fs.is_dir(path) -> bool`.
+/// Canonical implementation lives in C (`zz_fs_is_dir`).
 pub(crate) fn fs_is_dir(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.is_dir")?;
-    Ok(Value::Bool(
-        std::fs::metadata(&path).is_ok_and(|m| m.is_dir()),
-    ))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_is_dir(cvalue_str(path.as_bytes()), &mut err) };
+    Ok(match decode_inner(cv) {
+        Some(Value::Bool(b)) => Value::Bool(b),
+        _ => Value::Bool(false),
+    })
 }
 
+/// `std.fs.remove_file(path) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_remove`).
 pub(crate) fn fs_remove_file(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.remove_file")?;
     cache::invalidate(&path);
     dir_cache::invalidate(&path);
-    run_fs(interp, span, move || match std::fs::remove_file(&path) {
-        Ok(()) => ok_unit(),
-        Err(e) => fs_err("remove_file", &path, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_remove(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.remove_file", span, cv, err)
 }
 
 // ── Directory management ───────────────────────────────────────────────────
 
+/// `std.fs.mkdir(path) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_mkdir`).
 pub(crate) fn fs_mkdir(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.mkdir")?;
     cache::invalidate(&path);
     dir_cache::invalidate(&path);
-    run_fs(interp, span, move || match std::fs::create_dir(&path) {
-        Ok(()) => ok_unit(),
-        Err(e) => fs_err("mkdir", &path, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_mkdir(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.mkdir", span, cv, err)
 }
 
+/// `std.fs.mkdir_all(path) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_mkdir_all`).
 pub(crate) fn fs_mkdir_all(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.mkdir_all")?;
     cache::invalidate(&path);
     dir_cache::invalidate(&path);
-    run_fs(interp, span, move || match std::fs::create_dir_all(&path) {
-        Ok(()) => ok_unit(),
-        Err(e) => fs_err("mkdir_all", &path, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_mkdir_all(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.mkdir_all", span, cv, err)
 }
 
-fn sorted_dir_entries(path: &str) -> Result<Vec<String>, std::io::Error> {
-    // Cache hit: one stat + clone instead of read_dir + per-entry stat + sort.
-    if let Some(cached) = dir_cache::probe(path) {
-        return Ok(cached.entries.iter().map(|(n, _)| n.clone()).collect());
-    }
-    let mut entries: Vec<(String, bool)> = Vec::new();
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let is_dir = entry.file_type()?.is_dir();
-        entries.push((name, is_dir));
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let out: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
-    // Populate cache for repeat listings.
-    if let Ok(meta) = std::fs::metadata(path) {
-        if let Some(fp) = dir_cache::fingerprint(&meta) {
-            let _ = dir_cache::insert(path, fp, entries);
-        }
-    }
-    Ok(out)
-}
-
+/// `std.fs.read_dir(path) -> Result<[str]>`.
+/// Canonical implementation lives in C (`zz_fs_readdir`).
 pub(crate) fn fs_read_dir(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.read_dir")?;
-    run_fs(interp, span, move || match sorted_dir_entries(&path) {
-        Ok(names) => ok_value(Value::Array(std::sync::Arc::new(
-            names
-                .into_iter()
-                .map(|n| Value::Str(std::sync::Arc::new(n)))
-                .collect(),
-        ))),
-        Err(e) => fs_err("read_dir", &path, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_readdir(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.read_dir", span, cv, err)
 }
 
+/// `std.fs.remove_dir_all(path) -> Result<unit>`.
+/// Canonical implementation lives in C (`zz_fs_remove_dir_all`).
 pub(crate) fn fs_remove_dir_all(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.remove_dir_all")?;
     cache::invalidate_prefix(&path);
     dir_cache::invalidate_prefix(&path);
-    run_fs(interp, span, move || match std::fs::remove_dir_all(&path) {
-        Ok(()) => ok_unit(),
-        Err(e) => fs_err("remove_dir_all", &path, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_remove_dir_all(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.remove_dir_all", span, cv, err)
 }
 
-fn walk_sorted(root: &str) -> Result<Vec<String>, std::io::Error> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_string()];
-    while let Some(dir) = stack.pop() {
-        let entries: Vec<(String, bool)> = if let Some(cached) = dir_cache::probe(&dir) {
-            // Cache stores basenames; construct full paths for traversal.
-            cached
-                .entries
-                .iter()
-                .map(|(name, is_dir)| (format!("{dir}/{name}"), *is_dir))
-                .collect()
-        } else {
-            let mut entries: Vec<(String, bool)> = Vec::new();
-            for entry in std::fs::read_dir(&dir)? {
-                let entry = entry?;
-                let p = entry.path();
-                let s = p.to_string_lossy().into_owned();
-                let is_dir = entry.file_type()?.is_dir();
-                entries.push((s, is_dir));
-            }
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            // Populate cache for repeat walk_dir scans.
-            if let Ok(meta) = std::fs::metadata(&dir) {
-                if let Some(fp) = dir_cache::fingerprint(&meta) {
-                    let _ = dir_cache::insert(&dir, fp, entries.clone());
-                }
-            }
-            entries
-        };
-        // Push dirs so traversal continues; final out.sort() below orders
-        // everything globally, so per-directory ordering is unnecessary.
-        for (s, is_dir) in entries.iter() {
-            if *is_dir {
-                stack.push(s.clone());
-            }
-        }
-        for (s, _) in entries {
-            out.push(s);
-        }
-    }
-    // Single global sort: O(n log n) instead of per-dir sorts + final sort.
-    out.sort();
-    Ok(out)
-}
-
+/// `std.fs.walk_dir(path) -> Result<[str]>`.
+/// Canonical implementation lives in C (`zz_fs_walk_dir`).
 pub(crate) fn fs_walk_dir(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.walk_dir")?;
-    run_fs(interp, span, move || match walk_sorted(&path) {
-        Ok(paths) => ok_value(Value::Array(std::sync::Arc::new(
-            paths
-                .into_iter()
-                .map(|p| Value::Str(std::sync::Arc::new(p)))
-                .collect(),
-        ))),
-        Err(e) => fs_err("walk_dir", &path, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_walk_dir(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.walk_dir", span, cv, err)
 }
 
 // ── Metadata ───────────────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 fn ms_since_epoch(t: std::time::SystemTime) -> String {
     t.duration_since(UNIX_EPOCH)
         .map(|d| (d.as_millis()).to_string())
         .unwrap_or_else(|_| "0".to_string())
 }
 
+/// `std.fs.stat(path) -> Result<{size, modified_ms, created_ms, is_file, is_dir, readonly}>`.
+/// Canonical implementation lives in C (`zz_fs_stat`).
 pub(crate) fn fs_stat(
-    interp: &mut Interp,
+    _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
     let path = expect_str(args, 0, "std.fs.stat")?;
-    run_fs(interp, span, move || match std::fs::metadata(&path) {
-        Ok(m) => {
-            let modified = m
-                .modified()
-                .map(ms_since_epoch)
-                .unwrap_or_else(|_| "0".into());
-            let created = m
-                .created()
-                .map(ms_since_epoch)
-                .unwrap_or_else(|_| "0".into());
-            let pairs = vec![
-                (
-                    Value::Str(std::sync::Arc::new("size".to_string())),
-                    Value::Str(std::sync::Arc::new(m.len().to_string())),
-                ),
-                (
-                    Value::Str(std::sync::Arc::new("modified_ms".to_string())),
-                    Value::Str(std::sync::Arc::new(modified)),
-                ),
-                (
-                    Value::Str(std::sync::Arc::new("created_ms".to_string())),
-                    Value::Str(std::sync::Arc::new(created)),
-                ),
-                (
-                    Value::Str(std::sync::Arc::new("is_file".to_string())),
-                    Value::Str(std::sync::Arc::new(m.is_file().to_string())),
-                ),
-                (
-                    Value::Str(std::sync::Arc::new("is_dir".to_string())),
-                    Value::Str(std::sync::Arc::new(m.is_dir().to_string())),
-                ),
-                (
-                    Value::Str(std::sync::Arc::new("readonly".to_string())),
-                    Value::Str(std::sync::Arc::new(m.permissions().readonly().to_string())),
-                ),
-            ];
-            ok_value(Value::Dict(std::sync::Arc::new(
-                zz_runtime::DictData::from_entries(pairs),
-            )))
-        }
-        Err(e) => fs_err("stat", &path, &e),
-    })
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_fs_stat(cvalue_str(path.as_bytes()), &mut err) };
+    call_fs("std.fs.stat", span, cv, err)
 }
 
 // ── Streaming handles ──────────────────────────────────────────────────────

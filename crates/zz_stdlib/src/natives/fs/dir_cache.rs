@@ -45,7 +45,9 @@ pub(crate) struct Fingerprint {
 
 struct Config {
     enabled: bool,
+    #[allow(dead_code)]
     shard_budget: usize,
+    #[allow(dead_code)]
     max_entries_per_shard: usize,
 }
 
@@ -77,6 +79,7 @@ fn config() -> &'static Config {
 
 /// Cached directory listing: (name, is_dir) pairs plus fingerprint.
 pub(crate) struct CachedDir {
+    #[allow(dead_code)]
     fingerprint: Fingerprint,
     pub(crate) entries: Vec<(String, bool)>,
 }
@@ -90,11 +93,13 @@ struct Slot {
 #[derive(Default)]
 struct Shard {
     map: HashMap<Box<str>, Arc<CachedDir>>,
+    #[allow(dead_code)]
     order: VecDeque<Slot>,
     bytes: usize,
 }
 
 static SHARDS_DATA: OnceLock<[Mutex<Shard>; SHARDS]> = OnceLock::new();
+#[allow(dead_code)]
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn shards() -> &'static [Mutex<Shard>; SHARDS] {
@@ -110,6 +115,7 @@ fn shard_index(path: &str) -> usize {
     (h as usize) & (SHARDS - 1)
 }
 
+#[allow(dead_code)]
 pub(crate) fn fingerprint(meta: &std::fs::Metadata) -> Option<Fingerprint> {
     if !meta.is_dir() {
         return None;
@@ -142,6 +148,7 @@ pub(crate) fn fingerprint(meta: &std::fs::Metadata) -> Option<Fingerprint> {
     }
 }
 
+#[allow(dead_code)]
 /// Look up `path` and validate its fingerprint. `None` on miss or stale.
 pub(crate) fn probe(path: &str) -> Option<Arc<CachedDir>> {
     if !config().enabled {
@@ -175,6 +182,7 @@ fn drop_entry(shard: &mut Shard, path: &str) -> Option<Arc<CachedDir>> {
     Some(removed)
 }
 
+#[allow(dead_code)]
 /// Insert (or replace) a directory listing.
 pub(crate) fn insert(
     path: &str,
