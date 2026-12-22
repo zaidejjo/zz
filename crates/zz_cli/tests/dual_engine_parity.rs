@@ -2385,6 +2385,8 @@ parity_strict!(
     "lint_allow_decorator.zz"
 );
 parity_strict_error!(parity_lint_deny_decorator, "lint_deny_decorator.zz");
+parity_strict!(parity_lint_allow_match, "clean", "lint_allow_match.zz");
+parity_strict_error!(parity_lint_deny_match, "lint_deny_match.zz");
 
 // ===========================================================================
 // Skipped fixtures (non-deterministic output)

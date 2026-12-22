@@ -315,3 +315,172 @@ func main() -> int { return 0 }
         "Style=Allow should suppress unused import, got: {r:?}"
     );
 }
+
+/// `@lint(allow = naming)` compiles without errors on a function using shadowing.
+/// (Naming group has no emission sites in v1, so this just verifies the decorator
+/// is accepted and does not crash.)
+#[test]
+fn lint_allow_naming_on_shadowing_function() {
+    let src = r#"
+@lint(allow = naming)
+func f(x: int) -> int {
+    x = x + 1
+    return x
+}
+
+func main() -> int {
+    return f(1)
+}
+"#;
+    let r = check_src(src);
+    assert!(
+        r.errors.is_empty(),
+        "should have no errors with @lint(allow = naming), got: {r:?}"
+    );
+}
+
+/// Multiple actions on one decorator: `@lint(allow = unused, deny = naming)`.
+/// Verifies both keys are accepted and each action's level is applied.
+#[test]
+fn lint_multiple_keys_on_one_decorator() {
+    let src = r#"
+@lint(allow = unused, deny = naming)
+func f(x: int) -> int {
+    y := 0
+    return 0
+}
+
+func main() -> int {
+    return f(1)
+}
+"#;
+    let r = check_src(src);
+    // unused var y is suppressed by allow → no warning
+    let has_unused_warning = r
+        .errors
+        .iter()
+        .any(|e| e.message.contains("unused variable"));
+    assert!(
+        !has_unused_warning,
+        "unused var should be suppressed by allow, got: {r:?}"
+    );
+    // No naming emission sites in v1, so deny = naming produces no error
+    let has_naming_error = r.errors.iter().any(|e| e.code == Some(ErrorCode(81)));
+    assert!(
+        !has_naming_error,
+        "no naming error expected (naming has no emission sites in v1), got: {r:?}"
+    );
+}
+
+/// Duplicate key `@lint(allow = unused, allow = unused)` → Z0082.
+#[test]
+fn lint_duplicate_key_z0082() {
+    let src = r#"
+@lint(allow = unused, allow = unused)
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        r.errors.iter().any(|e| e.code == Some(ErrorCode(82))),
+        "should have Z0082 duplicate key error, got: {r:?}"
+    );
+}
+
+/// Unknown action key `@lint(bogus = unused)` → Z0080.
+#[test]
+fn lint_unknown_action_z0080() {
+    let src = r#"
+@lint(bogus = unused)
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        r.errors.iter().any(|e| e.code == Some(ErrorCode(80))),
+        "should have Z0080 unknown action error, got: {r:?}"
+    );
+}
+
+/// Unknown target group `@lint(allow = bogus)` → Z0081.
+#[test]
+fn lint_unknown_target_z0081() {
+    let src = r#"
+@lint(allow = bogus)
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        r.errors.iter().any(|e| e.code == Some(ErrorCode(81))),
+        "should have Z0081 invalid target error, got: {r:?}"
+    );
+}
+
+/// Dead suppression for each of the four groups with warn_dead_suppression.
+/// Uses string-literal target syntax for `match` (a ZZ keyword).
+#[test]
+fn dead_suppression_all_groups() {
+    use zz_checker::check_program_with_module_ns_typed;
+    use zz_checker_core::CheckerConfig;
+    use zz_diag_core::{LevelSet, LintGroup, LintLevel};
+
+    let cases: &[(&str, LintGroup)] = &[
+        (
+            "@lint(allow = unused)
+func f() -> int { return 0 }
+",
+            LintGroup::Unused,
+        ),
+        (
+            r#"@lint(allow = "match")
+func f() -> int { return 0 }
+"#,
+            LintGroup::Match,
+        ),
+        (
+            "@lint(allow = naming)
+func f() -> int { return 0 }
+",
+            LintGroup::Naming,
+        ),
+        (
+            "@lint(allow = style)
+func f() -> int { return 0 }
+",
+            LintGroup::Style,
+        ),
+    ];
+
+    for (src, group) in cases {
+        let parsed = zz_frontend::parse(src);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors for {src:?}: {:?}",
+            parsed.errors
+        );
+        let mut levels = LevelSet::default();
+        // Set the group to Warn at base so that "allow" actually suppresses something.
+        levels.set(*group, LintLevel::Warn);
+        let config = CheckerConfig {
+            warn_dead_suppression: true,
+        };
+        let (r, _) = check_program_with_module_ns_typed(
+            &parsed.program,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            "",
+            &[],
+            levels,
+            config,
+        );
+        let has_z0083 = r.errors.iter().any(|e| e.code == Some(ErrorCode(83)));
+        assert!(
+            has_z0083,
+            "dead suppression should fire Z0083 for group {:?} in {src:?}, got: {r:?}",
+            group
+        );
+    }
+}

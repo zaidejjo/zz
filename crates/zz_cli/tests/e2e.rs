@@ -3350,6 +3350,105 @@ func main() -> int {
 }
 
 #[test]
+fn lint_allow_unused_cli_flag_suppresses() {
+    // `--allow unused` suppresses unused-variable warnings.
+    let dir = std::env::temp_dir().join(format!("zz-lint-allow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unused.zz");
+    std::fs::write(
+        &file,
+        "func main() -> int {
+    xa := 1
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "--allow", "unused", file_str]);
+    assert_eq!(
+        exit, 0,
+        "`zz check --allow unused` should suppress unused var warning, exit 0.
+stderr:
+{stderr}"
+    );
+    assert!(
+        !stderr.contains("unused variable"),
+        "should not warn about unused variable with --allow unused:
+{stderr}"
+    );
+}
+
+#[test]
+fn lint_deny_unused_cli_flag_errors() {
+    // `--deny unused` upgrades unused-variable warnings to errors.
+    let dir = std::env::temp_dir().join(format!("zz-lint-deny-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unused.zz");
+    std::fs::write(
+        &file,
+        "func main() -> int {
+    yb := 1
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "--deny", "unused", file_str]);
+    assert_ne!(
+        exit, 0,
+        "`zz check --deny unused` should upgrade unused var to error, exit 1.
+stderr:
+{stderr}"
+    );
+    assert!(
+        stderr.contains("unused variable"),
+        "should error about unused variable with --deny unused:
+{stderr}"
+    );
+}
+
+#[test]
+fn lint_warn_unused_cli_flag_resets_to_warn() {
+    // `--warn unused` sets the level back to Warn (default): unused var
+    // warns but does not error. This is the reset after `--deny unused`.
+    let dir = std::env::temp_dir().join(format!("zz-lint-warn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unused.zz");
+    std::fs::write(
+        &file,
+        "func main() -> int {
+    zc := 1
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "--warn", "unused", file_str]);
+    assert_eq!(
+        exit, 0,
+        "`zz check --warn unused` should warn but not error, exit 0.
+stderr:
+{stderr}"
+    );
+    assert!(
+        stderr.contains("unused variable"),
+        "should warn about unused variable with --warn unused:
+{stderr}"
+    );
+    assert!(
+        !stderr.contains("error:"),
+        "should not error with --warn unused:
+{stderr}"
+    );
+}
+
+#[test]
 fn lint_unknown_group_is_rejected() {
     // An unknown lint group is a hard usage error, not a silent pass.
     let dir = std::env::temp_dir().join(format!("zz-lint-bad-{}", std::process::id()));
