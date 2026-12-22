@@ -3,6 +3,7 @@
 
 pub mod build;
 pub mod check_fix;
+pub mod dis;
 pub mod fmt;
 pub mod helpers;
 pub mod run;
