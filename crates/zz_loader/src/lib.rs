@@ -17,6 +17,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub use zz_checker::CheckerConfig;
 use zz_checker::{
     check_program_with_module_ns_typed, AliasSig, CheckResult, EnumSig, FuncSig, SpanKey,
     StructSig, TraitSig, Type,
@@ -200,6 +201,9 @@ struct Loader {
     /// Per-group lint levels, threaded from `zz check --allow/--deny/--warn`
     /// into `Checker.levels` via `finish`.
     levels: LevelSet,
+    /// Non-level checker options (`--warn-dead-suppression`), threaded into
+    /// `Checker.config`.
+    config: CheckerConfig,
     /// Per-module check results collected during `finish`: parsed AST +
     /// own-only check result + span types. Used by AOT builds to skip
     /// re-type-checking via `build_program`.
@@ -349,6 +353,7 @@ pub fn load_program_with_features(
         features.clone(),
         LevelSet::default(),
         None,
+        CheckerConfig::default(),
     )
 }
 
@@ -374,6 +379,7 @@ pub fn load_program_with_features_sink(
         features.clone(),
         LevelSet::default(),
         Some(sink),
+        CheckerConfig::default(),
     )
 }
 
@@ -383,7 +389,18 @@ pub fn load_program_check_with_features(
     features: &FeatureSelection,
     levels: LevelSet,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], true, features.clone(), levels, None)
+    load_program_check_with_config(main_path, features, levels, CheckerConfig::default())
+}
+
+/// [`load_program_check_with_features`] plus non-level checker options
+/// (`--warn-dead-suppression`).
+pub fn load_program_check_with_config(
+    main_path: &Path,
+    features: &FeatureSelection,
+    levels: LevelSet,
+    config: CheckerConfig,
+) -> Result<LoadResult, String> {
+    load_program_impl(main_path, &[], true, features.clone(), levels, None, config)
 }
 
 /// [`load_program_check_with_features`] with progress notifications (#629):
@@ -395,7 +412,15 @@ pub fn load_program_check_with_features_sink(
     levels: LevelSet,
     sink: std::sync::Arc<dyn LoadSink + Send + Sync>,
 ) -> Result<LoadResult, String> {
-    load_program_impl(main_path, &[], true, features.clone(), levels, Some(sink))
+    load_program_impl(
+        main_path,
+        &[],
+        true,
+        features.clone(),
+        levels,
+        Some(sink),
+        CheckerConfig::default(),
+    )
 }
 
 /// Load an entry file and all of its imports, merging additional function
@@ -415,6 +440,7 @@ pub fn load_program_with_plugins(
         FeatureSelection::default(),
         LevelSet::default(),
         None,
+        CheckerConfig::default(),
     )
 }
 
@@ -431,6 +457,7 @@ pub fn load_program_with_plugins_and_features(
         features.clone(),
         LevelSet::default(),
         None,
+        CheckerConfig::default(),
     )
 }
 /// Load an entry file and all of its imports, using the per-module check
@@ -446,6 +473,7 @@ pub fn load_program_cached(main_path: &Path) -> Result<LoadResult, String> {
         FeatureSelection::default(),
         LevelSet::default(),
         None,
+        CheckerConfig::default(),
     )
 }
 
@@ -461,6 +489,7 @@ pub fn load_program_cached_with_features(
         features.clone(),
         LevelSet::default(),
         None,
+        CheckerConfig::default(),
     )
 }
 
@@ -479,6 +508,7 @@ pub fn load_program_cached_with_plugins_and_features(
         features.clone(),
         LevelSet::default(),
         None,
+        CheckerConfig::default(),
     )
 }
 
@@ -498,6 +528,7 @@ pub fn load_program_with_plugins_and_features_sink(
         features.clone(),
         LevelSet::default(),
         Some(sink),
+        CheckerConfig::default(),
     )
 }
 
@@ -508,6 +539,7 @@ fn load_program_impl(
     features: FeatureSelection,
     levels: LevelSet,
     sink: Option<std::sync::Arc<dyn LoadSink + Send + Sync>>,
+    config: CheckerConfig,
 ) -> Result<LoadResult, String> {
     let entry = cache::canon(main_path).map_err(|e| {
         format!(
@@ -540,6 +572,7 @@ fn load_program_impl(
         contributed_seeds: false,
         use_cache,
         levels,
+        config,
         pkg_cache: HashMap::new(),
         collections: HashMap::new(),
         invalid_collections: HashSet::new(),
@@ -2865,7 +2898,14 @@ impl Loader {
         // full keys — so a body-only edit of a dependency does not cascade
         // to importers while a signature edit does. Anything unresolvable
         // (deleted file, cycle) misses and checks without storing.
-        let genesis = cache::genesis_key(&self.plugin_names);
+        let genesis = cache::genesis_key(
+            &self.plugin_names,
+            if self.config.warn_dead_suppression {
+                "warn_dead=1"
+            } else {
+                "warn_dead=0"
+            },
+        );
         // Canonical path → interface hash, filled as each module is checked
         // (or read from cache on a hit). Used by module_key_lazy below.
         let mut interface_hashes: HashMap<PathBuf, String> = HashMap::new();
@@ -3557,6 +3597,7 @@ impl Loader {
                                     .map(|v| v.as_slice())
                                     .unwrap_or(&[]),
                                 self.levels.clone(),
+                                self.config,
                             );
                             (checked, Some(key), Some(st))
                         }
@@ -3580,6 +3621,7 @@ impl Loader {
                                 .map(|v| v.as_slice())
                                 .unwrap_or(&[]),
                             self.levels.clone(),
+                            self.config,
                         );
                         (checked, None, Some(st))
                     }
@@ -3601,6 +3643,7 @@ impl Loader {
                         .map(|v| v.as_slice())
                         .unwrap_or(&[]),
                     self.levels.clone(),
+                    self.config,
                 );
                 (checked, None, Some(st))
             };

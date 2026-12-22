@@ -279,6 +279,7 @@ FLAGS:
   --interactive, -i  with --fix, prompt for ambiguous fixes interactively
   --stats            print per-file check statistics
   --format json      machine-readable diagnostics on stdout
+  --warn-dead-suppression  warn when @lint(allow = ...) suppresses nothing
   --features <list>  enable project features (comma-separated; repeatable)
   --all-features     enable every declared [features] entry
   --watch            re-check whenever any .zz file under PATH changes

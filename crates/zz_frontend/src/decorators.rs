@@ -299,6 +299,24 @@ fn expand_stmts(
                     });
                     continue;
                 }
+                // `@lint` decorators are preserved on the `Func` node and
+                // consumed by the checker to merge per-declaration lint
+                // levels; they never lower to `__inner` wrappers.
+                if decorators.iter().all(is_lint_decorator) {
+                    taken.insert(name.join("."));
+                    out.push(Stmt::Func {
+                        name: name.clone(),
+                        generics: generics.clone(),
+                        params: params.clone(),
+                        ret: ret.clone(),
+                        body: expand_block(body, taken, errors),
+                        span: *span,
+                        pub_: *pub_,
+                        decorators: decorators.clone(),
+                        node_id: *node_id,
+                    });
+                    continue;
+                }
                 if name.is_empty() || name.iter().all(String::is_empty) {
                     // Recovery stub from parse errors; leave for later passes.
                     out.push(stmt.clone());
@@ -1005,4 +1023,52 @@ fn expand_expr(expr: &Expr, taken: &mut HashSet<String>, errors: &mut Vec<RawDia
 /// stay arena-allocated instead of being forced to ARC heap.
 pub(crate) fn is_readonly_decorator(d: &Decorator) -> bool {
     d.path == ["readonly"] && d.args.is_empty() && d.named.is_empty()
+}
+
+/// Returns `true` if `d` is `@lint` (path `["lint"]`).
+///
+/// `@lint` decorators are preserved on the `Func` node and consumed by the
+/// checker to merge per-declaration lint levels; they never lower to
+/// `__inner` wrappers.
+pub(crate) fn is_lint_decorator(d: &Decorator) -> bool {
+    d.path == ["lint"]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Ident;
+
+    #[test]
+    fn is_lint_decorator_matches_lint_only() {
+        let lint = Decorator {
+            path: vec!["lint".into()],
+            args: vec![],
+            named: vec![(
+                Ident {
+                    name: "allow".into(),
+                    span: Span::new(0, 0),
+                },
+                Expr::Ident {
+                    name: "unused".into(),
+                    span: Span::new(0, 0),
+                    node_id: NodeId::default(),
+                },
+            )],
+            span: Span::new(0, 0),
+        };
+        assert!(is_lint_decorator(&lint));
+        assert!(!is_lint_decorator(&Decorator {
+            path: vec!["readonly".into()],
+            args: vec![],
+            named: vec![],
+            span: Span::new(0, 0),
+        }));
+        assert!(!is_lint_decorator(&Decorator {
+            path: vec!["test".into()],
+            args: vec![],
+            named: vec![],
+            span: Span::new(0, 0),
+        }));
+    }
 }

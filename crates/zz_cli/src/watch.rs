@@ -608,6 +608,7 @@ pub fn check_watch(
     format_json: bool,
     color_mode: ColorMode,
     features: &zz_pm::manifest::FeatureSelection,
+    config: zz_loader::CheckerConfig,
     flags: WatchFlags,
 ) -> Result<(), String> {
     use crate::commands::check_fix::check_or_fix_path;
@@ -672,6 +673,7 @@ pub fn check_watch(
         color_mode,
         features,
         LevelSet::default(),
+        config,
     )?;
 
     let mut snapshot = scan()?;
@@ -715,6 +717,7 @@ pub fn check_watch(
             color_mode,
             features,
             LevelSet::default(),
+            config,
         )?;
         snapshot = scan()?;
         eprintln!("zz: [watch] rechecked");

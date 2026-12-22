@@ -1,0 +1,11 @@
+// features: decorators, error-case, match
+@lint(deny = "match")
+func main() -> int {
+    x := 1
+    match x {
+        1 => 1
+        1 => 2
+        _ => 3
+    }
+    return 0
+}

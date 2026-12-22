@@ -3161,6 +3161,294 @@ fn lint_flags_are_accepted_and_plumbed() {
 }
 
 #[test]
+fn warn_dead_suppression_flags_dead_allow() {
+    // `--warn-dead-suppression` warns when `@lint(allow = unused)` suppresses
+    // nothing in the decorated body.
+    let dir = std::env::temp_dir().join(format!("zz-warn-dead-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("dead.zz");
+    std::fs::write(
+        &file,
+        "@lint(allow = unused)
+func main() -> int {
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    // Without the flag: clean check, no warning.
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", file_str]);
+    assert_eq!(
+        exit, 0,
+        "`zz check` without --warn-dead-suppression should pass on dead suppression.
+stderr:
+{stderr}"
+    );
+    assert!(
+        !stderr.contains("suppresses nothing"),
+        "should not warn without the flag:
+{stderr}"
+    );
+
+    // With the flag: Z0083 warning emitted.
+    let (exit, _stdout, stderr) =
+        run_zz_in_dir(&dir, &["check", "--warn-dead-suppression", file_str]);
+    assert_eq!(
+        exit, 0,
+        "`zz check --warn-dead-suppression` should exit 0 (warning only).
+stderr:
+{stderr}"
+    );
+    assert!(
+        stderr.contains("suppresses nothing"),
+        "should warn about dead suppression:
+{stderr}"
+    );
+    assert!(
+        stderr.contains("Z0083"),
+        "should carry code Z0083:
+{stderr}"
+    );
+}
+
+#[test]
+fn warn_dead_suppression_not_flagged_when_used() {
+    // `@lint(allow = unused)` that actually suppresses an unused var must not
+    // be flagged as dead, even with `--warn-dead-suppression`.
+    let dir = std::env::temp_dir().join(format!("zz-warn-dead2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("live.zz");
+    std::fs::write(
+        &file,
+        "@lint(allow = unused)
+func main() -> int {
+    x := 1
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, _stdout, stderr) =
+        run_zz_in_dir(&dir, &["check", "--warn-dead-suppression", file_str]);
+    assert_eq!(
+        exit, 0,
+        "`zz check --warn-dead-suppression` should pass when suppression is live.
+stderr:
+{stderr}"
+    );
+    assert!(
+        !stderr.contains("suppresses nothing"),
+        "should not warn when suppression suppresses something:
+{stderr}"
+    );
+}
+
+#[test]
+fn warn_dead_suppression_with_fix_fires_once() {
+    // `--fix --warn-dead-suppression` must emit the Z0083 dead-suppression
+    // warning exactly once, not duplicated across fix iterations, and not
+    // silently dropped because `--fix` skips dedupe.
+    let dir = std::env::temp_dir().join(format!("zz-warn-dead-fix-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("dead_fix.zz");
+    std::fs::write(
+        &file,
+        "@lint(allow = unused)
+func main() -> int {
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, stdout, stderr) = run_zz_in_dir(
+        &dir,
+        &["check", "--fix", "--warn-dead-suppression", file_str],
+    );
+    assert_eq!(
+        exit, 0,
+        "`zz check --fix --warn-dead-suppression` should exit 0 (warning only).
+stderr:
+{stderr}
+stdout:
+{stdout}"
+    );
+    // Z0083 fires exactly once: once for the single check (no fixits apply,
+    // so the fix loop does not re-check).
+    let count = stderr.matches("suppresses nothing").count();
+    assert_eq!(
+        count, 1,
+        "Z0083 should fire exactly once with --fix, got {count}:
+{stderr}"
+    );
+    let code_count = stderr.matches("Z0083").count();
+    assert_eq!(
+        code_count, 1,
+        "Z0083 code should appear exactly once with --fix, got {code_count}:
+{stderr}"
+    );
+    // The file must not be modified (no fixits apply to a warning).
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        after,
+        "@lint(allow = unused)
+func main() -> int {
+    return 0
+}
+",
+        "--fix should not rewrite a file whose only diagnostic is a warning:
+{after}"
+    );
+}
+
+#[test]
+fn warn_dead_suppression_watch_threads_flag() {
+    // `--warn-dead-suppression` must be accepted together with `--watch` and
+    // threaded into `check_watch` → `check_or_fix_path` → the initial check,
+    // so a dead `@lint(allow = unused)` emits Z0083 on the first check.
+    let dir = std::env::temp_dir().join(format!("zz-warn-dead-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("watch_dead.zz");
+    std::fs::write(
+        &file,
+        "@lint(allow = unused)
+func main() -> int {
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let zz_bin = env!("CARGO_BIN_EXE_zz");
+    let mut child = Command::new(zz_bin)
+        .args(&["check", "--watch", "--warn-dead-suppression", file_str])
+        .current_dir(&dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn `zz check --watch --warn-dead-suppression`");
+
+    // Give watch enough time to perform the initial check (which emits
+    // Z0083 for the dead suppression) and enter the watch loop.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    // Watch should still be running (it loops forever). If it exited
+    // immediately, the flags were rejected or the initial check failed.
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "`zz check --watch --warn-dead-suppression` exited immediately;          the flag may be rejected or the initial check failed"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn lint_allow_unused_cli_flag_suppresses() {
+    // `--allow unused` suppresses unused-variable warnings.
+    let dir = std::env::temp_dir().join(format!("zz-lint-allow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unused.zz");
+    std::fs::write(
+        &file,
+        "func main() -> int {
+    xa := 1
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "--allow", "unused", file_str]);
+    assert_eq!(
+        exit, 0,
+        "`zz check --allow unused` should suppress unused var warning, exit 0.
+stderr:
+{stderr}"
+    );
+    assert!(
+        !stderr.contains("unused variable"),
+        "should not warn about unused variable with --allow unused:
+{stderr}"
+    );
+}
+
+#[test]
+fn lint_deny_unused_cli_flag_errors() {
+    // `--deny unused` upgrades unused-variable warnings to errors.
+    let dir = std::env::temp_dir().join(format!("zz-lint-deny-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unused.zz");
+    std::fs::write(
+        &file,
+        "func main() -> int {
+    yb := 1
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "--deny", "unused", file_str]);
+    assert_ne!(
+        exit, 0,
+        "`zz check --deny unused` should upgrade unused var to error, exit 1.
+stderr:
+{stderr}"
+    );
+    assert!(
+        stderr.contains("unused variable"),
+        "should error about unused variable with --deny unused:
+{stderr}"
+    );
+}
+
+#[test]
+fn lint_warn_unused_cli_flag_resets_to_warn() {
+    // `--warn unused` sets the level back to Warn (default): unused var
+    // warns but does not error. This is the reset after `--deny unused`.
+    let dir = std::env::temp_dir().join(format!("zz-lint-warn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unused.zz");
+    std::fs::write(
+        &file,
+        "func main() -> int {
+    zc := 1
+    return 0
+}
+",
+    )
+    .unwrap();
+    let file_str = file.to_str().unwrap();
+
+    let (exit, _stdout, stderr) = run_zz_in_dir(&dir, &["check", "--warn", "unused", file_str]);
+    assert_eq!(
+        exit, 0,
+        "`zz check --warn unused` should warn but not error, exit 0.
+stderr:
+{stderr}"
+    );
+    assert!(
+        stderr.contains("unused variable"),
+        "should warn about unused variable with --warn unused:
+{stderr}"
+    );
+    assert!(
+        !stderr.contains("error:"),
+        "should not error with --warn unused:
+{stderr}"
+    );
+}
+
+#[test]
 fn lint_unknown_group_is_rejected() {
     // An unknown lint group is a hard usage error, not a silent pass.
     let dir = std::env::temp_dir().join(format!("zz-lint-bad-{}", std::process::id()));
