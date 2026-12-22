@@ -121,7 +121,7 @@ pub fn cover_command(args: &[String]) -> Result<(), String> {
     )?;
     // Full pipeline (never the run cache: cached IR carries no coverage
     // ids, and execution recompiles anyway).
-    let mut prep = crate::prepare_run(&resolved, &script_args, None)?;
+    let mut prep = crate::commands::run::prepare_run(&resolved, &script_args, None)?;
     prep.interp.enable_coverage();
 
     let mut run_error: Option<String> = None;
@@ -143,14 +143,16 @@ pub fn cover_command(args: &[String]) -> Result<(), String> {
         ) {
             Ok(v) => last = v,
             Err(e) => {
-                run_error = Some(crate::render_eval_error(&e, &name, &source));
+                run_error = Some(crate::commands::helpers::render_eval_error(
+                    &e, &name, &source,
+                ));
                 break;
             }
         }
     }
     // `main()` auto-call participates in coverage like any other call.
     if run_error.is_none() {
-        if let Err(e) = crate::run_entry_main(
+        if let Err(e) = crate::commands::run::run_entry_main(
             &mut prep.interp,
             last,
             &prep.entry_path,
