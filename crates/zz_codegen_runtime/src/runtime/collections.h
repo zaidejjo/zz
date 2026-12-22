@@ -427,6 +427,13 @@ size_t zz_dict_len(const zz_dict *d);
 // counted insertion loop to avoid incremental reallocations (dict_lookup).
 void zz_dict_reserve(zz_value d, size_t hint, int *err);
 
+// Get a dict value by key (external symbol for Rust FFI cabi).
+zz_value zz_dict_get_val(zz_value d, zz_value key, int *err);
+
+// Return dict entries as an array of [key, value] pairs (external symbol for
+// Rust FFI cabi).
+zz_value zz_dict_entries(zz_value d, int *err);
+
 // ---- higher-order iterators --------------------------------------------
 // map/filter/enumerate/zip — call closures per item.
 zz_value zz_iter_map(zz_value items, zz_value f, int *err);

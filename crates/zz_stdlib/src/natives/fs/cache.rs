@@ -57,7 +57,9 @@ struct Fingerprint {
 
 struct Config {
     enabled: bool,
+    #[allow(dead_code)]
     shard_budget: usize,
+    #[allow(dead_code)]
     max_entry: usize,
 }
 
@@ -95,7 +97,9 @@ pub(crate) struct CachedFile {
     seq: u64,
     bytes: Arc<Vec<u8>>,
     text: OnceLock<Option<Arc<String>>>,
+    #[allow(dead_code)]
     has_nul: OnceLock<bool>,
+    #[allow(dead_code)]
     utf8_valid: OnceLock<bool>,
 }
 
@@ -127,6 +131,7 @@ impl CachedFile {
     }
 
     /// Memoized NUL scan (binary sniff).
+    #[allow(dead_code)]
     pub(crate) fn has_nul(&self) -> bool {
         *self
             .has_nul
@@ -134,6 +139,7 @@ impl CachedFile {
     }
 
     /// Memoized strict UTF-8 validity.
+    #[allow(dead_code)]
     pub(crate) fn is_utf8(&self) -> bool {
         if let Some(text) = self.text.get() {
             return text.is_some();
