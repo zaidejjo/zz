@@ -383,10 +383,8 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "pure-ZZ http gap tests (error/edge cases)",
     ),
     ("stdlib/ns_collision.zz", "pure-ZZ ns_collision gap test"),
-    ("stdlib/net_collision.zz", "pure-ZZ net_collision gap test"),
     ("stdlib/math_extended_test.zz", "pure-ZZ math extended test"),
     ("stdlib/encoding_test.zz", "pure-ZZ encoding test"),
-    ("stdlib/net_collision.zz", "pure-ZZ net_collision gap test"),
     (
         "syntax/extension_methods.zz",
         "pure-ZZ extension_methods gap test",

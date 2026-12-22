@@ -125,6 +125,27 @@ fn batch_inventory_complete() {
     }
 }
 
+/// Every `EXCLUDED` entry must reference a real fixture under
+/// `tests/fixtures/` and carry a non-empty reason. Prevents stale
+/// `EXCLUDED` entries from referencing deleted fixtures or losing their
+/// justification.
+#[test]
+fn excluded_entries_point_to_real_fixtures() {
+    let fixtures = fixtures_dir();
+    for (key, reason) in EXCLUDED {
+        assert!(
+            !reason.is_empty(),
+            "EXCLUDED entry {key} has an empty reason"
+        );
+        let path = fixtures.join(key);
+        assert!(
+            path.is_file(),
+            "EXCLUDED entry {key} references a missing fixture: {}",
+            path.display()
+        );
+    }
+}
+
 /// Truncate driver output in failure messages: enough to see how far a
 /// dying driver got (exit-1 with hidden stdout is otherwise undebuggable),
 /// bounded so a chatty driver can't flood the log.
