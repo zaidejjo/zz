@@ -723,6 +723,34 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         bad_example: "struct Point { x: int, y: int }\nprintln(1)",
         fixed_example: "struct Point { x: int, y: int }\nlet p = Point { x: 1, y: 2 }\nprintln(p.x)",
     },
+    ErrorCatalogEntry {
+        code: ErrorCode(80),
+        title: "unknown lint group",
+        description: "@lint names a lint group that does not exist.",
+        bad_example: "@lint(allow = bogus)\nfunc main() -> int { 1 }",
+        fixed_example: "@lint(allow = unused)\nfunc main() -> int { 1 }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(81),
+        title: "invalid lint level",
+        description: "@lint gives a value that is not a valid level for the named action.",
+        bad_example: "@lint(allow = bogus)\nfunc main() -> int { 1 }",
+        fixed_example: "@lint(allow = unused)\nfunc main() -> int { 1 }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(82),
+        title: "duplicate lint key",
+        description: "@lint repeats the same action key within one decorator.",
+        bad_example: "@lint(allow = unused, allow = match)\nfunc main() -> int { 1 }",
+        fixed_example: "@lint(allow = unused)\n@lint(deny = match)\nfunc main() -> int { 1 }",
+    },
+    ErrorCatalogEntry {
+        code: ErrorCode(83),
+        title: "dead lint suppression",
+        description: "@lint suppresses a group that emits no warning in this scope.",
+        bad_example: "@lint(allow = variant)\nfunc main() -> int { 1 }",
+        fixed_example: "@lint(allow = unused)\nfunc main() -> int { 1 }",
+    },
 ];
 
 /// Look up a catalog entry by code. Returns `None` for unknown codes.
@@ -814,6 +842,10 @@ pub fn error_code_kind(code: ErrorCode) -> Option<&'static str> {
         ErrorCode(77) => "deferred_generic_bound_not_satisfied",
         ErrorCode(78) => "heterogeneous_literal_element_types",
         ErrorCode(79) => "unused_struct",
+        ErrorCode(80) => "unknown_lint_group",
+        ErrorCode(81) => "invalid_lint_level",
+        ErrorCode(82) => "duplicate_lint_key",
+        ErrorCode(83) => "dead_lint_suppression",
         _ => return None,
     })
 }
@@ -970,6 +1002,20 @@ mod tests {
         for entry in ALL_ERROR_CODES {
             let found = error_code_lookup(entry.code).expect("catalog lookup");
             assert_eq!(found.title, entry.title);
+        }
+    }
+
+    #[test]
+    fn z0080_to_z0083_have_catalog_entries() {
+        for (code, title) in [
+            (80, "unknown lint group"),
+            (81, "invalid lint level"),
+            (82, "duplicate lint key"),
+            (83, "dead lint suppression"),
+        ] {
+            let entry = error_code_lookup(ErrorCode(code)).expect("catalog entry");
+            assert_eq!(entry.code, ErrorCode(code), "code {code} title");
+            assert_eq!(entry.title, title, "title for code {code}");
         }
     }
 }
