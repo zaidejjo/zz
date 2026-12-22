@@ -3,7 +3,7 @@
 //! Route shape validation and shadow detection live in `zz_http_routes`;
 //! this module wires them into the checker's expression walk.
 
-use zz_diag_core::{error_at, ErrorCode, Severity};
+use zz_diag_core::{DiagKind, Severity};
 use zz_http_routes::{
     is_param_call, is_route_method, route_call_kind, validate_pattern, HttpLintState, RouteCall,
     HIJACK_METHOD, ROUTE_METHODS,
@@ -111,13 +111,17 @@ impl HttpLintOps for Checker {
                     } else {
                         "the request and the socket"
                     };
-                    self.errors.push(error_at(
-                        format!(
+                    let diag = DiagKind::CallArity {
+                        expected: handler_arity,
+                        found: params.len(),
+                        span: handler.span(),
+                        custom_message: Some(format!(
                             "route handler must take exactly {handler_arity} argument(s) ({what}), found {}",
                             params.len()
-                        ),
-                        handler.span(),
-                    ).with_code(ErrorCode(21)));
+                        )),
+                    }
+                    .into_raw();
+                    self.errors.push(diag);
                 }
             }
         }
@@ -127,8 +131,14 @@ impl HttpLintOps for Checker {
         };
         match validate_pattern(pattern) {
             Err(msg) => {
-                self.errors
-                    .push(error_at(msg, path_expr.span()).with_code(ErrorCode(22)));
+                let mut diag = DiagKind::PatternArgumentError {
+                    variant: pattern.to_string(),
+                    span: path_expr.span(),
+                    custom_message: Some(msg),
+                }
+                .into_raw();
+                diag.span = Some(path_expr.span());
+                self.errors.push(diag);
             }
             Ok(params) => {
                 let mut diags = Vec::new();
@@ -150,16 +160,18 @@ impl HttpLintOps for Checker {
         if method_name == "route" {
             let method = args.first().and_then(str_lit).unwrap_or("");
             if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                self.errors.push(
-                    error_at(
-                        format!(
-                            "`std.http.route`: unknown method `{method}` \
-                         (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                        ),
-                        args[0].span(),
-                    )
-                    .with_code(ErrorCode(20)),
-                );
+                let mut diag = DiagKind::UnknownMethod {
+                    method: method.to_string(),
+                    on_type: "std.http.route".into(),
+                    span: args[0].span(),
+                    custom_message: Some(format!(
+                        "`std.http.route`: unknown method `{method}` \
+                                 (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(args[0].span());
+                self.errors.push(diag);
                 return;
             }
             if method.is_empty() {
@@ -189,16 +201,18 @@ impl HttpLintOps for Checker {
             RouteCall::Generic => {
                 let method = args.get(1).and_then(str_lit).unwrap_or("");
                 if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                    self.errors.push(
-                        error_at(
-                            format!(
-                                "`std.http.route`: unknown method `{method}` \
-                             (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                            ),
-                            args[1].span(),
-                        )
-                        .with_code(ErrorCode(20)),
-                    );
+                    let mut diag = DiagKind::UnknownMethod {
+                        method: method.to_string(),
+                        on_type: "std.http.route".into(),
+                        span: args[1].span(),
+                        custom_message: Some(format!(
+                            "`std.http.route`: unknown method `{method}` \
+                                 (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(args[1].span());
+                    self.errors.push(diag);
                     return;
                 }
                 if method.is_empty() {
@@ -216,16 +230,18 @@ impl HttpLintOps for Checker {
         if short == "route" {
             let method = args.first().and_then(str_lit).unwrap_or("");
             if !method.is_empty() && !ROUTE_METHODS.contains(&method) {
-                self.errors.push(
-                    error_at(
-                        format!(
-                            "`std.http.route`: unknown method `{method}` \
-                         (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
-                        ),
-                        args[0].span(),
-                    )
-                    .with_code(ErrorCode(20)),
-                );
+                let mut diag = DiagKind::UnknownMethod {
+                    method: method.to_string(),
+                    on_type: "std.http.route".into(),
+                    span: args[0].span(),
+                    custom_message: Some(format!(
+                        "`std.http.route`: unknown method `{method}` \
+                                 (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(args[0].span());
+                self.errors.push(diag);
                 return;
             }
             if method.is_empty() {

@@ -4456,8 +4456,10 @@ dependencies = [
 name = "zz_type_check"
 version = "0.4.0"
 dependencies = [
+ "zz_checker",
  "zz_checker_core",
  "zz_diag_core",
+ "zz_frontend",
  "zz_http_routes",
  "zz_infer",
  "zz_lints",

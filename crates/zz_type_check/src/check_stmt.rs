@@ -4,7 +4,7 @@
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
 use zz_checker_core::{is_unresolved_container, Checker, VarData};
-use zz_diag_core::{error_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, DiagKind, ErrorCode, FixIt};
 use zz_infer::{contains_var, default_variant_vars, InferOps};
 use zz_lints::http_lint::HttpLintOps;
 use zz_scope::ScopeOps;
@@ -136,31 +136,35 @@ fn check_stmt_decl(
     }
     // Z0013: read of `state` inside its own initializer.
     if is_state && expr_refers_to_name(checker, value, &name.name) {
-        checker.errors.push(
-            error_at(
-                format!(
-                    "read of `state` `{}` inside its own initializer\n\
-                 hint: initialize `{}` without referencing itself",
-                    name.name, name.name
-                ),
-                name.span,
-            )
-            .with_code(ErrorCode(52)),
-        );
+        let mut diag = DiagKind::ReadOfStateBeforeInit {
+            name: name.name.clone(),
+            span: name.span,
+            custom_message: Some(format!(
+                "read of `state` `{}` inside its own initializer\
+ hint: initialize `{}` without referencing itself",
+                name.name, name.name
+            )),
+        }
+        .into_raw();
+        diag.span = Some(name.span);
+        checker.errors.push(diag);
     }
     let mut vt;
     // D1: `state` is module-level only in v1. At top level the env stack
     // has exactly one entry (the module scope). Inside any function/block
     // it's deeper.
     if is_state && checker.env.len() != 1 {
-        checker.errors.push(
-            error_at(
-                "`state` is only allowed at module level in v1\n\
-             hint: move the declaration to the top level of the module",
-                name.span,
-            )
-            .with_code(ErrorCode(50)),
-        );
+        let mut diag = DiagKind::StateUsedOutsideModuleLevel {
+            span: name.span,
+            custom_message: Some(
+                "`state` is only allowed at module level in v1\
+ hint: move the declaration to the top level of the module"
+                    .into(),
+            ),
+        }
+        .into_raw();
+        diag.span = Some(name.span);
+        checker.errors.push(diag);
     }
     // Phase 2.2: inherit `std.http` route tables across server
     // builder chains (`s2 := s.route_get(...)`, `s2 := s`).
@@ -235,17 +239,14 @@ fn check_stmt_decl(
         // expected-type site (they emit "type mismatch" against the
         // annotation/target instead).
         if let Some(kinds) = heterogeneous_container_kinds(&vt) {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "literal mixes element types {} — make all elements the same type, or annotate as `[{}]` and convert the outlier",
-                        kinds.join(" | "),
-                        kinds.first().cloned().unwrap_or_default()
-                    ),
-                    value.span(),
-                )
-                .with_code(ErrorCode(78)),
-            );
+            let mut diag = DiagKind::HeterogeneousLiteralElementTypes {
+                span: value.span(),
+                element_types: kinds,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(value.span());
+            checker.errors.push(diag);
             vt = Type::Error;
         }
         // Warn about shadowing - value has been checked, probe should be marked
@@ -258,17 +259,17 @@ fn check_stmt_decl(
     if is_state {
         let rt_d6 = checker.unifier.resolve_deep(&vt);
         if type_contains_func(rt_d6) {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "`state` cannot hold a closure or function value ({})\n\
-                     hint: store the data the closure needs instead of the closure itself",
-                        name.name
-                    ),
-                    name.span,
-                )
-                .with_code(ErrorCode(51)),
-            );
+            let mut diag = DiagKind::StateHoldsClosureFunctionType {
+                span: name.span,
+                custom_message: Some(format!(
+                    "`state` cannot hold a closure or function value ({})\\n\\
+                 hint: store the data the closure needs instead of the closure itself",
+                    name.name
+                )),
+            }
+            .into_raw();
+            diag.span = Some(name.span);
+            checker.errors.push(diag);
         }
         checker.state_names.insert(name.name.clone());
     }
@@ -338,19 +339,24 @@ fn check_stmt_decl(
             suggested_type,
             value_to_string(value)
         );
-        checker.errors.push(
-            error_at(format!("cannot infer type of `{}`", name.name), name.span)
-                .with_code(ErrorCode(28))
-                .with_note(format!(
-                    "write `{} := {}` or add a type annotation",
-                    name.name, suggested_type
-                ))
-                .with_fixit(FixIt::safe(
-                    name.span,
-                    fixit_replacement,
-                    "add type annotation",
-                )),
-        );
+        let mut diag = DiagKind::TypeInferenceFailed {
+            name: name.name.clone(),
+            span: name.span,
+            custom_message: Some(format!("cannot infer type of `{}`", name.name)),
+        }
+        .into_raw();
+        diag.span = Some(name.span);
+        diag = diag
+            .with_note(format!(
+                "write `{} := {}` or add a type annotation",
+                name.name, suggested_type
+            ))
+            .with_fixit(FixIt::safe(
+                name.span,
+                fixit_replacement,
+                "add type annotation",
+            ));
+        checker.errors.push(diag);
     }
     if is_const && checker.env.len() == 1 {
         checker.local_consts.insert(name.name.clone());
@@ -436,13 +442,15 @@ fn check_stmt_func(checker: &mut Checker, stmt: &Stmt, span: Span) -> Type {
     let sig = match zz_checker_core::lookup_std(&checker.funcs, &fname) {
         Some(s) => s.clone(),
         None => {
-            checker.errors.push(zz_diag_core::error_at(
-                format!(
-                    "nested function `{}` is not supported; use a closure (`|params| body`) instead",
-                    fname
-                ),
+            let mut diag = DiagKind::NestedFunctionNotSupported {
                 span,
-            ).with_code(ErrorCode(69)));
+                custom_message: Some(format!(
+                    "nested function `{fname}` is not supported; use a closure (`|params| body`) instead"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             return Type::Unit;
         }
     };
@@ -460,9 +468,13 @@ fn check_stmt_func(checker: &mut Checker, stmt: &Stmt, span: Span) -> Type {
 
 fn check_stmt_link(checker: &mut Checker, lib: &str, span: Span) -> Type {
     if lib.trim().is_empty() {
-        checker.errors.push(
-            error_at("`@link` requires a non-empty library name", span).with_code(ErrorCode(23)),
-        );
+        let mut diag = DiagKind::LinkDirectiveError {
+            span,
+            custom_message: Some("`@link` requires a non-empty library name".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
     } else if !checker.link_libs.iter().any(|l| l == lib) {
         checker.link_libs.push(lib.to_string());
     }
@@ -494,9 +506,14 @@ fn check_stmt_return(checker: &mut Checker, value: &Option<Expr>, span: Span) ->
     let ret = match checker.current_ret.clone() {
         Some(r) => r,
         None => {
-            checker
-                .errors
-                .push(error_at("`return` outside of a function", span).with_code(ErrorCode(14)));
+            let mut diag = DiagKind::ControlFlowOutsideContext {
+                keyword: "return".into(),
+                span,
+                custom_message: Some("`return` outside of a function".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             return Type::Unit;
         }
     };
@@ -595,31 +612,44 @@ fn check_stmt_expr(checker: &mut Checker, e: &Expr) -> Type {
 
 fn check_stmt_break(checker: &mut Checker, span: Span) -> Type {
     if checker.loop_depth == 0 {
-        checker.errors.push(
-            error_at("`break` outside of a loop", span)
-                .with_code(ErrorCode(14))
-                .with_note("wrap in `loop`, `while`, or `for`"),
-        );
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "break".into(),
+            span,
+            custom_message: Some("`break` outside of a loop".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+        checker.errors.push(diag);
     }
     Type::Unit
 }
 
 fn check_stmt_continue(checker: &mut Checker, span: Span) -> Type {
     if checker.loop_depth == 0 {
-        checker.errors.push(
-            error_at("`continue` outside of a loop", span)
-                .with_code(ErrorCode(14))
-                .with_note("wrap in `loop`, `while`, or `for`"),
-        );
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "continue".into(),
+            span,
+            custom_message: Some("`continue` outside of a loop".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+        checker.errors.push(diag);
     }
     Type::Unit
 }
 
 fn check_stmt_defer(checker: &mut Checker, expr: &Expr, span: Span) -> Type {
     if checker.current_ret.is_none() {
-        checker
-            .errors
-            .push(error_at("`defer` outside of a function", span).with_code(ErrorCode(14)));
+        let mut diag = DiagKind::ControlFlowOutsideContext {
+            keyword: "defer".into(),
+            span,
+            custom_message: Some("`defer` outside of a function".into()),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
     }
     let prev_discard = std::mem::replace(
         &mut checker.direct_discard,
@@ -642,13 +672,15 @@ fn check_stmt_destructure(checker: &mut Checker, pat: &Pattern, value: &Expr) ->
         }
     }
     if has_or(pat) {
-        checker.errors.push(
-            error_at(
-                "or-patterns (`|`) are only allowed in match arms",
-                pat.span(),
-            )
-            .with_code(ErrorCode(63)),
-        );
+        let mut diag = DiagKind::PatternDoesNotMatchScrutinee {
+            pattern: "|".into(),
+            ty: "match arm".into(),
+            span: pat.span(),
+            custom_message: Some("or-patterns (`|`) are only allowed in match arms".into()),
+        }
+        .into_raw();
+        diag.span = Some(pat.span());
+        checker.errors.push(diag);
     }
     // #518: `a, b := f(b)` re-declares the body-scoped `b` from
     // the untouched outer value every iteration, exactly like the
@@ -973,18 +1005,28 @@ fn check_stmt_for(
     let it = checker.unifier.resolve(&it);
     match vars.len() {
         0 => {
-            checker.errors.push(
-                error_at("internal: for-loop with no variables", span).with_code(ErrorCode(27)),
-            );
+            let mut diag = DiagKind::EnumInitError {
+                name: "for-loop".into(),
+                span,
+                custom_message: Some("internal: for-loop with no variables".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         }
         1 => check_for_single(checker, vars, it, body, span),
         2 => check_for_pair(checker, vars, it, body, span),
         _ => {
-            checker.errors.push(error_at(
-                "for loop supports at most 2 variables (e.g. `for k, v in dict` or `for i, x in xs.enumerate()`)",
+            let mut diag = DiagKind::EnumInitError {
+                name: "for-loop".into(),
                 span,
-            )
-            .with_code(ErrorCode(27)));
+                custom_message: Some(
+                    "for loop supports at most 2 variables (e.g. `for k, v in dict` or `for i, x in xs.enumerate()`)".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         }
     }
     Type::Unit
@@ -1006,20 +1048,27 @@ fn check_for_single(
             *_k
         }
         Type::Var(_) => {
-            checker.errors.push(
-                error_at(
-                    "cannot iterate a value whose type could not be inferred",
-                    span,
-                )
-                .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: "<inferred>".into(),
+                span,
+                custom_message: Some(
+                    "cannot iterate a value whose type could not be inferred".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Unit
         }
         other => {
-            checker.errors.push(
-                error_at(format!("cannot iterate a value of type `{other}`"), span)
-                    .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: format!("{other}"),
+                span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             Type::Unit
         }
     };
@@ -1074,13 +1123,16 @@ fn check_for_pair(
                     checker.pop_scope();
                 }
                 other => {
-                    checker.errors.push(error_at(
-                        format!(
-                            "expected a dictionary or an array of tuples for `for k, v in ...`, got `{other}`"
-                        ),
+                    let mut diag = DiagKind::CannotIterateValue {
+                        ty: format!("{other}"),
                         span,
-                    )
-                    .with_code(ErrorCode(11)));
+                        custom_message: Some(format!(
+                            "expected a dictionary or an array of tuples for `for k, v in ...`, got `{other}`"
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    checker.errors.push(diag);
                     checker.push_scope();
                     checker.define_binding_at(&vars[0].name, Type::Unit, vars[0].span, false);
                     checker.define_binding_at(&vars[1].name, Type::Unit, vars[1].span, false);
@@ -1092,13 +1144,16 @@ fn check_for_pair(
             }
         }
         Type::Var(_) => {
-            checker.errors.push(
-                error_at(
-                    "cannot iterate a value whose type could not be inferred",
-                    span,
-                )
-                .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: "<inferred>".into(),
+                span,
+                custom_message: Some(
+                    "cannot iterate a value whose type could not be inferred".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             checker.push_scope();
             checker.define_binding_at(&vars[0].name, Type::Unit, vars[0].span, false);
             checker.define_binding_at(&vars[1].name, Type::Unit, vars[1].span, false);
@@ -1108,13 +1163,16 @@ fn check_for_pair(
             checker.pop_scope();
         }
         other => {
-            checker.errors.push(
-                error_at(
-                    format!("expected a dictionary for `for k, v in ...`, got `{other}`"),
-                    span,
-                )
-                .with_code(ErrorCode(11)),
-            );
+            let mut diag = DiagKind::CannotIterateValue {
+                ty: format!("{other}"),
+                span,
+                custom_message: Some(format!(
+                    "expected a dictionary for `for k, v in ...`, got `{other}`"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             checker.push_scope();
             checker.define_binding_at(&vars[0].name, Type::Unit, vars[0].span, false);
             checker.define_binding_at(&vars[1].name, Type::Unit, vars[1].span, false);
@@ -1305,17 +1363,18 @@ fn check_for_blocking_natives(checker: &mut Checker, expr: &Expr, span: Span) {
         } => {
             if let Some(name) = callee_name(callee) {
                 if is_blocking_native(&name) {
-                    checker.errors.push(
-                        error_at(
-                            format!(
+                    let mut diag = DiagKind::BlockingCallInsideAtomic {
+                        name: name.clone(),
+                        span: *s,
+                        custom_message: Some(format!(
                             "`{name}` is a blocking call and cannot be used inside `atomic {{ }}`\n\
                              hint: move the blocking call outside the atomic block",
                             name = name
-                        ),
-                            *s,
-                        )
-                        .with_code(ErrorCode(54)),
-                    );
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(*s);
+                    checker.errors.push(diag);
                 }
             }
             // Recurse into args — a blocking call nested in an argument
@@ -1459,18 +1518,19 @@ fn check_whitelist_only(checker: &mut Checker, expr: &Expr, span: Span) {
         } => {
             if let Some(name) = callee_name(callee) {
                 if !is_whitelisted_native(checker, &name) {
-                    checker.errors.push(
-                        error_at(
-                            format!(
-                                "`{name}` cannot be called in a statement that WRITES `state`\n\
+                    let mut diag = DiagKind::NonWhitelistedNativeInAutoAtomic {
+                        name: name.clone(),
+                        span: *s,
+                        custom_message: Some(format!(
+                            "`{name}` is a non-whitelisted native or user call in auto-atomic statement\n\
                              hint: wrap the statement in `atomic {{ }}` (reads of state are \
                              allowed without `atomic`)",
-                                name = name
-                            ),
-                            *s,
-                        )
-                        .with_code(ErrorCode(53)),
-                    );
+                            name = name
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(*s);
+                    checker.errors.push(diag);
                 }
             }
             // Recurse into arguments — they're part of the same atomic statement.
@@ -1485,12 +1545,16 @@ fn check_whitelist_only(checker: &mut Checker, expr: &Expr, span: Span) {
             // A closure literal inside a state-touching statement is a
             // user function value — not whitelisted.
             checker.errors.push(
-                error_at(
-                    "closure literal cannot appear in a statement that touches `state`\n\
-                 hint: wrap the statement in `atomic { }`",
+                DiagKind::NonWhitelistedNativeInAutoAtomic {
+                    name: "closure literal".into(),
                     span,
-                )
-                .with_code(ErrorCode(53)),
+                    custom_message: Some(
+                        "closure literal cannot appear in a statement that touches `state`\n\
+                         hint: wrap the statement in `atomic { }`"
+                            .into(),
+                    ),
+                }
+                .into_raw(),
             );
         }
         Expr::Binary { left, right, .. } => {
@@ -1622,18 +1686,20 @@ pub(crate) fn check_r1_in_block(checker: &mut Checker, block: &zz_span_ast::ast:
             for &(ri, rspan) in read_entries {
                 for &(wi, _) in write_entries {
                     if ri < wi {
-                        let mut diag = error_at(
-                            format!(
+                        let mut diag = DiagKind::CheckThenActOnState {
+                            name: name.clone(),
+                            span: rspan,
+                            custom_message: Some(format!(
                                 "check-then-act on `state` `{name}`:\n\
                                  read at statement {ri} can reach write at statement {wi}\n\
                                  hint: wrap both in `atomic {{ }}`",
                                 name = name,
                                 ri = ri,
                                 wi = wi,
-                            ),
-                            rspan,
-                        )
-                        .with_code(ErrorCode(55));
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(rspan);
                         diag = diag.with_note(format!(
                             "wrap the read at statement {ri} and write at statement {wi} in `atomic {{ }}`",
                             ri = ri,
@@ -2086,17 +2152,18 @@ fn z0019_exprs(
         // Reads of a single state in several regions are allowed (R3).
         if distinct.len() >= 2 {
             let names = distinct.into_iter().collect::<Vec<_>>().join("`, `");
-            errors.push(
-                error_at(
-                    format!(
-                        "state reads in one statement are separated by a call and may \
-                         observe different snapshots (`{names}`); wrap the statement in \
-                         atomic {{ }} or read them in one expression"
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(58)),
-            );
+            let mut diag = DiagKind::StateReadsSeparatedByCall {
+                span,
+                custom_message: Some(format!(
+                    "state reads in one statement are separated by a call and may \
+                     observe different snapshots (`{names}`); wrap the statement in \
+                     atomic {{ }} or read them in one expression",
+                    names = names
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            errors.push(diag);
         }
     }
     for e in exprs {

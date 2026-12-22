@@ -7,7 +7,7 @@ use crate::TypeCheckOps;
 use zz_checker_core::{
     is_std_module_head, lookup_std_key, trait_type_key, Checker, FuncSig, Resolution,
 };
-use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
+use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
 use zz_lints::http_lint::HttpLintOps;
@@ -38,13 +38,16 @@ pub(crate) fn check_call_math_const(
         for (_, val) in named {
             checker.check_expr(val);
         }
-        checker.errors.push(
-            error_at(
-                format!("cannot call `{name}`: it is a numeric constant value, remove the `()`"),
-                span,
-            )
-            .with_code(ErrorCode(20)),
-        );
+        let mut diag = DiagKind::UnknownFunction {
+            name: name.to_string(),
+            span,
+            custom_message: Some(format!(
+                "cannot call `{name}`: it is a numeric constant value, remove the `()`"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
         return Some(Type::Float);
     }
     None
@@ -172,16 +175,17 @@ pub(crate) fn check_call_removed_api(
     for (_, val) in named {
         checker.check_expr(val);
     }
-    checker.errors.push(
-        error_at(
-            format!(
-                "removed: `{name}` is gone — use {} instead",
-                api.replacement
-            ),
-            span,
-        )
-        .with_code(ErrorCode(20)),
-    );
+    let mut diag = DiagKind::UnknownFunction {
+        name: name.to_string(),
+        span,
+        custom_message: Some(format!(
+            "removed: `{name}` is gone — use {} instead",
+            api.replacement
+        )),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    checker.errors.push(diag);
     Some(api.ret.to_type(&mut checker.unifier))
 }
 
@@ -249,11 +253,14 @@ pub(crate) fn check_call_print_builtin(
             continue;
         }
         let Some(fname) = fname else { continue };
-        let mut diag = error_at(
-            format!("cannot print function `{fname}`: call it with arguments"),
-            arg_expr.span(),
-        )
-        .with_code(ErrorCode(64));
+        let mut diag = DiagKind::CannotPrintFunctionValue {
+            span: arg_expr.span(),
+            custom_message: Some(format!(
+                "cannot print function `{fname}`: call it with arguments"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(arg_expr.span());
         diag = diag.with_note(format!("did you mean `{fname}()`?"));
         checker.errors.push(diag);
     }
@@ -263,17 +270,24 @@ pub(crate) fn check_call_print_builtin(
     //   println("path={path} size={size}")                  // right
     if !named.is_empty() {
         let names: Vec<String> = named.iter().map(|(ident, _)| ident.name.clone()).collect();
-        let mut diag = error_at(
-            format!(
+        let mut diag = DiagKind::UnknownParameter {
+            name: name.to_string(),
+            span: named
+                .first()
+                .map(|(ident, _)| ident.span)
+                .unwrap_or(Span::new(0, 0)),
+            custom_message: Some(format!(
                 "`{name}` does not take named arguments; interpolate with `{{name}}` instead",
                 name = name
-            ),
+            )),
+        }
+        .into_raw();
+        diag.span = Some(
             named
                 .first()
                 .map(|(ident, _)| ident.span)
                 .unwrap_or(Span::new(0, 0)),
-        )
-        .with_code(ErrorCode(19));
+        );
         diag = diag.with_note(format!(
             "use `{}={{{}}}` inside the string, e.g. `println(\"{}\")`",
             names.join(", "),
@@ -318,16 +332,18 @@ fn report_ambiguous_trait_method(
     if providers.len() <= 1 {
         return false;
     }
-    checker.errors.push(
-        error_at(
-            format!(
+    let mut diag = DiagKind::UnknownMethod {
+        method: method.to_string(),
+        on_type: gen.to_string(),
+        span,
+        custom_message: Some(format!(
             "method `{method}` is ambiguous for type parameter `{gen}`: provided by `{}` and `{}`",
             providers[0], providers[1]
-        ),
-            span,
-        )
-        .with_code(ErrorCode(20)),
-    );
+        )),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    checker.errors.push(diag);
     true
 }
 
@@ -692,16 +708,18 @@ pub(crate) fn check_call_input_range(
     checker.used_names.insert(name.to_string());
     if name == "input" {
         if args.len() + named.len() > 1 {
-            checker.errors.push(
-                error_at(
-                    format!(
-                        "expected 0 or 1 arguments, found {}",
-                        args.len() + named.len()
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(21)),
-            );
+            let mut diag = DiagKind::CallArity {
+                expected: 1,
+                found: args.len() + named.len(),
+                span,
+                custom_message: Some(format!(
+                    "expected 0 or 1 arguments, found {}",
+                    args.len() + named.len()
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         } else if args.len() + named.len() == 1 {
             let arg_expr = if !args.is_empty() {
                 &args[0]
@@ -717,13 +735,15 @@ pub(crate) fn check_call_input_range(
     if name == "range" {
         let total = args.len() + named.len();
         if total == 0 || total > 3 {
-            checker.errors.push(
-                error_at(
-                    format!("range expects 1, 2, or 3 arguments, found {total}"),
-                    span,
-                )
-                .with_code(ErrorCode(21)),
-            );
+            let mut diag = DiagKind::CallArity {
+                expected: 3,
+                found: total,
+                span,
+                custom_message: Some(format!("range expects 1, 2, or 3 arguments, found {total}")),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         } else {
             for arg in args {
                 let at = checker.check_expr(arg);
@@ -861,16 +881,19 @@ pub(crate) fn check_call_unknown_suggestion(
             } else {
                 format!("did you mean `{}`? — {desc}", top[0])
             };
-            checker.errors.push(
-                error_at(format!("unknown function `{name}`"), callee_span)
-                    .with_code(ErrorCode(20))
-                    .with_note(note)
-                    .with_fixit(FixIt::safe(
-                        callee_span,
-                        top[0].to_string(),
-                        "replace with suggested function",
-                    )),
-            );
+            let mut diag = DiagKind::UnknownFunction {
+                name: name.to_string(),
+                span: callee_span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(callee_span);
+            diag = diag.with_note(note).with_fixit(FixIt::safe(
+                callee_span,
+                top[0].to_string(),
+                "replace with suggested function",
+            ));
+            checker.errors.push(diag);
         }
         _ => {
             let alternatives: Vec<String> = top.iter().map(|s| s.to_string()).collect();
@@ -881,17 +904,22 @@ pub(crate) fn check_call_unknown_suggestion(
                 format!("did you mean `{}`? — {desc}", top[0])
             };
             let alt_list = alternatives.join("`, `");
-            checker.errors.push(
-                error_at(format!("unknown function `{name}`"), callee_span)
-                    .with_code(ErrorCode(20))
-                    .with_note(format!("{note} (`{alt_list}`)"))
-                    .with_fixit(FixIt::ambiguous(
-                        callee_span,
-                        top[0].to_string(),
-                        "replace with suggested function",
-                        alternatives,
-                    )),
-            );
+            let mut diag = DiagKind::UnknownFunction {
+                name: name.to_string(),
+                span: callee_span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(callee_span);
+            diag = diag
+                .with_note(format!("{note} (`{alt_list}`)"))
+                .with_fixit(FixIt::ambiguous(
+                    callee_span,
+                    top[0].to_string(),
+                    "replace with suggested function",
+                    alternatives,
+                ));
+            checker.errors.push(diag);
         }
     }
     Some(Type::Unit)
@@ -1057,15 +1085,17 @@ fn check_call_path_variant_payload(
     call_node: NodeId,
 ) -> Option<Type> {
     if args.is_empty() {
-        checker.errors.push(error_at(
-            format!(
-                "variant `{canonical_head}.{variant}` holds a value: pass it before the method arguments (e.g. `{canonical_head}.{variant}(v).{method}(...)`)"
-            ),
+        let mut diag = DiagKind::EnumVariantHoldsAValue {
+            variant: format!("{canonical_head}.{variant}"),
             span,
-        )
-        .with_code(ErrorCode(67)));
-        let (gen_vars, _) = checker.fresh_enum_vars(canonical_head);
-        return Some(Type::Enum(canonical_head.to_string(), gen_vars));
+            custom_message: Some(format!(
+                "variant `{canonical_head}.{variant}` holds a value: pass it before the method arguments (e.g. `{canonical_head}.{variant}(v).{method}(...)`)"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
+        return None;
     }
     let (gen_vars, gen_map) = checker.fresh_enum_vars(canonical_head);
     let at = checker.check_expr(&args[0]);
@@ -1112,13 +1142,17 @@ fn check_call_path_variant_payload(
             impl_id: None,
         }));
     }
-    checker.errors.push(
-        error_at(
-            format!("unknown method `{method}` for enum `{canonical_head}`"),
-            span,
-        )
-        .with_code(ErrorCode(20)),
-    );
+    let mut diag = DiagKind::UnknownMethod {
+        method: method.to_string(),
+        on_type: canonical_head.to_string(),
+        span,
+        custom_message: Some(format!(
+            "unknown method `{method}` for enum `{canonical_head}`"
+        )),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    checker.errors.push(diag);
     let (gen_vars, _) = checker.fresh_enum_vars(canonical_head);
     Some(Type::Enum(canonical_head.to_string(), gen_vars))
 }
@@ -1266,10 +1300,14 @@ fn check_call_path_type_dispatch(
     // Generic method dispatch.
     let (ps, ret, subs) = checker.instantiate(&sig);
     if ps.is_empty() {
-        checker.errors.push(
-            error_at(format!("method `{method}` takes no arguments"), span)
-                .with_code(ErrorCode(66)),
-        );
+        let mut diag = DiagKind::MethodTakesNoArguments {
+            method: method.to_string(),
+            span,
+            custom_message: None,
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
         return Some(Type::Unit);
     }
     if let Some(promoted) = promoted_recv {
@@ -1335,13 +1373,15 @@ fn check_call_path_sqlz_method(
     let expected = ps.len().saturating_sub(1);
     let actual = args.len() + named.len();
     if actual != expected {
-        checker.errors.push(
-            error_at(
-                format!("expected {expected} argument(s), found {actual}"),
-                span,
-            )
-            .with_code(ErrorCode(21)),
-        );
+        let mut diag = DiagKind::CallArity {
+            expected,
+            found: actual,
+            span,
+            custom_message: Some(format!("expected {expected} argument(s), found {actual}")),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
     } else if expected >= 1 {
         for (i, arg) in args.iter().enumerate() {
             if ps.len() >= 2 + i {
@@ -1539,8 +1579,13 @@ pub(crate) fn check_call_callee_type(
             None => {
                 // Sherlock: suggest the closest known function so a typo
                 // (`lenght`, `get_var`) points at the fix instead of a dead end.
-                let mut diag =
-                    error_at(format!("unknown function `{name}`"), span).with_code(ErrorCode(20));
+                let mut diag = DiagKind::UnknownFunction {
+                    name: name.to_string(),
+                    span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(span);
                 let candidates: Vec<String> = checker
                     .funcs
                     .keys()
@@ -1574,20 +1619,30 @@ pub(crate) fn check_call_callee_type(
         },
         Type::Var(_) => {
             if !checker.had_undefined_var {
-                checker.errors.push(
-                    error_at("cannot call a value whose type could not be inferred", span)
-                        .with_code(ErrorCode(60)),
-                );
+                let mut diag = DiagKind::CannotCallNonCallable {
+                    ty: "unknown".into(),
+                    span,
+                    custom_message: Some(
+                        "cannot call a value whose type could not be inferred".into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                checker.errors.push(diag);
             }
             Type::Error
         }
         Type::Error => Type::Error,
         other => {
             if !checker.had_undefined_var {
-                checker.errors.push(
-                    error_at(format!("cannot call a value of type `{other}`"), span)
-                        .with_code(ErrorCode(60)),
-                );
+                let mut diag = DiagKind::CannotCallNonCallable {
+                    ty: format!("`{other}`"),
+                    span,
+                    custom_message: Some(format!("cannot call a value of type `{other}`")),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                checker.errors.push(diag);
             }
             Type::Error
         }
@@ -1745,18 +1800,23 @@ pub(crate) fn check_call_direct_name(
                     if let Some(replaced_by) = meta.replaced_by {
                         let display = zz_checker_core::canonical_std_name(&used)
                             .unwrap_or_else(|| used.clone());
-                        checker.errors.push(
-                            warning_at(format!("`{display}` is deprecated"), span)
-                                .with_code(ErrorCode(31))
-                                .with_note(format!(
-                                    "`{display}` is deprecated; use `{replaced_by}` instead"
-                                ))
-                                .with_fixit(FixIt::safe(
-                                    span,
-                                    replaced_by.to_string(),
-                                    "replace with successor",
-                                )),
-                        );
+                        let mut diag = DiagKind::DeprecatedApiUsage {
+                            name: used.clone(),
+                            span,
+                            custom_message: Some(format!("`{display}` is deprecated")),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        diag = diag
+                            .with_note(format!(
+                                "`{display}` is deprecated; use `{replaced_by}` instead"
+                            ))
+                            .with_fixit(FixIt::safe(
+                                span,
+                                replaced_by.to_string(),
+                                "replace with successor",
+                            ));
+                        checker.errors.push(diag);
                     }
                 }
                 let (ps, ret, subs) = checker.instantiate(&sig);

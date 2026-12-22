@@ -1,7 +1,7 @@
 //! Scope management and variable lookup.
 
 use zz_checker_core::{Checker, DefinedBinding};
-use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
+use zz_diag_core::{DiagKind, FixIt};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::{common_prefix_len_ci, suggest_all, suggest_dotted, suggest_ranked, suggest_top3};
@@ -255,20 +255,17 @@ impl ScopeOps for Checker {
                 && !display.starts_with('_')
             {
                 let fixit_name = format!("_{display}");
-                self.errors.push(
-                    warning_at(
-                        format!(
-                            "unused variable `{display}` is never read, consider prefixing with `_{display}`"
-                        ),
-                        binding.span,
-                    )
-                    .with_code(ErrorCode(37))
-                    .with_fixit(FixIt::safe(
-                        binding.span,
-                        fixit_name,
-                        "rename to",
+                let mut diag = DiagKind::UnusedVar {
+                    name: display.to_string(),
+                    span: binding.span,
+                    custom_message: Some(format!(
+                        "unused variable `{display}` is never read, consider prefixing with `_{display}`"
                     )),
-                );
+                }
+                .into_raw();
+                diag.span = Some(binding.span);
+                diag = diag.with_fixit(FixIt::safe(binding.span, fixit_name, "rename to"));
+                self.errors.push(diag);
             }
         }
     }
@@ -396,11 +393,15 @@ impl ScopeOps for Checker {
                     })
                 });
             if !used {
-                self.errors.push(
-                    warning_at(format!("unused import `{alias}`"), *span)
-                        .with_code(ErrorCode(38))
-                        .with_note("remove this import or use it in the program"),
-                );
+                let mut diag = DiagKind::UnusedImport {
+                    path: alias.clone(),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                diag = diag.with_note("remove this import or use it in the program");
+                self.errors.push(diag);
             }
         }
     }
@@ -417,18 +418,23 @@ impl ScopeOps for Checker {
                     if let Some(replaced_by) = meta.replaced_by {
                         let display = zz_checker_core::canonical_std_name(name)
                             .unwrap_or_else(|| name.to_string());
-                        self.errors.push(
-                            warning_at(format!("`{display}` is deprecated"), span)
-                                .with_code(ErrorCode(31))
-                                .with_note(format!(
-                                    "`{display}` is deprecated; use `{replaced_by}` instead"
-                                ))
-                                .with_fixit(FixIt::safe(
-                                    span,
-                                    replaced_by.to_string(),
-                                    "replace with successor",
-                                )),
-                        );
+                        let mut diag = DiagKind::DeprecatedApiUsage {
+                            name: name.to_string(),
+                            span,
+                            custom_message: Some(format!("`{display}` is deprecated")),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        diag = diag
+                            .with_note(format!(
+                                "`{display}` is deprecated; use `{replaced_by}` instead"
+                            ))
+                            .with_fixit(FixIt::safe(
+                                span,
+                                replaced_by.to_string(),
+                                "replace with successor",
+                            ));
+                        self.errors.push(diag);
                     }
                 }
                 t
@@ -447,13 +453,19 @@ impl ScopeOps for Checker {
                 if std_lookup_ok {
                     if let Some(sig) = zz_checker_core::lookup_std(&self.funcs, name) {
                         if !sig.generics.is_empty() {
-                            self.errors.push(error_at(
-                                format!(
+                            let mut diag = DiagKind::TypeMismatch {
+                                expected: "concrete function".into(),
+                                found: format!("generic function `{name}`"),
+                                context: None,
+                                expected_span: None,
+                                found_span: Some(span),
+                                custom_message: Some(format!(
                                     "cannot use generic function `{name}` as a value; call it with arguments"
-                                ),
-                                span,
-                            )
-                            .with_code(ErrorCode(2)));
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(span);
+                            self.errors.push(diag);
                             return Type::Error;
                         }
                     }
@@ -531,8 +543,13 @@ impl ScopeOps for Checker {
                 {
                     return Type::Error;
                 }
-                let mut diag =
-                    error_at(format!("undefined variable `{name}`"), span).with_code(ErrorCode(1));
+                let mut diag = DiagKind::UndefinedVar {
+                    name: name.to_string(),
+                    span,
+                    custom_message: Some(format!("undefined variable `{name}`")),
+                }
+                .into_raw();
+                diag.span = Some(span);
                 // Suggest up to 3 closest matches. One clear winner → a safe
                 // fixit; several plausible → an ambiguous fixit with the
                 // alternatives so the caller/LSP can offer a pick-list.
@@ -958,18 +975,23 @@ impl ScopeOps for Checker {
                 if let Some(replaced_by) = meta.replaced_by {
                     let display = zz_checker_core::canonical_std_name(&joined)
                         .unwrap_or_else(|| joined.clone());
-                    self.errors.push(
-                        warning_at(format!("`{display}` is deprecated"), span)
-                            .with_code(ErrorCode(31))
-                            .with_note(format!(
-                                "`{display}` is deprecated; use `{replaced_by}` instead"
-                            ))
-                            .with_fixit(FixIt::safe(
-                                span,
-                                replaced_by.to_string(),
-                                "replace with successor",
-                            )),
-                    );
+                    let mut diag = DiagKind::DeprecatedApiUsage {
+                        name: joined.clone(),
+                        span,
+                        custom_message: Some(format!("`{display}` is deprecated")),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    diag = diag
+                        .with_note(format!(
+                            "`{display}` is deprecated; use `{replaced_by}` instead"
+                        ))
+                        .with_fixit(FixIt::safe(
+                            span,
+                            replaced_by.to_string(),
+                            "replace with successor",
+                        ));
+                    self.errors.push(diag);
                 }
             }
             return t;
@@ -1008,8 +1030,13 @@ impl ScopeOps for Checker {
                     return Type::Error;
                 }
             }
-            let mut diag =
-                error_at(format!("undefined variable `{joined}`"), span).with_code(ErrorCode(1));
+            let mut diag = DiagKind::UndefinedVar {
+                name: joined.clone(),
+                span,
+                custom_message: Some(format!("undefined variable `{joined}`")),
+            }
+            .into_raw();
+            diag.span = Some(span);
             // Unimported-but-known std module root (`math.sin` without
             // `import std.math`): suggest the import alongside any typo
             // hint below. Reaching here means the root did not resolve,
@@ -1129,10 +1156,14 @@ impl ScopeOps for Checker {
                             Type::Dict(Box::new(Type::Str), Box::new(Type::Str))
                         }
                         _ => {
-                            self.errors.push(
-                                error_at(format!("http.request has no field `{field}`"), span)
-                                    .with_code(ErrorCode(16)),
-                            );
+                            let mut diag = DiagKind::HttpRequestNoField {
+                                name: field.clone(),
+                                span,
+                                custom_message: None,
+                            }
+                            .into_raw();
+                            diag.span = Some(span);
+                            self.errors.push(diag);
                             return Type::Error;
                         }
                     };
@@ -1169,11 +1200,15 @@ impl ScopeOps for Checker {
                             .filter(|k| k.starts_with(&prefix) && !k[prefix.len()..].contains('.'))
                             .map(|k| k.strip_prefix(&prefix).unwrap())
                             .collect();
-                        let mut diag = error_at(
-                            format!("no such member `{field}` on namespace `{ns}`"),
+                        let mut diag = DiagKind::NoSuchMemberOnNamespace {
+                            name: field.clone(),
                             span,
-                        )
-                        .with_code(ErrorCode(30));
+                            custom_message: Some(format!(
+                                "no such member `{field}` on namespace `{ns}`"
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
                         // Require a shared leading character (like suggest_top3)
                         // so a far/no-prefix candidate such as `math.INF` is
                         // never suggested for a typo like `math.remve`.
@@ -1211,11 +1246,16 @@ impl ScopeOps for Checker {
                     }
                 }
                 other => {
-                    let mut diag = error_at(
-                        format!("cannot access field `{field}` on a value of type `{other}`"),
+                    let mut diag = DiagKind::CannotAssignToFieldOfNonStruct {
+                        field: field.clone(),
+                        ty: format!("{other}"),
                         span,
-                    )
-                    .with_code(ErrorCode(18));
+                        custom_message: Some(format!(
+                            "cannot access field `{field}` on a value of type `{other}`"
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
                     // Primitive receivers (str/vec/option/result/int/float/bool):
                     // suggest the closest method, e.g. `s.lenth()` → `str.length`.
                     let ns = match &other {

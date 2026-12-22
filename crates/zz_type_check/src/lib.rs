@@ -1,7 +1,9 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
 use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
-use zz_diag_core::{error_at, warning_at, ErrorCode, FixIt};
+use zz_diag_core::{
+    error_at, warning_at, DiagKind, ErrorCode, FixIt, LintGroup, LintLevel, Severity,
+};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;
@@ -534,11 +536,15 @@ impl TypeCheckOps for Checker {
             return;
         };
         let name = probe.name;
-        let mut diag = warning_at(
-            format!("`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"),
-            probe.span,
-        ).with_code(ErrorCode(59))
-        .with_note(format!(
+        let mut diag = DiagKind::ShadowDeclaration {
+            name: name.clone(),
+            span: probe.span,
+            custom_message: Some(format!(
+                "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
+            )),
+        }
+        .into_raw();
+        diag = diag.with_note(format!(
             "the declaration is scoped to the surrounding block; each pass re-reads the outer value — `{name} = …` updates it instead"
         ));
         // `x := x + 1` → `x = x + 1` is a one-token fix. A `const` binding and
@@ -560,17 +566,18 @@ impl TypeCheckOps for Checker {
     fn warn_if_shadowed_destructure(&mut self, mark: usize) {
         for probe in self.finish_shadow_probes(mark) {
             let name = probe.name;
-            self.errors.push(
-                warning_at(
-                    format!(
-                        "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
-                    ),
-                    probe.span,
-                ).with_code(ErrorCode(59))
-                .with_note(format!(
-                    "destructuring binds fresh names in this block: keep the result (`p := …`) and assign the outer binding separately (`{name} = p[1]`)"
+            let mut diag = DiagKind::ShadowDeclaration {
+                name: name.clone(),
+                span: probe.span,
+                custom_message: Some(format!(
+                    "`{name} := …` shadows the outer `{name}` — the outer binding keeps its value"
                 )),
-            );
+            }
+            .into_raw();
+            diag = diag.with_note(format!(
+                "destructuring binds fresh names in this block: keep the result (`p := …`) and assign the outer binding separately (`{name} = p[1]`)"
+            ));
+            self.errors.push(diag);
         }
     }
 
@@ -593,12 +600,17 @@ impl TypeCheckOps for Checker {
         if let Some(tname) = tname {
             if let Some(def_span) = self.lookup_const_span(&tname) {
                 let display = Self::display_name(&tname);
-                self.errors.push(
-                    error_at(
-                        format!("cannot assign to immutable variable `{}`", display),
-                        target.span(),
-                    )
-                    .with_code(ErrorCode(17))
+                let mut diag = DiagKind::CannotAssignToImmutable {
+                    name: display.to_string(),
+                    span: target.span(),
+                    custom_message: Some(format!(
+                        "cannot assign to immutable variable `{}`",
+                        display
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(target.span());
+                diag = diag
                     .with_secondary(zz_diag_core::SecondaryLabel {
                         span: def_span,
                         message: "variable defined as immutable here".to_string(),
@@ -606,8 +618,8 @@ impl TypeCheckOps for Checker {
                     .with_note(format!(
                         "hint: remove `const` to make `{}` mutable",
                         display
-                    )),
-                );
+                    ));
+                self.errors.push(diag);
             }
         }
     }
@@ -633,15 +645,17 @@ impl TypeCheckOps for Checker {
                         *v
                     }
                     other => {
-                        self.errors.push(
-                            error_at(
-                                format!(
-                                    "cannot assign to field `{name}` of a value of type `{other}`"
-                                ),
-                                *span,
-                            )
-                            .with_code(ErrorCode(18)),
-                        );
+                        let mut diag = DiagKind::CannotAssignToFieldOfNonStruct {
+                            field: name.to_string(),
+                            ty: format!("{other}"),
+                            span: *span,
+                            custom_message: Some(format!(
+                                "cannot assign to field `{name}` of a value of type `{other}`"
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                 }
@@ -667,47 +681,70 @@ impl TypeCheckOps for Checker {
                         *v
                     }
                     Type::Str => {
-                        self.errors.push(
-                            error_at("cannot assign to an index of a string", *span)
-                                .with_code(ErrorCode(11))
-                                .with_note("strings are not index-assignable; use an array or convert with `.to_string()`"),
+                        let mut diag = DiagKind::IndexOnIncompatibleType {
+                            ty: "str".into(),
+                            span: *span,
+                            custom_message: Some("cannot assign to an index of a string".into()),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        diag = diag.with_note(
+                            "strings are not index-assignable; use an array or convert with `.to_string()`",
                         );
+                        self.errors.push(diag);
                         Type::Unit
                     }
                     Type::Tuple(elems) => self.check_tuple_index(&elems, index),
                     Type::Bytes => {
-                        self.errors.push(
-                            error_at("cannot assign to an index of bytes", *span)
-                                .with_code(ErrorCode(11))
-                                .with_note("bytes are not index-assignable; use an array"),
-                        );
+                        let mut diag = DiagKind::IndexOnIncompatibleType {
+                            ty: "bytes".into(),
+                            span: *span,
+                            custom_message: Some("cannot assign to an index of bytes".into()),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        diag = diag.with_note("bytes are not index-assignable; use an array");
+                        self.errors.push(diag);
                         Type::Unit
                     }
                     Type::Var(_) => {
-                        self.errors.push(error_at(
-                            "cannot assign to an index of a value whose type could not be inferred",
-                            *span,
-                        )
-                        .with_code(ErrorCode(11)));
+                        let mut diag = DiagKind::IndexOnIncompatibleType {
+                            ty: "<inferred>".into(),
+                            span: *span,
+                            custom_message: Some(
+                                "cannot assign to an index of a value whose type could not be inferred"
+                                    .into(),
+                            ),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                     other => {
-                        self.errors.push(
-                            error_at(
-                                format!("cannot assign to an index of a value of type `{other}`"),
-                                *span,
-                            )
-                            .with_code(ErrorCode(11)),
-                        );
+                        let mut diag = DiagKind::IndexOnIncompatibleType {
+                            ty: format!("{other}"),
+                            span: *span,
+                            custom_message: Some(format!(
+                                "cannot assign to an index of a value of type `{other}`"
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                 }
             }
             other => {
-                self.errors.push(
-                    error_at("cannot assign to this expression".to_string(), other.span())
-                        .with_code(ErrorCode(11)),
-                );
+                let mut diag = DiagKind::IndexOnIncompatibleType {
+                    ty: format!("{other:?}"),
+                    span: other.span(),
+                    custom_message: Some("cannot assign to this expression".to_string()),
+                }
+                .into_raw();
+                diag.span = Some(other.span());
+                self.errors.push(diag);
                 Type::Unit
             }
         }
@@ -720,58 +757,118 @@ impl TypeCheckOps for Checker {
     /// literals count from the end like arrays. Anything else should
     /// destructure: `(a, b) := t`.
     fn check_tuple_index(&mut self, elems: &[Type], index: &Expr) -> Type {
-        let pos: Option<usize> = match index {
-            Expr::Int { value, .. } if *value >= 0 => Some(*value as usize),
-            // Literal `i64::MIN` (the negation fold) and other negatives
-            // fall through to the out-of-bounds error below.
-            Expr::Int { .. } => None,
-            Expr::Unary { op, expr, .. } if *op == UnOp::Neg => match expr.as_ref() {
-                Expr::Int { value: 0, .. } => Some(0),
-                Expr::Int { value, .. } => elems.len().checked_sub(*value as usize),
-                _ => {
-                    self.errors.push(
-                        error_at(
-                            "tuple index must be an integer literal\n\
-                         hint: destructure with `(a, b) := t` for dynamic access",
-                            index.span(),
-                        )
-                        .with_code(ErrorCode(11)),
-                    );
-                    return Type::Error;
+        let n = elems.len();
+        let (pos, oob_err): (Option<usize>, Option<DiagKind>) = match index {
+            Expr::Int { value, .. } if *value >= 0 => (Some(*value as usize), None),
+            // Negative int literal: count from the end (`t[-1]` is last element).
+            Expr::Int { value, .. } => {
+                let idx = value.unsigned_abs() as usize;
+                match n.checked_sub(idx) {
+                    Some(pos) => (Some(pos), None),
+                    None => (
+                        None,
+                        Some(DiagKind::IndexOnIncompatibleType {
+                            ty: "tuple".into(),
+                            span: index.span(),
+                            custom_message: Some(format!(
+                                "tuple index {value} out of bounds for length {}
+                                 hint: valid indices are 0..={} (or -1..=-{})",
+                                n,
+                                n - 1,
+                                n
+                            )),
+                        }),
+                    ),
                 }
-            },
-            _ => {
-                self.errors.push(
-                    error_at(
-                        "tuple index must be an integer literal\n\
-                     hint: destructure with `(a, b) := t` for dynamic access",
-                        index.span(),
-                    )
-                    .with_code(ErrorCode(11)),
-                );
-                return Type::Error;
             }
+            Expr::Unary { op, expr, .. } if *op == UnOp::Neg => match expr.as_ref() {
+                Expr::Int { value: 0, .. } => (Some(0), None),
+                Expr::Int { value, .. } => match n.checked_sub(*value as usize) {
+                    Some(pos) => (Some(pos), None),
+                    None => (
+                        None,
+                        Some(DiagKind::IndexOnIncompatibleType {
+                            ty: "tuple".into(),
+                            span: index.span(),
+                            custom_message: Some(format!(
+                                "tuple index -{value} out of bounds for length {}
+                                 hint: valid indices are 0..={} (or -1..=-{})",
+                                n,
+                                n - 1,
+                                n
+                            )),
+                        }),
+                    ),
+                },
+                _ => (
+                    None,
+                    Some(DiagKind::IndexOnIncompatibleType {
+                        ty: "tuple".into(),
+                        span: index.span(),
+                        custom_message: Some(
+                            "tuple index must be an integer literal\n\
+                             hint: destructure with `(a, b) := t` for dynamic access"
+                                .into(),
+                        ),
+                    }),
+                ),
+            },
+            _ => (
+                None,
+                Some(DiagKind::IndexOnIncompatibleType {
+                    ty: "tuple".into(),
+                    span: index.span(),
+                    custom_message: Some(
+                        "tuple index must be an integer literal\n\
+                         hint: destructure with `(a, b) := t` for dynamic access"
+                            .into(),
+                    ),
+                }),
+            ),
         };
         match pos {
-            Some(i) if i < elems.len() => elems[i].clone(),
-            _ => {
-                self.errors.push(
-                    error_at(
-                        format!(
-                            "tuple index out of bounds for length {}\n\
-                         hint: {}",
-                            elems.len(),
-                            index_range_hint(elems.len())
+            Some(i) if i < n => elems[i].clone(),
+            Some(i) => {
+                // Out of bounds positive index.
+                let mut diag = DiagKind::IndexOnIncompatibleType {
+                    ty: "tuple".into(),
+                    span: index.span(),
+                    custom_message: Some(format!(
+                        "tuple index {i} out of bounds for length {}
+                         hint: valid indices are 0..={} (or -1..=-{})",
+                        n,
+                        n - 1,
+                        n
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(index.span());
+                self.errors.push(diag);
+                Type::Error
+            }
+            None => {
+                if let Some(diag_kind) = oob_err {
+                    let mut diag = diag_kind.into_raw();
+                    diag.span = Some(index.span());
+                    self.errors.push(diag);
+                } else {
+                    let mut diag = DiagKind::IndexOnIncompatibleType {
+                        ty: "tuple".into(),
+                        span: index.span(),
+                        custom_message: Some(
+                            "tuple index must be an integer literal\n\
+                             hint: destructure with `(a, b) := t` for dynamic access"
+                                .into(),
                         ),
-                        index.span(),
-                    )
-                    .with_code(ErrorCode(8)),
-                );
+                    }
+                    .into_raw();
+                    diag.span = Some(index.span());
+                    self.errors.push(diag);
+                }
                 Type::Error
             }
         }
     }
-
     /// A constant index into an array *literal* is decidable at check time:
     /// report the out-of-bounds before the program runs (the runtime would
     /// trap on it anyway), with the valid range as the hint.
@@ -788,17 +885,16 @@ impl TypeCheckOps for Checker {
         if in_bounds {
             return;
         }
-        self.errors.push(
-            error_at(
-                format!(
-                    "index {raw} out of bounds for length {len}\n\
-                 hint: {}",
-                    index_range_hint(len)
-                ),
-                index.span(),
-            )
-            .with_code(ErrorCode(8)),
-        );
+        let mut diag = DiagKind::IndexOutOfBounds {
+            span: index.span(),
+            custom_message: Some(format!(
+                "index {raw} out of bounds for length {len} hint: {}",
+                index_range_hint(len)
+            )),
+        }
+        .into_raw();
+        diag.span = Some(index.span());
+        self.errors.push(diag);
     }
 
     /// Whether a loop body can leave through a `break` that targets this
@@ -841,13 +937,14 @@ impl TypeCheckOps for Checker {
         let last = block.stmts.len().saturating_sub(1);
         for (i, stmt) in block.stmts.iter().enumerate() {
             if let Some(how) = diverged {
-                self.errors.push(
-                    warning_at(
-                        format!("unreachable code after diverging {how}"),
-                        stmt.span(),
-                    )
-                    .with_code(ErrorCode(40)),
-                );
+                let mut diag = DiagKind::UnreachableCode {
+                    span: stmt.span(),
+                    custom_message: Some(format!("unreachable code after diverging {how}")),
+                }
+                .into_raw();
+                diag.span = Some(stmt.span());
+                diag = diag.with_severity(Severity::Warning);
+                self.errors.push(diag);
             }
             // The tail expression is the block's value — unless the
             // block itself is discarded (loop bodies) or top-level code.
@@ -925,25 +1022,30 @@ impl TypeCheckOps for Checker {
         }
         match self.unifier.resolve(t) {
             Type::Result(_, _) => {
-                self.errors.push(
-                    warning_at("unused `Result` — errors are silently discarded", e.span())
-                        .with_code(ErrorCode(61))
-                        .with_note(
-                            "use `?` to propagate, `match` to handle, or `_ :=` to ignore it explicitly",
-                        ),
+                let mut diag = DiagKind::DiscardedNonUnitValue {
+                    span: e.span(),
+                    custom_message: Some("unused `Result` — errors are silently discarded".into()),
+                }
+                .into_raw();
+                diag.span = Some(e.span());
+                diag = diag.with_note(
+                    "use `?` to propagate, `match` to handle, or `_ :=` to ignore it explicitly",
                 );
+                self.errors.push(diag);
             }
             Type::Option(_) => {
-                self.errors.push(
-                    warning_at(
-                        "unused `Option` — a missing value is silently discarded",
-                        e.span(),
-                    )
-                    .with_code(ErrorCode(61))
-                    .with_note(
-                        "use `?` to propagate, `match` to handle, or `_ :=` to ignore it explicitly",
+                let mut diag = DiagKind::DiscardedNonUnitValue {
+                    span: e.span(),
+                    custom_message: Some(
+                        "unused `Option` — a missing value is silently discarded".into(),
                     ),
+                }
+                .into_raw();
+                diag.span = Some(e.span());
+                diag = diag.with_note(
+                    "use `?` to propagate, `match` to handle, or `_ :=` to ignore it explicitly",
                 );
+                self.errors.push(diag);
             }
             _ => {}
         }
@@ -1094,12 +1196,16 @@ impl TypeCheckOps for Checker {
                             .enum_variant_payload(&canonical_head, &variant, *span)
                             .is_some_and(|p| p.is_some())
                         {
-                            self.errors.push(error_at(
-                                format!(
+                            let mut diag = DiagKind::EnumVariantHoldsAValue {
+                                variant: format!("{canonical_head}.{variant}"),
+                                span: *span,
+                                custom_message: Some(format!(
                                     "variant `{canonical_head}.{variant}` holds a value: construct it as `{canonical_head}.{variant}(...)`"
-                                ),
-                                *span,
-                            ).with_code(ErrorCode(67)));
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(*span);
+                            self.errors.push(diag);
                         }
                         if canonical_head.contains('.') {
                             self.used_names.insert(canonical_head.clone());
@@ -1203,9 +1309,13 @@ impl TypeCheckOps for Checker {
                                 let candidates: Vec<&str> =
                                     vec!["method", "path", "body", "headers", "query", "params"];
                                 let top = suggest_top3(name, &candidates);
-                                let mut diag =
-                                    error_at(format!("http.request has no field `{name}`"), *span)
-                                        .with_code(ErrorCode(16));
+                                let mut diag = DiagKind::HttpRequestNoField {
+                                    name: name.clone(),
+                                    span: *span,
+                                    custom_message: None,
+                                }
+                                .into_raw();
+                                diag.span = Some(*span);
                                 if top.len() == 1 {
                                     diag = diag
                                         .with_note(format!("did you mean `{}`?", top[0]))
@@ -1314,54 +1424,57 @@ impl TypeCheckOps for Checker {
                             if !top.is_empty() {
                                 if top.len() == 1 {
                                     let note = format!("did you mean `{}`?", top[0]);
-                                    self.errors.push(
-                                        error_at(
-                                            format!("unknown method `{method}` on `{other}`"),
-                                            *span,
-                                        )
-                                        .with_code(ErrorCode(70))
-                                        .with_note(note)
-                                        .with_fixit(
-                                            FixIt::safe(
-                                                *span,
-                                                top[0].to_string(),
-                                                "replace method name",
-                                            ),
-                                        ),
-                                    );
+                                    let mut diag = DiagKind::UnknownMethod {
+                                        method,
+                                        on_type: format!("{other}"),
+                                        span: *span,
+                                        custom_message: None,
+                                    }
+                                    .into_raw();
+                                    diag.span = Some(*span);
+                                    diag = diag.with_note(note).with_fixit(FixIt::safe(
+                                        *span,
+                                        top[0].to_string(),
+                                        "replace method name",
+                                    ));
+                                    self.errors.push(diag);
                                     return Type::Error;
                                 } else {
                                     let alternatives: Vec<String> =
                                         top.iter().map(|s| s.to_string()).collect();
                                     let alt_list = alternatives.join("`, `");
-                                    self.errors.push(
-                                        error_at(
-                                            format!("unknown method `{method}` on `{other}`"),
-                                            *span,
-                                        )
-                                        .with_code(ErrorCode(70))
+                                    let mut diag = DiagKind::UnknownMethod {
+                                        method,
+                                        on_type: format!("{other}"),
+                                        span: *span,
+                                        custom_message: None,
+                                    }
+                                    .into_raw();
+                                    diag.span = Some(*span);
+                                    diag = diag
                                         .with_note(format!(
                                             "did you mean `{}`? (`{alt_list}`)",
                                             top[0]
                                         ))
-                                        .with_fixit(
-                                            FixIt::ambiguous(
-                                                *span,
-                                                top[0].to_string(),
-                                                "replace method name",
-                                                alternatives,
-                                            ),
-                                        ),
-                                    );
+                                        .with_fixit(FixIt::ambiguous(
+                                            *span,
+                                            top[0].to_string(),
+                                            "replace method name",
+                                            alternatives,
+                                        ));
+                                    self.errors.push(diag);
                                     return Type::Error;
                                 }
                             }
                         }
-                        let mut diag = error_at(
-                            format!("cannot access field `{name}` on a value of type `{other}`"),
-                            *span,
-                        )
-                        .with_code(ErrorCode(32));
+                        let mut diag = DiagKind::FieldAccessOnNonStruct {
+                            field: name.clone(),
+                            ty: format!("{other}"),
+                            span: *span,
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
                         // No close spelling: list what does exist so the
                         // reader is not left guessing (`xs.lenght()` →
                         // available `vec` methods include `len`).
@@ -1396,10 +1509,19 @@ impl TypeCheckOps for Checker {
                         }
                         Type::Error => {}
                         other => {
-                            self.errors.push(
-                                error_at(format!("range bounds must be `int`, found `{other}`"), s)
-                                    .with_code(ErrorCode(2)),
-                            );
+                            let mut diag = DiagKind::TypeMismatch {
+                                expected: "int".into(),
+                                found: format!("`{other}`"),
+                                context: None,
+                                expected_span: None,
+                                found_span: Some(s),
+                                custom_message: Some(format!(
+                                    "range bounds must be `int`, found `{other}`"
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(s);
+                            self.errors.push(diag);
                         }
                     }
                 }
@@ -1423,8 +1545,13 @@ impl TypeCheckOps for Checker {
                         .collect();
                     let top = suggest_top3(name, &candidates);
                     let name_span = Span::new(span.start, span.start + name.len() as u32);
-                    let mut diag = error_at(format!("unknown struct `{name}`"), name_span)
-                        .with_code(ErrorCode(12));
+                    let mut diag = DiagKind::UnknownStruct {
+                        name: name.to_string(),
+                        span: name_span,
+                        custom_message: None,
+                    }
+                    .into_raw();
+                    diag.span = Some(name_span);
                     if top.len() == 1 {
                         diag = diag
                             .with_note(format!("did you mean `{}`?", top[0]))
@@ -1518,11 +1645,14 @@ impl TypeCheckOps for Checker {
                         let field_names: Vec<&str> =
                             sig.fields.iter().map(|(n, _)| n.as_str()).collect();
                         let top = suggest_top3(fname, &field_names);
-                        let mut diag = error_at(
-                            format!("struct `{name}` has no field `{fname}`"),
-                            fval.span(),
-                        )
-                        .with_code(ErrorCode(10));
+                        let mut diag = DiagKind::UnknownField {
+                            field: fname.clone(),
+                            on_type: name.clone(),
+                            span: fval.span(),
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(fval.span());
                         if top.len() == 1 {
                             diag = diag.with_note(format!("did you mean `{}`?", top[0]));
                         } else if !top.is_empty() {
@@ -1546,30 +1676,35 @@ impl TypeCheckOps for Checker {
                             || (b.len() < a.len() && a.starts_with(b));
                         if conflict {
                             let (outer, inner) = if a.len() < b.len() { (a, b) } else { (b, a) };
-                            self.errors.push(error_at(
-                                format!(
-                                    "field `{}` conflicts with embedded value `{}` in struct literal `{name}` (provide one or the other)",
-                                    inner.last().unwrap_or(&String::new()),
-                                    outer.last().unwrap_or(&String::new()),
-                                ),
-                                *span,
-                            ).with_code(ErrorCode(27)));
+                            let mut diag = DiagKind::EnumInitError {
+                                name: name.clone(),
+                                span: *span,
+                                custom_message: Some(format!(
+                                    "conflicts with embedded value `{}`",
+                                    outer.join(".")
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(*span);
+                            self.errors.push(diag);
                         }
                     }
                 }
                 // Verify all required fields are provided (flattened leaves
                 // count toward their embedded subtree).
                 if let Some(leaf) = self.first_uncovered_leaf(&cname, &[], &given_paths, 0) {
-                    self.errors.push(
-                        error_at(
-                            format!(
-                                "missing field `{}` in struct literal `{name}`",
-                                leaf.join("."),
-                            ),
-                            *span,
-                        )
-                        .with_code(ErrorCode(27)),
-                    );
+                    let mut diag = DiagKind::EnumInitError {
+                        name: name.clone(),
+                        span: *span,
+                        custom_message: Some(format!(
+                            "missing field `{}` in struct literal `{}`",
+                            leaf.join("."),
+                            name
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(*span);
+                    self.errors.push(diag);
                 }
                 Type::Struct(
                     cname,
@@ -1609,21 +1744,28 @@ impl TypeCheckOps for Checker {
                     }
                     Type::Tuple(elems) => self.check_tuple_index(&elems, index),
                     Type::Var(_) => {
-                        self.errors.push(
-                            error_at(
-                                "cannot index a value whose type could not be inferred",
-                                *span,
-                            )
-                            .with_code(ErrorCode(28)),
-                        );
+                        let mut diag = DiagKind::TypeInferenceFailed {
+                            name: "indexed value".into(),
+                            span: *span,
+                            custom_message: Some(
+                                "cannot index a value whose type could not be inferred".into(),
+                            ),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                     Type::Error => Type::Unit,
                     other => {
-                        self.errors.push(
-                            error_at(format!("cannot index a value of type `{other}`"), *span)
-                                .with_code(ErrorCode(11)),
-                        );
+                        let mut diag = DiagKind::IndexOnIncompatibleType {
+                            ty: format!("{other}"),
+                            span: *span,
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                 }
@@ -1646,21 +1788,28 @@ impl TypeCheckOps for Checker {
                     Type::Bytes => Type::Bytes,
                     Type::Str => Type::Str,
                     Type::Var(_) => {
-                        self.errors.push(
-                            error_at(
-                                "cannot slice a value whose type could not be inferred",
-                                *span,
-                            )
-                            .with_code(ErrorCode(28)),
-                        );
+                        let mut diag = DiagKind::TypeInferenceFailed {
+                            name: "sliced value".into(),
+                            span: *span,
+                            custom_message: Some(
+                                "cannot slice a value whose type could not be inferred".into(),
+                            ),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                     Type::Error => Type::Unit,
                     other => {
-                        self.errors.push(
-                            error_at(format!("cannot slice a value of type `{other}`"), *span)
-                                .with_code(ErrorCode(33)),
-                        );
+                        let mut diag = DiagKind::CannotSliceValue {
+                            ty: format!("{other}"),
+                            span: *span,
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                 }
@@ -1775,18 +1924,21 @@ impl TypeCheckOps for Checker {
                                     // types. Vars/aliases keep the unify
                                     // path (it pins them to unit).
                                     let tail = then.stmts.last().map(|s| s.span()).unwrap_or(*span);
-                                    self.errors.push(
-                                        error_at(
-                                            format!(
-                                                "value of type `{tt_r}` discarded: `if` without `else` used as a statement must end in `unit`"
-                                            ),
-                                            tail,
-                                        )
-                                        .with_code(ErrorCode(2))
-                                        .with_note(
-                                            "assign the value or end the branch with a statement of type `unit`",
-                                        ),
+                                    let mut diag = DiagKind::TypeMismatch {
+                                        expected: "unit".into(),
+                                        found: format!("`{tt_r}`"),
+                                        context: None,
+                                        expected_span: None,
+                                        found_span: Some(tail),
+                                        custom_message: Some(format!(
+                                            "value of type `{tt_r}` discarded: `if` without `else` used as a statement must end in `unit`"
+                                        )),
+                                    }.into_raw();
+                                    diag.span = Some(tail);
+                                    diag = diag.with_note(
+                                        "assign the value or end the branch with a statement of type `unit`",
                                     );
+                                    self.errors.push(diag);
                                 }
                             }
                         }
@@ -1888,18 +2040,21 @@ impl TypeCheckOps for Checker {
                             _ => {
                                 // Same discarded-tail rule as `if` (#388).
                                 let tail = then.stmts.last().map(|s| s.span()).unwrap_or(*span);
-                                self.errors.push(
-                                    error_at(
-                                        format!(
-                                            "value of type `{tt_r}` discarded: `if let` without `else` used as a statement must end in `unit`"
-                                        ),
-                                        tail,
-                                    )
-                                    .with_code(ErrorCode(2))
-                                    .with_note(
-                                        "assign the value or end the branch with a statement of type `unit`",
-                                    ),
+                                let mut diag = DiagKind::TypeMismatch {
+                                    expected: "unit".into(),
+                                    found: format!("`{tt_r}`"),
+                                    context: None,
+                                    expected_span: None,
+                                    found_span: Some(tail),
+                                    custom_message: Some(format!(
+                                        "value of type `{tt_r}` discarded: `if let` without `else` used as a statement must end in `unit`"
+                                    )),
+                                }.into_raw();
+                                diag.span = Some(tail);
+                                diag = diag.with_note(
+                                    "assign the value or end the branch with a statement of type `unit`",
                                 );
+                                self.errors.push(diag);
                             }
                         }
                         Type::Unit
@@ -1947,20 +2102,27 @@ impl TypeCheckOps for Checker {
                     Type::Array(elem) => *elem,
                     Type::Range(elem) => *elem,
                     Type::Var(_) => {
-                        self.errors.push(
-                            error_at(
-                                "cannot iterate a value whose type could not be inferred",
-                                *span,
-                            )
-                            .with_code(ErrorCode(28)),
-                        );
+                        let mut diag = DiagKind::TypeInferenceFailed {
+                            name: "iterated value".into(),
+                            span: *span,
+                            custom_message: Some(
+                                "cannot iterate a value whose type could not be inferred".into(),
+                            ),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                     other => {
-                        self.errors.push(
-                            error_at(format!("cannot iterate a value of type `{other}`"), *span)
-                                .with_code(ErrorCode(34)),
-                        );
+                        let mut diag = DiagKind::CannotIterateValue {
+                            ty: format!("{other}"),
+                            span: *span,
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Unit
                     }
                 };
@@ -1990,21 +2152,29 @@ impl TypeCheckOps for Checker {
             }
             Expr::Break { span, .. } => {
                 if self.loop_depth == 0 {
-                    self.errors.push(
-                        error_at("`break` outside of a loop", *span)
-                            .with_code(ErrorCode(14))
-                            .with_note("wrap in `loop`, `while`, or `for`"),
-                    );
+                    let mut diag = DiagKind::ControlFlowOutsideContext {
+                        keyword: "break".into(),
+                        span: *span,
+                        custom_message: Some("`break` outside of a loop".into()),
+                    }
+                    .into_raw();
+                    diag.span = Some(*span);
+                    diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+                    self.errors.push(diag);
                 }
                 Type::Unit
             }
             Expr::Continue { span, .. } => {
                 if self.loop_depth == 0 {
-                    self.errors.push(
-                        error_at("`continue` outside of a loop", *span)
-                            .with_code(ErrorCode(14))
-                            .with_note("wrap in `loop`, `while`, or `for`"),
-                    );
+                    let mut diag = DiagKind::ControlFlowOutsideContext {
+                        keyword: "continue".into(),
+                        span: *span,
+                        custom_message: Some("`continue` outside of a loop".into()),
+                    }
+                    .into_raw();
+                    diag.span = Some(*span);
+                    diag = diag.with_note("wrap in `loop`, `while`, or `for`");
+                    self.errors.push(diag);
                 }
                 Type::Unit
             }
@@ -2038,9 +2208,14 @@ impl TypeCheckOps for Checker {
                         Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
                     ),
                     ("ok", None) => {
-                        self.errors.push(
-                            error_at("`.ok` requires an argument", *span).with_code(ErrorCode(22)),
-                        );
+                        let mut diag = DiagKind::PatternArgumentError {
+                            variant: ".ok".into(),
+                            span: *span,
+                            custom_message: Some("`.ok` requires an argument".into()),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Result(
                             Box::new(Type::Unit),
                             Box::new(self.unifier.fresh_var_at(*span, ".ok error")),
@@ -2051,9 +2226,14 @@ impl TypeCheckOps for Checker {
                         Box::new(e),
                     ),
                     ("err", None) => {
-                        self.errors.push(
-                            error_at("`.err` requires an argument", *span).with_code(ErrorCode(22)),
-                        );
+                        let mut diag = DiagKind::PatternArgumentError {
+                            variant: ".err".into(),
+                            span: *span,
+                            custom_message: Some("`.err` requires an argument".into()),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Result(
                             Box::new(self.unifier.fresh_var_at(*span, ".err ok")),
                             Box::new(Type::Unit),
@@ -2061,23 +2241,41 @@ impl TypeCheckOps for Checker {
                     }
                     ("some", Some(t)) => Type::Option(Box::new(t)),
                     ("some", None) => {
-                        self.errors
-                            .push(error_at("`.some` requires an argument", *span));
+                        let mut diag = DiagKind::PatternArgumentError {
+                            variant: ".some".into(),
+                            span: *span,
+                            custom_message: Some("`.some` requires an argument".into()),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Option(Box::new(Type::Unit))
                     }
                     ("none", None) => {
                         Type::Option(Box::new(self.unifier.fresh_var_at(*span, ".none")))
                     }
                     ("none", Some(_)) => {
-                        self.errors
-                            .push(error_at("`.none` takes no argument", *span));
+                        let mut diag = DiagKind::PatternArgumentError {
+                            variant: ".none".into(),
+                            span: *span,
+                            custom_message: Some("`.none` takes no argument".into()),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         Type::Option(Box::new(self.unifier.fresh_var_at(*span, ".none")))
                     }
                     (other, _) => {
                         let candidates: Vec<&str> = vec!["ok", "err", "some", "none"];
                         let top = suggest_top3(other, &candidates);
-                        let mut diag = error_at(format!("unknown variant `.{other}`"), *span)
-                            .with_code(ErrorCode(13));
+                        let mut diag = DiagKind::UnknownVariant {
+                            variant: format!(".{other}"),
+                            on_enum: "".into(),
+                            span: *span,
+                            custom_message: Some(format!("unknown variant `.{other}`")),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
                         if top.len() == 1 {
                             diag = diag
                                 .with_note(format!("did you mean `.{}`?", top[0]))
@@ -2111,10 +2309,14 @@ impl TypeCheckOps for Checker {
                     Type::Bool
                 }
                 other => {
-                    self.errors.push(
-                        error_at(format!("expected `bool`, found `{other}`"), span)
-                            .with_code(ErrorCode(15)),
-                    );
+                    let mut diag = DiagKind::ExpectedBoolean {
+                        found: format!("{other}"),
+                        span,
+                        custom_message: Some(format!("expected `bool`, found `{other}`")),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                     Type::Bool
                 }
             },
@@ -2125,16 +2327,19 @@ impl TypeCheckOps for Checker {
                     Type::Int
                 }
                 other => {
-                    self.errors.push(
-                        error_at(
-                            format!(
-                                "bitwise `~` requires an `int` operand, found `{other}`\n\
+                    let mut diag = DiagKind::InvalidOperandForUnaryOperator {
+                        op: "~".into(),
+                        ty: format!("{other}"),
+                        span,
+                        custom_message: Some(
+                            "bitwise `~` requires an `int` operand, found `{other}`\n\
                              hint: use `!` for boolean negation"
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(36)),
-                    );
+                                .replace("{other}", &format!("{other}")),
+                        ),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                     Type::Error
                 }
             },
@@ -2145,14 +2350,18 @@ impl TypeCheckOps for Checker {
                     if self.has_bound(&n, &zz_span_ast::ast::TraitBound::Num) {
                         Type::Named(n)
                     } else {
-                        self.errors.push(error_at(
-                            format!(
+                        let mut diag = DiagKind::GenericBoundViolation {
+                            ty: n.clone(),
+                            bound: "Num".into(),
+                            span,
+                            custom_message: Some(format!(
                                 "generic parameter `{n}` needs a `Num` bound for `{}`; write `func ...<{n}: Num>`",
                                 op.symbol()
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(3)));
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        self.errors.push(diag);
                         Type::Int
                     }
                 }
@@ -2161,10 +2370,15 @@ impl TypeCheckOps for Checker {
                     Type::Int
                 }
                 other => {
-                    self.errors.push(
-                        error_at(format!("cannot negate a value of type `{other}`"), span)
-                            .with_code(ErrorCode(36)),
-                    );
+                    let mut diag = DiagKind::InvalidOperandForUnaryOperator {
+                        op: "-".into(),
+                        ty: format!("{other}"),
+                        span,
+                        custom_message: Some(format!("cannot negate a value of type `{other}`")),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                     Type::Int
                 }
             },
@@ -2233,22 +2447,26 @@ impl TypeCheckOps for Checker {
                         } else {
                             (lt.clone(), rt.clone(), "int")
                         };
-                        let mut diag = error_at(
-                            format!(
+                        let mut diag = DiagKind::CannotCompareDifferentTypes {
+                            left: format!("{lt}"),
+                            right: format!("{rt}"),
+                            span,
+                            custom_message: Some(format!(
                                 "cannot compare `{}` with `{}`. Use `{cast_fn}(x)` to cast",
                                 lt, rt
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(35))
-                        .with_secondary(zz_diag_core::SecondaryLabel {
-                            span: left.span(),
-                            message: "left operand: `{from}` here".to_string(),
-                        })
-                        .with_secondary(zz_diag_core::SecondaryLabel {
-                            span: right.span(),
-                            message: "right operand: `{to}` here".to_string(),
-                        });
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        diag = diag
+                            .with_secondary(zz_diag_core::SecondaryLabel {
+                                span: left.span(),
+                                message: "left operand: `{from}` here".to_string(),
+                            })
+                            .with_secondary(zz_diag_core::SecondaryLabel {
+                                span: right.span(),
+                                message: "right operand: `{to}` here".to_string(),
+                            });
                         diag = diag.with_note(format!(
                             "cast `{from}` to `{to}` with `{cast_fn}(...)` on the mismatched side"
                         ));
@@ -2262,16 +2480,20 @@ impl TypeCheckOps for Checker {
                         if self.has_bound(a, &needed) {
                             Type::Bool
                         } else {
-                            self.errors.push(error_at(
-                                format!(
-                                    "generic parameter `{a}` needs a `{}` bound for `{}`; write `func ...<{a}: {}`",
-                                    needed.name(),
+                            let mut diag = DiagKind::GenericBoundViolation {
+                            ty: a.clone(),
+                            bound: needed.name().to_string(),
+                            span,
+                            custom_message: Some(format!(
+                                "generic parameter `{a}` needs a `{}` bound for `{}`; write `func ...<{a}: {}`",
+                                needed.name(),
                                     op.symbol(),
                                     needed.name()
-                                ),
-                                span,
-                            )
-                            .with_code(ErrorCode(3)));
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(span);
+                            self.errors.push(diag);
                             Type::Bool
                         }
                     }
@@ -2279,16 +2501,20 @@ impl TypeCheckOps for Checker {
                         if self.has_bound(n, &needed) {
                             Type::Bool
                         } else {
-                            self.errors.push(error_at(
-                                format!(
+                            let mut diag = DiagKind::GenericBoundViolation {
+                                ty: n.clone(),
+                                bound: needed.name().to_string(),
+                                span,
+                                custom_message: Some(format!(
                                     "generic parameter `{n}` needs a `{}` bound for `{}`; write `func ...<{n}: {}`",
                                     needed.name(),
                                     op.symbol(),
                                     needed.name()
-                                ),
-                                span,
-                            )
-                            .with_code(ErrorCode(3)));
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(span);
+                            self.errors.push(diag);
                             Type::Bool
                         }
                     }
@@ -2350,15 +2576,18 @@ impl TypeCheckOps for Checker {
                     (&lt, &rt),
                     (Type::Error, _) | (_, Type::Error) | (Type::Never, _) | (_, Type::Never)
                 ) {
-                    let mut diag = error_at(
-                        format!(
+                    let mut diag = DiagKind::InvalidOperandForUnaryOperator {
+                        op: op.symbol().to_string(),
+                        ty: format!("`{lt}` and `{rt}`"),
+                        span,
+                        custom_message: Some(format!(
                             "bitwise `{}` requires `int` operands, found `{lt}` and `{rt}`\n\
                              hint: use `int(x)` to cast, `&&`/`||` for boolean logic",
                             op.symbol()
-                        ),
-                        span,
-                    )
-                    .with_code(ErrorCode(36));
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
                     let left_not_int = !matches!(&lt, Type::Int | Type::Var(_));
                     let right_not_int = !matches!(&rt, Type::Int | Type::Var(_));
                     if left_not_int && right_not_int {
@@ -2393,13 +2622,15 @@ impl TypeCheckOps for Checker {
                         } else {
                             "remainder"
                         };
-                        self.errors.push(
-                            error_at(
-                                format!("integer {what} by zero (divisor is literal `0`)"),
-                                right.span(),
-                            )
-                            .with_code(ErrorCode(9)),
-                        );
+                        let mut diag = DiagKind::DivisionByZero {
+                            span: right.span(),
+                            custom_message: Some(format!(
+                                "integer {what} by zero (divisor is literal `0`)"
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(right.span());
+                        self.errors.push(diag);
                         return Type::Error;
                     }
                 }
@@ -2422,29 +2653,37 @@ impl TypeCheckOps for Checker {
                 if self.has_bound(a, &TraitBound::Num) {
                     Type::Named(a.clone())
                 } else {
-                    self.errors.push(error_at(
-                        format!(
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: a.clone(),
+                        bound: "Num".into(),
+                        span,
+                        custom_message: Some(format!(
                             "generic parameter `{a}` needs a `Num` bound for `{}`; write `func ...<{a}: Num>`",
                             op.symbol()
-                        ),
-                        span,
-                    )
-                    .with_code(ErrorCode(3)));
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                     Type::Error
                 }
             }
             (Type::Named(a), Type::Named(b)) => {
-                self.errors.push(
-                    error_at(
-                        format!(
-                            "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
+                let mut diag = DiagKind::TypeMismatch {
+                    expected: format!("`{a}`"),
+                    found: format!("`{b}`"),
+                    context: Some(format!("cannot apply `{}`", op.symbol())),
+                    expected_span: None,
+                    found_span: Some(span),
+                    custom_message: Some(format!(
+                        "cannot apply `{}` to `{a}` and `{b}`: distinct generic parameters\n\
                          hint: use the same type parameter (`x: T, y: T`) or a concrete type",
-                            op.symbol()
-                        ),
-                        span,
-                    )
-                    .with_code(ErrorCode(2)),
-                );
+                        op.symbol()
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                self.errors.push(diag);
                 Type::Error
             }
             (Type::Named(n), t) | (t, Type::Named(n))
@@ -2456,13 +2695,18 @@ impl TypeCheckOps for Checker {
                 if self.has_bound(n, &TraitBound::Num) {
                     Type::Named(n.clone())
                 } else {
-                    self.errors.push(error_at(
-                        format!(
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: n.clone(),
+                        bound: "Num".to_string(),
+                        span,
+                        custom_message: Some(format!(
                             "generic parameter `{n}` needs a `Num` bound for `{}`; write `func ...<{n}: Num>`",
                             op.symbol()
-                        ),
-                        span,
-                    ).with_code(ErrorCode(47)));
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                     Type::Error
                 }
             }
@@ -2499,11 +2743,21 @@ impl TypeCheckOps for Checker {
                     (&a, &b),
                     (Type::Error, _) | (_, Type::Error) | (Type::Never, _) | (_, Type::Never)
                 ) {
-                    let mut diag = error_at(
-                        format!("cannot apply `{}` to `{}` and `{}`", op.symbol(), a, b),
-                        span,
-                    )
-                    .with_code(ErrorCode(2));
+                    let mut diag = DiagKind::TypeMismatch {
+                        expected: format!("`{}`", a),
+                        found: format!("`{}`", b),
+                        context: Some(format!("cannot apply `{}`", op.symbol())),
+                        expected_span: None,
+                        found_span: Some(span),
+                        custom_message: Some(format!(
+                            "cannot apply `{}` to `{}` and `{}`",
+                            op.symbol(),
+                            a,
+                            b
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
                     // Suggest the conversion matching the other operand (#247).
                     let conv = match (&a, &b) {
                         (Type::Str, Type::Int) | (Type::Int, Type::Str) => Some("str"),
@@ -2563,14 +2817,19 @@ impl TypeCheckOps for Checker {
             }
             (_, _) if ea == eb => Type::Array(Box::new(ea)),
             (a2, b2) => {
-                let mut diag = error_at(
-                    format!(
+                let mut diag = DiagKind::TypeMismatch {
+                    expected: format!("[{a2}]"),
+                    found: format!("[{b2}]"),
+                    context: Some("cannot apply `+`".to_string()),
+                    expected_span: None,
+                    found_span: Some(span),
+                    custom_message: Some(format!(
                         "cannot apply `+` to `[{a2}]` and `[{b2}]`: element types differ\n\
                          hint: cast one side so both arrays share an element type",
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(2));
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
                 diag = diag.with_note(format!(
                     "cast `[{a2}]` to `[{b2}]` or `[{b2}]` to `[{a2}]` with `{b2}(...)` / `{a2}(...)`"
                 ));
@@ -2736,13 +2995,14 @@ impl TypeCheckOps for Checker {
     fn check_method_call(&mut self, call: &MethodCall<'_>) -> Type {
         let (ps, ret, subs) = self.instantiate(call.sig);
         if ps.is_empty() {
-            self.errors.push(
-                error_at(
-                    format!("method `{}` takes no arguments", call.method),
-                    call.span,
-                )
-                .with_code(ErrorCode(66)),
-            );
+            let mut diag = DiagKind::MethodTakesNoArguments {
+                method: call.method.to_string(),
+                span: call.span,
+                custom_message: None,
+            }
+            .into_raw();
+            diag.span = Some(call.span);
+            self.errors.push(diag);
             return Type::Unit;
         }
         if let Some(promoted) = &call.promoted_recv {
@@ -2897,13 +3157,16 @@ impl TypeCheckOps for Checker {
                 FmtPart::Text(t) => static_text.push_str(t),
                 FmtPart::Expr(e, spec) => {
                     if let Some(s) = spec {
-                        self.errors.push(error_at(
-                            format!(
+                        let mut diag = DiagKind::UnknownParameter {
+                            name: s.clone(),
+                            span: e.span(),
+                            custom_message: Some(format!(
                                 "format spec `:{s}` not allowed in SQL interpolation; use plain `{{...}}` so the value is bound as a parameter"
-                            ),
-                            e.span(),
-                        )
-                        .with_code(ErrorCode(19)));
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(e.span());
+                        self.errors.push(diag);
                     }
                     let bt = self.check_expr(e);
                     let rt = self.unifier.resolve(&bt);
@@ -2915,20 +3178,35 @@ impl TypeCheckOps for Checker {
                         | Type::Var(_)
                         | Type::Error => {}
                         other => {
-                            self.errors.push(error_at(
-                                format!(
+                            let mut diag = DiagKind::TypeMismatch {
+                                expected: "int, float, str, or bool".into(),
+                                found: format!("`{other}`"),
+                                context: None,
+                                expected_span: None,
+                                found_span: Some(e.span()),
+                                custom_message: Some(format!(
                                     "SQL parameter must be int, float, str, or bool, found `{other}`"
-                                ),
-                                e.span(),
-                            ).with_code(ErrorCode(2)));
+                                )),
+                            }.into_raw();
+                            diag.span = Some(e.span());
+                            self.errors.push(diag);
                         }
                     }
                 }
             }
         }
         if let Some(msg) = check_sql_static(&static_text) {
-            self.errors
-                .push(error_at(msg, span).with_code(ErrorCode(2)));
+            let mut diag = DiagKind::TypeMismatch {
+                expected: "valid SQL".into(),
+                found: msg.clone(),
+                context: None,
+                expected_span: None,
+                found_span: Some(span),
+                custom_message: Some(msg),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            self.errors.push(diag);
         }
     }
 
@@ -2984,13 +3262,13 @@ impl TypeCheckOps for Checker {
         // `try` inside a closure without an explicit `-> Result/Option`
         // annotation is a compile error (innermost enclosing scope rule).
         if ret_ty.is_none() && Self::expr_contains_try(body) {
-            self.errors.push(
-                error_at(
-                    "closure must declare `-> Result<T, E>` to use `try`",
-                    body.span(),
-                )
-                .with_code(ErrorCode(65)),
-            );
+            let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                span: body.span(),
+                custom_message: Some("closure must declare `-> Result<T, E>` to use `try`".into()),
+            }
+            .into_raw();
+            diag.span = Some(body.span());
+            self.errors.push(diag);
         }
         let ret_var = self.unifier.fresh_var_at(body.span(), "closure return");
         let prev_ret = self.current_ret.replace(ret_var.clone());
@@ -3081,12 +3359,18 @@ impl TypeCheckOps for Checker {
                     // Anything else degrades to a constant there while the
                     // VM evaluates it fully — a silent engine divergence.
                     // Reject loudly so both engines agree.
-                    self.errors.push(error_at(
-                        "match guard uses an expression native builds cannot evaluate",
-                        bad,
-                    ).with_code(ErrorCode(62)).with_note(
+                    let mut diag = DiagKind::MatchGuardNotNativeEvaluatable {
+                        span: bad,
+                        custom_message: Some(
+                            "match guard uses an expression native builds cannot evaluate".into(),
+                        ),
+                    }
+                    .into_raw();
+                    diag.span = Some(bad);
+                    diag = diag.with_note(
                         "hint: guards support pattern bindings, literals, and operators only; move calls, strings, or field access into the arm body with if/else",
-                    ));
+                    );
+                    self.errors.push(diag);
                 }
             }
             let bt = match result.as_ref() {
@@ -3162,13 +3446,16 @@ impl TypeCheckOps for Checker {
         let ret = match &self.current_ret {
             Some(r) => self.unifier.resolve(r),
             None => {
-                self.errors.push(
-                    error_at(
-                        "`?`/`try` can only be used inside a function returning `Result` or `Option`",
-                        span,
-                    )
-                    .with_code(ErrorCode(65)),
-                );
+                let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                    span,
+                    custom_message: Some(
+                        "`?`/`try` can only be used inside a function returning `Result` or `Option`"
+                            .into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                self.errors.push(diag);
                 return Type::Error;
             }
         };
@@ -3184,15 +3471,18 @@ impl TypeCheckOps for Checker {
                     *t
                 }
                 other => {
-                    self.errors.push(
-                        error_at(
-                            format!("`?` on `Option` cannot propagate through a function returning `{other}`"),
-                            span,
-                        ).with_code(ErrorCode(65))
-                        .with_note(format!(
-                            "to use `?` here, change the return type to `Option<{t}>`"
+                    let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                        span,
+                        custom_message: Some(format!(
+                            "`?` on `Option` cannot propagate through a function returning `{other}`"
                         )),
-                    );
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    diag = diag.with_note(format!(
+                        "to use `?` here, change the return type to `Option<{t}>`"
+                    ));
+                    self.errors.push(diag);
                     *t
                 }
             },
@@ -3220,13 +3510,16 @@ impl TypeCheckOps for Checker {
                                     .insert(span, hits.into_iter().next().unwrap_or(None));
                             }
                             0 => {
-                                self.errors.push(error_at(
-                                    format!(
-                                        "no conversion path for `try`: error type `{ein}` cannot convert to `{eout}`\n\
-                                         hint: add `impl {ein} {{ func convert_to_{eout}(self) -> {eout} {{ ... }} }}`",
-                                    ),
+                                let mut diag = DiagKind::QuestionMarkOnNonResult {
+                                    ty: format!("{ein}"),
                                     span,
-                                ).with_code(ErrorCode(24)));
+                                    custom_message: Some(format!(
+                                        "no conversion path from `{ein}` to `{eout}`"
+                                    )),
+                                }
+                                .into_raw();
+                                diag.span = Some(span);
+                                self.errors.push(diag);
                             }
                             _ => {
                                 // Defensive: V1 registration rejects a second
@@ -3235,13 +3528,16 @@ impl TypeCheckOps for Checker {
                                 // so multiple hits are currently unconstructible.
                                 // Kept so a future relaxed registry still fails
                                 // loudly at the `try` site per spec.
-                                self.errors.push(error_at(
-                                    format!(
-                                        "ambiguous conversion for `try`: {} impls convert `{ein}` to `{eout}`",
-                                        hits.len()
-                                    ),
+                                let mut diag = DiagKind::QuestionMarkOnNonResult {
+                                    ty: format!("`{ein}` to `{eout}`"),
                                     span,
-                                ).with_code(ErrorCode(24)));
+                                    custom_message: Some(format!(
+                                        "no conversion path from `{ein}` to `{eout}`"
+                                    )),
+                                }
+                                .into_raw();
+                                diag.span = Some(span);
+                                self.errors.push(diag);
                             }
                         }
                     }
@@ -3253,36 +3549,44 @@ impl TypeCheckOps for Checker {
                     *t
                 }
                 other => {
-                    self.errors.push(
-                        error_at(
-                            format!("`?` on `Result` cannot propagate through a function returning `{other}`"),
-                            span,
-                        ).with_code(ErrorCode(65))
-                        .with_note(format!(
-                            "to use `?` here, change the return type to `Result<{t}, {e}>`"
+                    let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                        span,
+                        custom_message: Some(format!(
+                            "`?` on `Result` cannot propagate through a function returning `{other}`"
                         )),
-                    );
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    diag = diag.with_note(format!(
+                        "to use `?` here, change the return type to `Result<{t}, {e}>`"
+                    ));
+                    self.errors.push(diag);
                     *t
                 }
             },
             Type::Var(_) => {
-                self.errors.push(
-                    error_at(
-                        "cannot use `?` on a value whose type could not be inferred",
-                        span,
-                    )
-                    .with_code(ErrorCode(65)),
-                );
+                let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                    span,
+                    custom_message: Some(
+                        "cannot use `?` on a value whose type could not be inferred".into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                self.errors.push(diag);
                 Type::Error
             }
             other => {
-                self.errors.push(
-                    error_at(format!("cannot use `?` on a value of type `{other}`"), span)
-                        .with_code(ErrorCode(65))
-                        .with_note(format!(
-                            "`?` unwraps `Result`/`Option`; `{other}` is neither — remove the `?`"
-                        )),
-                );
+                let mut diag = DiagKind::CannotUseQuestionMarkHere {
+                    span,
+                    custom_message: Some(format!("cannot use `?` on a value of type `{other}`")),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                diag = diag.with_note(format!(
+                    "`?` unwraps `Result`/`Option`; `{other}` is neither — remove the `?`"
+                ));
+                self.errors.push(diag);
                 Type::Error
             }
         }
@@ -3519,10 +3823,16 @@ impl TypeCheckOps for Checker {
                     let alt_names: std::collections::HashSet<String> =
                         alt_map.keys().cloned().collect();
                     if alt_names != first_names {
-                        self.errors.push(
-                            error_at("or-pattern alternatives must bind the same names", *span)
-                                .with_code(ErrorCode(22)),
-                        );
+                        let mut diag = DiagKind::PatternArgumentError {
+                            variant: "|".into(),
+                            span: *span,
+                            custom_message: Some(
+                                "or-pattern alternatives must bind the same names".into(),
+                            ),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                         continue;
                     }
                     for (name, alt_ty) in alt_map {
@@ -3539,17 +3849,18 @@ impl TypeCheckOps for Checker {
                 match rt {
                     Type::Tuple(inner_types) => {
                         if pats.len() != inner_types.len() {
-                            self.errors.push(
-                                error_at(
-                                    format!(
-                                        "expected tuple with {} elements, found {}",
-                                        inner_types.len(),
-                                        pats.len()
-                                    ),
-                                    *span,
-                                )
-                                .with_code(ErrorCode(22)),
-                            );
+                            let mut diag = DiagKind::PatternArgumentError {
+                                variant: "tuple".into(),
+                                span: *span,
+                                custom_message: Some(format!(
+                                    "expected tuple with {} elements, found {}",
+                                    inner_types.len(),
+                                    pats.len()
+                                )),
+                            }
+                            .into_raw();
+                            diag.span = Some(*span);
+                            self.errors.push(diag);
                         } else {
                             for (pat, inner_ty) in pats.iter().zip(inner_types.iter()) {
                                 self.bind_pattern(pat, inner_ty);
@@ -3564,15 +3875,16 @@ impl TypeCheckOps for Checker {
                         }
                     }
                     other => {
-                        self.errors.push(
-                            error_at(
-                                format!(
+                        let mut diag = DiagKind::PatternArgumentError {
+                            variant: "tuple".into(),
+                            span: *span,
+                            custom_message: Some(format!(
                                 "cannot destructure a value of type `{other}` into a tuple pattern"
-                            ),
-                                *span,
-                            )
-                            .with_code(ErrorCode(22)),
-                        );
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(*span);
+                        self.errors.push(diag);
                     }
                 }
             }
@@ -3616,8 +3928,14 @@ impl TypeCheckOps for Checker {
             (Type::Result(t, _), "ok") => match arg {
                 Some(p) => Some((p.as_ref().clone(), (**t).clone())),
                 None => {
-                    self.errors.push(
-                        error_at("`.ok` pattern requires an argument", span).with_code(ErrorCode(22))
+                    let mut diag = DiagKind::PatternArgumentError {
+                        variant: ".ok".into(),
+                        span,
+                        custom_message: Some("`.ok` pattern requires an argument".into()),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    diag = diag
                         .with_note(
                             "`.ok` always carries a value — write `.ok(v)` to use it or `.ok(_)` to ignore it",
                         )
@@ -3626,16 +3944,22 @@ impl TypeCheckOps for Checker {
                             span,
                             ".ok(_)",
                             "add wildcard payload",
-                        )),
-                    );
+                        ));
+                    self.errors.push(diag);
                     None
                 }
             },
             (Type::Result(_, e), "err") => match arg {
                 Some(p) => Some((p.as_ref().clone(), (**e).clone())),
                 None => {
-                    self.errors.push(
-                        error_at("`.err` pattern requires an argument", span).with_code(ErrorCode(22))
+                    let mut diag = DiagKind::PatternArgumentError {
+                        variant: ".err".into(),
+                        span,
+                        custom_message: Some("`.err` pattern requires an argument".into()),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    diag = diag
                         .with_note(
                             "`.err` always carries a value — write `.err(e)` to use it or `.err(_)` to ignore it",
                         )
@@ -3644,8 +3968,8 @@ impl TypeCheckOps for Checker {
                             span,
                             ".err(_)",
                             "add wildcard payload",
-                        )),
-                    );
+                        ));
+                    self.errors.push(diag);
                     None
                 }
             },
@@ -3667,11 +3991,16 @@ impl TypeCheckOps for Checker {
                 None
             }
             (other, vname) => {
-                let mut diag = error_at(
-                    format!("pattern `.{vname}` does not match a value of type `{other}`"),
+                let mut diag = DiagKind::PatternDoesNotMatchScrutinee {
+                    pattern: format!(".{vname}"),
+                    ty: format!("{other}"),
                     span,
-                )
-                .with_code(ErrorCode(63));
+                    custom_message: Some(format!(
+                        "pattern `.{vname}` does not match a value of type `{other}`"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
                 // Sherlock hints: point at the right variant family
                 // for the scrutinee type (#247 follow-up).
                 let hint: Option<String> = match (other, vname) {
@@ -3746,12 +4075,16 @@ impl TypeCheckOps for Checker {
                 match arg {
                     Some(p) => Some((p.as_ref().clone(), inner)),
                     None => {
-                        self.errors.push(error_at(
-                            format!(
-                                "`.{vname}` pattern requires an argument (variant `{ename}.{vname}` holds a value)"
-                            ),
+                        let mut diag = DiagKind::PatternArgumentError {
+                            variant: format!(".{vname}"),
                             span,
-                        ).with_code(ErrorCode(22)));
+                            custom_message: Some(format!(
+                                "`.{vname}` pattern requires an argument (variant `{ename}.{vname}` holds a value)"
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        self.errors.push(diag);
                         None
                     }
                 }
@@ -3761,12 +4094,16 @@ impl TypeCheckOps for Checker {
                 self.used_enum_variants
                     .insert((ename.to_string(), vname.to_string()));
                 if arg.is_some() {
-                    self.errors.push(error_at(
-                        format!(
-                            "`.{vname}` pattern takes no argument (variant `{ename}.{vname}` holds no value)"
-                        ),
+                    let mut diag = DiagKind::PatternArgumentError {
+                        variant: format!(".{vname}"),
                         span,
-                    ).with_code(ErrorCode(22)));
+                        custom_message: Some(format!(
+                            "`.{vname}` pattern takes no argument (variant `{ename}.{vname}` holds no value)"
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                 }
                 None
             }
@@ -3786,18 +4123,24 @@ impl TypeCheckOps for Checker {
         match arg {
             Some(p) => Some((p.as_ref().clone(), (*inner).clone())),
             None => {
-                self.errors.push(
-                    error_at("`.some` pattern requires an argument", span).with_code(ErrorCode(22))
-                        .with_note(
-                            "`.some` always carries a value — write `.some(v)` to use it or `.some(_)` to ignore it",
-                        )
-                        .with_note("run `zz fix` to rewrite this automatically")
-                        .with_fixit(FixIt::safe(
-                            span,
-                            ".some(_)",
-                            "add wildcard payload",
-                        )),
-                );
+                let mut diag = DiagKind::PatternArgumentError {
+                    variant: ".some".into(),
+                    span,
+                    custom_message: Some("`.some` pattern requires an argument".into()),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                diag = diag
+                    .with_note(
+                        "`.some` always carries a value — write `.some(v)` to use it or `.some(_)` to ignore it",
+                    )
+                    .with_note("run `zz fix` to rewrite this automatically")
+                    .with_fixit(FixIt::safe(
+                        span,
+                        ".some(_)",
+                        "add wildcard payload",
+                    ));
+                self.errors.push(diag);
                 None
             }
         }
@@ -3814,9 +4157,14 @@ impl TypeCheckOps for Checker {
             // dropping `.none(x)` would orphan uses of `x`
             // in the arm body, so named payloads get the
             // error + notes and the user edits by hand.
-            let mut diag = error_at("`.none` pattern takes no argument", span)
-                .with_code(ErrorCode(22))
-                .with_note("`.none` carries no value — write `.none`");
+            let mut diag = DiagKind::PatternArgumentError {
+                variant: ".none".into(),
+                span,
+                custom_message: Some("`.none` pattern takes no argument".into()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_note("`.none` carries no value — write `.none`");
             if matches!(arg.as_deref(), Some(Pattern::Wildcard { .. })) {
                 diag = diag
                     .with_note("run `zz fix` to rewrite this automatically")
@@ -3866,12 +4214,16 @@ impl TypeCheckOps for Checker {
         // Non-exhaustive: report each missing constructor as a named witness.
         for w in analysis.missing.iter() {
             let snippet = exhaustive::pat_snippet(w);
-            let mut diag = error_at(
-                format!("non-exhaustive match: pattern `{snippet}` not covered"),
+            let mut diag = DiagKind::NonExhaustiveMatch {
+                scrutinee_ty: format!("{st}"),
                 span,
-            )
-            .with_code(ErrorCode(4))
-            .with_note(format!("add arm(s) for {snippet} or a `_` wildcard arm"));
+                custom_message: Some(format!(
+                    "non-exhaustive match: pattern `{snippet}` not covered"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_note(format!("add arm(s) for {snippet} or a `_` wildcard arm"));
             if guard_note {
                 diag = diag.with_note(format!(
                     "the arm covering `{snippet}` is guarded, so it does not count toward exhaustiveness"
@@ -3888,14 +4240,23 @@ impl TypeCheckOps for Checker {
         }
 
         // Redundant arms: each unreachable arm reported exactly once.
+        // Respect the Match lint level: Allow suppresses, Deny upgrades to Error.
         for &i in &analysis.redundant {
-            self.errors.push(
-                warning_at(
-                    "unreachable match arm: already covered by an earlier arm",
-                    arms[i].pat.span(),
-                )
-                .with_code(ErrorCode(5)),
-            );
+            if !self.levels.is_enabled(LintGroup::Match) {
+                continue;
+            }
+            let mut diag = DiagKind::RedundantArm {
+                span: arms[i].pat.span(),
+                custom_message: Some(
+                    "unreachable match arm: already covered by an earlier arm".into(),
+                ),
+            }
+            .into_raw();
+            diag.span = Some(arms[i].pat.span());
+            if self.levels.level_for(LintGroup::Match) == LintLevel::Deny {
+                diag = diag.with_severity(Severity::Error);
+            }
+            self.errors.push(diag);
         }
     }
 
@@ -3928,17 +4289,18 @@ impl TypeCheckOps for Checker {
         let sig = self.enums.get(enum_name).cloned()?;
         let Some((_, payload)) = sig.variants.iter().find(|(v, _)| v == variant) else {
             let known: Vec<&str> = sig.variants.iter().map(|(v, _)| v.as_str()).collect();
-            self.errors.push(
-                error_at(
-                    format!(
-                        "unknown variant `{variant}` for enum `{enum_name}` (expected one of: {})",
-                        known.join(", "),
-                    ),
-                    span,
-                )
-                .with_code(ErrorCode(13))
-                .with_code(ErrorCode(13)),
-            );
+            let mut diag = DiagKind::UnknownVariant {
+                variant: variant.to_string(),
+                on_enum: enum_name.to_string(),
+                span,
+                custom_message: Some(format!(
+                    "unknown variant `{variant}` for enum `{enum_name}` (expected one of: {})",
+                    known.join(", ")
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            self.errors.push(diag);
             return Some(Type::Enum(
                 enum_name.to_string(),
                 sig.generics
@@ -3953,31 +4315,36 @@ impl TypeCheckOps for Checker {
         match payload {
             Some(pty) => {
                 if !named.is_empty() {
-                    self.errors.push(error_at(
-                        format!(
-                            "variant `{enum_name}.{variant}` takes positional arguments, not named arguments"
-                        ),
+                    let mut diag = DiagKind::EnumInitError {
+                        name: format!("{enum_name}.{variant}"),
                         span,
-                    )
-                    .with_code(ErrorCode(27)));
+                        custom_message: Some(format!(
+                            "variant `{enum_name}.{variant}` takes positional arguments, not named arguments"
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                 }
                 // Tuple payloads `(T1, T2, ...)` accept one argument per
 
                 // tuple element; single payloads accept exactly one.
                 if let Type::Tuple(elem_types) = &pty {
                     if args.len() != elem_types.len() {
-                        self.errors.push(
-                            error_at(
-                                format!(
+                        let mut diag = DiagKind::EnumVariantArgumentCount {
+                            variant: variant.to_string(),
+                            expected: elem_types.len(),
+                            found: args.len(),
+                            span,
+                            custom_message: Some(format!(
                                 "variant `{enum_name}.{variant}` takes {} arguments but {} given",
                                 elem_types.len(),
-                                args.len(),
-                            ),
-                                span,
-                            )
-                            .with_code(ErrorCode(68))
-                            .with_code(ErrorCode(68)),
-                        );
+                                args.len()
+                            )),
+                        }
+                        .into_raw();
+                        diag.span = Some(span);
+                        self.errors.push(diag);
                         for arg in args {
                             self.check_expr(arg);
                         }
@@ -3991,17 +4358,19 @@ impl TypeCheckOps for Checker {
                         }
                     }
                 } else if args.len() != 1 {
-                    self.errors.push(
-                        error_at(
-                            format!(
-                                "variant `{enum_name}.{variant}` takes 1 argument but {} given",
-                                args.len(),
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(68))
-                        .with_code(ErrorCode(68)),
-                    );
+                    let mut diag = DiagKind::EnumVariantArgumentCount {
+                        variant: variant.to_string(),
+                        expected: 1,
+                        found: args.len(),
+                        span,
+                        custom_message: Some(format!(
+                            "variant `{enum_name}.{variant}` takes 1 argument but {} given",
+                            args.len(),
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                     for arg in args {
                         self.check_expr(arg);
                     }
@@ -4015,17 +4384,19 @@ impl TypeCheckOps for Checker {
             }
             None => {
                 if !args.is_empty() || !named.is_empty() {
-                    self.errors.push(
-                        error_at(
-                            format!(
-                                "variant `{enum_name}.{variant}` takes no arguments but {} given",
-                                args.len() + named.len(),
-                            ),
-                            span,
-                        )
-                        .with_code(ErrorCode(68))
-                        .with_code(ErrorCode(68)),
-                    );
+                    let mut diag = DiagKind::EnumVariantArgumentCount {
+                        variant: variant.to_string(),
+                        expected: 0,
+                        found: args.len() + named.len(),
+                        span,
+                        custom_message: Some(format!(
+                            "variant `{enum_name}.{variant}` takes no arguments but {} given",
+                            args.len() + named.len(),
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(span);
+                    self.errors.push(diag);
                 }
             }
         }
@@ -4062,13 +4433,15 @@ impl TypeCheckOps for Checker {
                 ..
             } => (name, params, body, ret.as_ref()),
             _ => {
-                self.errors.push(
-                    error_at(
-                        "internal: check_func_body called with a non-Func statement",
-                        stmt.span(),
-                    )
-                    .with_code(ErrorCode(69)),
-                );
+                let mut diag = DiagKind::NestedFunctionNotSupported {
+                    span: stmt.span(),
+                    custom_message: Some(
+                        "internal: check_func_body called with a non-Func statement".into(),
+                    ),
+                }
+                .into_raw();
+                diag.span = Some(stmt.span());
+                self.errors.push(diag);
                 return;
             }
         };
@@ -4160,16 +4533,18 @@ impl TypeCheckOps for Checker {
             let last = body.stmts.last();
             let span = last.map(|s| s.span()).unwrap_or(body.span);
             let body_ty = self.unifier.resolve(&body_t);
-            let diag = warning_at(
-                format!(
-                    "function has no `->` return type but its body yields `{body_ty}`; the last expression is discarded",
-                ),
+            let mut diag = DiagKind::DiscardedNonUnitFunctionTail {
                 span,
-            )
-            .with_code(ErrorCode(76))
-            .with_note(
-                "add an explicit `->` return type, or end the body with `return` / `()` to silence this warning",
-            );
+                custom_message: Some(format!(
+                    "function has no `->` return type but its body yields `{body_ty}`; the last expression is discarded"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_severity(Severity::Warning)
+                .with_note(
+                    "add an explicit `->` return type, or end the body with `return` / `()` to silence this warning",
+                );
             self.errors.push(diag);
         }
         let ret_takes_value = !matches!(
@@ -4240,12 +4615,16 @@ impl TypeCheckOps for Checker {
             let s = last.map(|stmt| stmt.span()).unwrap_or(body.span).start;
             Some(Span::new(s, s))
         };
-        let mut diag = error_at(
-            format!("function returns `{ret_ty}` but its body can fall through; add `return `"),
+        let mut diag = DiagKind::MissingReturn {
+            ret_ty: format!("{ret_ty}"),
             span,
-        )
-        .with_note("named functions return a value only through `return`; the last expression is discarded")
-        .with_code(ErrorCode(6));
+            custom_message: Some(format!(
+                "function returns `{ret_ty}` but its body can fall through; add `return `"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        diag = diag.with_note("named functions return a value only through `return`; the last expression is discarded");
         if let Some(insert_at) = value_tail {
             diag = diag.with_fixit(FixIt::safe(insert_at, "return ", "add `return`"));
         }

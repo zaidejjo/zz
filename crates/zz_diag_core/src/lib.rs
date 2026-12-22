@@ -716,6 +716,13 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         bad_example: "v := [1, \"a\"]",
         fixed_example: "v: [int] = [1, 2]\n// or\nv: [int | str] = [1, \"a\"]",
     },
+    ErrorCatalogEntry {
+        code: ErrorCode(79),
+        title: "unused struct",
+        description: "A struct type is declared but never instantiated.",
+        bad_example: "struct Point { x: int, y: int }\nprintln(1)",
+        fixed_example: "struct Point { x: int, y: int }\nlet p = Point { x: 1, y: 2 }\nprintln(p.x)",
+    },
 ];
 
 /// Look up a catalog entry by code. Returns `None` for unknown codes.
@@ -806,6 +813,7 @@ pub fn error_code_kind(code: ErrorCode) -> Option<&'static str> {
         ErrorCode(76) => "discarded_non_unit_function_tail",
         ErrorCode(77) => "deferred_generic_bound_not_satisfied",
         ErrorCode(78) => "heterogeneous_literal_element_types",
+        ErrorCode(79) => "unused_struct",
         _ => return None,
     })
 }

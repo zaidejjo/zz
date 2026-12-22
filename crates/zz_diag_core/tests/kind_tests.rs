@@ -28,6 +28,7 @@ fn into_raw_preserves_code_and_spans() {
         expected_span: Some(Span::new(0, 3)),
         found_span: Some(Span::new(5, 8)),
         context: None,
+        custom_message: None,
     };
     let raw = kind.into_raw();
     assert_eq!(raw.code, Some(ErrorCode(2)));

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
-use zz_diag_core::{ErrorCode, FixIt, LevelSet, SecondaryLabel};
+use zz_diag_core::{DiagKind, FixIt, LevelSet, SecondaryLabel};
 use zz_scope::ScopeOps;
 
 use zz_span_ast::ast::{Program, Stmt};
@@ -425,45 +425,52 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if checker.structs.contains_key(&full_name) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!(
-                            "duplicate definition of `{}` (a struct with the same name exists)",
-                            full_name
-                        ),
-                        *span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!(
+                        "duplicate definition of `{}` (a struct with the same name exists)",
+                        full_name
+                    ),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                checker.errors.push(diag);
             }
             if let Some(prev) = seen_aliases.insert(full_name.clone(), *span) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!("duplicate definition of type alias `{}`", full_name),
-                        *span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
-                checker.errors.push(
-                    zz_diag_core::error_at("previous definition here", prev)
-                        .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!("duplicate definition of type alias `{}`", full_name),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                checker.errors.push(diag);
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: "previous definition here".to_string(),
+                    span: prev,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(prev);
+                checker.errors.push(diag);
             }
             // Reject duplicate type parameters (`type P[T, T] = ...`).
             let mut seen = std::collections::HashSet::new();
             let mut gen_names = Vec::new();
             for g in generics {
                 if !seen.insert(g.name.clone()) {
-                    checker.errors.push(
-                        zz_diag_core::error_at(
-                            format!(
-                                "duplicate type parameter `{}` in alias `{}`",
-                                g.name, full_name
-                            ),
-                            g.span,
-                        )
-                        .with_code(ErrorCode(25)),
-                    );
+                    let mut diag = DiagKind::DuplicateDefinition {
+                        name: format!(
+                            "duplicate type parameter `{}` in alias `{}`",
+                            g.name, full_name
+                        ),
+                        span: g.span,
+                        custom_message: None,
+                    }
+                    .into_raw();
+                    diag.span = Some(g.span);
+                    checker.errors.push(diag);
                 } else {
                     gen_names.push(g.name.clone());
                 }
@@ -491,17 +498,22 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if let Some(prev) = seen_structs.insert(full_name.clone(), *span) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!("duplicate definition of struct `{}`", full_name),
-                        *span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
-                checker.errors.push(
-                    zz_diag_core::error_at("previous definition here", prev)
-                        .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!("duplicate definition of struct `{}`", full_name),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                checker.errors.push(diag);
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: "previous definition here".to_string(),
+                    span: prev,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(prev);
+                checker.errors.push(diag);
             }
             checker.collect_struct(stmt);
             if *pub_ {
@@ -534,57 +546,65 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if checker.structs.contains_key(&full_name) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!(
-                            "duplicate definition of `{}` (a struct with the same name exists)",
-                            full_name
-                        ),
-                        *span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!(
+                        "duplicate definition of `{}` (a struct with the same name exists)",
+                        full_name
+                    ),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                checker.errors.push(diag);
             }
             if checker.alias_asts.contains_key(&full_name) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!(
-                            "duplicate definition of `{}` (a type alias with the same name exists)",
-                            full_name
-                        ),
-                        *span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!(
+                        "duplicate definition of `{}` (a type alias with the same name exists)",
+                        full_name
+                    ),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                checker.errors.push(diag);
             }
             if let Some(prev) = seen_enums.insert(full_name.clone(), *span) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!("duplicate definition of enum `{}`", full_name),
-                        *span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
-                checker.errors.push(
-                    zz_diag_core::error_at("previous definition here", prev)
-                        .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!("duplicate definition of enum `{}`", full_name),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                checker.errors.push(diag);
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: "previous definition here".to_string(),
+                    span: prev,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(prev);
+                checker.errors.push(diag);
             }
             // Reject duplicate type parameters (`enum P[T, T]`).
             let mut seen_params = std::collections::HashSet::new();
             let mut gen_names = Vec::new();
             for g in generics {
                 if !seen_params.insert(g.name.clone()) {
-                    checker.errors.push(
-                        zz_diag_core::error_at(
-                            format!(
-                                "duplicate type parameter `{}` in enum `{}`",
-                                g.name, full_name
-                            ),
-                            g.span,
-                        )
-                        .with_code(ErrorCode(25)),
-                    );
+                    let mut diag = DiagKind::DuplicateDefinition {
+                        name: format!(
+                            "duplicate type parameter `{}` in enum `{}`",
+                            g.name, full_name
+                        ),
+                        span: g.span,
+                        custom_message: None,
+                    }
+                    .into_raw();
+                    diag.span = Some(g.span);
+                    checker.errors.push(diag);
                 } else {
                     gen_names.push(g.name.clone());
                 }
@@ -650,17 +670,22 @@ fn check_program_impl(
         let mut spans: HashMap<String, Span> = HashMap::new();
         for m in methods {
             if let Some(prev) = spans.get(&m.name) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!("duplicate method `{}` in trait `{tname}`", m.name),
-                        m.span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
-                checker.errors.push(
-                    zz_diag_core::error_at("previous definition here", *prev)
-                        .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!("duplicate method `{}` in trait `{tname}`", m.name),
+                    span: m.span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(m.span);
+                checker.errors.push(diag);
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: "previous definition here".to_string(),
+                    span: *prev,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*prev);
+                checker.errors.push(diag);
                 continue;
             }
             // Every trait method takes `self` first (static dispatch needs
@@ -668,48 +693,61 @@ fn check_program_impl(
             match m.params.first() {
                 Some(p) if p.name.name == "self" => {}
                 Some(p) => {
-                    checker.errors.push(
-                        zz_diag_core::error_at(
-                            format!(
-                                "trait method `{}` must take `self` as its first parameter",
-                                m.name
-                            ),
-                            p.name.span,
-                        )
-                        .with_code(ErrorCode(3)),
-                    );
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: m.name.clone(),
+                        bound: "self".into(),
+                        span: p.name.span,
+                        custom_message: Some(format!(
+                            "trait method `{}` must take `self` as its first parameter",
+                            m.name
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(p.name.span);
+                    checker.errors.push(diag);
                     continue;
                 }
                 None => {
-                    checker.errors.push(
-                        zz_diag_core::error_at(
-                            format!(
-                                "trait method `{}` must take `self` as its first parameter",
-                                m.name
-                            ),
-                            m.span,
-                        )
-                        .with_code(ErrorCode(3)),
-                    );
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: m.name.clone(),
+                        bound: "self".into(),
+                        span: m.span,
+                        custom_message: Some(format!(
+                            "trait method `{}` must take `self` as its first parameter",
+                            m.name
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(m.span);
+                    checker.errors.push(diag);
                     continue;
                 }
             }
             if let Some(p) = m.params.first() {
                 if p.ty.is_some() {
-                    checker.errors.push(
-                        zz_diag_core::error_at(
-                            "`self` takes no type annotation in a trait method",
-                            p.name.span,
-                        )
-                        .with_code(ErrorCode(3)),
-                    );
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: m.name.clone(),
+                        bound: "self".into(),
+                        span: p.name.span,
+                        custom_message: Some(
+                            "`self` takes no type annotation in a trait method".to_string(),
+                        ),
+                    }
+                    .into_raw();
+                    diag.span = Some(p.name.span);
+                    checker.errors.push(diag);
                 }
             }
             if let Some(dup) = m.params.iter().skip(1).find(|p| p.name.name == "self") {
-                checker.errors.push(
-                    zz_diag_core::error_at("`self` may only be the first parameter", dup.name.span)
-                        .with_code(ErrorCode(3)),
-                );
+                let mut diag = DiagKind::GenericBoundViolation {
+                    ty: m.name.clone(),
+                    bound: "self".into(),
+                    span: dup.name.span,
+                    custom_message: Some("`self` may only be the first parameter".to_string()),
+                }
+                .into_raw();
+                diag.span = Some(dup.name.span);
+                checker.errors.push(diag);
             }
             let params: Vec<(String, Type)> = m
                 .params
@@ -828,15 +866,17 @@ fn check_program_impl(
                 impl_generics.iter().map(|g| g.name.clone()).collect();
             if is_extension {
                 if !impl_gen_names.is_empty() {
-                    checker.errors.push(
-                        zz_diag_core::error_at(
-                            format!(
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: "impl".into(),
+                        bound: "generic struct".into(),
+                        span: stmt.span(),
+                        custom_message: Some(format!(
                             "generic `impl` requires a generic struct (`{type_name}` is not one)"
-                        ),
-                            stmt.span(),
-                        )
-                        .with_code(ErrorCode(3)),
-                    );
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(stmt.span());
+                    checker.errors.push(diag);
                 }
             } else if struct_generics.len() != impl_gen_names.len() {
                 // Name the item kind correctly (struct vs enum).
@@ -846,22 +886,32 @@ fn check_program_impl(
                     "struct"
                 };
                 if struct_generics.is_empty() {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!(
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: kind.to_string(),
+                        bound: "generic".into(),
+                        span: stmt.span(),
+                        custom_message: Some(format!(
                             "{kind} `{type_name}` is not generic (expected `impl {type_name}` without type parameters)"
-                        ),
-                        stmt.span(),
-                    ).with_code(ErrorCode(3)));
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(stmt.span());
+                    checker.errors.push(diag);
                 } else {
-                    checker.errors.push(zz_diag_core::error_at(
-                        format!(
+                    let mut diag = DiagKind::GenericBoundViolation {
+                        ty: format!("generic {kind} `{type_name}`"),
+                        bound: "type parameter".into(),
+                        span: stmt.span(),
+                        custom_message: Some(format!(
                             "generic {kind} `{type_name}` takes {} type parameter{} (expected `impl {type_name}[{}]`)",
                             struct_generics.len(),
                             if struct_generics.len() == 1 { "" } else { "s" },
                             struct_generics.join(", "),
-                        ),
-                        stmt.span(),
-                    ).with_code(ErrorCode(3)));
+                        )),
+                    }
+                    .into_raw();
+                    diag.span = Some(stmt.span());
+                    checker.errors.push(diag);
                 }
             } else {
                 // Duplicate parameter names (`impl Box<T, T>`) shadow each
@@ -869,13 +919,14 @@ fn check_program_impl(
                 let mut seen_gen = std::collections::HashSet::new();
                 for g in &impl_gen_names {
                     if !seen_gen.insert(g.clone()) {
-                        checker.errors.push(
-                            zz_diag_core::error_at(
-                                format!("duplicate type parameter `{g}` in `impl {type_name}`"),
-                                stmt.span(),
-                            )
-                            .with_code(ErrorCode(25)),
-                        );
+                        let mut diag = DiagKind::DuplicateDefinition {
+                            name: format!("duplicate type parameter `{g}` in `impl {type_name}`"),
+                            span: stmt.span(),
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(stmt.span());
+                        checker.errors.push(diag);
                     }
                 }
             }
@@ -906,13 +957,17 @@ fn check_program_impl(
                     // would collapse two distinct variables; reject it.
                     for g in generics {
                         if impl_gen_names.contains(&g.name.name) {
-                            checker.errors.push(zz_diag_core::error_at(
-                                format!(
+                            let mut diag = DiagKind::DuplicateDefinition {
+                                name: format!(
                                     "type parameter `{}` shadows an `impl {}` parameter (rename one)",
                                     g.name.name, type_name
                                 ),
-                                g.name.span,
-                            ).with_code(ErrorCode(25)));
+                                span: g.name.span,
+                                custom_message: None,
+                            }
+                            .into_raw();
+                            diag.span = Some(g.name.span);
+                            checker.errors.push(diag);
                         }
                     }
                     let gen_names: Vec<String> = impl_gen_names
@@ -985,36 +1040,54 @@ fn check_program_impl(
                     // `convert_to_X` methods double as error-conversion impls.
                     if let Some(to_name) = method_name.strip_prefix("convert_to_") {
                         if to_name.is_empty() {
-                            checker.errors.push(zz_diag_core::error_at(
-                                "`convert_to_` must name a target type (e.g. `convert_to_MyErr`)",
-                                method.span(),
-                            ).with_code(ErrorCode(24)));
+                            let mut diag = DiagKind::QuestionMarkOnNonResult {
+                                ty: "convert_to_".into(),
+                                span: method.span(),
+                                custom_message: Some(
+                                    "`convert_to_` must name a target type (e.g. `convert_to_MyErr`)"
+                                        .to_string(),
+                                ),
+                            }
+                            .into_raw();
+                            diag.span = Some(method.span());
+                            checker.errors.push(diag);
                         } else if matches!(sig_ret, Type::Var(_)) {
-                            checker.errors.push(
-                                zz_diag_core::error_at(
-                                    "conversion method must declare an explicit return type",
-                                    method.span(),
-                                )
-                                .with_code(ErrorCode(24)),
-                            );
+                            let mut diag = DiagKind::QuestionMarkOnNonResult {
+                                ty: "conversion method".into(),
+                                span: method.span(),
+                                custom_message: Some(
+                                    "conversion method must declare an explicit return type"
+                                        .to_string(),
+                                ),
+                            }
+                            .into_raw();
+                            diag.span = Some(method.span());
+                            checker.errors.push(diag);
                         } else if let Some(prev) = checker.convert_impls.get(&type_key) {
                             // V1: one conversion per source type (covers the
                             // spec's same-pair ambiguity and keeps runtime
                             // single-candidate dispatch sound).
-                            checker.errors.push(
-                                zz_diag_core::error_at(
-                                    format!(
+                            checker.errors.push({
+                                let mut diag = DiagKind::QuestionMarkOnNonResult {
+                                    ty: type_key.clone(),
+                                    span: method.span(),
+                                    custom_message: Some(format!(
                                         "ambiguous conversion from `{}`: already converts to `{}`",
                                         type_key, prev.to_name
-                                    ),
-                                    method.span(),
-                                )
-                                .with_code(ErrorCode(24)),
-                            );
-                            checker.errors.push(
-                                zz_diag_core::error_at("previous conversion here", prev.span)
-                                    .with_code(ErrorCode(25)),
-                            );
+                                    )),
+                                }
+                                .into_raw();
+                                diag.span = Some(method.span());
+                                diag
+                            });
+                            let mut diag = DiagKind::DuplicateDefinition {
+                                name: "previous conversion here".to_string(),
+                                span: prev.span,
+                                custom_message: None,
+                            }
+                            .into_raw();
+                            diag.span = Some(prev.span);
+                            checker.errors.push(diag);
                         } else {
                             checker.convert_impls.insert(
                                 type_key.clone(),
@@ -1030,17 +1103,22 @@ fn check_program_impl(
                         }
                     }
                     if let Some(prev) = seen.insert(full_name.clone(), method.span()) {
-                        checker.errors.push(
-                            zz_diag_core::error_at(
-                                format!("duplicate definition of method `{}`", full_name),
-                                method.span(),
-                            )
-                            .with_code(ErrorCode(25)),
-                        );
-                        checker.errors.push(
-                            zz_diag_core::error_at("previous definition here", prev)
-                                .with_code(ErrorCode(25)),
-                        );
+                        let mut diag = DiagKind::DuplicateDefinition {
+                            name: format!("duplicate definition of method `{}`", full_name),
+                            span: method.span(),
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(method.span());
+                        checker.errors.push(diag);
+                        let mut diag = DiagKind::DuplicateDefinition {
+                            name: "previous definition here".to_string(),
+                            span: prev,
+                            custom_message: None,
+                        }
+                        .into_raw();
+                        diag.span = Some(prev);
+                        checker.errors.push(diag);
                         continue;
                     }
                     if !is_extension {
@@ -1064,36 +1142,42 @@ fn check_program_impl(
                             } else {
                                 "already defined in another module (orphan rule: same (Type, method) in two modules)"
                             };
-                            checker.errors.push(
-                                zz_diag_core::error_at(
-                                    format!(
+                            let mut diag = DiagKind::DuplicateDefinition {
+                                name: format!(
                                     "extension method `{}` conflicts with an existing method {}",
                                     full_name, origin
                                 ),
-                                    method.span(),
-                                )
-                                .with_code(ErrorCode(25)),
-                            );
+                                span: method.span(),
+                                custom_message: None,
+                            }
+                            .into_raw();
+                            diag.span = Some(method.span());
+                            checker.errors.push(diag);
                             continue;
                         }
                         if let Some((_, prev_span)) = checker
                             .ext_methods
                             .get(&(type_key.clone(), method_name.clone()))
                         {
-                            checker.errors.push(
-                                zz_diag_core::error_at(
-                                    format!(
-                                        "duplicate extension method `{}` (orphan rule)",
-                                        full_name
-                                    ),
-                                    method.span(),
-                                )
-                                .with_code(ErrorCode(25)),
-                            );
-                            checker.errors.push(
-                                zz_diag_core::error_at("previous definition here", *prev_span)
-                                    .with_code(ErrorCode(25)),
-                            );
+                            let mut diag = DiagKind::DuplicateDefinition {
+                                name: format!(
+                                    "duplicate extension method `{}` (orphan rule)",
+                                    full_name
+                                ),
+                                span: method.span(),
+                                custom_message: None,
+                            }
+                            .into_raw();
+                            diag.span = Some(method.span());
+                            checker.errors.push(diag);
+                            let mut diag = DiagKind::DuplicateDefinition {
+                                name: "previous definition here".to_string(),
+                                span: *prev_span,
+                                custom_message: None,
+                            }
+                            .into_raw();
+                            diag.span = Some(*prev_span);
+                            checker.errors.push(diag);
                             continue;
                         }
                         checker.ext_methods.insert(
@@ -1126,17 +1210,22 @@ fn check_program_impl(
         {
             let full_name = name.join(".");
             if let Some(prev) = seen.insert(full_name.clone(), *span) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!("duplicate definition of function `{}`", full_name),
-                        *span,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
-                checker.errors.push(
-                    zz_diag_core::error_at("previous definition here", prev)
-                        .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!("duplicate definition of function `{}`", full_name),
+                    span: *span,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*span);
+                checker.errors.push(diag);
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: "previous definition here".to_string(),
+                    span: prev,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(prev);
+                checker.errors.push(diag);
             }
             checker.collect_func(stmt);
             if *pub_ {
@@ -1156,17 +1245,22 @@ fn check_program_impl(
         if let Stmt::ExternBlock { items, .. } = stmt {
             for item in items {
                 if let Some(prev) = seen.insert(item.name.name.clone(), item.span) {
-                    checker.errors.push(
-                        zz_diag_core::error_at(
-                            format!("duplicate definition of function `{}`", item.name.name),
-                            item.span,
-                        )
-                        .with_code(ErrorCode(25)),
-                    );
-                    checker.errors.push(
-                        zz_diag_core::error_at("previous definition here", prev)
-                            .with_code(ErrorCode(25)),
-                    );
+                    let mut diag = DiagKind::DuplicateDefinition {
+                        name: format!("duplicate definition of function `{}`", item.name.name),
+                        span: item.span,
+                        custom_message: None,
+                    }
+                    .into_raw();
+                    diag.span = Some(item.span);
+                    checker.errors.push(diag);
+                    let mut diag = DiagKind::DuplicateDefinition {
+                        name: "previous definition here".to_string(),
+                        span: prev,
+                        custom_message: None,
+                    }
+                    .into_raw();
+                    diag.span = Some(prev);
+                    checker.errors.push(diag);
                 }
                 checker.collect_extern(&item.name, &item.params, &item.ret, item.c_symbol.clone());
             }
@@ -1283,17 +1377,18 @@ fn check_program_impl(
     for (i, stmt) in program.stmts.iter().enumerate() {
         for (sname, decl_idx) in &state_decl_idx {
             if *decl_idx > i && stmt_reads_state_name(stmt, sname) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!(
-                            "read of `state` `{sname}` before its initializer ran\n\
+                let mut diag = DiagKind::ReadOfStateBeforeInit {
+                    name: sname.clone(),
+                    span: stmt.span(),
+                    custom_message: Some(format!(
+                        "read of `state` `{sname}` before its initializer ran\n\
                          hint: move the `state {sname}` declaration before this statement",
-                            sname = sname
-                        ),
-                        stmt.span(),
-                    )
-                    .with_code(ErrorCode(52)),
-                );
+                        sname = sname
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(stmt.span());
+                checker.errors.push(diag);
             }
         }
     }
@@ -1314,11 +1409,18 @@ fn check_program_impl(
                 || matches!(rt, Type::Func(ref ps, _) if ps.iter().any(|p| matches!(p, Type::Var(_))))
                 || matches!(rt, Type::Func(_, ref ret) if matches!(ret.as_ref(), Type::Var(_)));
             if is_top_level_var {
-                let mut diag = zz_diag_core::error_at(
-                    format!("cannot infer the type of `{name}`; add a type annotation"),
-                    span,
-                )
-                .with_code(ErrorCode(2));
+                let mut diag = DiagKind::TypeMismatch {
+                    expected: "concrete type".into(),
+                    found: format!("`{name}`"),
+                    context: None,
+                    expected_span: None,
+                    found_span: Some(span),
+                    custom_message: Some(format!(
+                        "cannot infer the type of `{name}`; add a type annotation"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
                 // Point at the construct whose type is unknown when the
                 // variable recorded its origin (`f := |x| x` labels the
                 // parameter `x`), instead of only the whole declaration.
@@ -1373,18 +1475,21 @@ fn check_program_impl(
                     _ => value_hint.as_str(),
                 };
                 let fixit_replacement = format!("{bare}: {suggested} = {default_literal}");
-                checker.errors.push(
-                    zz_diag_core::error_at(format!("cannot infer type of `{name}`"), span)
-                        .with_code(ErrorCode(71))
-                        .with_note(format!(
-                            "usage suggests `{suggested}`; write `{bare}: {suggested} = {default_literal}`"
-                        ))
-                        .with_fixit(FixIt::safe(
-                            span,
-                            fixit_replacement,
-                            "add type annotation",
-                        )),
-                );
+                let mut diag = DiagKind::InferenceHintFromUsage {
+                    name: name.clone(),
+                    suggested: suggested.clone(),
+                    span,
+                    custom_message: Some(format!(
+                        "cannot infer the type of `{name}`; add a type annotation"
+                    )),
+                }
+                .into_raw();
+                diag.span = Some(span);
+                diag = diag.with_note(format!(
+                    "usage suggests `{suggested}`; write `{bare}: {suggested} = {default_literal}`"
+                ));
+                diag = diag.with_fixit(FixIt::safe(span, fixit_replacement, "add type annotation"));
+                checker.errors.push(diag);
             }
         }
     }
@@ -1519,8 +1624,13 @@ fn check_program_impl(
                 continue;
             }
             checker.errors.push(
-                zz_diag_core::warning(format!("unused struct field `{sname}.{fname}`"))
-                    .with_note("field is never read"),
+                DiagKind::UnusedField {
+                    struct_name: sname.clone(),
+                    field: fname.clone(),
+                    span: Span::new(0, 0),
+                    custom_message: None,
+                }
+                .into_raw(),
             );
         }
     }
@@ -1534,10 +1644,14 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!("unused struct `{sname}`"))
-                .with_note("struct is never used"),
-        );
+        let mut diag = DiagKind::UnusedStruct {
+            name: sname.clone(),
+            span: Span::new(0, 0),
+            custom_message: None,
+        }
+        .into_raw();
+        diag = diag.with_note("struct is never used");
+        checker.errors.push(diag);
     }
 
     // Emit unused enum warnings. An enum that is never used as a type
@@ -1580,12 +1694,16 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!(
+        let mut diag = DiagKind::UnusedAlias {
+            name: name.clone(),
+            span: Span::new(0, 0),
+            custom_message: Some(format!(
                 "unused type alias `{name}`, consider prefixing with `_{name}` or removing it"
-            ))
-            .with_note("type alias is never referenced"),
-        );
+            )),
+        }
+        .into_raw();
+        diag = diag.with_note("type alias is never referenced");
+        checker.errors.push(diag);
     }
 
     // Emit unused const warnings. A const that is never read is dead code.
@@ -1597,12 +1715,16 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!(
+        let mut diag = DiagKind::UnusedConst {
+            name: cname.clone(),
+            span: Span::new(0, 0),
+            custom_message: Some(format!(
                 "unused const `{cname}`, consider prefixing with `_{cname}` or removing it"
-            ))
-            .with_note("const is never read"),
-        );
+            )),
+        }
+        .into_raw();
+        diag = diag.with_note("const is never read");
+        checker.errors.push(diag);
     }
 
     // Emit unused impl method warnings. An impl method that is never called
@@ -1707,12 +1829,16 @@ fn check_program_impl(
         .map(|(k, sig, _)| (k, sig))
         .collect();
     for name in &unresolved_pub_items {
-        checker.errors.push(zz_diag_core::error_at(
-            format!(
+        let mut diag = DiagKind::TypeInferenceFailed {
+            name: name.clone(),
+            span: Span::new(0, 0),
+            custom_message: Some(format!(
                 "cannot export `pub` item `{name}`: its type still contains an unresolved inference variable; annotate parameter, field, or return types explicitly",
-            ),
-            Span::new(0, 0),
-        ).with_code(ErrorCode(28)));
+            )),
+        }
+        .into_raw();
+        diag.span = Some(Span::new(0, 0));
+        checker.errors.push(diag);
     }
 
     // Deep-resolve the recorded span types now that all unification is done.
@@ -1872,10 +1998,15 @@ fn check_trait_impl(
     let tsig = match checker.traits.get(&trait_key) {
         Some(s) => s.clone(),
         None => {
-            checker.errors.push(
-                zz_diag_core::error_at(format!("unknown trait `{trait_key}` in `impl`"), span)
-                    .with_code(ErrorCode(3)),
-            );
+            let mut diag = DiagKind::GenericBoundViolation {
+                ty: type_key.to_string(),
+                bound: trait_key.clone(),
+                span,
+                custom_message: Some(format!("unknown trait `{trait_key}` in `impl`")),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             return;
         }
     };
@@ -1888,12 +2019,17 @@ fn check_trait_impl(
         && !checker.local_enums.contains(type_key)
         && !is_builtin_type_key(type_key);
     if !checker.local_traits.contains(&trait_key) && type_foreign {
-        checker.errors.push(zz_diag_core::error_at(
-            format!(
-                "orphan impl: cannot implement foreign trait `{trait_key}` for foreign type `{type_key}`"
-            ),
+        let mut diag = DiagKind::GenericBoundViolation {
+            ty: type_key.to_string(),
+            bound: trait_key.clone(),
             span,
-        ).with_code(ErrorCode(3)));
+            custom_message: Some(format!(
+                "orphan impl: cannot implement foreign trait `{trait_key}` for foreign type `{type_key}`"
+            )),
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
         return;
     }
 
@@ -1912,17 +2048,24 @@ fn check_trait_impl(
         {
             let mname = name.join(".");
             if let Some(prev) = impl_names.insert(mname.clone(), *mspan) {
-                checker.errors.push(
-                    zz_diag_core::error_at(
-                        format!("duplicate method `{mname}` in `impl {trait_key} for {type_key}`"),
-                        *mspan,
-                    )
-                    .with_code(ErrorCode(25)),
-                );
-                checker.errors.push(
-                    zz_diag_core::error_at("previous definition here", prev)
-                        .with_code(ErrorCode(25)),
-                );
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: format!(
+                        "duplicate method `{mname}` in `impl {trait_key} for {type_key}`"
+                    ),
+                    span: *mspan,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(*mspan);
+                checker.errors.push(diag);
+                let mut diag = DiagKind::DuplicateDefinition {
+                    name: "previous definition here".to_string(),
+                    span: prev,
+                    custom_message: None,
+                }
+                .into_raw();
+                diag.span = Some(prev);
+                checker.errors.push(diag);
                 continue;
             }
             let mut sig_params: Vec<(String, Type)> = Vec::new();
@@ -1966,23 +2109,33 @@ fn check_trait_impl(
     // Every trait method must be implemented with a matching signature.
     for (mname, tsig) in &tsig.methods {
         let Some(isig) = impl_sigs.get(mname) else {
-            checker.errors.push(zz_diag_core::error_at(
-                format!(
-                    "impl `{trait_key} for {type_key}` is missing method `{mname}` required by trait `{trait_key}`"
-                ),
+            let mut diag = DiagKind::GenericBoundViolation {
+                ty: format!("impl `{trait_key} for {type_key}`"),
+                bound: format!("method `{mname}`"),
                 span,
-            ).with_code(ErrorCode(3)));
+                custom_message: Some(format!(
+                    "impl `{trait_key} for {type_key}` is missing method `{mname}` required by trait `{trait_key}`"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             continue;
         };
         if isig.params.len() != tsig.params.len() {
-            checker.errors.push(zz_diag_core::error_at(
-                format!(
+            let mut diag = DiagKind::GenericBoundViolation {
+                ty: format!("impl `{trait_key} for {type_key}`"),
+                bound: format!("method `{mname}`"),
+                span,
+                custom_message: Some(format!(
                     "method `{mname}` of impl `{trait_key} for {type_key}` takes {} parameters, trait requires {}",
                     isig.params.len() - 1,
                     tsig.params.len() - 1
-                ),
-                span,
-            ).with_code(ErrorCode(3)));
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
             continue;
         }
         // params[0] (Self) substituted to `type_key`; rest must match exactly.
@@ -1993,33 +2146,47 @@ fn check_trait_impl(
             _ => *at == *bt,
         });
         if !ok {
-            checker.errors.push(zz_diag_core::error_at(
-                format!(
-                    "method `{mname}` signature in impl `{trait_key} for {type_key}` does not match trait `{trait_key}`"
-                ),
+            let mut diag = DiagKind::GenericBoundViolation {
+                ty: format!("impl `{trait_key} for {type_key}`"),
+                bound: format!("method `{mname}`"),
                 span,
-            ).with_code(ErrorCode(3)));
+                custom_message: Some(format!(
+                    "method `{mname}` signature in impl `{trait_key} for {type_key}` does not match trait `{trait_key}`"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         }
         if isig.ret != tsig.ret {
-            checker.errors.push(zz_diag_core::error_at(
-                format!(
-                    "method `{mname}` return type in impl `{trait_key} for {type_key}` does not match trait `{trait_key}`"
-                ),
+            let mut diag = DiagKind::GenericBoundViolation {
+                ty: format!("impl `{trait_key} for {type_key}`"),
+                bound: format!("method `{mname}`"),
                 span,
-            ).with_code(ErrorCode(3)));
+                custom_message: Some(format!(
+                    "method `{mname}` return type in impl `{trait_key} for {type_key}` does not match trait `{trait_key}`"
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         }
     }
 
     // No extra methods beyond the trait's.
     for mname in impl_sigs.keys() {
         if !tsig.methods.contains_key(mname.as_str()) {
-            checker.errors.push(
-                zz_diag_core::error_at(
-                    format!("method `{mname}` is not declared in trait `{trait_key}`",),
-                    span,
-                )
-                .with_code(ErrorCode(3)),
-            );
+            let mut diag = DiagKind::GenericBoundViolation {
+                ty: format!("impl `{trait_key} for {type_key}`"),
+                bound: format!("method `{mname}`"),
+                span,
+                custom_message: Some(format!(
+                    "method `{mname}` is not declared in trait `{trait_key}`",
+                )),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         }
     }
 
@@ -2029,22 +2196,24 @@ fn check_trait_impl(
     let type_key_str = type_key.to_string();
     let impl_key = (trait_key.clone(), type_key_str.clone());
     if let Some(prev) = checker.impl_table.get(&impl_key) {
-        checker.errors.push(
-            zz_diag_core::error_at(
-                format!(
-                    "duplicate implementation of trait `{trait_key}` for type `{type_key_str}`"
-                ),
-                span,
-            )
-            .with_code(ErrorCode(25)),
-        );
-        checker.errors.push(
-            zz_diag_core::error_at(
-                format!("previous implementation of `{trait_key}` for `{type_key_str}` here"),
-                prev.span,
-            )
-            .with_code(ErrorCode(25)),
-        );
+        let mut diag = DiagKind::DuplicateDefinition {
+            name: format!(
+                "duplicate implementation of trait `{trait_key}` for type `{type_key_str}`"
+            ),
+            span,
+            custom_message: None,
+        }
+        .into_raw();
+        diag.span = Some(span);
+        checker.errors.push(diag);
+        let mut diag = DiagKind::DuplicateDefinition {
+            name: format!("previous implementation of `{trait_key}` for `{type_key_str}` here"),
+            span: prev.span,
+            custom_message: None,
+        }
+        .into_raw();
+        diag.span = Some(prev.span);
+        checker.errors.push(diag);
         return;
     }
 
@@ -2322,15 +2491,16 @@ fn verify_extern_symbols(checker: &mut Checker) {
         .join(", ");
     for (symbol, span) in checker.extern_symbols.iter() {
         if !link_symbol_ok(&cc, symbol, &checker.link_libs) {
-            checker.errors.push(
-                zz_diag_core::warning_at(
-                    format!(
-                        "extern `extern \"C\"` symbol `{symbol}` not found when linking against {libs_list}\n\
-                         hint: ensure `{symbol}` is defined in one of those libraries, or add the correct `@link`",
-                    ),
-                    *span,
-                ).with_code(ErrorCode(23)),
-            );
+            let mut diag = DiagKind::LinkDirectiveError {
+                span: *span,
+                custom_message: Some(format!(
+                    "extern `extern \"C\"` symbol `{symbol}` not found when linking against {libs_list}\n\
+                     hint: ensure `{symbol}` is defined in one of those libraries, or add the correct `@link`",
+                )),
+            }
+            .into_raw();
+            diag.span = Some(*span);
+            checker.errors.push(diag);
         }
     }
 }

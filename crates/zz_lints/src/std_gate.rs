@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use zz_diag_core::{ErrorCode, RawDiag};
+use zz_diag_core::{DiagKind, RawDiag};
 use zz_span_ast::ast::{Expr, Program, Stmt, Ty, TyKind};
 use zz_span_ast::span::Span;
 use zz_span_ast::visitor::{AstVisitor, VisitControl};
@@ -73,13 +73,20 @@ impl Lint {
             .get(..2)
             .map(|s| s.join("."))
             .unwrap_or_else(|| "std".to_string());
-        self.diags.push(
-            zz_diag_core::error_at(format!("`{joined}` requires `import {module}`"), span)
-                .with_code(ErrorCode(73))
-                .with_note(format!(
-                    "add `import {module}` at the top of the file to use `{joined}`"
-                )),
-        );
+        self.diags.push({
+            let mut diag = DiagKind::MissingImport {
+                name: joined.to_string(),
+                module: module.to_string(),
+                span,
+                custom_message: Some(format!("`{joined}` requires `import {module}`")),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            diag = diag.with_note(format!(
+                "add `import {module}` at the top of the file to use `{joined}`"
+            ));
+            diag
+        });
     }
 
     /// Split a dotted type/ctor name (`tkeys.Canvas`, `std.fs.Dir`) into
