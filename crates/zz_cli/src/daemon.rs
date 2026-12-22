@@ -23,7 +23,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 use zz_build::{build_release_prechecked, BuildMode, ReleaseOptions};
-use zz_hir::{ReachableSet, TypedProgram};
+use zz_hir::{opt::OptLevel, ReachableSet, TypedProgram};
 use zz_loader::find_project_root;
 use zz_pm::manifest::FeatureSelection;
 
@@ -198,6 +198,7 @@ fn cmd_check(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
         entry,
         &entry_ns,
         &FeatureSelection::default(),
+        OptLevel::None,
         &zz_build::NoopObserver,
         None,
     ) {
@@ -270,6 +271,7 @@ fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
             entry,
             &entry_ns,
             &FeatureSelection::default(),
+            OptLevel::None,
             &zz_build::NoopObserver,
             None,
         ) {
