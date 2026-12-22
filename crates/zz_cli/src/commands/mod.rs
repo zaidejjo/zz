@@ -2,5 +2,6 @@
 //! `main.rs` is reduced to dispatch + `ExitCode` handling.
 
 pub mod check_fix;
+pub mod fmt;
 pub mod helpers;
 pub mod run;
