@@ -1731,7 +1731,7 @@ impl Lowerer {
                 //     binops, calls to scalar-specialized fns, field access)
                 //   - ≤ 3 params, arity matches, not recursive, not a method
                 //   - No named args
-                if let Some(inlined) = self.try_inline_user_func(callee, args, named, names) {
+                if let Some(inlined) = self.try_inline_user_func(callee, args, named, names, out) {
                     return inlined;
                 }
                 self.emit_call(callee, args, named, *node_id, names, out, stmt_direct)
@@ -6619,6 +6619,7 @@ impl Lowerer {
         args: &[Expr],
         named: &[(Ident, Expr)],
         names: &mut NameCtx,
+        out: &mut String,
     ) -> Option<String> {
         // Resolve the callee to a dotted function name (`add` for same-module,
         // `lib.add` for cross-module). Only direct callees inline:
@@ -6686,7 +6687,7 @@ impl Lowerer {
                 subst.insert(p.name.name.clone(), a.clone());
             }
             let substituted = self.substitute_expr(ret_expr, &subst);
-            return Some(self.emit_expr(&substituted, names, &mut String::new()));
+            return Some(self.emit_expr(&substituted, names, out));
         }
         // Multi-statement body: all preceding statements must be pure
         // (no calls with side effects, no match, no closures). Decl/assign
@@ -6702,17 +6703,17 @@ impl Lowerer {
             subst.insert(p.name.name.clone(), a.clone());
         }
         let substituted_ret = self.substitute_expr(ret_expr, &subst);
-        // Emit preceding statements inline, then the return value (without
-        // trailing semicolon so it becomes the statement expression's value),
-        // all in a GCC/clang statement expression `({ ...; ret_expr })`.
-        let mut out: String = String::new();
+        // Emit preceding statements inline, then the return value as the final
+        // expression-statement of the GNU compound statement expression
+        // `({ ...; ret_expr; })` (the trailing `;` is required by C).
+        let mut body_out: String = String::new();
         for stmt in &stmts[..stmts.len() - 1] {
             let substituted = self.substitute_stmt(stmt, &subst);
-            self.emit_stmt(&substituted, names, &mut out, false);
+            self.emit_stmt(&substituted, names, &mut body_out, false);
         }
-        let ret_val = self.emit_expr(&substituted_ret, names, &mut String::new());
-        out.push_str(&format!("    {ret_val}"));
-        Some(format!("({{\n{out}\n}})"))
+        let ret_val = self.emit_expr(&substituted_ret, names, &mut body_out);
+        body_out.push_str(&format!("    {ret_val};\n"));
+        Some(format!("({{\n{body_out}}})"))
     }
 
     /// Check if a statement is side-effect-free (safe to inline).
