@@ -15,7 +15,7 @@ use zz_frontend::diag::{
 };
 use zz_frontend::span::Span;
 use zz_hir::callgraph;
-use zz_loader::find_project_root;
+use zz_loader::{find_project_root, CheckerConfig};
 use zz_plugin::load_manifest;
 use zz_pm::manifest::FeatureSelection;
 
@@ -59,6 +59,7 @@ pub(crate) fn check_cmd(rest: &[String]) -> ExitCode {
     // Lint levels: `--allow <group>`, `--deny <group>`, `--warn <group>`
     // (group in {unused, match, naming, style}). Defaults every group to Warn.
     let mut levels = LevelSet::default();
+    let mut warn_dead_suppression = false;
     let mut rest_filtered: Vec<String> = Vec::with_capacity(rest_colorless.len());
     let mut rest_iter = rest_colorless.iter().peekable();
     let mut format_value: Option<String> = None;
@@ -86,6 +87,10 @@ pub(crate) fn check_cmd(rest: &[String]) -> ExitCode {
                 }
             };
             levels.set(group, level);
+            continue;
+        }
+        if a == "--warn-dead-suppression" {
+            warn_dead_suppression = true;
             continue;
         }
         if a == "--format" {
@@ -140,6 +145,9 @@ pub(crate) fn check_cmd(rest: &[String]) -> ExitCode {
     }
 
     let interactive = has_fix && has_interactive && !has_hard;
+    let config = CheckerConfig {
+        warn_dead_suppression,
+    };
     if watch_flags.watch {
         if let Err(msg) = crate::watch::check_watch(
             &path,
@@ -150,6 +158,7 @@ pub(crate) fn check_cmd(rest: &[String]) -> ExitCode {
             format_json,
             color_mode,
             &features,
+            config,
             watch_flags,
         ) {
             eprintln!("zz: {msg}");
@@ -168,6 +177,7 @@ pub(crate) fn check_cmd(rest: &[String]) -> ExitCode {
             color_mode,
             &features,
             levels,
+            config,
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(msg) => {
@@ -209,6 +219,7 @@ pub(crate) fn fix_cmd(rest: &[String]) -> ExitCode {
         color_mode,
         &FeatureSelection::default(),
         levels,
+        CheckerConfig::default(),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
@@ -391,6 +402,7 @@ pub(crate) fn check_or_fix_path(
     color_mode: FrontendColorMode,
     features: &FeatureSelection,
     levels: LevelSet,
+    config: CheckerConfig,
 ) -> Result<(), String> {
     let raw = path_arg.as_deref().unwrap_or(".");
     let base = PathBuf::from(raw);
@@ -455,7 +467,8 @@ pub(crate) fn check_or_fix_path(
 
         let file_start = std::time::Instant::now();
         zz_loader::validate_feature_selection(path, features)?;
-        let loaded = zz_loader::load_program_check_with_features(path, features, levels.clone())?;
+        let loaded =
+            zz_loader::load_program_check_with_config(path, features, levels.clone(), config)?;
         let file_ms = file_start.elapsed().as_secs_f64() * 1000.0;
         if show_stats {
             stat_files += 1;
@@ -757,7 +770,7 @@ pub(crate) fn check_or_fix_path(
             // by the previous round (e.g. a rename that now leaves a dangling
             // reference which itself has a fixit).
             let reloaded =
-                zz_loader::load_program_check_with_features(path, features, levels.clone())
+                zz_loader::load_program_check_with_config(path, features, levels.clone(), config)
                     .map_err(|e| format!("cannot re-check `{path_str}`: {e}"))?;
             loaded = reloaded;
         }
@@ -879,6 +892,7 @@ mod tests {
                 color_mode,
                 &FeatureSelection::default(),
                 LevelSet::default(),
+                CheckerConfig::default(),
             )
         })
     }
@@ -896,6 +910,7 @@ mod tests {
                 color_mode,
                 &FeatureSelection::default(),
                 LevelSet::default(),
+                CheckerConfig::default(),
             )
         })
     }

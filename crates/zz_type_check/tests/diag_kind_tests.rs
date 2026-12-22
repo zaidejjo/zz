@@ -164,3 +164,93 @@ func b(x: int) -> int {
         "plain function still warns, got {warning_count}"
     );
 }
+
+/// `@lint(allow = unused)` suppresses unused-variable warnings inside the
+/// decorated body only; a plain function immediately after still warns.
+#[test]
+fn lint_allow_unused_suppresses_unused_var_inside_body_only() {
+    let src = r#"
+@lint(allow = unused)
+func a() -> int {
+    x := 1
+    return 0
+}
+
+func b() -> int {
+    y := 2
+    return 0
+}
+"#;
+    let r = check_src(src);
+    let count = r
+        .errors
+        .iter()
+        .filter(|e| e.message.contains("unused variable"))
+        .count();
+    assert_eq!(
+        count, 1,
+        "only the plain function warns about unused var, got {count}"
+    );
+}
+
+/// `@lint(deny = unused)` upgrades an unused variable to a hard error.
+#[test]
+fn lint_deny_unused_upgrades_to_error() {
+    let src = r#"
+@lint(deny = unused)
+func f() -> int {
+    x := 1
+    return 0
+}
+"#;
+    let r = check_src(src);
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("unused variable")
+                && e.severity == zz_diag_core::Severity::Error),
+        "unused variable should be an error under @lint(deny = unused), got: {r:?}"
+    );
+}
+
+/// `@lint(allow = unused)` levels do not leak between declarations.
+#[test]
+fn lint_unused_levels_do_not_leak_between_declarations() {
+    let src = r#"
+@lint(deny = unused)
+func a() -> int {
+    x := 1
+    return 0
+}
+
+func b() -> int {
+    y := 2
+    return 0
+}
+"#;
+    let r = check_src(src);
+    // `a`: unused var is an error (Deny)
+    let error_count = r
+        .errors
+        .iter()
+        .filter(|e| {
+            e.message.contains("unused variable") && e.severity == zz_diag_core::Severity::Error
+        })
+        .count();
+    assert_eq!(
+        error_count, 1,
+        "only the @lint(deny=unused) function errors, got {error_count}"
+    );
+    // `b`: unused var is only a warning (default Warn)
+    let warning_count = r
+        .errors
+        .iter()
+        .filter(|e| {
+            e.message.contains("unused variable") && e.severity == zz_diag_core::Severity::Warning
+        })
+        .count();
+    assert_eq!(
+        warning_count, 1,
+        "plain function still warns, got {warning_count}"
+    );
+}

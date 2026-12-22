@@ -1,6 +1,5 @@
-// Smoke test: `@lint(allow = unused)` is parsed, preserved on the Func, and
-// accepted by the checker without errors. The decorated body checks clean.
-@lint(allow: unused)
+@lint(allow = unused)
 func main() -> int {
+    x := 1
     return 42
 }

@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use zz_arena::Interner;
-use zz_diag_core::{error_at, ErrorCode, LevelSet, RawDiag, SecondaryLabel};
+use zz_diag_core::{error_at, ErrorCode, LevelSet, LintGroup, RawDiag, SecondaryLabel};
 use zz_span_ast::ast::{NodeId, Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
@@ -391,6 +391,17 @@ pub enum Coercion {
     },
 }
 
+/// Configuration for one checker run that is not a lint level.
+///
+/// `warn_dead_suppression` is deliberately NOT part of [`LevelSet`]: it
+/// toggles an optional warning about `@lint(allow = ...)` decorators that
+/// suppress nothing, rather than choosing a level for a lint group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CheckerConfig {
+    /// Emit a warning when `@lint(allow = <group>)` suppresses nothing.
+    pub warn_dead_suppression: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct CheckResult {
     pub errors: Vec<RawDiag>,
@@ -735,6 +746,12 @@ pub struct Checker {
     /// Per-group lint levels, threaded from the CLI (`--allow`/`--deny`/`--warn`)
     /// into lint emission sites. Defaults every group to `Warn`.
     pub levels: LevelSet,
+    /// Per-run checker options that are not lint levels (see
+    /// [`CheckerConfig`]); e.g. dead-suppression warnings.
+    pub config: CheckerConfig,
+    /// Suppressed-lint counts per group during the current `@lint` scope.
+    /// Snapshotted/restored alongside `levels` to detect dead suppressions.
+    pub suppressed_lints: HashMap<LintGroup, u32>,
     /// Enclosing-item scope stack for [`SpanKey`] recording. Holds the
     /// top-level function (or `Type.method`) whose body is being checked;
     /// empty at top level (keys then use [`TOP_SCOPE`]).
@@ -787,6 +804,14 @@ pub struct Checker {
 }
 
 impl Checker {
+    /// Record that a lint in `group` was suppressed by an `Allow` level.
+    ///
+    /// Used with a per-decorator snapshot to detect `@lint(allow = ...)`
+    /// decorators that suppress nothing (dead suppressions).
+    pub fn note_lint_suppressed(&mut self, group: LintGroup) {
+        *self.suppressed_lints.entry(group).or_insert(0) += 1;
+    }
+
     /// Does `ty` carry a registered implementation of the user trait
     /// `trait_name`? Bound checking for `<T: Draw>` funnels through here so
     /// every call site agrees with codegen about what counts as an impl.
@@ -937,6 +962,8 @@ impl Checker {
             extern_symbols: std::collections::HashMap::new(),
             domain: DomainState::default(),
             levels: LevelSet::default(),
+            config: CheckerConfig::default(),
+            suppressed_lints: HashMap::new(),
             type_annotation_cache: std::collections::HashMap::new(),
             state_names: std::collections::HashSet::new(),
             atomic_depth: 0,

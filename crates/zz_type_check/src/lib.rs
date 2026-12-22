@@ -4243,6 +4243,7 @@ impl TypeCheckOps for Checker {
         // Respect the Match lint level: Allow suppresses, Deny upgrades to Error.
         for &i in &analysis.redundant {
             if !self.levels.is_enabled(LintGroup::Match) {
+                self.note_lint_suppressed(LintGroup::Match);
                 continue;
             }
             let mut diag = DiagKind::RedundantArm {
@@ -4477,8 +4478,9 @@ impl TypeCheckOps for Checker {
         );
         // Apply `@lint` decorator levels around body checking so one
         // declaration's allow/deny never leaks into the next.
-        let prev_levels = if decorators.iter().any(|d| d.path == ["lint"]) {
-            let prev = self.levels.clone();
+        let mut lint_allow_groups: Vec<(LintGroup, Span)> = Vec::new();
+        let prev_lint_state = if decorators.iter().any(|d| d.path == ["lint"]) {
+            let prev = (self.levels.clone(), self.suppressed_lints.clone());
             let mut seen_keys: Vec<String> = Vec::new();
             for d in decorators {
                 if d.path != ["lint"] {
@@ -4512,8 +4514,16 @@ impl TypeCheckOps for Checker {
                         Expr::Ident { name, .. } => name.as_str(),
                         Expr::Str { value, .. } => value.as_str(),
                         _ => {
+                            // Best-effort render of a non-identifier/string target
+                            // so the unified message still names the value.
+                            let rendered = match value {
+                                Expr::Int { value, .. } => value.to_string(),
+                                Expr::Float { value, .. } => value.to_string(),
+                                Expr::Bool { value, .. } => value.to_string(),
+                                _ => "<expression>".to_string(),
+                            };
                             let diag = error_at(
-                                format!("invalid lint target for action '{action}'"),
+                                format!("invalid lint target '{rendered}' for action '{action}'"),
                                 d.span,
                             )
                             .with_code(ErrorCode(81));
@@ -4536,6 +4546,9 @@ impl TypeCheckOps for Checker {
                             continue;
                         }
                     };
+                    if level == LintLevel::Allow {
+                        lint_allow_groups.push((group, d.span));
+                    }
                     self.levels.set(group, level);
                 }
             }
@@ -4545,9 +4558,6 @@ impl TypeCheckOps for Checker {
         };
 
         let body_t = self.check_named_fn_body(body);
-        if let Some(prev) = prev_levels {
-            self.levels = prev;
-        }
         self.current_ret = prev_ret;
         self.current_ret_span = prev_ret_span;
         self.current_generics = prev_gen;
@@ -4562,6 +4572,30 @@ impl TypeCheckOps for Checker {
             &mut self.errors,
             &self.levels,
         );
+        // Restore levels only after body-scoped lints (`pop_scope`'s unused
+        // warnings and dead-param mutation) have seen the `@lint` overrides.
+        if let Some((prev_levels, prev_suppressed)) = prev_lint_state {
+            if self.config.warn_dead_suppression {
+                for (group, span) in &lint_allow_groups {
+                    let before = prev_suppressed.get(group).copied().unwrap_or(0);
+                    let after = self.suppressed_lints.get(group).copied().unwrap_or(0);
+                    if prev_levels.is_enabled(*group) && after == before {
+                        let group_name = lint_group_name(*group);
+                        let func_name = name.join(".");
+                        let diag = warning_at(
+                            format!(
+                                "@lint(allow = '{group_name}') on '{func_name}' suppresses nothing"
+                            ),
+                            *span,
+                        )
+                        .with_code(ErrorCode(83));
+                        self.errors.push(diag);
+                    }
+                }
+            }
+            self.levels = prev_levels;
+            self.suppressed_lints = prev_suppressed;
+        }
         // D4 R1: check-then-act on state variables within this function body.
         crate::check_stmt::check_r1_in_block(self, body);
         let z19 = crate::check_stmt::check_z0019_in_block(self, body);
@@ -4799,4 +4833,15 @@ pub(crate) fn check_expr_array(
         checker.merge_types(elem_types)
     };
     Type::Array(Box::new(merged))
+}
+
+/// Canonical lowercase name for a lint group, matching CLI `--allow`/`--deny`
+/// spellings and the `@lint(allow = <group>)` target syntax.
+fn lint_group_name(group: LintGroup) -> &'static str {
+    match group {
+        LintGroup::Unused => "unused",
+        LintGroup::Match => "match",
+        LintGroup::Naming => "naming",
+        LintGroup::Style => "style",
+    }
 }

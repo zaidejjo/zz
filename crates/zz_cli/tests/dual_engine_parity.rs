@@ -2378,6 +2378,14 @@ parity_strict!(
 // --- Error fixture: both engines must error on missing struct field ---
 parity_strict_error!(parity_err_missing_field, "missing_field.zz");
 
+// --- @lint decorator parity: both engines must agree on allow/deny levels ---
+parity_strict!(
+    parity_lint_allow_decorator,
+    "clean",
+    "lint_allow_decorator.zz"
+);
+parity_strict_error!(parity_lint_deny_decorator, "lint_deny_decorator.zz");
+
 // ===========================================================================
 // Skipped fixtures (non-deterministic output)
 // ===========================================================================

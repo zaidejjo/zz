@@ -46,6 +46,7 @@ pub fn check_program(
         "",
         parse_errors,
         LevelSet::default(),
+        CheckerConfig::default(),
     )
     .result
 }
@@ -76,6 +77,7 @@ pub fn check_program_with_consts(
         "",
         parse_errors,
         LevelSet::default(),
+        CheckerConfig::default(),
     )
     .result
 }
@@ -111,6 +113,7 @@ pub fn check_program_typed(
         "",
         parse_errors,
         LevelSet::default(),
+        CheckerConfig::default(),
     );
     (out.result, out.span_types)
 }
@@ -144,6 +147,7 @@ pub fn check_program_with_module_ns(
         module_ns,
         parse_errors,
         LevelSet::default(),
+        CheckerConfig::default(),
     )
     .result
 }
@@ -165,6 +169,7 @@ pub fn check_program_with_module_ns_typed(
     module_ns: &str,
     parse_errors: &[zz_diag_core::RawDiag],
     levels: LevelSet,
+    config: CheckerConfig,
 ) -> (CheckResult, HashMap<SpanKey, Type>) {
     let outcome = check_program_impl(
         program,
@@ -179,6 +184,7 @@ pub fn check_program_with_module_ns_typed(
         module_ns,
         parse_errors,
         levels,
+        config,
     );
     (outcome.result, outcome.span_types)
 }
@@ -201,6 +207,7 @@ fn check_program_impl(
     module_ns: &str,
     parse_errors: &[zz_diag_core::RawDiag],
     levels: zz_diag_core::LevelSet,
+    config: CheckerConfig,
 ) -> CheckerOutcome {
     // Resolve explicit decorators first: `@dec func f` becomes `f__inner` +
     // a same-signature wrapper, so all downstream passes see ordinary
@@ -230,6 +237,7 @@ fn check_program_impl(
         initial_consts,
     );
     checker.levels = levels;
+    checker.config = config;
     // Seed parse/lex errors so the checker can suppress spurious follow-on
     // warnings (e.g. unused variable on a declaration whose initializer had
     // a lex error like `f := 3.`).

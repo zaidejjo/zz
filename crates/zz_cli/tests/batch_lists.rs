@@ -198,6 +198,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("syntax", "brace_escapes.zz", false),
     ("syntax", "raw_strings.zz", false),
     ("syntax", "brace_escapes_multiline.zz", false),
+    ("clean", "lint_allow_decorator.zz", true),
     ("syntax", "destructuring.zz", false),
     ("syntax", "destructure_method_test.zz", true),
     ("syntax", "short_circuit.zz", true),

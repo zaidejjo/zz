@@ -1,7 +1,7 @@
 //! Scope management and variable lookup.
 
 use zz_checker_core::{Checker, DefinedBinding};
-use zz_diag_core::{DiagKind, FixIt};
+use zz_diag_core::{DiagKind, FixIt, LintGroup, LintLevel, Severity};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::{common_prefix_len_ci, suggest_all, suggest_dotted, suggest_ranked, suggest_top3};
@@ -254,6 +254,13 @@ impl ScopeOps for Checker {
                 && !self.pub_names.contains(name)
                 && !display.starts_with('_')
             {
+                // Respect the `unused` lint group (`@lint(allow/deny = unused)`
+                // and the CLI `--allow/--deny unused` base levels). Count
+                // suppressed diagnostics so dead suppressions can be detected.
+                if !self.levels.is_enabled(LintGroup::Unused) {
+                    self.note_lint_suppressed(LintGroup::Unused);
+                    continue;
+                }
                 let fixit_name = format!("_{display}");
                 let mut diag = DiagKind::UnusedVar {
                     name: display.to_string(),
@@ -264,6 +271,9 @@ impl ScopeOps for Checker {
                 }
                 .into_raw();
                 diag.span = Some(binding.span);
+                if self.levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+                    diag = diag.with_severity(Severity::Error);
+                }
                 diag = diag.with_fixit(FixIt::safe(binding.span, fixit_name, "rename to"));
                 self.errors.push(diag);
             }

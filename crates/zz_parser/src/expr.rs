@@ -678,6 +678,18 @@ impl<'a> Parser<'a> {
                     span: tok.span,
                 };
                 self.advance(); // consume `:` or `=`
+                                // Missing value: `@lint(allow =)` or `f(x = )` — nothing after `:`/`=`.
+                if self.at(TokenKind::RParen) || self.at(TokenKind::Comma) {
+                    self.errors.push(error_at(
+                        format!("action '{}' requires a target", name.name),
+                        tok.span,
+                    ));
+                    self.skip_to_call_arg_end();
+                    if self.at(TokenKind::Comma) {
+                        continue;
+                    }
+                    break;
+                }
                 let errors_before = self.errors.len();
                 let value = self.parse_expr();
                 named.push((name, value));

@@ -98,15 +98,19 @@ pub struct CachedModule<'a> {
 /// binary re-emits carry different seeds (issue #371: release vs dev
 /// stdlibs, or generated seeds) — a seed change invalidates via the
 /// genesis even when the binary is byte-identical.
-fn genesis(plugin_names: &[String]) -> String {
+/// `config_discriminant` is a short string that changes when non-level
+/// checker options (e.g. `--warn-dead-suppression`) change, so cached
+/// check outcomes are not replayed under a different config.
+fn genesis(plugin_names: &[String], config_discriminant: &str) -> String {
     let mut names = plugin_names.to_vec();
     names.sort();
     format!(
-        "zz-check-cache-v8|cli={}|build={}|plugins={}|seed={}",
+        "zz-check-cache-v8|cli={}|build={}|plugins={}|seed={}|config={}",
         env!("CARGO_PKG_VERSION"),
         zz_ir::build_stamp(),
         names.join(","),
         seed_fingerprint(),
+        config_discriminant,
     )
 }
 
@@ -168,8 +172,8 @@ pub fn module_key(
 }
 
 /// Genesis string for this invocation (exposed for tests).
-pub fn genesis_key(plugin_names: &[String]) -> String {
-    genesis(plugin_names)
+pub fn genesis_key(plugin_names: &[String], config_discriminant: &str) -> String {
+    genesis(plugin_names, config_discriminant)
 }
 
 fn hex_of(h: Sha256) -> String {
@@ -772,7 +776,7 @@ mod tests {
 
     #[test]
     fn dep_keys_differ_by_source_and_deps() {
-        let g = genesis_key(&[]);
+        let g = genesis_key(&[], "");
         let leaf_a = module_key(&g, "pub base := 41", &[], "config");
         let leaf_a2 = module_key(&g, "pub base := 41", &[], "config");
         let leaf_b = module_key(&g, "pub base := 42", &[], "config");
@@ -812,7 +816,7 @@ mod tests {
         let fp = seed_fingerprint();
         assert_eq!(fp.len(), 64, "sha256 hex");
         assert_eq!(fp, seed_fingerprint(), "deterministic");
-        let g = genesis_key(&[]);
+        let g = genesis_key(&[], "");
         assert!(
             g.contains(&format!("seed={fp}")),
             "genesis must embed the seed fingerprint, got: {g}"
