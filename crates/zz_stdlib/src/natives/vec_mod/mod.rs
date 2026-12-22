@@ -1,4 +1,4 @@
-use crate::natives::{expect_func, expect_int};
+use crate::natives::{expect_array, expect_func, expect_int, expect_str};
 use std::ffi::c_int;
 use zz_native_rt::cabi::{
     cvalue_bool, cvalue_bytes, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, CValue,
@@ -38,9 +38,6 @@ extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth
     /// in `zz_codegen_runtime/src/runtime/collections.c`).
     fn zz_vec_reverse(arr: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth
-    /// in `zz_codegen_runtime/src/runtime/collections.c`).
-    fn zz_vec_join(arr: CValue, sep: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth
     /// in `zz_codegen_runtime/src/runtime/collections.c`).
     fn zz_vec_contains(arr: CValue, item: CValue, err: *mut c_int) -> CValue;
@@ -101,31 +98,19 @@ pub(crate) fn vec_reverse(
 }
 
 /// `vec.join(v, sep) -> str`.
+///
+/// Rust closure — no C twin exists (`zz_vec_join` is not in
+/// `zz_codegen_runtime/src/runtime/`). Keep as-is.
 pub(crate) fn vec_join(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
-    span: Span,
+    _span: Span,
 ) -> Result<Value, EvalError> {
-    let v = args
-        .first()
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for vec.join", span))?;
-    let sep = args
-        .get(1)
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument `sep` for vec.join", span))?;
-    let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_vec_join(
-            cvalue_from_value(&v),
-            cvalue_from_value(&sep),
-            &mut err,
-        )
-    };
-    if err != 0 {
-        return Err(EvalError::new("vec.join: failed", span));
-    }
-    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+    let vs = expect_array(args, 0, "vec.join")?;
+    let sep = expect_str(args, 1, "vec.join")?;
+    // Display semantics so Options unwrap (`[.some("a")]` joins as `a`).
+    let parts: Vec<String> = vs.iter().map(|v| v.to_display_string()).collect();
+    Ok(Value::Str(parts.join(&sep).into()))
 }
 
 /// `vec.contains(v, x) -> bool`.
