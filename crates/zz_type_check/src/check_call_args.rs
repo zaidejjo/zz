@@ -2,7 +2,7 @@
 //! Free functions following the `definite_assignment.rs` pattern.
 
 use zz_checker_core::{Checker, Coercion, Resolution, VarData};
-use zz_diag_core::{error_at, DiagKind, ErrorCode, FixIt};
+use zz_diag_core::{DiagKind, FixIt};
 use zz_infer::InferOps;
 use zz_span_ast::ast::{Expr, Ident};
 use zz_span_ast::span::Span;

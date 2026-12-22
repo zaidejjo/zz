@@ -7,7 +7,7 @@ use crate::TypeCheckOps;
 use zz_checker_core::{
     is_std_module_head, lookup_std_key, trait_type_key, Checker, FuncSig, Resolution,
 };
-use zz_diag_core::{error_at, warning_at, DiagKind, ErrorCode, FixIt};
+use zz_diag_core::{DiagKind, FixIt};
 use zz_http_routes::is_route_method;
 use zz_infer::{subst as infer_subst, InferOps};
 use zz_lints::http_lint::HttpLintOps;
