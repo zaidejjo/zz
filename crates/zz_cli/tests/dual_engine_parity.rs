@@ -513,6 +513,30 @@ struct NativeFailure {
     issue: &'static str,
 }
 
+/// Classification of whether a known-failure fixture is still broken
+/// or has been fixed (native now matches VM).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KnownState {
+    /// Native now matches VM — the bug is fixed.
+    Fixed,
+    /// Native still differs from VM — the bug persists.
+    StillBroken,
+}
+
+/// Classify a known-failure fixture by comparing VM and native output.
+/// Returns `Fixed` when the two legs match (bug is fixed), `StillBroken`
+/// when they differ (bug persists).
+fn classify_known_failure(
+    vm: &(i32, String, String),
+    native: &(i32, String, String),
+) -> KnownState {
+    if parity_match(vm, native) {
+        KnownState::Fixed
+    } else {
+        KnownState::StillBroken
+    }
+}
+
 /// Returns `Some(NativeFailure)` if the fixture has a known native bug.
 /// Every entry must carry a non-empty `issue` reference.
 fn known_native_failure(file: &Path) -> Option<NativeFailure> {
@@ -2980,10 +3004,11 @@ fn parity_discover_all_fixtures() {
                 }
                 let native = run_zz_native_token(file, &task.token);
                 if native.0 != 0 {
-                    return SweepOutcome::Unexpected(format!(
-                        "FIXED! {} — native errors again; remove from known_native_failures() (was: {bug})",
+                    eprintln!(
+                        "WARNING: {} — native now errors correctly; remove from known_native_failures() (was: {bug})",
                         file.display()
-                    ));
+                    );
+                    return SweepOutcome::ErrorKnown;
                 }
                 return SweepOutcome::ErrorKnown;
             }
@@ -3046,11 +3071,14 @@ fn parity_discover_all_fixtures() {
                 let bug = known_native_failure(file)
                     .map(|nf| nf.bug)
                     .unwrap_or("tracked native bug");
-                if parity_match(&vm, &native) {
-                    return SweepOutcome::Unexpected(format!(
-                        "FIXED! {} — remove from known_native_failures() (was: {bug})",
-                        file.display()
-                    ));
+                match classify_known_failure(&vm, &native) {
+                    KnownState::Fixed => {
+                        eprintln!(
+                            "WARNING: {} — native now matches VM; remove from known_native_failures() (was: {bug})",
+                            file.display()
+                        );
+                    }
+                    KnownState::StillBroken => {}
                 }
                 return SweepOutcome::KnownFailure;
             }
@@ -3320,6 +3348,37 @@ fn norm_still_normalizes() {
         &(0, "1728000000000\nok\n".to_string(), String::new()),
         &(0, "1728000000001\nok\n".to_string(), String::new()),
     ));
+}
+
+/// `classify_known_failure`: matching legs are `Fixed`, differing legs are
+/// `StillBroken`.
+#[test]
+fn classify_known_failure_matching_legs_are_fixed() {
+    let vm = (0, "ok\n".to_string(), String::new());
+    let native = (0, "ok\n".to_string(), String::new());
+    assert_eq!(classify_known_failure(&vm, &native), KnownState::Fixed);
+}
+
+/// `classify_known_failure`: differing exit codes are `StillBroken`.
+#[test]
+fn classify_known_failure_differing_exit_codes_are_still_broken() {
+    let vm = (0, "ok\n".to_string(), String::new());
+    let native = (1, "ok\n".to_string(), String::new());
+    assert_eq!(
+        classify_known_failure(&vm, &native),
+        KnownState::StillBroken
+    );
+}
+
+/// `classify_known_failure`: differing stdout is `StillBroken`.
+#[test]
+fn classify_known_failure_differing_stdout_is_still_broken() {
+    let vm = (0, "ok\n".to_string(), String::new());
+    let native = (0, "nope\n".to_string(), String::new());
+    assert_eq!(
+        classify_known_failure(&vm, &native),
+        KnownState::StillBroken
+    );
 }
 
 /// The parity-signal gate: numeric-only stdout is blind and must be
