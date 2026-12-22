@@ -33,9 +33,6 @@ mod watch;
 // (`cover`, `pm`, `watch`) keep resolving them at crate level.
 pub(crate) use crate::commands::helpers::{extract_feature_flags, resolve_run_entry, USAGE};
 
-use zz_frontend::diag::{error_code_lookup, ErrorCode, ALL_ERROR_CODES};
-
-use zz_session::Session;
 use zz_test_runner::{enforce_project_zz, load_vm_plugins};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -93,27 +90,10 @@ fn main_inner() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("eval") => {
-            let src = rest.join(" ");
-            let mut session = Session::new("<eval>");
-            let output = session.eval_to_console(&src);
-            if !output.is_empty() {
-                println!("{output}");
-            }
-            if session.last_eval_had_errors() {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
-        }
+        Some("eval") => commands::eval::eval_cmd(rest),
         Some("run") => commands::run::run_cmd(rest),
         Some("dis") => commands::dis::dis_cmd(rest),
-        Some("explain") => {
-            if rest.is_empty() {
-                return explain_list_command();
-            }
-            explain_command(rest)
-        }
+        Some("explain") => commands::explain::explain_cmd(rest),
         Some("build") => match commands::build::build_cmd(rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(msg) => {
@@ -336,59 +316,4 @@ fn main_inner() -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-/// Print the explanation of an error code for `zz explain <code>`.
-fn explain_command(args: &[String]) -> ExitCode {
-    let code_str = args.first().map(|s| s.as_str()).unwrap_or("");
-    let code = if let Some(s) = code_str.strip_prefix('Z') {
-        match s.parse::<u32>() {
-            Ok(n) => ErrorCode(n),
-            Err(_) => {
-                eprintln!("zz explain: invalid code `{code_str}` (expected format like Z0001)");
-                eprintln!("Run `zz explain` without arguments to list all codes.");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        eprintln!("zz explain: invalid code `{code_str}` (expected format like Z0001)");
-        eprintln!("Run `zz explain` without arguments to list all codes.");
-        return ExitCode::FAILURE;
-    };
-
-    match error_code_lookup(code) {
-        Some(entry) => {
-            println!("{} — {}", code, entry.title);
-            println!();
-            println!("{}", entry.description);
-            println!();
-            println!("Bad:");
-            for line in entry.bad_example.lines() {
-                println!("  {line}");
-            }
-            println!();
-            println!("Fixed:");
-            for line in entry.fixed_example.lines() {
-                println!("  {line}");
-            }
-            ExitCode::SUCCESS
-        }
-        None => {
-            eprintln!("zz explain: unknown code `{code_str}`");
-            eprintln!("Run `zz explain` without arguments to list all codes.");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// List all error codes for `zz explain` (no arguments).
-fn explain_list_command() -> ExitCode {
-    println!("ZZ error codes:");
-    println!();
-    for entry in ALL_ERROR_CODES {
-        println!("  {} — {}", entry.code, entry.title);
-    }
-    println!();
-    println!("Run `zz explain <CODE>` for details, e.g. `zz explain Z0001`.");
-    ExitCode::SUCCESS
 }
