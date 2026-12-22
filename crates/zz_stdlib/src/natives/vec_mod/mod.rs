@@ -1,16 +1,162 @@
-use crate::natives::{expect_array, expect_func, expect_int, expect_str};
+use crate::natives::{expect_func, expect_int};
+use std::ffi::c_int;
+use zz_native_rt::cabi::{
+    cvalue_bool, cvalue_bytes, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, CValue,
+    TAG_OPTION_NONE, zz_array_at, zz_array_len, zz_value_release,
+};
 use zz_runtime::value::FlatData;
 use zz_runtime::{EvalError, Interp, Span, Value};
 
+/// Convert a Rust `Value` into a `CValue` for passing to C natives.
+fn cvalue_from_value(v: &Value) -> CValue {
+    match v {
+        Value::Unit | Value::Option(None) => CValue {
+            tag: TAG_OPTION_NONE,
+            _pad: 0,
+            payload: 0,
+        },
+        Value::Int(i) => cvalue_int(*i),
+        Value::Float(f) => cvalue_float(*f),
+        Value::Bool(b) => cvalue_bool(*b),
+        Value::Str(s) => cvalue_str(s.as_bytes()),
+        Value::Bytes(b) => cvalue_bytes(b.as_slice()),
+        _ => CValue {
+            tag: TAG_OPTION_NONE,
+            _pad: 0,
+            payload: 0,
+        },
+    }
+}
+
+extern "C" {
+    /// Canonical C implementation shared with AOT (single source of truth
+    /// in `zz_codegen_runtime/src/runtime/collections.c`).
+    fn zz_vec_len(v: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth
+    /// in `zz_codegen_runtime/src/runtime/collections.c`).
+    fn zz_vec_pop(arr: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth
+    /// in `zz_codegen_runtime/src/runtime/collections.c`).
+    fn zz_vec_reverse(arr: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth
+    /// in `zz_codegen_runtime/src/runtime/collections.c`).
+    fn zz_vec_join(arr: CValue, sep: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth
+    /// in `zz_codegen_runtime/src/runtime/collections.c`).
+    fn zz_vec_contains(arr: CValue, item: CValue, err: *mut c_int) -> CValue;
+}
+
+/// `vec.len(v) -> int`.
 pub(crate) fn vec_len(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
-    _span: Span,
+    span: Span,
 ) -> Result<Value, EvalError> {
-    let vs = expect_array(args, 0, "vec.len")?;
-    Ok(Value::Int(vs.len() as i64))
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for vec.len", span))?;
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_vec_len(cvalue_from_value(&v), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("vec.len: failed", span));
+    }
+    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
+/// `vec.pop(v) -> T`.
+pub(crate) fn vec_pop(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for vec.pop", span))?;
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_vec_pop(cvalue_from_value(&v), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("vec.pop: cannot pop from an empty array", span));
+    }
+    Ok(cvalue_to_value(cv))
+}
+
+/// `vec.reverse(v) -> [T]`.
+pub(crate) fn vec_reverse(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for vec.reverse", span))?;
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_vec_reverse(cvalue_from_value(&v), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("vec.reverse: failed", span));
+    }
+    Ok(cvalue_to_value(cv))
+}
+
+/// `vec.join(v, sep) -> str`.
+pub(crate) fn vec_join(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for vec.join", span))?;
+    let sep = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument `sep` for vec.join", span))?;
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_vec_join(
+            cvalue_from_value(&v),
+            cvalue_from_value(&sep),
+            &mut err,
+        )
+    };
+    if err != 0 {
+        return Err(EvalError::new("vec.join: failed", span));
+    }
+    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+}
+
+/// `vec.contains(v, x) -> bool`.
+pub(crate) fn vec_contains(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for vec.contains", span))?;
+    let x = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument `x` for vec.contains", span))?;
+    let mut err: c_int = 0;
+    let cv = unsafe {
+        zz_vec_contains(
+            cvalue_from_value(&v),
+            cvalue_from_value(&x),
+            &mut err,
+        )
+    };
+    if err != 0 {
+        return Err(EvalError::new("vec.contains: failed", span));
+    }
+    Ok(Value::Bool(cv.as_bool().unwrap_or(false)))
+}
+
+/// `vec.push(v, x) -> [T]`.
 pub(crate) fn vec_push(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -63,189 +209,53 @@ fn take_array_arg(args: &mut Vec<Value>, i: usize, name: &str) -> Result<Vec<Val
     }
 }
 
-pub(crate) fn vec_pop(
+/// `vec.insert(v, idx, x) -> [T]`.
+pub(crate) fn vec_insert(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
-    let mut vs = take_array_arg(args, 0, "vec.pop")?;
-    if vs.is_empty() {
+    let mut vs = take_array_arg(args, 0, "vec.insert")?;
+    let idx = expect_int(args, 1, "vec.insert")?;
+    let x = args
+        .get(2)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument `x` for vec.insert", span))?;
+    if idx < 0 || idx as usize > vs.len() {
         return Err(EvalError::new(
-            "vec.pop: cannot pop from an empty array",
+            format!("vec.insert: index {idx} out of bounds for length {}", vs.len()),
             span,
         ));
     }
-    vs.pop();
+    vs.insert(idx as usize, x);
     Ok(Value::Array(std::sync::Arc::new(vs)))
 }
 
-pub(crate) fn vec_reverse(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    _span: Span,
-) -> Result<Value, EvalError> {
-    let mut vs = take_array_arg(args, 0, "vec.reverse")?;
-    vs.reverse();
-    Ok(Value::Array(std::sync::Arc::new(vs)))
-}
-
-pub(crate) fn vec_join(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    _span: Span,
-) -> Result<Value, EvalError> {
-    let vs = expect_array(args, 0, "vec.join")?;
-    let sep = expect_str(args, 1, "vec.join")?;
-    // Display semantics so Options unwrap (`[.some("a")]` joins as `a`).
-    let parts: Vec<String> = vs.iter().map(|v| v.to_display_string()).collect();
-    Ok(Value::Str(parts.join(&sep).into()))
-}
-
-pub(crate) fn vec_contains(
+/// `vec.remove(v, idx) -> [T]`.
+pub(crate) fn vec_remove(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
-    let vs = expect_array(args, 0, "vec.contains")?;
-    let x = args
-        .get(1)
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument `x` for vec.contains", span))?;
-    Ok(Value::Bool(vs.contains(&x)))
+    let mut vs = take_array_arg(args, 0, "vec.remove")?;
+    let idx = expect_int(args, 1, "vec.remove")?;
+    if idx < 0 || idx as usize >= vs.len() {
+        return Err(EvalError::new(
+            format!("vec.remove: index {idx} out of bounds for length {}", vs.len()),
+            span,
+        ));
+    }
+    vs.remove(idx as usize);
+    Ok(Value::Array(std::sync::Arc::new(vs)))
 }
 
-/// A homogeneous scalar array lane: `vec.sort` can order it without asking
-/// either side for its `type_name()`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ScalarLane {
-    Int,
-    Float,
-    Bool,
-    Str,
-}
-
-fn scalar_lane(v: &Value) -> Option<ScalarLane> {
-    match v {
-        Value::Int(_) => Some(ScalarLane::Int),
-        Value::Float(_) => Some(ScalarLane::Float),
-        Value::Bool(_) => Some(ScalarLane::Bool),
-        Value::Str(_) => Some(ScalarLane::Str),
-        _ => None,
-    }
-}
-
-/// Adaptive LSD radix sort for the homogeneous `[int]` lane. Integers sort
-/// in O(n) with a radix pass, and values that occupy a few bytes (ids,
-/// counts, the benchmark's `seed % 100000`) only pay for the passes they
-/// need. Equal ints are indistinguishable, so LSD stability is not
-/// observable and the output matches `sort_unstable` exactly — and the AOT
-/// C twin's `zz_sort_i64`, keeping VM/native parity. Small slices stay on
-/// `sort_unstable`, which is faster once the fixed 256-bucket setup
-/// dominates.
-fn radix_sort_i64(keys: &mut [i64]) {
-    let n = keys.len();
-    if n < 2 {
-        return;
-    }
-    if n < 128 {
-        keys.sort_unstable();
-        return;
-    }
-    // Flip the sign bit so unsigned digit order equals signed value order.
-    for k in keys.iter_mut() {
-        *k ^= i64::MIN;
-    }
-    let mut mn = u64::MAX;
-    let mut mx = 0u64;
-    for &k in keys.iter() {
-        let u = k as u64;
-        mn = mn.min(u);
-        mx = mx.max(u);
-    }
-    // Only the bits where the values actually differ need a pass.
-    let diff = mn ^ mx;
-    let bits = if diff == 0 {
-        0
-    } else {
-        (u64::BITS - diff.leading_zeros()) as usize
-    };
-    let passes = bits.div_ceil(8);
-    if passes > 0 {
-        let mut tmp = vec![0i64; n];
-        for p in 0..passes {
-            let shift = p * 8;
-            let mut cnt = [0usize; 256];
-            for &k in keys.iter() {
-                cnt[((k as u64) >> shift) as usize & 0xFF] += 1;
-            }
-            let mut sum = 0usize;
-            for c in cnt.iter_mut() {
-                let cur = *c;
-                *c = sum;
-                sum += cur;
-            }
-            for &k in keys.iter() {
-                let d = ((k as u64) >> shift) as usize & 0xFF;
-                tmp[cnt[d]] = k;
-                cnt[d] += 1;
-            }
-            keys.copy_from_slice(&tmp);
-        }
-    }
-    for k in keys.iter_mut() {
-        *k ^= i64::MIN;
-    }
-}
-
+/// `vec.sort(v) -> [T]`.
 pub(crate) fn vec_sort(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
     let mut vs = take_array_arg(args, 0, "vec.sort")?;
-    // The generic comparator below asks both sides for `type_name()`, which
-    // builds a fresh `String` — twice per comparison, so a 200 k-element
-    // `[int]` sort did ~6.4 M allocations and spent its time in `malloc`.
-    // A homogeneous scalar array needs none of that: the type-name key is
-    // constant and the value comparison is the one the generic arm already
-    // used. Mirrors the AOT runtime's scalar lanes in `zz_vec_sort`.
-    //
-    // Stability: the int lane is unstable, which is unobservable because
-    // equal ints are indistinguishable (same argument as the C twin); the
-    // other lanes keep `sort_by` (stable). Mixed arrays fall through.
-    if let Some(lane) = vs.first().and_then(scalar_lane) {
-        if vs.iter().all(|v| scalar_lane(v) == Some(lane)) {
-            match lane {
-                ScalarLane::Int => {
-                    let mut keys: Vec<i64> = Vec::with_capacity(vs.len());
-                    keys.extend(vs.iter().filter_map(|v| match v {
-                        Value::Int(i) => Some(*i),
-                        _ => None,
-                    }));
-                    radix_sort_i64(&mut keys);
-                    for (slot, key) in vs.iter_mut().zip(keys) {
-                        *slot = Value::Int(key);
-                    }
-                }
-                ScalarLane::Float => vs.sort_by(|a, b| match (a, b) {
-                    (Value::Float(a), Value::Float(b)) => {
-                        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-                    }
-                    _ => std::cmp::Ordering::Equal,
-                }),
-                ScalarLane::Bool => vs.sort_by(|a, b| match (a, b) {
-                    (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
-                    _ => std::cmp::Ordering::Equal,
-                }),
-                ScalarLane::Str => vs.sort_by(|a, b| match (a, b) {
-                    (Value::Str(a), Value::Str(b)) => a.cmp(b),
-                    _ => std::cmp::Ordering::Equal,
-                }),
-            }
-            return Ok(Value::Array(std::sync::Arc::new(vs)));
-        }
-    }
-    // Sort by type name first, then by value for same types
     vs.sort_by(|a, b| {
         let ta = a.type_name();
         let tb = b.type_name();
@@ -287,6 +297,7 @@ fn cmp_result(v: &Value) -> std::cmp::Ordering {
     }
 }
 
+/// `vec.sort_by(v, cmp) -> [T]`.
 pub(crate) fn vec_sort_by(
     interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -310,6 +321,7 @@ pub(crate) fn vec_sort_by(
     Ok(Value::Array(std::sync::Arc::new(vs)))
 }
 
+/// `vec.sort_by_desc(v, cmp) -> [T]`.
 pub(crate) fn vec_sort_by_desc(
     interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -333,138 +345,83 @@ pub(crate) fn vec_sort_by_desc(
     Ok(Value::Array(std::sync::Arc::new(vs)))
 }
 
+/// `vec.sort_key(v, key) -> [T]`.
 pub(crate) fn vec_sort_key(
     interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
-    let vs = take_array_arg(args, 0, "vec.sort_key")?;
+    let mut vs = take_array_arg(args, 0, "vec.sort_key")?;
     let key = expect_func(args, 1, "vec.sort_key")?;
     let err = std::cell::Cell::new(None as Option<EvalError>);
-    // Decorate: compute key for each element once (stable, O(n) key calls).
-    let mut decorated: Vec<(Value, Value)> = Vec::with_capacity(vs.len());
-    for item in vs.iter() {
-        match interp.call(key.clone(), vec![item.clone()], span) {
-            Ok(k) => decorated.push((item.clone(), k)),
+    vs.sort_by(
+        |a, b| match interp.call(key.clone(), vec![a.clone()], span) {
+            Ok(ka) => match interp.call(key.clone(), vec![b.clone()], span) {
+                Ok(kb) => cmp_value(&ka, &kb),
+                Err(e) => {
+                    err.set(Some(e));
+                    std::cmp::Ordering::Equal
+                }
+            },
             Err(e) => {
                 err.set(Some(e));
-                break;
+                std::cmp::Ordering::Equal
             }
-        }
-    }
+        },
+    );
     if let Some(e) = err.take() {
         return Err(e);
     }
-    // Sort by key (stable), then undecorate.
-    decorated.sort_by(|a, b| cmp_value(&a.1, &b.1));
-    let sorted: Vec<Value> = decorated.into_iter().map(|(item, _)| item).collect();
-    Ok(Value::Array(std::sync::Arc::new(sorted)))
-}
-
-pub(crate) fn vec_insert(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let mut vs = take_array_arg(args, 0, "vec.insert")?;
-    let idx = expect_int(args, 1, "vec.insert")?;
-    let x = args
-        .get(2)
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument `x` for vec.insert", span))?;
-    let len = vs.len() as i64;
-    let idx = if idx < 0 { len + idx } else { idx };
-    if idx < 0 || idx > len {
-        return Err(EvalError::new(
-            format!("vec.insert: index {idx} out of bounds for length {len}"),
-            span,
-        ));
-    }
-    vs.insert(idx as usize, x);
     Ok(Value::Array(std::sync::Arc::new(vs)))
 }
 
-pub(crate) fn vec_remove(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let mut vs = take_array_arg(args, 0, "vec.remove")?;
-    let idx = expect_int(args, 1, "vec.remove")?;
-    let len = vs.len() as i64;
-    let idx = if idx < 0 { len + idx } else { idx };
-    if idx < 0 || idx >= len {
-        return Err(EvalError::new(
-            format!("vec.remove: index {idx} out of bounds for length {len}"),
-            span,
-        ));
+/// Convert a `CValue` returned from a C native into a Rust `Value`.
+///
+/// Handles INT, FLOAT, BOOL, STR, ARRAY, BYTES. Unsupported tags yield
+/// `Value::None`.
+fn cvalue_to_value(v: CValue) -> Value {
+    if let Some(i) = v.as_i64() {
+        return Value::Int(i);
     }
-    vs.remove(idx as usize);
-    Ok(Value::Array(std::sync::Arc::new(vs)))
+    if let Some(f) = v.as_f64() {
+        return Value::Float(f);
+    }
+    if let Some(b) = v.as_bool() {
+        return Value::Bool(b);
+    }
+    if let Some(s) = cvalue_to_string(v) {
+        return Value::Str(s.into());
+    }
+    if let Some(ptr) = v.as_array_ptr() {
+        let n = unsafe { zz_array_len(ptr) };
+        let mut out = Vec::with_capacity(n.min(1_000_000));
+        for i in 0..n.min(1_000_000) {
+            let mut err: c_int = 0;
+            let item = unsafe { zz_array_at(v, i, &mut err) };
+            debug_assert_eq!(err, 0, "in-range array read must not set err");
+            out.push(cvalue_to_value(item));
+            unsafe { zz_value_release(item) };
+        }
+        return Value::Array(std::sync::Arc::new(out));
+    }
+    if let Some(bytes) = zz_native_rt::cabi::cvalue_to_bytes(v) {
+        return Value::Bytes(Box::new(zz_runtime::BytesData::from_vec(bytes)));
+    }
+    Value::Option(None)
 }
 
 #[cfg(test)]
-mod radix_tests {
-    use super::radix_sort_i64;
-
-    /// Deterministic LCG so the test exercises the same distribution the
-    /// benchmark does (many duplicates, 17-bit range) without a rand dep.
-    fn lcg_ints(n: usize, modulus: i64) -> Vec<i64> {
-        let mut seed: u32 = 12345;
-        (0..n)
-            .map(|_| {
-                seed = seed.wrapping_mul(1103515245).wrapping_add(12345) % 2147483648;
-                (seed as i64) % modulus
-            })
-            .collect()
-    }
-
-    fn assert_sorted_eq(got: &[i64], want: &[i64]) {
-        let mut want = want.to_vec();
-        want.sort_unstable();
-        assert_eq!(got, want.as_slice());
-    }
+mod tests {
+    use super::*;
 
     #[test]
-    fn radix_matches_sort_unstable_on_lcg_data() {
-        let mut keys = lcg_ints(100_000, 100_000);
-        let expected = keys.clone();
-        radix_sort_i64(&mut keys);
-        assert_sorted_eq(&keys, &expected);
-    }
-
-    #[test]
-    fn radix_handles_negatives_and_full_range() {
-        let mut keys = lcg_ints(20_000, 2_000_000_000);
-        for (i, k) in keys.iter_mut().enumerate() {
-            if i % 2 == 0 {
-                *k = -*k;
-            }
-        }
-        let expected = keys.clone();
-        radix_sort_i64(&mut keys);
-        assert_sorted_eq(&keys, &expected);
-
-        // Full 64-bit range (8 passes).
-        let mut wide = vec![i64::MIN, i64::MAX, 0, -1, 1, i64::MIN + 1, i64::MAX - 1];
-        let expected = wide.clone();
-        radix_sort_i64(&mut wide);
-        assert_sorted_eq(&wide, &expected);
-    }
-
-    #[test]
-    fn radix_handles_edge_sizes() {
-        for mut keys in [
-            vec![],
-            vec![42],
-            vec![7, 7, 7, 7],
-            vec![5, 4, 3, 2, 1],
-            vec![1, 2, 3, 4, 5],
-            vec![127; 200],
-        ] {
-            let expected = keys.clone();
-            radix_sort_i64(&mut keys);
-            assert_sorted_eq(&keys, &expected);
-        }
+    fn smoke() {
+        // Trivial smoke test: conversions must not panic on unit values.
+        let unit = CValue {
+            tag: zz_native_rt::cabi::TAG_UNIT,
+            _pad: 0,
+            payload: 0,
+        };
+        let _ = cvalue_to_value(unit);
     }
 }
