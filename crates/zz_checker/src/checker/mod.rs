@@ -1574,6 +1574,14 @@ fn check_program_impl(
         std::collections::HashSet::new();
 
     for name in &checker.local_funcs {
+        // Consult @lint levels first, before early-return checks.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(name)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((name.clone(), LintGroup::Unused));
+        }
         let is_main = name == "main" || name.ends_with(".main");
         if is_main
             || checker.test_funcs.contains(name.as_str())
@@ -1583,16 +1591,8 @@ fn check_program_impl(
         {
             continue;
         }
-        // Consult @lint levels for this declaration.
-        let decl_levels = checker
-            .decl_lint_levels
-            .get(name)
-            .unwrap_or(&checker.levels);
         if !decl_levels.is_enabled(LintGroup::Unused) {
-            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
-                decl_requested_allow.push((name.clone(), LintGroup::Unused));
-                decl_suppressed.insert((name.clone(), LintGroup::Unused));
-            }
+            decl_suppressed.insert((name.clone(), LintGroup::Unused));
             continue;
         }
         let mut diag = zz_diag_core::warning(format!(
@@ -1604,7 +1604,6 @@ fn check_program_impl(
         }
         checker.errors.push(diag);
     }
-
     // Emit unused enum variant warnings. A variant that is never
     // constructed or pattern-matched is dead code. Only check enums
     // defined in the current program — pub enums may be used externally.
@@ -1613,11 +1612,14 @@ fn check_program_impl(
         if checker.pub_names.contains(ename.as_str()) {
             continue;
         }
-        // Consult @lint levels for this enum (applies to its variants).
+        // Consult @lint levels first, before early-return checks.
         let decl_levels = checker
             .decl_lint_levels
             .get(ename)
             .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((ename.clone(), LintGroup::Unused));
+        }
         for (vname, _) in &esig.variants {
             if vname.starts_with('_')
                 || checker
@@ -1627,10 +1629,7 @@ fn check_program_impl(
                 continue;
             }
             if !decl_levels.is_enabled(LintGroup::Unused) {
-                if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
-                    decl_requested_allow.push((ename.clone(), LintGroup::Unused));
-                    decl_suppressed.insert((ename.clone(), LintGroup::Unused));
-                }
+                decl_suppressed.insert((ename.clone(), LintGroup::Unused));
                 continue;
             }
             let mut diag = zz_diag_core::warning(
@@ -1658,11 +1657,14 @@ fn check_program_impl(
         if checker.pub_names.contains(sname.as_str()) {
             continue;
         }
-        // Consult @lint levels for this struct (applies to its fields).
+        // Consult @lint levels first, before early-return checks.
         let decl_levels = checker
             .decl_lint_levels
             .get(sname)
             .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((sname.clone(), LintGroup::Unused));
+        }
         for (fname, _) in &ssig.fields {
             if fname.starts_with('_')
                 || checker
@@ -1672,10 +1674,7 @@ fn check_program_impl(
                 continue;
             }
             if !decl_levels.is_enabled(LintGroup::Unused) {
-                if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
-                    decl_requested_allow.push((sname.clone(), LintGroup::Unused));
-                    decl_suppressed.insert((sname.clone(), LintGroup::Unused));
-                }
+                decl_suppressed.insert((sname.clone(), LintGroup::Unused));
                 continue;
             }
             let mut diag = DiagKind::UnusedField {
@@ -1695,22 +1694,23 @@ fn check_program_impl(
     // Emit unused struct warnings. A struct that is never used as a type
     // is dead code. Only check structs defined in the current program.
     for sname in &checker.local_structs {
+        // Consult @lint levels first, before early-return checks, so we
+        // record all Allow requests even for used declarations.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(sname)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((sname.clone(), LintGroup::Unused));
+        }
         if checker.pub_names.contains(sname.as_str())
             || sname.starts_with('_')
             || checker.used_struct_names.contains(sname.as_str())
         {
             continue;
         }
-        // Consult @lint levels for this struct.
-        let decl_levels = checker
-            .decl_lint_levels
-            .get(sname)
-            .unwrap_or(&checker.levels);
         if !decl_levels.is_enabled(LintGroup::Unused) {
-            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
-                decl_requested_allow.push((sname.clone(), LintGroup::Unused));
-                decl_suppressed.insert((sname.clone(), LintGroup::Unused));
-            }
+            decl_suppressed.insert((sname.clone(), LintGroup::Unused));
             continue;
         }
         let mut diag = DiagKind::UnusedStruct {
@@ -1735,16 +1735,22 @@ fn check_program_impl(
         {
             continue;
         }
-        // Consult @lint levels for this enum.
+        // Consult @lint levels first, before early-return checks.
         let decl_levels = checker
             .decl_lint_levels
             .get(ename)
             .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((ename.clone(), LintGroup::Unused));
+        }
+        if checker.pub_names.contains(ename.as_str())
+            || ename.starts_with('_')
+            || checker.used_enum_names.contains(ename.as_str())
+        {
+            continue;
+        }
         if !decl_levels.is_enabled(LintGroup::Unused) {
-            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
-                decl_requested_allow.push((ename.clone(), LintGroup::Unused));
-                decl_suppressed.insert((ename.clone(), LintGroup::Unused));
-            }
+            decl_suppressed.insert((ename.clone(), LintGroup::Unused));
             continue;
         }
         let mut diag =
@@ -1764,16 +1770,22 @@ fn check_program_impl(
         {
             continue;
         }
-        // Consult @lint levels for this trait.
+        // Consult @lint levels first, before early-return checks.
         let decl_levels = checker
             .decl_lint_levels
             .get(tname)
             .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((tname.clone(), LintGroup::Unused));
+        }
+        if checker.pub_names.contains(tname.as_str())
+            || tname.starts_with('_')
+            || checker.used_trait_names.contains(tname.as_str())
+        {
+            continue;
+        }
         if !decl_levels.is_enabled(LintGroup::Unused) {
-            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
-                decl_requested_allow.push((tname.clone(), LintGroup::Unused));
-                decl_suppressed.insert((tname.clone(), LintGroup::Unused));
-            }
+            decl_suppressed.insert((tname.clone(), LintGroup::Unused));
             continue;
         }
         let mut diag = zz_diag_core::warning(format!(
@@ -1795,16 +1807,22 @@ fn check_program_impl(
         {
             continue;
         }
-        // Consult @lint levels for this alias.
+        // Consult @lint levels first, before early-return checks.
         let decl_levels = checker
             .decl_lint_levels
             .get(name)
             .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((name.clone(), LintGroup::Unused));
+        }
+        if checker.pub_names.contains(name.as_str())
+            || name.starts_with('_')
+            || checker.used_aliases.contains(name.as_str())
+        {
+            continue;
+        }
         if !decl_levels.is_enabled(LintGroup::Unused) {
-            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
-                decl_requested_allow.push((name.clone(), LintGroup::Unused));
-                decl_suppressed.insert((name.clone(), LintGroup::Unused));
-            }
+            decl_suppressed.insert((name.clone(), LintGroup::Unused));
             continue;
         }
         let mut diag = DiagKind::UnusedAlias {

@@ -696,3 +696,86 @@ func main() -> int {
         "Z0083 should NOT fire when @lint(allow = unused) suppresses an unused field, got: {r:?}"
     );
 }
+
+/// Z0083 fires when @lint(allow = unused) on a function that IS called,
+/// because the function IS used, so @lint(allow = unused) suppresses nothing.
+#[test]
+fn dead_suppression_struct_fires_z0083() {
+    use zz_checker::check_program_with_module_ns_typed;
+    use zz_checker_core::CheckerConfig;
+    use zz_diag_core::{LevelSet, LintGroup, LintLevel};
+
+    let src = r#"
+@lint(allow = unused)
+func used_func() -> int { return 42 }
+func main() -> int {
+    return used_func()
+}
+"#;
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let mut levels = LevelSet::default();
+    levels.set(LintGroup::Unused, LintLevel::Warn);
+    let config = CheckerConfig {
+        warn_dead_suppression: true,
+    };
+    let (r, _) = check_program_with_module_ns_typed(
+        &parsed.program,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        "",
+        &[],
+        levels,
+        config,
+    );
+    // used_func is called, so used_func_names contains "used_func".
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("unused function `used_func`")),
+        "used_func is called, should not warn, got: {r:?}"
+    );
+    // Z0083 SHOULD fire because @lint(allow = unused) suppresses nothing.
+    let has_z0083 = r.errors.iter().any(|e| e.code == Some(ErrorCode(83)));
+    assert!(
+        has_z0083,
+        "Z0083 should fire when @lint(allow = unused) suppresses nothing, got: {r:?}"
+    );
+}
+
+#[test]
+fn lint_scope_does_not_leak_to_next_declaration() {
+    let src = r#"
+@lint(allow = unused)
+struct Point { x: int, y: int }
+func f(p: Point) -> int { return p.x }
+func main() -> int {
+    return 0
+}
+struct Unused { x: int }
+"#;
+    let r = check_src(src);
+    // Point is used as a parameter type, so used_struct_names contains "Point".
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("unused struct Point")),
+        "Point is used as a parameter type, should not warn, got: {r:?}"
+    );
+    // Unused is NOT decorated, so it SHOULD warn.
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("unused struct `Unused`")),
+        "Unused struct should warn (no @lint on it), got: {r:?}"
+    );
+}

@@ -81,7 +81,7 @@ impl<'a> Parser<'a> {
                 // `pub` must be followed by func, struct, import, or a declaration.
                 let stmt = match self.peek_kind() {
                     TokenKind::Func => self.parse_func(true),
-                    TokenKind::Struct => self.parse_struct(true),
+                    TokenKind::Struct => self.parse_struct(true, Vec::new()),
                     TokenKind::Impl => {
                         // `pub impl` is not allowed: impl methods are always
                         // public. Recover by treating the impl as non-pub.
@@ -92,11 +92,13 @@ impl<'a> Parser<'a> {
                         self.parse_impl(false)
                     }
                     TokenKind::Import => self.parse_import(true),
-                    TokenKind::Trait => self.parse_trait(true),
+                    TokenKind::Trait => self.parse_trait(true, Vec::new()),
                     // `pub type X = ...` — contextual alias (see parse_stmt).
-                    TokenKind::Ident if self.at_type_alias_start() => self.parse_type_alias(true),
+                    TokenKind::Ident if self.at_type_alias_start() => {
+                        self.parse_type_alias(true, Vec::new())
+                    }
                     // `pub enum X { ... }` — contextual enum (see parse_stmt).
-                    TokenKind::Ident if self.at_enum_start() => self.parse_enum(true),
+                    TokenKind::Ident if self.at_enum_start() => self.parse_enum(true, Vec::new()),
                     // `pub const x = expr` / `pub const x: type = expr`
                     TokenKind::Const => self.parse_const_decl(true),
                     // `pub state NAME := expr` / `pub state NAME: T = expr`
@@ -144,10 +146,12 @@ impl<'a> Parser<'a> {
             // `type X = ...` — contextual type alias. `type` stays a plain
             // identifier everywhere else (`json.type(x)`, `type := 1` keep
             // working); only `type` + name + `=`/`<>` declares an alias.
-            TokenKind::Ident if self.at_type_alias_start() => self.parse_type_alias(false),
+            TokenKind::Ident if self.at_type_alias_start() => {
+                self.parse_type_alias(false, Vec::new())
+            }
             // `enum X { ... }` — contextual user enum. Same rule as
             // aliases: `enum` stays a plain identifier everywhere else.
-            TokenKind::Ident if self.at_enum_start() => self.parse_enum(false),
+            TokenKind::Ident if self.at_enum_start() => self.parse_enum(false, Vec::new()),
             TokenKind::Return => {
                 let ret_tok = self.advance();
                 let value = if self.at(TokenKind::StmtEnd)
@@ -203,9 +207,9 @@ impl<'a> Parser<'a> {
             {
                 self.parse_destructure_decl(false)
             }
-            TokenKind::Struct => self.parse_struct(false),
+            TokenKind::Struct => self.parse_struct(false, Vec::new()),
             TokenKind::Impl => self.parse_impl(false),
-            TokenKind::Trait => self.parse_trait(false),
+            TokenKind::Trait => self.parse_trait(false, Vec::new()),
             TokenKind::At => {
                 // Check for `@deprecated trait ...`
                 if self.peek_kind_at(1) == TokenKind::Ident
@@ -214,7 +218,7 @@ impl<'a> Parser<'a> {
                     let at_tok = self.advance(); // consume `@`
                     let dep_tok = self.advance(); // consume `deprecated`
                                                   // Parse the trait
-                    let mut stmt = self.parse_trait(false);
+                    let mut stmt = self.parse_trait(false, Vec::new());
                     if let Stmt::Trait {
                         deprecated: dep_slot,
                         ..
@@ -808,7 +812,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn parse_struct(&mut self, pub_: bool) -> Stmt {
+    pub(crate) fn parse_struct(&mut self, pub_: bool, decorators: Vec<Decorator>) -> Stmt {
         let struct_tok = self.advance();
         let name = self.parse_dotted_ident();
         let generics = self.parse_struct_generics();
@@ -893,7 +897,7 @@ impl<'a> Parser<'a> {
             span,
             node_id: self.node_id(),
             pub_,
-            decorators: Vec::new(),
+            decorators,
         }
     }
 
@@ -1021,7 +1025,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse `trait Name { func m(self) ... }` — signatures only.
-    pub(crate) fn parse_trait(&mut self, pub_: bool) -> Stmt {
+    pub(crate) fn parse_trait(&mut self, pub_: bool, decorators: Vec<Decorator>) -> Stmt {
         let trait_tok = self.advance();
         let name = self.parse_dotted_ident();
         if self.at(TokenKind::Lt) {
@@ -1077,7 +1081,7 @@ impl<'a> Parser<'a> {
             node_id: self.node_id(),
             pub_,
             deprecated: None,
-            decorators: Vec::new(),
+            decorators,
         }
     }
 
@@ -1512,7 +1516,7 @@ impl<'a> Parser<'a> {
     /// Parse `type Name = Type` / `type Name<T> = Type` (dotted names
     /// allowed, mirroring `struct shapes.Point`). Generics are plain
     /// identifiers, same rule as structs.
-    pub(crate) fn parse_type_alias(&mut self, pub_: bool) -> Stmt {
+    pub(crate) fn parse_type_alias(&mut self, pub_: bool, decorators: Vec<Decorator>) -> Stmt {
         let type_tok = self.advance(); // `type`
         let name = self.parse_dotted_ident();
         let generics = self.parse_struct_generics();
@@ -1528,7 +1532,7 @@ impl<'a> Parser<'a> {
             span,
             node_id: self.node_id(),
             pub_,
-            decorators: Vec::new(),
+            decorators,
         }
     }
 
@@ -1555,7 +1559,7 @@ impl<'a> Parser<'a> {
     /// Variants are comma- or newline-separated; each takes an optional
     /// single parenthesized payload type. Generic parameters are plain
     /// identifiers, same rule as structs.
-    pub(crate) fn parse_enum(&mut self, pub_: bool) -> Stmt {
+    pub(crate) fn parse_enum(&mut self, pub_: bool, decorators: Vec<Decorator>) -> Stmt {
         let enum_tok = self.advance(); // `enum`
         let name = self.parse_dotted_ident();
         let generics = self.parse_struct_generics();
@@ -1639,7 +1643,7 @@ impl<'a> Parser<'a> {
             node_id: self.node_id(),
             pub_,
             variable,
-            decorators: Vec::new(),
+            decorators,
         }
     }
 
@@ -2076,49 +2080,13 @@ impl<'a> Parser<'a> {
                 }
                 stmt
             }
-            TokenKind::Struct => {
-                let mut stmt = self.parse_struct(is_pub);
-                if let Stmt::Struct {
-                    decorators: ref mut slot,
-                    ..
-                } = stmt
-                {
-                    *slot = std::mem::take(&mut decorators);
-                }
-                stmt
-            }
-            TokenKind::Trait => {
-                let mut stmt = self.parse_trait(is_pub);
-                if let Stmt::Trait {
-                    decorators: ref mut slot,
-                    ..
-                } = stmt
-                {
-                    *slot = std::mem::take(&mut decorators);
-                }
-                stmt
-            }
+            TokenKind::Struct => self.parse_struct(is_pub, std::mem::take(&mut decorators)),
+            TokenKind::Trait => self.parse_trait(is_pub, std::mem::take(&mut decorators)),
             TokenKind::Ident if self.at_enum_start() => {
-                let mut stmt = self.parse_enum(is_pub);
-                if let Stmt::Enum {
-                    decorators: ref mut slot,
-                    ..
-                } = stmt
-                {
-                    *slot = std::mem::take(&mut decorators);
-                }
-                stmt
+                self.parse_enum(is_pub, std::mem::take(&mut decorators))
             }
             TokenKind::Ident if self.at_type_alias_start() => {
-                let mut stmt = self.parse_type_alias(is_pub);
-                if let Stmt::TypeAlias {
-                    decorators: ref mut slot,
-                    ..
-                } = stmt
-                {
-                    *slot = std::mem::take(&mut decorators);
-                }
-                stmt
+                self.parse_type_alias(is_pub, std::mem::take(&mut decorators))
             }
             other => {
                 self.error_here(format!(
