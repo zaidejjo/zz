@@ -945,6 +945,7 @@ impl Lowerer {
                     // Name-table fallback for typeless positions. Search enum
                     // keys for a last-segment match on `head`.
                     let head = parts[..parts.len() - 1].join(".");
+                    let head_last = head.split('.').next_back().unwrap_or(&head);
                     let variant = parts.last().cloned().unwrap_or_default();
                     let head_is_value = names.lookup(&head).is_some();
                     if !head_is_value {
@@ -952,7 +953,7 @@ impl Lowerer {
                             .tp
                             .enums
                             .keys()
-                            .find(|k| k.split('.').next_back() == Some(head.as_str()))
+                            .find(|k| k.split('.').next_back() == Some(head_last))
                         {
                             let sig = self.tp.enums.get(ename).unwrap();
                             // Unit variants only here: payload variants must
@@ -1731,7 +1732,7 @@ impl Lowerer {
                 //     binops, calls to scalar-specialized fns, field access)
                 //   - ≤ 3 params, arity matches, not recursive, not a method
                 //   - No named args
-                if let Some(inlined) = self.try_inline_user_func(callee, args, named, names) {
+                if let Some(inlined) = self.try_inline_user_func(callee, args, named, names, out) {
                     return inlined;
                 }
                 self.emit_call(callee, args, named, *node_id, names, out, stmt_direct)
@@ -2193,6 +2194,100 @@ impl Lowerer {
                     _ => self.emit_expr(obj, names, out),
                 };
                 let i = self.emit_expr(index, names, out);
+
+                // Flat array index: `arr[i]` where arr is a flat array local.
+                // The object is a raw pointer (flat buffer), not a zz_value, so
+                // `zz_value _idxo = {o};` would be a C type error. Handle directly
+                // with bounds-checked buffer access and element boxing.
+                if let Expr::Ident { name, .. } = obj.as_ref() {
+                    if names.flat_locals.contains(name) {
+                        let arr_cid = names
+                            .lookup(name)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| name.clone());
+                        let len_cid = names
+                            .lookup(&format!("{name}_len"))
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| name.clone());
+                        let i_boxed = self.box_index_arg(index, i, names);
+                        let err_tmp = names.fresh("_idxe");
+                        let tmp = names.fresh("_idxv");
+                        let idx_tmp = names.fresh("_idxi");
+                        let elem_c_type = names
+                            .lookup_type(name)
+                            .map(|t| t.strip_suffix(" *").unwrap_or(t).to_string())
+                            .unwrap_or_else(|| "zz_value".to_string());
+                        out.push_str(&format!("    zz_value {idx_tmp} = {i_boxed};\n"));
+                        out.push_str(&format!("    int {err_tmp} = 0;\n"));
+                        out.push_str(&format!(
+                            "    if ({idx_tmp}.i < 0 || {idx_tmp}.i >= {len_cid}) {{ {err_tmp} = 1; }}\n"
+                        ));
+                        if elem_c_type.starts_with("zz_struct_") {
+                            // Struct element: box using zz_object_new + zz_object_set_field.
+                            // Resolve the struct name from the mangled C type.
+                            let mangled_suffix =
+                                elem_c_type.strip_prefix("zz_struct_").unwrap_or("");
+                            let struct_name = self
+                                .tp
+                                .structs
+                                .keys()
+                                .find(|k| mangle(k) == mangled_suffix)
+                                .cloned();
+                            if let Some(struct_name) = struct_name {
+                                if let Some(sig) = self.tp.structs.get(&struct_name) {
+                                    let n = sig.fields.len();
+                                    let names_arr_tmp = names.fresh("__field_names");
+                                    out.push_str(&format!("    zz_value {names_arr_tmp}[{n}];\n"));
+                                    for (field_idx, (fname, _)) in sig.fields.iter().enumerate() {
+                                        out.push_str(&format!(
+                                            "    {names_arr_tmp}[{field_idx}] = zz_str_static(\"{fname}\");\n"
+                                        ));
+                                    }
+                                    let obj_tmp = names.fresh("__obj");
+                                    out.push_str(&format!(
+                                        "    zz_value {obj_tmp} = zz_object_new(\"{struct_name}\", {names_arr_tmp}, {n});\n"
+                                    ));
+                                    for (fname, fty) in sig.fields.iter() {
+                                        let field_val = match fty {
+                                            zz_checker::Type::Int => {
+                                                format!("zz_int(({arr_cid})[{idx_tmp}.i].{fname})")
+                                            }
+                                            zz_checker::Type::Float => format!(
+                                                "zz_float(({arr_cid})[{idx_tmp}.i].{fname})"
+                                            ),
+                                            zz_checker::Type::Bool => {
+                                                format!("zz_bool(({arr_cid})[{idx_tmp}.i].{fname})")
+                                            }
+                                            _ => "zz_unit()".to_string(),
+                                        };
+                                        out.push_str(&format!(
+                                            "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {field_val});\n"
+                                        ));
+                                    }
+                                    out.push_str(&format!("    zz_value {tmp} = {obj_tmp};\n"));
+                                } else {
+                                    out.push_str(&format!("    zz_value {tmp} = zz_unit();\n"));
+                                }
+                            } else {
+                                out.push_str(&format!("    zz_value {tmp} = zz_unit();\n"));
+                            }
+                        } else {
+                            // Scalar element: auto_box the raw element read.
+                            out.push_str(&format!(
+                                "    zz_value {tmp} = {};\n",
+                                crate::context::auto_box(
+                                    &format!("({arr_cid})[{idx_tmp}.i]"),
+                                    Some(elem_c_type.as_str())
+                                )
+                            ));
+                        }
+                        out.push_str(&format!(
+                            "    if ({err_tmp}) {{ zz_index_trap_flat({idx_tmp}.i, {len_cid}, \"{}\"); }}\n",
+                            Self::c_escape(&names.current_scope.clone())
+                        ));
+                        return tmp;
+                    }
+                }
 
                 // Bounds-check elimination for boxed arrays:
                 // `for k in 0..n { ... flags[k] ... }` where flags.len == n
@@ -6114,13 +6209,9 @@ impl Lowerer {
         // the canonical name has no definition of its own (user `std.*`
         // definitions, such as they are, keep exact match) — natives
         // never reach here without an impl (handled above).
-        let cname_for_native: String = if self.find_func_def(&cname_for_native).is_none() {
-            match cname_for_native.strip_prefix("std.") {
-                Some(stripped) if self.find_func_def(stripped).is_some() => stripped.to_string(),
-                _ => cname_for_native,
-            }
-        } else {
-            cname_for_native
+        let cname_for_native: String = match cname_for_native.strip_prefix("std.") {
+            Some(stripped) if self.tp.funcs.contains_key(stripped) => stripped.to_string(),
+            _ => cname_for_native,
         };
 
         if !shadowed
@@ -6619,6 +6710,7 @@ impl Lowerer {
         args: &[Expr],
         named: &[(Ident, Expr)],
         names: &mut NameCtx,
+        out: &mut String,
     ) -> Option<String> {
         // Resolve the callee to a dotted function name (`add` for same-module,
         // `lib.add` for cross-module). Only direct callees inline:
@@ -6686,7 +6778,7 @@ impl Lowerer {
                 subst.insert(p.name.name.clone(), a.clone());
             }
             let substituted = self.substitute_expr(ret_expr, &subst);
-            return Some(self.emit_expr(&substituted, names, &mut String::new()));
+            return Some(self.emit_expr(&substituted, names, out));
         }
         // Multi-statement body: all preceding statements must be pure
         // (no calls with side effects, no match, no closures). Decl/assign
@@ -6702,17 +6794,23 @@ impl Lowerer {
             subst.insert(p.name.name.clone(), a.clone());
         }
         let substituted_ret = self.substitute_expr(ret_expr, &subst);
-        // Emit preceding statements inline, then the return value (without
-        // trailing semicolon so it becomes the statement expression's value),
-        // all in a GCC/clang statement expression `({ ...; ret_expr })`.
-        let mut out: String = String::new();
+        // Emit preceding statements inline, then the return value as the final
+        // expression-statement of the GNU compound statement expression
+        // `({ ...; ret_expr; })` (the trailing `;` is required by C).
+        // Push a scope so locals declared by preceding statements (e.g.
+        // `half := n / 2` in `is_even`) don't leak into subsequent inline
+        // call sites, where `is_redecl` would reuse the old C id across
+        // separate `{}` blocks where it isn't in scope.
+        names.push_scope();
+        let mut body_out: String = String::new();
         for stmt in &stmts[..stmts.len() - 1] {
             let substituted = self.substitute_stmt(stmt, &subst);
-            self.emit_stmt(&substituted, names, &mut out, false);
+            self.emit_stmt(&substituted, names, &mut body_out, false);
         }
-        let ret_val = self.emit_expr(&substituted_ret, names, &mut String::new());
-        out.push_str(&format!("    {ret_val}"));
-        Some(format!("({{\n{out}\n}})"))
+        let ret_val = self.emit_expr(&substituted_ret, names, &mut body_out);
+        names.pop_scope();
+        body_out.push_str(&format!("    {ret_val};\n"));
+        Some(format!("({{\n{body_out}}})"))
     }
 
     /// Check if a statement is side-effect-free (safe to inline).

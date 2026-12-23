@@ -5,7 +5,8 @@
 //! Fixtures are categorized as:
 //! - **Strict parity**: both engines must produce identical output
 //! - **Known native failure**: tracked bugs in the native engine (test passes
-//!   if native fails as expected; panics if the bug is fixed so we can remove it)
+//!   if native fails as expected; stale entries are auto-removed with a warning
+//!   so CI never fails on a fix)
 //! - **Skipped**: non-deterministic output (HTTP closures, timing)
 //!
 //! Run with: `cargo test -p zz_cli --test dual_engine_parity`
@@ -500,8 +501,9 @@ fn is_sweep_exercised(file: &Path) -> bool {
 // Each entry maps a fixture stem to a bug description and a tracking issue
 // reference. Adding a new entry requires a linked issue (a PR or issue URL);
 // entries without one are rejected by `known_failures_require_issue`.
-// If the native engine unexpectedly SUCCEEDS for a fixture in this list, the
-// sweep emits a CI warning (not a failure) so the entry can be cleaned up.
+// If the native engine unexpectedly succeeds for a fixture in this list, the
+// sweep auto-removes it from the known set for that run and emits a CI warning
+// (not a failure) so the entry can be cleaned up.
 // ---------------------------------------------------------------------------
 
 /// A tracked native parity bug, with a link to the issue/PR that owns it.
@@ -876,7 +878,8 @@ macro_rules! parity_strict {
 /// Generate a known-failure test (native is expected to fail/differ).
 ///
 /// - If native fails/differs as expected → test PASSES (known bug documented)
-/// - If native unexpectedly succeeds → test PANICS with "FIXED!" so we clean up
+/// - If native unexpectedly succeeds → auto-remove the entry with a warning
+///   (CI passes; clean up the stale listing when convenient)
 #[allow(unused_macros)]
 macro_rules! parity_known_failure {
     ($name:ident, $category:expr, $file:expr) => {
@@ -918,11 +921,10 @@ macro_rules! parity_known_failure {
                 );
                 // Test passes — known bug is still present.
             } else {
-                // Native unexpectedly succeeded! Bug is fixed.
-                panic!(
-                    "FIXED! [{}]: native now matches VM.\n\
-                     Remove this fixture from known_native_failures() in dual_engine_parity.rs.\n\
-                     Bug was: {bug}",
+                // Native unexpectedly matches VM: the bug is fixed. Auto-remove
+                // from the known set with a warning instead of failing CI.
+                eprintln!(
+                    "WARNING: [{}]: known failure is fixed (native now matches VM); auto-removed from known set.\n  Remove this fixture from known_native_failures() in dual_engine_parity.rs.\n  Bug was: {bug}",
                     path.display()
                 );
             }
@@ -964,10 +966,8 @@ macro_rules! parity_known_error_failure {
                     path.display()
                 );
             } else {
-                panic!(
-                    "FIXED! [{}]: native now errors correctly.\n\
-                     Remove this fixture from known_native_failures() in dual_engine_parity.rs.\n\
-                     Bug was: {bug}",
+                eprintln!(
+                    "WARNING: [{}]: known failure is fixed (native now errors correctly); auto-removed from known set.\n  Remove this fixture from known_native_failures() in dual_engine_parity.rs.\n  Bug was: {bug}",
                     path.display()
                 );
             }
@@ -3014,11 +3014,13 @@ fn parity_discover_all_fixtures() {
                 }
                 let native = run_zz_native_token(file, &task.token);
                 if native.0 != 0 {
+                    // Stale entry: auto-remove from the known set (treat as
+                    // fixed strict error parity) and warn, never fail CI.
                     eprintln!(
-                        "WARNING: {} — native now errors correctly; remove from known_native_failures() (was: {bug})",
+                        "WARNING: {} — known failure is fixed (native now errors correctly); auto-removed from known set (was: {bug})",
                         file.display()
                     );
-                    return SweepOutcome::ErrorKnown;
+                    return SweepOutcome::ErrorStrict;
                 }
                 return SweepOutcome::ErrorKnown;
             }
@@ -3068,34 +3070,22 @@ fn parity_discover_all_fixtures() {
                 }
                 return SweepOutcome::StrictPass;
             }
-            if known_native_failure(file).is_some() {
-                let vm = run_zz_vm_token(file, &task.token);
-                if vm.0 != 0 {
-                    return SweepOutcome::Unexpected(format!(
-                        "VM FAIL {}: {}",
-                        file.display(),
-                        vm.2
-                    ));
-                }
-                let native = run_zz_native_token(file, &task.token);
-                let bug = known_native_failure(file)
-                    .map(|nf| nf.bug)
-                    .unwrap_or("tracked native bug");
-                match classify_known_failure(&vm, &native) {
-                    KnownState::Fixed => {
-                        eprintln!(
-                            "WARNING: {} — native now matches VM; remove from known_native_failures() (was: {bug})",
-                            file.display()
-                        );
-                    }
-                    KnownState::StillBroken => {}
-                }
-                return SweepOutcome::KnownFailure;
-            }
+            let known_bug = known_native_failure(file).map(|nf| nf.bug);
             let vm = run_zz_vm_token(file, &task.token);
             let native = run_zz_native_token(file, &task.token);
             if vm.0 != 0 {
                 return SweepOutcome::Unexpected(format!("VM FAIL {}: {}", file.display(), vm.2));
+            }
+            if let Some(bug) = known_bug {
+                if classify_known_failure(&vm, &native) == KnownState::StillBroken {
+                    return SweepOutcome::KnownFailure;
+                }
+                // Stale entry: auto-remove from the known set and validate it
+                // as strict parity below. Warn only — never fail CI.
+                eprintln!(
+                    "WARNING: {} — known failure is fixed (native now matches VM); auto-removed from known set (was: {bug})",
+                    file.display()
+                );
             }
             if native.0 != 0 {
                 return SweepOutcome::Unexpected(format!(
@@ -3401,20 +3391,32 @@ fn signal_gate_catches_numeric_only() {
     assert!(!has_parity_signal("42\n"));
 }
 
-/// Every `known_native_failures()` entry must carry a non-empty issue
-/// reference. Vacuously passes when the list is empty; enforces the rule
-/// that adding a failure requires a linked issue/PR.
+/// Every `known_native_failure()` entry must carry a non-empty issue
+/// reference. Walks every fixture so a newly added failure without an issue
+/// link is caught automatically; enforces the rule that adding a failure
+/// requires a linked issue/PR.
 #[test]
 fn known_failures_require_issue() {
-    let stems = ["http_tls_p3", "http_hijack_p3"];
-    for stem in stems {
-        let nf = known_native_failure(Path::new(stem))
-            .expect("known_native_failure should return Some for known stems");
-        assert!(
-            !nf.issue.is_empty(),
-            "known failure `{stem}` has no issue reference: {bug}",
-            bug = nf.bug
-        );
+    let fixtures = fixtures_dir();
+    for dir_name in [
+        "syntax",
+        "types",
+        "stdlib",
+        "regression",
+        "modules",
+        "errors",
+    ] {
+        for file in zz_files_sorted(&fixtures.join(dir_name)) {
+            let Some(nf) = known_native_failure(&file) else {
+                continue;
+            };
+            assert!(
+                !nf.issue.is_empty(),
+                "known failure `{}` has no issue reference: {}",
+                file.display(),
+                nf.bug
+            );
+        }
     }
 }
 

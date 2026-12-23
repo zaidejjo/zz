@@ -4,7 +4,7 @@
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
 use zz_checker_core::{is_unresolved_container, Checker, VarData};
-use zz_diag_core::{error_at, DiagKind, ErrorCode, FixIt};
+use zz_diag_core::{DiagKind, FixIt};
 use zz_infer::{contains_var, default_variant_vars, InferOps};
 use zz_lints::http_lint::HttpLintOps;
 use zz_scope::ScopeOps;

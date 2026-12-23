@@ -24,6 +24,7 @@ use zz_codegen::{build_options_fingerprint_with, BuildOptions, ClangProvider, Pg
 use zz_frontend::ast::Stmt;
 use zz_frontend::diag::{ColorMode, RawDiag};
 use zz_frontend::span::Span;
+use zz_hir::opt::{optimize, OptLevel};
 use zz_hir::{callgraph, merge_typed_programs, ReachableSet, TypedProgram};
 use zz_loader::{
     find_project_root, load_program_check_with_features, load_program_check_with_features_sink,
@@ -93,6 +94,26 @@ pub struct ReleaseOptions {
     pub features: FeatureSelection,
     /// Optional build-progress observer (#629). Default: silent.
     pub observer: ObserverSlot,
+    /// `--optimize` / `-O`: force HIR optimization on or off. `None` uses
+    /// the mode default (on for release modes, off for dev/PGO-instrument).
+    pub optimize: Option<bool>,
+}
+
+/// Resolve the HIR optimizer level from the build mode + explicit override.
+fn opt_level_for(mode: BuildMode, flag: Option<bool>) -> zz_hir::opt::OptLevel {
+    match flag {
+        Some(true) => OptLevel::Inline,
+        Some(false) => OptLevel::None,
+        None => match mode {
+            BuildMode::Dev | BuildMode::Pgo => OptLevel::None,
+            BuildMode::Release
+            | BuildMode::Static
+            | BuildMode::PgoUse
+            | BuildMode::Full
+            | BuildMode::FullPgo
+            | BuildMode::OptimizeMax => OptLevel::Inline,
+        },
+    }
 }
 
 impl ReleaseOptions {
@@ -436,6 +457,7 @@ fn cache_key(
     opts: &BuildOptions,
     target: Option<&str>,
     features: &FeatureSelection,
+    opt_level: OptLevel,
 ) -> Result<String, String> {
     let runtime_mtime = runtime_mtime();
     let build_fingerprint = build_options_fingerprint_with(opts, target);
@@ -462,6 +484,9 @@ fn cache_key(
     let features_fp = features.fingerprint();
     if !features_fp.is_empty() {
         key.artifact_flags = format!("{}+features={features_fp}", key.artifact_flags);
+    }
+    if opt_level != OptLevel::None {
+        key.artifact_flags = format!("{}+hir_opt=inline", key.artifact_flags);
     }
     Ok(key.to_slug())
 }
@@ -1219,14 +1244,15 @@ fn thin_shadowed_archive_members(artifacts: &mut [PathBuf]) -> Result<(), String
     Ok(())
 }
 
-/// Type-check + DCE all modules to a typed program, entry-main name, and
-/// reachable set.
+/// Type-check + DCE + optional middle-end optimization all modules to a
+/// typed program, entry-main name, and reachable set.
 fn typed_program_for(
     path: &Path,
     entry_ns: &str,
     features: &FeatureSelection,
+    opt_level: OptLevel,
 ) -> Result<(TypedProgram, zz_hir::ReachableSet, String, bool), String> {
-    typed_program_for_phased(path, entry_ns, features, &NoopObserver, None)
+    typed_program_for_phased(path, entry_ns, features, opt_level, &NoopObserver, None)
 }
 
 /// [`typed_program_for`] reporting steps 1-2 (#629).
@@ -1239,6 +1265,7 @@ pub fn typed_program_for_phased(
     path: &Path,
     entry_ns: &str,
     features: &FeatureSelection,
+    opt_level: OptLevel,
     obs: &dyn BuildObserver,
     load_sink: Option<std::sync::Arc<dyn zz_loader::LoadSink + Send + Sync>>,
 ) -> Result<(TypedProgram, zz_hir::ReachableSet, String, bool), String> {
@@ -1331,7 +1358,7 @@ pub fn typed_program_for_phased(
         zz_hir::source_locations_for_modules(&loaded.programs, &loaded.files);
     // Detect float use in the *user* program before `merge_typed_programs`
     // drops `<top>` span types (e.g. top-level `println(1.5)` / `println(math.PI)`).
-    // `needs_float_fmt` on the merged program only sees reachable scopes, so
+    // `needs_float_runtime` on the merged program only sees reachable scopes, so
     // this is the one place top-level floats are caught.
     let user_float = user_tp.program.needs_float_fmt_all();
     if !user_tp.diagnostics.is_empty() {
@@ -1364,7 +1391,11 @@ pub fn typed_program_for_phased(
     let merged = merge_typed_programs(all_tps);
     let main_key = format!("{entry_ns}.main");
     let (pruned, reach) = zz_hir::dce(&merged, &main_key);
-    Ok((pruned, reach, main_key, user_float))
+    // Middle-end optimization: inline small functions + fold constants
+    // for release builds. Dev builds use OptLevel::None (no-op).
+    let mut optimized = pruned;
+    optimize(&mut optimized, &reach, opt_level);
+    Ok((optimized, reach, main_key, user_float))
 }
 
 /// Output directory for a build of `src` (authoritative, no duplicates):
@@ -1565,6 +1596,7 @@ pub fn build_release(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let opt_level = opt_level_for(mode, rel.optimize);
     let mut opts = opts_for(mode);
     opts.allow_static_downgrade = rel.allow_static_downgrade;
     opts.verbose = rel.verbose;
@@ -1683,7 +1715,7 @@ pub fn build_release(
     // neither. `alias_cache_entry` below keeps both names on the same
     // inode whenever they do match, so the next probe hits too.
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(path, &source, &opts, target, &rel.features)?;
+    let probe_key = cache_key(path, &source, &opts, target, &rel.features, opt_level)?;
     let probe_entry = cache_path(&probe_key, &kind_slug, target, &embed_slug);
     if !cache_disabled && is_usable_cache_binary(&probe_entry) {
         // `--verbose` still names what was reused: the clang line below is
@@ -1711,6 +1743,7 @@ pub fn build_release(
         path,
         &entry_ns,
         &rel.features,
+        opt_level,
         obs,
         Some(std::sync::Arc::new(StepLoadSink {
             slot: rel.observer.clone(),
@@ -1828,7 +1861,7 @@ pub fn build_release(
     let key = if final_fp == probe_fp {
         probe_key
     } else {
-        cache_key(path, &source, &opts, target, &rel.features)?
+        cache_key(path, &source, &opts, target, &rel.features, opt_level)?
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
@@ -1964,6 +1997,7 @@ pub fn build_release_prechecked(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let opt_level = opt_level_for(mode, rel.optimize);
     let mut opts = opts_for(mode);
     opts.allow_static_downgrade = rel.allow_static_downgrade;
     opts.verbose = rel.verbose;
@@ -2040,7 +2074,7 @@ pub fn build_release_prechecked(
     let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
     let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(path, &source, &opts, target, &rel.features)?;
+    let probe_key = cache_key(path, &source, &opts, target, &rel.features, opt_level)?;
     let probe_entry = cache_path(&probe_key, &kind_slug, target, &embed_slug);
     if !cache_disabled && is_usable_cache_binary(&probe_entry) {
         if rel.verbose {
@@ -2060,14 +2094,19 @@ pub fn build_release_prechecked(
     }
 
     // Frontend: reuse a prechecked program (daemon path) or run the
-    // full parse/type-check/DCE path (fresh `zz build` path).
+    // full parse/type-check/DCE path (fresh `zz build` path). Prechecked
+    // programs arrive unoptimized; optimize a private mutable copy here.
     let frontend_was_prechecked = prechecked.is_some();
     let (pruned, reach, main_key, user_float) = match prechecked {
-        Some((pruned, reach, main_key, user_float)) => (pruned, reach, main_key, user_float),
+        Some((mut pruned, reach, main_key, user_float)) => {
+            optimize(&mut pruned, &reach, opt_level);
+            (pruned, reach, main_key, user_float)
+        }
         None => typed_program_for_phased(
             path,
             &entry_ns,
             &rel.features,
+            opt_level,
             obs,
             Some(std::sync::Arc::new(StepLoadSink {
                 slot: rel.observer.clone(),
@@ -2176,7 +2215,7 @@ pub fn build_release_prechecked(
     let key = if final_fp == probe_fp {
         probe_key
     } else {
-        cache_key(path, &source, &opts, target, &rel.features)?
+        cache_key(path, &source, &opts, target, &rel.features, opt_level)?
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
@@ -2554,8 +2593,10 @@ pub fn transient_build(path: &Path) -> Result<(PathBuf, Box<dyn FnOnce()>), Stri
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // Transient builds use release opts (zz run --native).
+    let opt_level = OptLevel::Inline;
     let (pruned, reach, main_key, user_float) =
-        typed_program_for(path, &entry_ns, &FeatureSelection::default())?;
+        typed_program_for(path, &entry_ns, &FeatureSelection::default(), opt_level)?;
 
     // Unique per call (pid + process-wide counter): parallel `zz run
     // --native` invocations in one process (e.g. the e2e/parity suites)
@@ -2670,6 +2711,27 @@ fn windows_status_name(code: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opt_level_defaults_by_mode_and_honors_override() {
+        assert_eq!(opt_level_for(BuildMode::Dev, None), OptLevel::None);
+        assert_eq!(opt_level_for(BuildMode::Pgo, None), OptLevel::None);
+        for mode in [
+            BuildMode::Release,
+            BuildMode::Static,
+            BuildMode::PgoUse,
+            BuildMode::Full,
+            BuildMode::FullPgo,
+            BuildMode::OptimizeMax,
+        ] {
+            assert_eq!(opt_level_for(mode, None), OptLevel::Inline);
+        }
+        assert_eq!(opt_level_for(BuildMode::Dev, Some(true)), OptLevel::Inline);
+        assert_eq!(
+            opt_level_for(BuildMode::Release, Some(false)),
+            OptLevel::None
+        );
+    }
 
     #[test]
     fn step_labels_are_backend_neutral() {
@@ -2797,8 +2859,14 @@ mod tests {
         let entry = base.join("main.zz");
         std::fs::write(&entry, "func main() {\n println(1)\n}\n").unwrap();
         let rec = Recorder::new();
-        let out =
-            typed_program_for_phased(&entry, "main", &FeatureSelection::default(), &rec, None);
+        let out = typed_program_for_phased(
+            &entry,
+            "main",
+            &FeatureSelection::default(),
+            OptLevel::None,
+            &rec,
+            None,
+        );
         assert!(out.is_ok(), "phased load failed: {out:?}");
         let events = rec.events();
         assert_eq!(
