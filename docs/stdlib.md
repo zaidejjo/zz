@@ -91,12 +91,20 @@ name := input("Enter name: ")
 println("Hello, {name}")
 ```
 
-`print`/`println` unwrap one layer for clean output: `.ok(v)` prints `v`,
-`.some(v)` prints `v`, bare `.none` prints `none`. Printing a bare
-`.err` aborts with a readable hinted error (handle it with `match`
-instead), and printing a bare function value is a compile error
-(`cannot print function 'env.os': did you mean 'env.os()'?`).
-Interpolation (`"{v}"`) and `str(v)` keep the full wrappers.
+`print`/`println`/`input` are bare builtins (always available, no import).
+Their Rust native bodies delegate to the internal `__zz_io_*` primitives
+(raw, unbuffered byte access to stdout/stdin) for both VM and AOT engines.
+
+`print(v)` renders every argument for display and writes to stdout,
+space-separated like Python/JS. Zero args renders the empty string. It
+unwraps `.ok(v)` / `.some(v)` to `v`, prints bare `.none` as `none`, and
+prints bare `.err` as a readable hinted error.
+
+`println(v)` is `print(v)` plus a trailing newline, then flushes.
+
+`input(prompt?)` optionally writes a prompt (flushed first), then reads
+one line from stdin and returns it without its trailing `\n`/`\r\n`.
+Returns `""` on EOF or read error.
 
 ## Error handling pattern
 

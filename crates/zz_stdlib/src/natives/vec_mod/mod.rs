@@ -1,8 +1,8 @@
 use crate::natives::{expect_array, expect_func, expect_int, expect_str};
 use std::ffi::c_int;
 use zz_native_rt::cabi::{
-    cvalue_bool, cvalue_bytes, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, CValue,
-    TAG_OPTION_NONE, zz_array_at, zz_array_len, zz_value_release,
+    cvalue_bool, cvalue_bytes, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, zz_array_at,
+    zz_array_len, zz_value_release, CValue, TAG_OPTION_NONE,
 };
 use zz_runtime::value::FlatData;
 use zz_runtime::{EvalError, Interp, Span, Value};
@@ -74,7 +74,10 @@ pub(crate) fn vec_pop(
     let mut err: c_int = 0;
     let cv = unsafe { zz_vec_pop(cvalue_from_value(&v), &mut err) };
     if err != 0 {
-        return Err(EvalError::new("vec.pop: cannot pop from an empty array", span));
+        return Err(EvalError::new(
+            "vec.pop: cannot pop from an empty array",
+            span,
+        ));
     }
     Ok(cvalue_to_value(cv))
 }
@@ -128,13 +131,7 @@ pub(crate) fn vec_contains(
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument `x` for vec.contains", span))?;
     let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_vec_contains(
-            cvalue_from_value(&v),
-            cvalue_from_value(&x),
-            &mut err,
-        )
-    };
+    let cv = unsafe { zz_vec_contains(cvalue_from_value(&v), cvalue_from_value(&x), &mut err) };
     if err != 0 {
         return Err(EvalError::new("vec.contains: failed", span));
     }
@@ -208,7 +205,10 @@ pub(crate) fn vec_insert(
         .ok_or_else(|| EvalError::new("missing argument `x` for vec.insert", span))?;
     if idx < 0 || idx as usize > vs.len() {
         return Err(EvalError::new(
-            format!("vec.insert: index {idx} out of bounds for length {}", vs.len()),
+            format!(
+                "vec.insert: index {idx} out of bounds for length {}",
+                vs.len()
+            ),
             span,
         ));
     }
@@ -226,7 +226,10 @@ pub(crate) fn vec_remove(
     let idx = expect_int(args, 1, "vec.remove")?;
     if idx < 0 || idx as usize >= vs.len() {
         return Err(EvalError::new(
-            format!("vec.remove: index {idx} out of bounds for length {}", vs.len()),
+            format!(
+                "vec.remove: index {idx} out of bounds for length {}",
+                vs.len()
+            ),
             span,
         ));
     }

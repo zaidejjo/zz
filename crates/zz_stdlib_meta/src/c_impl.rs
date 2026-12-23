@@ -10,6 +10,10 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "println" => Some("zz_io_println"),
         "print" => Some("zz_io_print"),
         "input" => Some("zz_io_input"),
+        // Internal IO primitives (pure-ZZ `std.io` builds on these).
+        "__zz_io_stdout_write" => Some("zz_io_stdout_write"),
+        "__zz_io_stdout_flush" => Some("zz_io_stdout_flush"),
+        "__zz_io_stdin_read_line" => Some("zz_io_stdin_read_line"),
         // Builtin assertions — always available, no import required.
         "assert" => Some("zz_assert"),
         "assert_eq" => Some("zz_assert_eq"),

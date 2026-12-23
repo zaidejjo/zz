@@ -1,7 +1,9 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
 use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
-use zz_diag_core::{DiagKind, FixIt, LintGroup, LintLevel, Severity};
+use zz_diag_core::{
+    error_at, warning_at, DiagKind, ErrorCode, FixIt, LintGroup, LintLevel, Severity,
+};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;

@@ -976,10 +976,21 @@ void zz_frame_free(zz_task_frame *fr) {
 }
 
 // Forward: renders a printed `.err` as a readable, hinted diagnostic and
-// aborts. Defined after the socket include block (needs isatty/fileno).
+// aborts. Defined here — after the socket include block — for isatty/fileno.
 static void zz_throw_printed_err(const zz_value *payload);
 
-// Render one value for stdout (shared by `print`/`println` and their
+zz_value zz_dbg(zz_value v, int *err) {
+    (void)err;
+    // Debug path: preserves explicit `.some(v)` / `.none` wrappers,
+    // unlike interpolation / println / str() which unwrap for display.
+    char *s = zz_value_to_string(&v);
+    fprintf(stderr, "[dbg] %s\n", s);
+    fflush(stderr);
+    free(s);
+    return zz_clone(v);
+}
+
+/// Render one value for stdout (shared by `print`/`println` and their
 // variadic forms). Unwraps `Result::Ok` / `Option::Some`, prints bare
 // `.none` as `none`, and keeps the existing function-value/.err errors.
 static void zz_print_stdout_value(zz_value v) {
@@ -1053,17 +1064,6 @@ zz_value zz_io_print_args(size_t argc, const zz_value *args) {
 zz_value zz_io_println_args(size_t argc, const zz_value *args) {
     zz_print_stdout_args(argc, args, 1);
     return zz_unit();
-}
-
-zz_value zz_dbg(zz_value v, int *err) {
-    (void)err;
-    // Debug path: preserves explicit `.some(v)` / `.none` wrappers,
-    // unlike interpolation / println / str() which unwrap for display.
-    char *s = zz_value_to_string(&v);
-    fprintf(stderr, "[dbg] %s\n", s);
-    fflush(stderr);
-    free(s);
-    return zz_clone(v);
 }
 
 // ---- test assertions (bare + std.test.* spellings) -----------------------
@@ -1404,6 +1404,154 @@ zz_value zz_io_input(zz_value prompt, int *err) {
         buf[--len] = '\0';
     }
     return zz_str_new(buf, len);
+}
+
+/// `__zz_io_stdout_write(s)` — raw, unbuffered write of the UTF-8 bytes of
+/// `s` to stdout, looping on partial writes. Portable: POSIX `write(1, ..)`
+/// on Unix, `WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), ..)` on Windows.
+#if defined(ZZ_OS_WINDOWS)
+#include <windows.h>
+#endif
+#if !defined(ZZ_OS_WINDOWS)
+#include <unistd.h>
+#endif
+#include <stdlib.h>
+#include <string.h>
+
+zz_value zz_io_stdout_write(zz_value s, int *err) {
+    const char *p = zz_str_cptr(s.s);
+    size_t len = s.s->len;
+    size_t written = 0;
+#if defined(ZZ_OS_WINDOWS)
+    while (written < len) {
+        DWORD n = 0;
+        if (!WriteFile(
+                GetStdHandle(STD_OUTPUT_HANDLE),
+                p + written,
+                (DWORD)(len - written),
+                &n,
+                NULL)) {
+            *err = 1;
+            return zz_unit();
+        }
+        if (n == 0) {
+            break; // avoid spinning on zero progress
+        }
+        written += (size_t)n;
+    }
+#else
+    while (written < len) {
+        ssize_t n = write(1, p + written, len - written);
+        if (n < 0) {
+            *err = 1;
+            return zz_unit();
+        }
+        if (n == 0) {
+            break;
+        }
+        written += (size_t)n;
+    }
+#endif
+    return zz_unit();
+}
+
+/// `__zz_io_stdout_flush()` — flush the stdout buffer.
+zz_value zz_io_stdout_flush(zz_value unit, int *err) {
+    (void)unit;
+#if defined(ZZ_OS_WINDOWS)
+    FlushFileBuffers(GetStdHandle(STD_OUTPUT_HANDLE));
+#else
+    fflush(stdout);
+#endif
+    (void)err;
+    return zz_unit();
+}
+
+/// `__zz_io_stdin_read_line()` — read one line from stdin with a dynamic
+/// buffer (no truncation), stripping trailing `\n` and `\r\n`.
+///
+/// `Ok(line)` on success, `Err("eof")` on EOF, `Err("io")` on read error.
+zz_value zz_io_stdin_read_line(zz_value unit, int *err) {
+    (void)unit;
+    // Growable buffer: start small, double as needed. No fixed 1024 cap.
+    size_t cap = 256;
+    size_t len = 0;
+    bool hit_eof = false;
+    char *buf = malloc(cap);
+    if (!buf) {
+        *err = 1;
+        return zz_variant_err(zz_str_static("io"));
+    }
+#if defined(ZZ_OS_WINDOWS)
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    for (;;) {
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *nb = realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                *err = 1;
+                return zz_variant_err(zz_str_static("io"));
+            }
+            buf = nb;
+        }
+        DWORD n = 0;
+        if (!ReadFile(h, buf + len, (DWORD)(cap - len - 1), &n, NULL)) {
+            free(buf);
+            *err = 1;
+            return zz_variant_err(zz_str_static("io"));
+        }
+        if (n == 0) {
+            hit_eof = true;
+            break; // EOF
+        }
+        len += (size_t)n;
+        // Stop at newline (include it so we can strip; matches read_line).
+        if (memchr(buf + len - n, '\n', n) != NULL) {
+            break;
+        }
+    }
+#else
+    for (;;) {
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *nb = realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                *err = 1;
+                return zz_variant_err(zz_str_static("io"));
+            }
+            buf = nb;
+        }
+        ssize_t n = read(0, buf + len, cap - len - 1);
+        if (n < 0) {
+            free(buf);
+            *err = 1;
+            return zz_variant_err(zz_str_static("io"));
+        }
+        if (n == 0) {
+            hit_eof = true;
+            break; // EOF
+        }
+        len += (size_t)n;
+        if (memchr(buf + len - n, '\n', n) != NULL) {
+            break;
+        }
+    }
+#endif
+    buf[len] = '\0';
+    // Strip trailing \n and \r\n (and lone \r).
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+        buf[--len] = '\0';
+    }
+    // EOF with no data read → Err("eof"). EOF after reading data → Ok("").
+    if (hit_eof && len == 0) {
+        free(buf);
+        return zz_variant_err(zz_str_static("eof"));
+    }
+    zz_value out = zz_str_new(buf, len);
+    free(buf);
+    return zz_variant_ok(out);
 }
 
 /// `time.now_ms()` — monotonic milliseconds since an arbitrary epoch,

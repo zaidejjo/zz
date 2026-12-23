@@ -90,6 +90,28 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: io::read_line,
         },
     );
+    // Internal IO primitives (pure-ZZ `std.io` builds on these).
+    m.insert(
+        "__zz_io_stdout_write".into(),
+        NativeEntry {
+            arity: 1,
+            f: io::io_stdout_write,
+        },
+    );
+    m.insert(
+        "__zz_io_stdout_flush".into(),
+        NativeEntry {
+            arity: 0,
+            f: io::io_stdout_flush,
+        },
+    );
+    m.insert(
+        "__zz_io_stdin_read_line".into(),
+        NativeEntry {
+            arity: 0,
+            f: io::io_stdin_read_line,
+        },
+    );
     // Test assertions — top-level builtins available without import.
     // `assert(cond)` = arity 1; `assert(cond, msg)` not supported at VM level
     // (arity is fixed for natives). The 2-arg form is via `std.test.assert`
@@ -2462,7 +2484,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        436,
+        439,
         "natives registry count drifted; update this assertion"
     );
 

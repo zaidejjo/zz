@@ -151,6 +151,23 @@ pub fn build() -> HashMap<String, FuncSig> {
         sig_t(vec![("prompt", Type::Str)], Type::Str),
     );
 
+    // Internal IO primitives — `__`-prefixed, NOT part of the public `std`
+    // API. Raw, unbuffered byte access to stdout/stdin. The VM's bare
+    // `print`/`println`/`input` Rust natives delegate to these; a future
+    // pure-ZZ `std.io` module can call them directly.
+    m.insert(
+        "__zz_io_stdout_write".into(),
+        sig_t(vec![("s", Type::Str)], Type::Unit),
+    );
+    m.insert("__zz_io_stdout_flush".into(), sig_t(vec![], Type::Unit));
+    m.insert(
+        "__zz_io_stdin_read_line".into(),
+        sig_t(
+            vec![],
+            Type::Result(Box::new(Type::Str), Box::new(Type::Str)),
+        ),
+    );
+
     // Range and iterator builtins
     let range_t = Type::Range(Box::new(Type::Int));
     // range(stop) | range(start, stop) | range(start, stop, step)
@@ -167,6 +184,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         s.readonly = true;
         s
     });
+    // Generic element type `T` for vec helpers below.
+    let t = Type::Named("T".to_string());
     m.insert("len".into(), {
         let mut s = sig_t(vec![("v", t.clone())], Type::Int);
         s.readonly = true;

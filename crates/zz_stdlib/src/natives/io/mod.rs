@@ -6,11 +6,11 @@ use zz_runtime::{EvalError, Interp, Span, Value};
 // Per-test stdout capture for `zz test` (thread-local: parallel tests
 // each capture on their own worker thread).
 //
-// While active, `print`/`println` append to the buffer instead of the
-// real stdout; the runner shows it only for failed tests (or live with
-// `--nocapture`, which never activates capture). Outside tests the
-// buffer is absent and output flows straight through, so `zz run` and
-// the REPL are unaffected.
+// While active, `print`/`println`/`__zz_io_stdout_write` append to the
+// buffer instead of the real stdout; the runner shows it only for failed
+// tests (or live with `--nocapture`, which never activates capture).
+// Outside tests the buffer is absent and output flows straight through,
+// so `zz run` and the REPL are unaffected.
 thread_local! {
     static TEST_CAPTURE: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
@@ -155,6 +155,8 @@ fn err_to_throw(payload: &str, span: Span) -> EvalError {
     }
 }
 
+/// `print(v)` — render every argument for display and write to stdout.
+/// Space-separated like Python/JS. Zero args renders empty string.
 pub(crate) fn print(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -164,6 +166,7 @@ pub(crate) fn print(
     Ok(Value::Unit)
 }
 
+/// `println(v)` — like `print` but appends a newline and flushes.
 pub(crate) fn println(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -181,13 +184,12 @@ fn render_stdout_args(args: &[Value], span: Span) -> Result<String, EvalError> {
         if i > 0 {
             out.push(' ');
         }
-        // A printed `.err` throws (readable + hinted); see `for_stdout`.
-        // Display form unwraps nested Options as well (not just top-level).
         out.push_str(&for_stdout(v.clone(), span)?.to_display_string());
     }
     Ok(out)
 }
 
+/// `input(prompt?)` — optional prompt, then read a line from stdin.
 pub(crate) fn read_line(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -196,8 +198,8 @@ pub(crate) fn read_line(
     // Optional prompt argument
     if !args.is_empty() {
         let prompt = expect_str(args, 0, "input")?;
-        // Under test capture the prompt joins the buffer (nothing is
-        // really flushed); otherwise behave exactly as before.
+        // Under test capture the prompt joins the buffer; otherwise behave
+        // exactly as before.
         let capturing = TEST_CAPTURE.with(|c| c.borrow().is_some());
         if capturing {
             emit_stdout(&prompt);
@@ -216,4 +218,69 @@ pub(crate) fn read_line(
     Ok(Value::Str(
         line.trim_end_matches(['\n', '\r']).to_string().into(),
     ))
+}
+
+/// `__zz_io_stdout_write(s)` — raw, unbuffered write of the UTF-8 bytes of
+/// `s` to stdout, looping on partial writes. Under `zz test` capture the
+/// bytes are buffered instead of written to the real stdout.
+pub(crate) fn io_stdout_write(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let s = expect_str(args, 0, "__zz_io_stdout_write")?;
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&s);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(s.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
+    }
+    Ok(Value::Unit)
+}
+
+/// `__zz_io_stdout_flush()` — flush the stdout buffer. No-op under test
+/// capture (capture is flushed by the test runner).
+pub(crate) fn io_stdout_flush(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if !captured {
+        std::io::stdout()
+            .flush()
+            .map_err(|e| EvalError::new(format!("failed to flush stdout: {e}"), Span::new(0, 0)))?;
+    }
+    Ok(Value::Unit)
+}
+
+/// `__zz_io_stdin_read_line()` — read one line from stdin (dynamic buffer,
+/// no truncation), stripping trailing `\n` and `\r\n`.
+///
+/// Returns `Result<Str, Str>`: `Ok(line)` on success, `Err("eof")` on EOF,
+/// `Err("io")` on a read error.
+pub(crate) fn io_stdin_read_line(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut buf = String::new();
+    match std::io::stdin().read_line(&mut buf) {
+        Ok(0) => Ok(Value::Result(Box::new(Err(Value::Str(
+            "eof".to_string().into(),
+        ))))),
+        Ok(_) => {
+            buf = buf.trim_end_matches(['\n', '\r']).to_string();
+            Ok(Value::Result(Box::new(Ok(Value::Str(buf.into())))))
+        }
+        Err(_) => Ok(Value::Result(Box::new(Err(Value::Str(
+            "io".to_string().into(),
+        ))))),
+    }
 }

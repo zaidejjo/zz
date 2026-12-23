@@ -346,4 +346,3 @@ pub fn cvalue_to_flat_str_vec(v: CValue) -> Option<Vec<String>> {
     unsafe { zz_release_flat_str_array(v.payload as *mut ZzFlatStrArray) };
     Some(out)
 }
-
