@@ -1887,25 +1887,32 @@ fn check_program_impl(
     }
 
     // Z0083: dead-lint-suppression detection for declarations with
-    // @lint(allow = ...) that suppress nothing. A declaration-level
-    // @lint(allow = G) is dead when the base level for G is enabled
-    // (Warn or Deny) but no diagnostic of group G was suppressed for
-    // this declaration. @lint(deny = G) can never be dead — it either
-    // upgrades a diagnostic or is a no-op.
-    for (decl_name, group) in &decl_requested_allow {
-        if !decl_suppressed.contains(&(decl_name.clone(), *group)) {
-            let group_name = match group {
-                LintGroup::Unused => "unused",
-                LintGroup::Match => "match",
-                LintGroup::Naming => "naming",
-                LintGroup::Style => "style",
-            };
-            let diag = warning_at(
-                format!("@lint(allow = '{group_name}') on '{decl_name}' suppresses nothing"),
-                Span::new(0, 0),
-            )
-            .with_code(ErrorCode(83));
-            checker.errors.push(diag);
+    // @lint(allow = ...) that suppress nothing. Only emitted when
+    // --warn-dead-suppression is enabled.
+    // Functions are handled by body-scoped detection in zz_type_check;
+    // here we only check non-function declarations (struct, enum, trait,
+    // alias) that have no body to suppress warnings in.
+    if config.warn_dead_suppression {
+        for (decl_name, group) in &decl_requested_allow {
+            // Skip functions: body-scoped detection in check_func_body
+            // already emits Z0083 for them.
+            if checker.local_funcs.contains(decl_name.as_str()) {
+                continue;
+            }
+            if !decl_suppressed.contains(&(decl_name.clone(), *group)) {
+                let group_name = match group {
+                    LintGroup::Unused => "unused",
+                    LintGroup::Match => "match",
+                    LintGroup::Naming => "naming",
+                    LintGroup::Style => "style",
+                };
+                let diag = warning_at(
+                    format!("@lint(allow = '{group_name}') on '{decl_name}' suppresses nothing"),
+                    Span::new(0, 0),
+                )
+                .with_code(ErrorCode(83));
+                checker.errors.push(diag);
+            }
         }
     }
 
