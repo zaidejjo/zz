@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
-use zz_diag_core::{DiagKind, FixIt, LevelSet, SecondaryLabel};
+use zz_diag_core::{
+    warning_at, DiagKind, ErrorCode, FixIt, LevelSet, LintGroup, LintLevel, SecondaryLabel,
+    Severity,
+};
 use zz_scope::ScopeOps;
 
 use zz_span_ast::ast::{Program, Stmt};
@@ -1564,7 +1567,21 @@ fn check_program_impl(
     // Test/bench/setup/teardown functions are invoked by the harness at
     // runtime, not by direct calls, so they must not trigger unused-func
     // warnings either.
+    // Collect declarations that requested @lint(allow = ...) but suppressed
+    // nothing, for Z0083 dead-suppression detection.
+    let mut decl_requested_allow: Vec<(String, LintGroup)> = Vec::new();
+    let mut decl_suppressed: std::collections::HashSet<(String, LintGroup)> =
+        std::collections::HashSet::new();
+
     for name in &checker.local_funcs {
+        // Consult @lint levels first, before early-return checks.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(name)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((name.clone(), LintGroup::Unused));
+        }
         let is_main = name == "main" || name.ends_with(".main");
         if is_main
             || checker.test_funcs.contains(name.as_str())
@@ -1574,16 +1591,19 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(
-                format!(
-                    "unused private function `{name}`, consider prefixing with `_{name}` or removing it"
-                ),
-            )
-            .with_note("function is never called or referenced"),
-        );
+        if !decl_levels.is_enabled(LintGroup::Unused) {
+            decl_suppressed.insert((name.clone(), LintGroup::Unused));
+            continue;
+        }
+        let mut diag = zz_diag_core::warning(format!(
+            "unused private function `{name}`, consider prefixing with `_{name}` or removing it"
+        ))
+        .with_note("function is never called or referenced");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
+        checker.errors.push(diag);
     }
-
     // Emit unused enum variant warnings. A variant that is never
     // constructed or pattern-matched is dead code. Only check enums
     // defined in the current program — pub enums may be used externally.
@@ -1591,6 +1611,14 @@ fn check_program_impl(
     for (ename, esig) in &checker.enums {
         if checker.pub_names.contains(ename.as_str()) {
             continue;
+        }
+        // Consult @lint levels first, before early-return checks.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(ename)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((ename.clone(), LintGroup::Unused));
         }
         for (vname, _) in &esig.variants {
             if vname.starts_with('_')
@@ -1600,14 +1628,20 @@ fn check_program_impl(
             {
                 continue;
             }
-            checker.errors.push(
-                zz_diag_core::warning(
-                    format!(
-                        "unused enum variant `{ename}.{vname}`, consider prefixing with `_{vname}` or removing it"
-                    ),
-                )
-                .with_note("variant is never constructed or pattern-matched"),
-            );
+            if !decl_levels.is_enabled(LintGroup::Unused) {
+                decl_suppressed.insert((ename.clone(), LintGroup::Unused));
+                continue;
+            }
+            let mut diag = zz_diag_core::warning(
+                format!(
+                    "unused enum variant `{ename}.{vname}`, consider prefixing with `_{vname}` or removing it"
+                ),
+            )
+            .with_note("variant is never constructed or pattern-matched");
+            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+                diag = diag.with_severity(Severity::Error);
+            }
+            checker.errors.push(diag);
         }
     }
 
@@ -1623,6 +1657,14 @@ fn check_program_impl(
         if checker.pub_names.contains(sname.as_str()) {
             continue;
         }
+        // Consult @lint levels first, before early-return checks.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(sname)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((sname.clone(), LintGroup::Unused));
+        }
         for (fname, _) in &ssig.fields {
             if fname.starts_with('_')
                 || checker
@@ -1631,25 +1673,44 @@ fn check_program_impl(
             {
                 continue;
             }
-            checker.errors.push(
-                DiagKind::UnusedField {
-                    struct_name: sname.clone(),
-                    field: fname.clone(),
-                    span: Span::new(0, 0),
-                    custom_message: None,
-                }
-                .into_raw(),
-            );
+            if !decl_levels.is_enabled(LintGroup::Unused) {
+                decl_suppressed.insert((sname.clone(), LintGroup::Unused));
+                continue;
+            }
+            let mut diag = DiagKind::UnusedField {
+                struct_name: sname.clone(),
+                field: fname.clone(),
+                span: Span::new(0, 0),
+                custom_message: None,
+            }
+            .into_raw();
+            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+                diag = diag.with_severity(Severity::Error);
+            }
+            checker.errors.push(diag);
         }
     }
 
     // Emit unused struct warnings. A struct that is never used as a type
     // is dead code. Only check structs defined in the current program.
     for sname in &checker.local_structs {
+        // Consult @lint levels first, before early-return checks, so we
+        // record all Allow requests even for used declarations.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(sname)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((sname.clone(), LintGroup::Unused));
+        }
         if checker.pub_names.contains(sname.as_str())
             || sname.starts_with('_')
             || checker.used_struct_names.contains(sname.as_str())
         {
+            continue;
+        }
+        if !decl_levels.is_enabled(LintGroup::Unused) {
+            decl_suppressed.insert((sname.clone(), LintGroup::Unused));
             continue;
         }
         let mut diag = DiagKind::UnusedStruct {
@@ -1659,6 +1720,9 @@ fn check_program_impl(
         }
         .into_raw();
         diag = diag.with_note("struct is never used");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
         checker.errors.push(diag);
     }
 
@@ -1671,9 +1735,30 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!("unused enum `{ename}`")).with_note("enum is never used"),
-        );
+        // Consult @lint levels first, before early-return checks.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(ename)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((ename.clone(), LintGroup::Unused));
+        }
+        if checker.pub_names.contains(ename.as_str())
+            || ename.starts_with('_')
+            || checker.used_enum_names.contains(ename.as_str())
+        {
+            continue;
+        }
+        if !decl_levels.is_enabled(LintGroup::Unused) {
+            decl_suppressed.insert((ename.clone(), LintGroup::Unused));
+            continue;
+        }
+        let mut diag =
+            zz_diag_core::warning(format!("unused enum `{ename}`")).with_note("enum is never used");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
+        checker.errors.push(diag);
     }
 
     // Emit unused trait warnings. A trait that is never used as a bound
@@ -1685,12 +1770,32 @@ fn check_program_impl(
         {
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!(
-                "unused trait `{tname}`, consider prefixing with `_{tname}` or removing it"
-            ))
-            .with_note("trait is never used as a bound"),
-        );
+        // Consult @lint levels first, before early-return checks.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(tname)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((tname.clone(), LintGroup::Unused));
+        }
+        if checker.pub_names.contains(tname.as_str())
+            || tname.starts_with('_')
+            || checker.used_trait_names.contains(tname.as_str())
+        {
+            continue;
+        }
+        if !decl_levels.is_enabled(LintGroup::Unused) {
+            decl_suppressed.insert((tname.clone(), LintGroup::Unused));
+            continue;
+        }
+        let mut diag = zz_diag_core::warning(format!(
+            "unused trait `{tname}`, consider prefixing with `_{tname}` or removing it"
+        ))
+        .with_note("trait is never used as a bound");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
+        checker.errors.push(diag);
     }
 
     // Emit unused type alias warnings. An alias that is never used as a
@@ -1702,6 +1807,24 @@ fn check_program_impl(
         {
             continue;
         }
+        // Consult @lint levels first, before early-return checks.
+        let decl_levels = checker
+            .decl_lint_levels
+            .get(name)
+            .unwrap_or(&checker.levels);
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Allow {
+            decl_requested_allow.push((name.clone(), LintGroup::Unused));
+        }
+        if checker.pub_names.contains(name.as_str())
+            || name.starts_with('_')
+            || checker.used_aliases.contains(name.as_str())
+        {
+            continue;
+        }
+        if !decl_levels.is_enabled(LintGroup::Unused) {
+            decl_suppressed.insert((name.clone(), LintGroup::Unused));
+            continue;
+        }
         let mut diag = DiagKind::UnusedAlias {
             name: name.clone(),
             span: Span::new(0, 0),
@@ -1711,6 +1834,9 @@ fn check_program_impl(
         }
         .into_raw();
         diag = diag.with_note("type alias is never referenced");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
         checker.errors.push(diag);
     }
 
@@ -1758,6 +1884,36 @@ fn check_program_impl(
             ))
             .with_note("method is never called"),
         );
+    }
+
+    // Z0083: dead-lint-suppression detection for declarations with
+    // @lint(allow = ...) that suppress nothing. Only emitted when
+    // --warn-dead-suppression is enabled.
+    // Functions are handled by body-scoped detection in zz_type_check;
+    // here we only check non-function declarations (struct, enum, trait,
+    // alias) that have no body to suppress warnings in.
+    if config.warn_dead_suppression {
+        for (decl_name, group) in &decl_requested_allow {
+            // Skip functions: body-scoped detection in check_func_body
+            // already emits Z0083 for them.
+            if checker.local_funcs.contains(decl_name.as_str()) {
+                continue;
+            }
+            if !decl_suppressed.contains(&(decl_name.clone(), *group)) {
+                let group_name = match group {
+                    LintGroup::Unused => "unused",
+                    LintGroup::Match => "match",
+                    LintGroup::Naming => "naming",
+                    LintGroup::Style => "style",
+                };
+                let diag = warning_at(
+                    format!("@lint(allow = '{group_name}') on '{decl_name}' suppresses nothing"),
+                    Span::new(0, 0),
+                )
+                .with_code(ErrorCode(83));
+                checker.errors.push(diag);
+            }
+        }
     }
 
     // Build pub-only maps for cross-module export. Signature types are

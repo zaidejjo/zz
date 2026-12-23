@@ -1,7 +1,9 @@
 //! Core type-checking logic: statements, expressions, patterns.
 
 use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
-use zz_diag_core::{DiagKind, FixIt, LintGroup, LintLevel, Severity};
+use zz_diag_core::{
+    warning_at, DiagKind, ErrorCode, FixIt, LevelSet, LintGroup, LintLevel, Severity,
+};
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
 use zz_sigs::enums::EnumOps;
@@ -4476,85 +4478,27 @@ impl TypeCheckOps for Checker {
         );
         // Apply `@lint` decorator levels around body checking so one
         // declaration's allow/deny never leaks into the next.
+        let (overrides, decor_errors) = self.parse_lint_decorators(decorators);
+        self.errors.extend(decor_errors);
+        let func_name = name.join(".");
+        let mut decl_levels = LevelSet::default();
         let mut lint_allow_groups: Vec<(LintGroup, Span)> = Vec::new();
-        let prev_lint_state = if decorators.iter().any(|d| d.path == ["lint"]) {
-            let prev = (self.levels.clone(), self.suppressed_lints.clone());
-            let mut seen_keys: Vec<String> = Vec::new();
-            for d in decorators {
-                if d.path != ["lint"] {
-                    continue;
-                }
-                if !d.args.is_empty() {
-                    let diag = error_at("@lint does not accept positional arguments", d.span);
-                    self.errors.push(diag);
-                    continue;
-                }
-                for (key, value) in &d.named {
-                    let action = key.name.as_str();
-                    let level = match action {
-                        "allow" => LintLevel::Allow,
-                        "deny" => LintLevel::Deny,
-                        other => {
-                            let diag = error_at(format!("unknown lint action '{other}'"), d.span)
-                                .with_code(ErrorCode(80));
-                            self.errors.push(diag);
-                            continue;
-                        }
-                    };
-                    if seen_keys.contains(&action.to_string()) {
-                        let diag = error_at(format!("duplicate lint key '{action}'"), d.span)
-                            .with_code(ErrorCode(82));
-                        self.errors.push(diag);
-                        continue;
-                    }
-                    seen_keys.push(action.to_string());
-                    let target = match value {
-                        Expr::Ident { name, .. } => name.as_str(),
-                        Expr::Str { value, .. } => value.as_str(),
-                        _ => {
-                            // Best-effort render of a non-identifier/string target
-                            // so the unified message still names the value.
-                            let rendered = match value {
-                                Expr::Int { value, .. } => value.to_string(),
-                                Expr::Float { value, .. } => value.to_string(),
-                                Expr::Bool { value, .. } => value.to_string(),
-                                _ => "<expression>".to_string(),
-                            };
-                            let diag = error_at(
-                                format!("invalid lint target '{rendered}' for action '{action}'"),
-                                d.span,
-                            )
-                            .with_code(ErrorCode(81));
-                            self.errors.push(diag);
-                            continue;
-                        }
-                    };
-                    let group = match target {
-                        "unused" => LintGroup::Unused,
-                        "match" => LintGroup::Match,
-                        "naming" => LintGroup::Naming,
-                        "style" => LintGroup::Style,
-                        other => {
-                            let diag = error_at(
-                                format!("invalid lint target '{other}' for action '{action}'"),
-                                d.span,
-                            )
-                            .with_code(ErrorCode(81));
-                            self.errors.push(diag);
-                            continue;
-                        }
-                    };
-                    if level == LintLevel::Allow {
-                        lint_allow_groups.push((group, d.span));
-                    }
-                    self.levels.set(group, level);
-                }
-            }
-            Some(prev)
+        // Snapshot levels BEFORE applying overrides, so we can restore them
+        // after the body check. This ensures one function's @lint levels
+        // never leak into the next.
+        let prev_lint_state = if !overrides.is_empty() {
+            Some((self.levels.clone(), self.suppressed_lints.clone()))
         } else {
             None
         };
-
+        for (group, level, span) in &overrides {
+            decl_levels.set(*group, *level);
+            if *level == LintLevel::Allow {
+                lint_allow_groups.push((*group, *span));
+            }
+            self.levels.set(*group, *level);
+        }
+        self.decl_lint_levels.insert(func_name.clone(), decl_levels);
         let body_t = self.check_named_fn_body(body);
         self.current_ret = prev_ret;
         self.current_ret_span = prev_ret_span;
