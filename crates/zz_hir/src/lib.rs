@@ -33,10 +33,12 @@ pub use capture::{
 };
 
 pub mod escape;
+pub mod opt;
 pub use callgraph::{dce, prune_program, reachable, reachable_from, CallGraph, ReachableSet, TOP};
 pub use escape::{
     analyze as escape_analyze, analyze_with as escape_analyze_with, AllocClass, EscapeResult,
 };
+pub use opt::{optimize, OptLevel};
 
 /// The typed program: the original AST plus resolved types per span.
 ///
@@ -319,8 +321,8 @@ impl TypedProgram {
     /// `println(math.PI)` before [`merge_typed_programs`] drops `<top>`
     /// span types. Scanning every entry here is sound (bias to safe): a
     /// false positive only pays for a staticlib link; a false negative
-    /// breaks float Display. For the *merged* program use
-    /// [`super::needs_float_fmt`], which restricts the scan to reachable
+    /// breaks float Display. For the *merged* program the lowering's
+    /// `needs_float_runtime` analysis restricts the scan to reachable
     /// scopes instead.
     pub fn needs_float_fmt_all(&self) -> bool {
         // Scan expression types and top-level bindings only. Function

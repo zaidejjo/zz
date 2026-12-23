@@ -25,7 +25,9 @@ use super::helpers::{extract_feature_flags, parse_flag_value, split_train_args};
 /// links statically too (rlib, no RUNPATH — #303), so FFI programs
 /// stay static.
 /// `-p/--release/-O3` selects the dynamic optimized build; `--dynamic`
-/// selects the fast dynamic debug build (`-O0 -g`).
+/// selects the fast dynamic debug build (`-O0 -g`). `--optimize` / `-O`
+/// forces the HIR middle-end optimizer (on by default for release modes,
+/// off for `--dynamic`).
 /// Output (authoritative, no legacy duplicates): standalone builds place
 /// `./<stem>` in the current working directory; project builds (file
 /// omitted inside a project, or any source under a project) publish to
@@ -37,7 +39,7 @@ use super::helpers::{extract_feature_flags, parse_flag_value, split_train_args};
 pub(crate) fn build_cmd(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "usage: zz build [-p|--release|-O3|--static|--dynamic|--full|--pgo|--optimize-max] [--target <triple>] [--cc <clang|zig>] [--embed <dir>] [--features <list>|--all-features] [-o <name>] [<file.zz>]\n\
+            "usage: zz build [-p|--release|-O3|--optimize|-O|--static|--dynamic|--full|--pgo|--optimize-max] [--target <triple>] [--cc <clang|zig>] [--embed <dir>] [--features <list>|--all-features] [-o <name>] [<file.zz>]\n\
              \n\
              compile a native binary (cached; defaults to a static self-contained build).\n\
              \n\
@@ -51,6 +53,7 @@ pub(crate) fn build_cmd(args: &[String]) -> Result<(), String> {
                --optimize-max       maximum optimization: full LTO + PGO use + native CPU + relaxed float\n\
              \n\
              FLAGS:\n  \
+               --optimize, -O       HIR middle-end optimization (inlining + constant folding; default on for release modes)\n  \
                --target <triple>    cross-compile via clang --target=\n  \
                --cc <clang|zig>     select the Clang provider\n  \
                --embed <dir>        bake a static asset directory into the binary\n  \
@@ -126,6 +129,7 @@ pub(crate) fn build_cmd(args: &[String]) -> Result<(), String> {
         );
     }
     let verbose = flag_args.iter().any(|a| a == "--verbose");
+    let optimize = flag_args.iter().any(|a| a == "--optimize" || a == "-O");
     let allow_source_builds = flag_args.iter().any(|a| a == "--allow-source-builds");
     let allow_hooks = flag_args.iter().any(|a| a == "--allow-hooks");
     let target = parse_flag_value(&flag_args, "--target");
@@ -243,6 +247,7 @@ pub(crate) fn build_cmd(args: &[String]) -> Result<(), String> {
         output: output.clone(),
         features: features.clone(),
         observer: zz_build::ObserverSlot::default(),
+        optimize: optimize.then_some(true),
     };
     let mode_str = match mode {
         BuildMode::Dev => "dev",

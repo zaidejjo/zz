@@ -105,7 +105,7 @@ pub struct LoweredC {
     /// that object (`-u`). The type scan is sound — there is no `Any` /
     /// dynamic type, and JSON values print through their own (already
     /// agreeing) stringify path, never float Display.
-    pub needs_float_fmt: bool,
+    pub needs_float_runtime: bool,
     /// True when reachable natives lower to curl-backed C client calls:
     /// the link must add `-lcurl`. Server/route-only programs skip it.
     pub needs_curl: bool,
@@ -137,7 +137,7 @@ impl LoweredC {
             opts,
             self.needs_native_rt,
             self.needs_pg_link,
-            self.needs_float_fmt,
+            self.needs_float_runtime,
             self.needs_curl,
             self.needs_sqlite,
         );
@@ -160,8 +160,8 @@ fn merge_link_needs(
     opts.sqlite_link |= sqlite;
 }
 
-/// Whether the program must link the Rust-core float formatter
-/// (`zz_float_format_raw`).
+/// Whether the program needs float runtime support (links the Rust-core
+/// float formatter `zz_float_format_raw`).
 ///
 /// A naive scan over [`zz_hir::TypedProgram`] is *sound* but far too
 /// broad: the merged program carries every precompiled stdlib signature
@@ -181,7 +181,7 @@ fn merge_link_needs(
 /// conservative on purpose: the value may flow to a Display site that
 /// this cheap analysis does not follow. False positives cost a staticlib
 /// link; false negatives break `println(1.0)`, so we bias to safe.
-pub(crate) fn needs_float_fmt(
+pub(crate) fn needs_float_runtime(
     tp: &zz_hir::TypedProgram,
     reachable_funcs: &std::collections::HashSet<String>,
 ) -> bool {
@@ -769,24 +769,15 @@ impl Lowerer {
         // checked (a free function taking a struct first is NOT a method).
         let mut forward_decls = String::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // Iterate over all functions defined in the program (tp.funcs). Only
-        // reachable functions get a forward declaration: unreachable ones have
-        // no emitted body and no call sites, so declaring them would leave a
-        // dangling `zz_fn_<unused>` symbol in the output (prune_program keeps
-        // all of tp.funcs, so we must filter here on reach.funcs).
+        // Iterate over all functions defined in the program (tp.funcs). We
+        // emit forward declarations for ALL functions, not just reachable
+        // ones: a reachable function may call an unreachable one (e.g.
+        // std.math.mean_f calls math.sum internally), and the call site
+        // needs a matching declaration. Forward declarations for truly
+        // unused functions are harmless — they generate no code and the
+        // linker only errors on unresolved references, not declarations.
         for fname in self.tp.funcs.keys() {
-            if !self.reachable_funcs.contains(fname) {
-                continue;
-            }
             if !seen.insert(fname.clone()) {
-                continue;
-            }
-            // Only emit forward declarations for reachable functions (plus
-            // impl methods on builtins, which may be invoked via method-call
-            // syntax even when the callgraph doesn't edge to them from TOP).
-            // Unreachable plain functions (e.g. an unused helper) must not
-            // get a `zz_fn_*` declaration.
-            if !self.reachable_funcs.contains(fname) && !self.is_impl_method(fname) {
                 continue;
             }
             // Plugin `extern "C"` functions have no ZZ body: they are
@@ -809,7 +800,7 @@ impl Lowerer {
                 .filter(|t| matches!(t, zz_checker::Type::Struct(_, _)))
                 .filter(|_| self.is_impl_method(fname))
                 .map(|t| self.type_to_c(&t));
-            let proto = match first_struct_c {
+            let proto = match first_struct_c.as_ref() {
                 Some(sct) => format!(
                     "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
                     self.link_kw(),
@@ -822,6 +813,25 @@ impl Lowerer {
                 ),
             };
             forward_decls.push_str(&proto);
+            // Also declare the canonical `std.`-qualified spelling so call
+            // sites that resolve `math.sum` to `std.math.sum` (e.g. from
+            // within `std.math` itself) find a matching forward declaration.
+            // Also declare the short spelling for `std.math.sum` keys so
+            // call sites that resolve to `math.sum` find a match.
+            let qualified = format!("std.{fname}");
+            let proto2 = match first_struct_c.as_ref() {
+                Some(sct) => format!(
+                    "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    self.link_kw(),
+                    mangle(&qualified)
+                ),
+                None => format!(
+                    "{} zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    self.link_kw(),
+                    mangle(&qualified)
+                ),
+            };
+            forward_decls.push_str(&proto2);
             // Scalar-specialized functions also get an unboxed prototype
             // so callers earlier in the TU can route to `_u` directly.
             if self.specialized.contains(fname) {
@@ -1035,7 +1045,7 @@ impl Lowerer {
             source,
             needs_native_rt,
             needs_pg_link: zz_codegen_ffi::needs_pg_link(&expanded_natives),
-            needs_float_fmt: needs_float_fmt(&self.tp, &self.reachable_funcs),
+            needs_float_runtime: needs_float_runtime(&self.tp, &self.reachable_funcs),
             needs_curl: zz_codegen_ffi::needs_curl_link(&expanded_natives),
             needs_sqlite: zz_codegen_ffi::needs_sqlite_link(&expanded_natives),
             unimplemented_natives: self.unimplemented_natives.borrow().clone(),
@@ -1327,7 +1337,7 @@ mod link_need_tests {
             source: String::new(),
             needs_native_rt: needs[0],
             needs_pg_link: needs[1],
-            needs_float_fmt: needs[2],
+            needs_float_runtime: needs[2],
             needs_curl: needs[3],
             needs_sqlite: needs[4],
             unimplemented_natives: Vec::new(),
@@ -1369,7 +1379,7 @@ mod link_need_tests {
             entry_ns: "main".to_string(),
             needs_native_rt: true,
             needs_pg_link: true,
-            needs_float_fmt: true,
+            needs_float_runtime: true,
             needs_curl: true,
             needs_sqlite: true,
             unimplemented_natives: Vec::new(),
@@ -1397,7 +1407,7 @@ mod link_need_tests {
         );
     }
 
-    /// Build a minimal [`TypedProgram`] for `needs_float_fmt` tests.
+    /// Build a minimal [`TypedProgram`] for `needs_float_runtime` tests.
     fn test_tp(
         types: Vec<(&'static str, u32, zz_checker::Type)>,
         bindings: Vec<(&'static str, zz_checker::Type)>,
@@ -1466,58 +1476,58 @@ mod link_need_tests {
     }
 
     #[test]
-    fn needs_float_fmt_int_only_is_false() {
+    fn needs_float_runtime_int_only_is_false() {
         let (tp, reach) = test_tp(
             vec![("main", 0, zz_checker::Type::Int)],
             vec![],
             vec![("main", zz_checker::Type::Int)],
         );
-        assert!(!super::needs_float_fmt(&tp, &reach));
+        assert!(!super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_float_local_is_true() {
+    fn needs_float_runtime_float_local_is_true() {
         let (tp, reach) = test_tp(
             vec![("main", 0, zz_checker::Type::Float)],
             vec![],
             vec![("main", zz_checker::Type::Unit)],
         );
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_reachable_float_return_is_true() {
+    fn needs_float_runtime_reachable_float_return_is_true() {
         let (tp, reach) = test_tp(vec![], vec![], vec![("math.pow", zz_checker::Type::Float)]);
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_unreachable_float_return_is_false() {
+    fn needs_float_runtime_unreachable_float_return_is_false() {
         let (tp, _reach) = test_tp(vec![], vec![], vec![("unused", zz_checker::Type::Float)]);
         let reach: std::collections::HashSet<String> = std::collections::HashSet::new();
-        assert!(!super::needs_float_fmt(&tp, &reach));
+        assert!(!super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_json_binding_is_true() {
+    fn needs_float_runtime_json_binding_is_true() {
         let (tp, reach) = test_tp(
             vec![],
             vec![("j", zz_checker::Type::Json)],
             vec![("main", zz_checker::Type::Unit)],
         );
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_json_signature_alone_is_false() {
+    fn needs_float_runtime_json_signature_alone_is_false() {
         // `json.parse`-like: returns Json but no float is formatted unless
         // a Json-typed value is actually bound/printed.
         let (tp, reach) = test_tp(vec![], vec![], vec![("json.parse", zz_checker::Type::Json)]);
-        assert!(!super::needs_float_fmt(&tp, &reach));
+        assert!(!super::needs_float_runtime(&tp, &reach));
     }
 
     #[test]
-    fn needs_float_fmt_float_array_is_true() {
+    fn needs_float_runtime_float_array_is_true() {
         let (tp, reach) = test_tp(
             vec![(
                 "main",
@@ -1527,7 +1537,7 @@ mod link_need_tests {
             vec![],
             vec![("main", zz_checker::Type::Unit)],
         );
-        assert!(super::needs_float_fmt(&tp, &reach));
+        assert!(super::needs_float_runtime(&tp, &reach));
     }
 }
 

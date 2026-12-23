@@ -103,7 +103,7 @@ func main() {
 "#;
     let lowered = native_lower(src);
     assert!(
-        !lowered.needs_float_fmt,
+        !lowered.needs_float_runtime,
         "int-only program must not link zz_float_format_raw"
     );
     assert!(
@@ -124,7 +124,7 @@ func main() {
 "#;
     let lowered = native_lower(src);
     assert!(
-        lowered.needs_float_fmt,
+        lowered.needs_float_runtime,
         "float Display must link zz_float_format_raw"
     );
 }
