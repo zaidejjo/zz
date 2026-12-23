@@ -267,3 +267,66 @@ fn snapshot_rejects_traversal_names() {
     snap_remove_var("ZZ_SNAPSHOTS_DIR");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn io_format_int() {
+    assert_eq!(
+        call("__zz_io_format", vec![Value::Int(42)]).unwrap(),
+        Value::Str("42".to_string().into())
+    );
+}
+
+#[test]
+fn io_format_unwraps_ok_and_some_and_none() {
+    assert_eq!(
+        call(
+            "__zz_io_format",
+            vec![Value::Result(Box::new(Ok(Value::Int(42))))]
+        )
+        .unwrap(),
+        Value::Str("42".to_string().into())
+    );
+    assert_eq!(
+        call(
+            "__zz_io_format",
+            vec![Value::Option(Some(Box::new(Value::Int(1))))]
+        )
+        .unwrap(),
+        Value::Str("1".to_string().into())
+    );
+    assert_eq!(
+        call("__zz_io_format", vec![Value::Option(None)]).unwrap(),
+        Value::Str("none".to_string().into())
+    );
+}
+
+#[test]
+fn io_format_collection_and_unit() {
+    assert_eq!(
+        call(
+            "__zz_io_format",
+            vec![Value::Array(std::sync::Arc::new(vec![
+                Value::Int(1),
+                Value::Int(2),
+                Value::Int(3),
+            ]))]
+        )
+        .unwrap(),
+        Value::Str("[1, 2, 3]".to_string().into())
+    );
+    assert_eq!(
+        call("__zz_io_format", vec![Value::Unit]).unwrap(),
+        Value::Str(String::new().into())
+    );
+}
+
+#[test]
+fn io_format_err_throws() {
+    let result = call(
+        "__zz_io_format",
+        vec![Value::Result(Box::new(Err(Value::Str(
+            "bad".to_string().into(),
+        ))))],
+    );
+    assert!(result.is_err());
+}

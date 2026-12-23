@@ -1554,6 +1554,39 @@ zz_value zz_io_stdin_read_line(zz_value unit, int *err) {
     return zz_variant_ok(out);
 }
 
+/// `__zz_io_format(v)` — render a value for display: unwrap `.ok`/`.some`,
+/// print bare `.none` as `none`, throw on bare `.err`, error on functions.
+zz_value zz_io_format(zz_value v, int *err) {
+    (void)err;
+    for (;;) {
+        if (v.tag == ZZ_RESULT_OK && v.payload) {
+            v = *v.payload;
+        } else if (v.tag == ZZ_OPTION_SOME && v.payload) {
+            v = *v.payload;
+        } else {
+            break;
+        }
+    }
+    if (v.tag == ZZ_OPTION_NONE) {
+        return zz_str_static("none");
+    }
+    if (v.tag == ZZ_RESULT_ERR && v.payload) {
+        zz_throw_printed_err(v.payload);
+        return zz_str_static(""); // unreachable: zz_throw_printed_err exits
+    }
+    if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
+        // zz_call_native1 ignores *err, so abort directly like the old print
+        // path did (the checker rejects static function values already).
+        fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+        fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+        fprintf(stderr, "zz: program failed\n");
+        fflush(stderr);
+        exit(1);
+    }
+    char *s = zz_value_to_display_string(&v);
+    return zz_str_owned(s);
+}
+
 /// `time.now_ms()` — monotonic milliseconds since an arbitrary epoch,
 /// matching the stdlib native's behavior for elapsed-time measurements.
 /// The `zz_value` arg is ignored (native has zero zz-level arguments).

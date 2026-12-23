@@ -284,3 +284,40 @@ pub(crate) fn io_stdin_read_line(
         ))))),
     }
 }
+
+/// `__zz_io_format(v)` — render a value for display: unwrap `.ok`/`.some`,
+/// print bare `.none` as `none`, keep `.err` as a throwable error.
+pub(crate) fn io_format(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let mut v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for __zz_io_format", span))?;
+    loop {
+        match v {
+            Value::Result(r) => match *r {
+                Ok(inner) => v = inner,
+                Err(e) => return Err(err_to_throw(&e.to_string(), span)),
+            },
+            Value::Option(Some(inner)) => v = *inner,
+            Value::Option(None) => return Ok(Value::Str("none".to_string().into())),
+            Value::Native(nf) => {
+                let mut e = EvalError::new(
+                    format!(
+                        "cannot format function `{}`: call it with arguments",
+                        nf.name
+                    ),
+                    span,
+                );
+                e.notes.push(
+                    "hint: a bare function name is the function itself, not its result".to_string(),
+                );
+                return Err(e);
+            }
+            other => return Ok(Value::Str(other.to_display_string().into())),
+        }
+    }
+}

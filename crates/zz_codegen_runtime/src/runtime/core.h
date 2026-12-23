@@ -1484,6 +1484,7 @@ zz_value zz_io_input(zz_value prompt, int *err);
 zz_value zz_io_stdout_write(zz_value s, int *err);
 zz_value zz_io_stdout_flush(zz_value unit, int *err);
 zz_value zz_io_stdin_read_line(zz_value unit, int *err);
+zz_value zz_io_format(zz_value v, int *err);
 zz_value zz_dbg(zz_value v, int *err);
 zz_value zz_assert(zz_value v, int *err);
 zz_value zz_assert_eq(zz_value a, zz_value b, int *err);

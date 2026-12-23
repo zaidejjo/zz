@@ -167,6 +167,10 @@ pub fn build() -> HashMap<String, FuncSig> {
             Type::Result(Box::new(Type::Str), Box::new(Type::Str)),
         ),
     );
+    m.insert(
+        "__zz_io_format".into(),
+        sig_t(vec![("v", Type::Named("T".to_string()))], Type::Str),
+    );
 
     // Range and iterator builtins
     let range_t = Type::Range(Box::new(Type::Int));
