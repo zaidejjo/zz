@@ -769,24 +769,15 @@ impl Lowerer {
         // checked (a free function taking a struct first is NOT a method).
         let mut forward_decls = String::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // Iterate over all functions defined in the program (tp.funcs). Only
-        // reachable functions get a forward declaration: unreachable ones have
-        // no emitted body and no call sites, so declaring them would leave a
-        // dangling `zz_fn_<unused>` symbol in the output (prune_program keeps
-        // all of tp.funcs, so we must filter here on reach.funcs).
+        // Iterate over all functions defined in the program (tp.funcs). We
+        // emit forward declarations for ALL functions, not just reachable
+        // ones: a reachable function may call an unreachable one (e.g.
+        // std.math.mean_f calls math.sum internally), and the call site
+        // needs a matching declaration. Forward declarations for truly
+        // unused functions are harmless — they generate no code and the
+        // linker only errors on unresolved references, not declarations.
         for fname in self.tp.funcs.keys() {
-            if !self.reachable_funcs.contains(fname) {
-                continue;
-            }
             if !seen.insert(fname.clone()) {
-                continue;
-            }
-            // Only emit forward declarations for reachable functions (plus
-            // impl methods on builtins, which may be invoked via method-call
-            // syntax even when the callgraph doesn't edge to them from TOP).
-            // Unreachable plain functions (e.g. an unused helper) must not
-            // get a `zz_fn_*` declaration.
-            if !self.reachable_funcs.contains(fname) && !self.is_impl_method(fname) {
                 continue;
             }
             // Plugin `extern "C"` functions have no ZZ body: they are
@@ -809,7 +800,7 @@ impl Lowerer {
                 .filter(|t| matches!(t, zz_checker::Type::Struct(_, _)))
                 .filter(|_| self.is_impl_method(fname))
                 .map(|t| self.type_to_c(&t));
-            let proto = match first_struct_c {
+            let proto = match first_struct_c.as_ref() {
                 Some(sct) => format!(
                     "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
                     self.link_kw(),
@@ -822,6 +813,25 @@ impl Lowerer {
                 ),
             };
             forward_decls.push_str(&proto);
+            // Also declare the canonical `std.`-qualified spelling so call
+            // sites that resolve `math.sum` to `std.math.sum` (e.g. from
+            // within `std.math` itself) find a matching forward declaration.
+            // Also declare the short spelling for `std.math.sum` keys so
+            // call sites that resolve to `math.sum` find a match.
+            let qualified = format!("std.{fname}");
+            let proto2 = match first_struct_c.as_ref() {
+                Some(sct) => format!(
+                    "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                    self.link_kw(),
+                    mangle(&qualified)
+                ),
+                None => format!(
+                    "{} zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                    self.link_kw(),
+                    mangle(&qualified)
+                ),
+            };
+            forward_decls.push_str(&proto2);
             // Scalar-specialized functions also get an unboxed prototype
             // so callers earlier in the TU can route to `_u` directly.
             if self.specialized.contains(fname) {
