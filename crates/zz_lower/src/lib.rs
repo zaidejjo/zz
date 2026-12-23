@@ -800,19 +800,31 @@ impl Lowerer {
                 .filter(|t| matches!(t, zz_checker::Type::Struct(_, _)))
                 .filter(|_| self.is_impl_method(fname))
                 .map(|t| self.type_to_c(&t));
-            let proto = match first_struct_c.as_ref() {
-                Some(sct) => format!(
-                    "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
-                    self.link_kw(),
-                    mangle(fname)
-                ),
-                None => format!(
-                    "{} zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
-                    self.link_kw(),
-                    mangle(fname)
-                ),
-            };
-            forward_decls.push_str(&proto);
+            // Pure-ZZ stdlib functions are already declared non-static in
+            // `zz_stdlib.h` (included via RUNTIME_H in every TU). Emitting a
+            // second `static` declaration of the same short name here would
+            // conflict ("static declaration follows non-static declaration"),
+            // so skip the short spelling for stdlib functions. The
+            // `std.`-qualified spelling (proto2) is still emitted for call
+            // sites that resolve to `std.<name>`.
+            // The names come from the same compiled stdlib ASTs that generate
+            // `zz_stdlib.h`, and are keyed like `tp.funcs` (`math.random_seed`).
+            let is_stdlib = stdlib_func_names().contains(fname);
+            if !is_stdlib {
+                let proto = match first_struct_c.as_ref() {
+                    Some(sct) => format!(
+                        "{} zz_value zz_fn_{}({sct} *self, zz_value *args, size_t argc);\n",
+                        self.link_kw(),
+                        mangle(fname)
+                    ),
+                    None => format!(
+                        "{} zz_value zz_fn_{}(zz_value *args, size_t argc);\n",
+                        self.link_kw(),
+                        mangle(fname)
+                    ),
+                };
+                forward_decls.push_str(&proto);
+            }
             // Also declare the canonical `std.`-qualified spelling so call
             // sites that resolve `math.sum` to `std.math.sum` (e.g. from
             // within `std.math` itself) find a matching forward declaration.
@@ -1278,6 +1290,38 @@ pub(crate) fn native_arity(name: &str) -> Option<usize> {
         }
     }
     Some(required)
+}
+
+/// Function names defined by the embedded pure-ZZ stdlib (`math.random_seed`,
+/// `colors.hex3`, …), keyed like `tp.funcs` (`name.join(".")`). These match the
+/// short-name declarations in `zz_stdlib.h`, which the AOT lowerer relies on
+/// instead of re-declaring them `static` (a second `static` declaration of the
+/// same short name would conflict with `zz_stdlib.h`'s non-static one).
+fn stdlib_func_names() -> &'static std::collections::HashSet<String> {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names = std::collections::HashSet::new();
+        for program in zz_stdlib::zz_stdlib_programs().iter().flatten() {
+            for stmt in &program.program.stmts {
+                match stmt {
+                    zz_frontend::ast::Stmt::Func { name, .. } => {
+                        names.insert(name.join("."));
+                    }
+                    zz_frontend::ast::Stmt::Impl { name, methods, .. } => {
+                        let owner = name.join(".");
+                        for method in methods {
+                            if let zz_frontend::ast::Stmt::Func { name: mname, .. } = method {
+                                names.insert(format!("{owner}.{}", mname.join(".")));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        names
+    })
 }
 
 /// Choose a method namespace from an ordered candidate list, preferring
