@@ -1,9 +1,10 @@
 use std::ffi::c_int;
 
-use zz_native_rt::cabi::{cvalue_bool, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string,
-    CValue, TAG_ARRAY, TAG_BYTES, TAG_BOOL, TAG_FLOAT, TAG_INT,
-    TAG_OPTION_NONE, TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT, zz_array_at, zz_array_len,
-    zz_value_release};
+use zz_native_rt::cabi::{
+    cvalue_bool, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, zz_array_at, zz_array_len,
+    zz_value_release, CValue, TAG_ARRAY, TAG_BOOL, TAG_BYTES, TAG_FLOAT, TAG_INT, TAG_OPTION_NONE,
+    TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
+};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 extern "C" {
