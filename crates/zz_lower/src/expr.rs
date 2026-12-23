@@ -5708,24 +5708,6 @@ impl Lowerer {
             None
         };
         if let Some(impl_name) = native_rt {
-            // `print`/`println` are variadic (#713): emit one C call with
-            // the whole argument array instead of a fixed-arity shim.
-            if matches!(impl_name, "zz_io_print" | "zz_io_println") {
-                let fn_name = if impl_name == "zz_io_print" {
-                    "zz_io_print_args"
-                } else {
-                    "zz_io_println_args"
-                };
-                return if arg_items.is_empty() {
-                    format!("{fn_name}(0, NULL)")
-                } else {
-                    format!(
-                        "{fn_name}({}, (zz_value[]){{{}}})",
-                        arg_items.len(),
-                        arg_items.join(", ")
-                    )
-                };
-            }
             // In void context (result discarded), use in-place mutation
             // instead of copy-on-write for vec.push.
             let effective_name = if *self.void_context.borrow() && impl_name == "zz_vec_push" {

@@ -1016,6 +1016,7 @@ e2e_success_test!(e2e_stdlib_time_date, "stdlib", "time_date.zz");
 e2e_success_test!(e2e_stdlib_jsonmod, "stdlib", "jsonmod.zz");
 e2e_success_test!(e2e_stdlib_filesystem, "stdlib", "filesystem.zz");
 e2e_success_test!(e2e_stdlib_console, "stdlib", "console.zz");
+e2e_success_test!(e2e_stdlib_io_print_types, "stdlib", "io_print_types.zz");
 e2e_success_test!(e2e_stdlib_envmod, "stdlib", "envmod.zz");
 e2e_success_test!(e2e_stdlib_time_ops, "stdlib", "time_ops.zz");
 e2e_success_test!(e2e_stdlib_fs_test, "stdlib", "fs_test.zz");
@@ -3327,7 +3328,7 @@ func main() -> int {
 
     let zz_bin = env!("CARGO_BIN_EXE_zz");
     let mut child = Command::new(zz_bin)
-        .args(&["check", "--watch", "--warn-dead-suppression", file_str])
+        .args(["check", "--watch", "--warn-dead-suppression", file_str])
         .current_dir(&dir)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

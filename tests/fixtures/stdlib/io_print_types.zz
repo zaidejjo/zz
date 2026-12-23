@@ -1,0 +1,14 @@
+// features: array-literal, arrays, bool, float-arith, int-arith, option-result, print, string-literal
+// E2E: std.io.print/println handles all value types
+println(42)
+println(-7)
+println(true)
+println(false)
+println("hi")
+println(3.14)
+println(.ok(42))
+println(.some(1))
+println(.none)
+println([1, 2, 3])
+println(())
+println("io_print_types_ok")

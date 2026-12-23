@@ -990,82 +990,6 @@ zz_value zz_dbg(zz_value v, int *err) {
     return zz_clone(v);
 }
 
-/// Render one value for stdout (shared by `print`/`println` and their
-// variadic forms). Unwraps `Result::Ok` / `Option::Some`, prints bare
-// `.none` as `none`, and keeps the existing function-value/.err errors.
-static void zz_print_stdout_value(zz_value v) {
-    for (;;) {
-        if (v.tag == ZZ_RESULT_OK && v.payload) {
-            v = *v.payload;
-        } else if (v.tag == ZZ_OPTION_SOME && v.payload) {
-            v = *v.payload;
-        } else {
-            break;
-        }
-    }
-    if (v.tag == ZZ_OPTION_NONE) {
-        fputs("none", stdout);
-        return;
-    }
-    if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
-        int tty;
-#ifdef ZZ_OS_WINDOWS
-        tty = _isatty(_fileno(stderr));
-#else
-        tty = isatty(fileno(stderr));
-#endif
-        if (tty) {
-            fprintf(stderr, "\033[1;31merror\033[0m: cannot print a function value: call it with arguments\n");
-            fprintf(stderr, "    \033[1;36m=\033[0m \033[36mhint: a bare function name is the function itself, not its result\033[0m\n");
-        } else {
-            fprintf(stderr, "error: cannot print a function value: call it with arguments\n");
-            fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
-        }
-        fprintf(stderr, "zz: program failed\n");
-        fflush(stderr);
-        exit(1);
-    }
-    if (v.tag == ZZ_RESULT_ERR && v.payload) {
-        zz_throw_printed_err(v.payload);
-        // Unreachable: `zz_throw_printed_err` exits the process.
-        return;
-    }
-    zz_print_value_display(stdout, &v);
-}
-
-// Space-separated variadic printing (#713), matching the VM: `print(a, b)`
-// writes `a b`; `println()` writes only the newline.
-static void zz_print_stdout_args(size_t argc, const zz_value *args, int newline) {
-    for (size_t i = 0; i < argc; i++) {
-        if (i > 0) fputc(' ', stdout);
-        zz_print_stdout_value(args[i]);
-    }
-    if (newline) fputc('\n', stdout);
-    fflush(stdout);
-}
-
-zz_value zz_io_println(zz_value v, int *err) {
-    (void)err;
-    zz_print_stdout_args(1, &v, 1);
-    return zz_unit();
-}
-
-zz_value zz_io_print(zz_value v, int *err) {
-    (void)err;
-    zz_print_stdout_args(1, &v, 0);
-    return zz_unit();
-}
-
-zz_value zz_io_print_args(size_t argc, const zz_value *args) {
-    zz_print_stdout_args(argc, args, 0);
-    return zz_unit();
-}
-
-zz_value zz_io_println_args(size_t argc, const zz_value *args) {
-    zz_print_stdout_args(argc, args, 1);
-    return zz_unit();
-}
-
 // ---- test assertions (bare + std.test.* spellings) -----------------------
 // VM parity: success returns unit; failure aborts with `error:` on
 // stderr + exit 1 (the VM raises EvalError, which the CLI renders the
@@ -1382,28 +1306,6 @@ zz_value zz_assert_is_err(zz_value v, int *err) {
     free(vs);
     fflush(stderr);
     exit(1);
-}
-
-/// `input("prompt")` — print the prompt and read a line from stdin.
-/// The prompt string lacks a trailing newline, so stdout must be flushed
-/// explicitly or the terminal stays silent while the program blocks on
-/// `fgets`.
-zz_value zz_io_input(zz_value prompt, int *err) {
-    (void)err;
-    if (prompt.tag == ZZ_STR) {
-        fwrite(zz_str_cptr(prompt.s), 1, prompt.s->len, stdout);
-        fflush(stdout);
-    }
-    char buf[1024];
-    if (fgets(buf, sizeof buf, stdin) == NULL) {
-        return zz_str_static("");
-    }
-    // Strip trailing newline (and CR for Windows line endings).
-    size_t len = strlen(buf);
-    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
-        buf[--len] = '\0';
-    }
-    return zz_str_new(buf, len);
 }
 
 /// `__zz_io_stdout_write(s)` — raw, unbuffered write of the UTF-8 bytes of

@@ -68,28 +68,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // `SpawnClosure` op always finds it.
     let _ = zz_runtime::SPAWN_HOOK.get_or_init(|| concurrency::spawn_hook);
     let mut m = HashMap::new();
-    // Builtin console I/O — no import required.
-    m.insert(
-        "print".into(),
-        NativeEntry {
-            arity: 1,
-            f: io::print,
-        },
-    );
-    m.insert(
-        "println".into(),
-        NativeEntry {
-            arity: 1,
-            f: io::println,
-        },
-    );
-    m.insert(
-        "input".into(),
-        NativeEntry {
-            arity: 1,
-            f: io::read_line,
-        },
-    );
     // Internal IO primitives (pure-ZZ `std.io` builds on these).
     m.insert(
         "__zz_io_stdout_write".into(),
@@ -2491,7 +2469,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        440,
+        437,
         "natives registry count drifted; update this assertion"
     );
 

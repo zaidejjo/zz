@@ -1671,6 +1671,7 @@ parity_strict!(
     "fs_read_invalid_utf8_test.zz"
 );
 parity_strict!(parity_stdlib_console, "stdlib", "console.zz");
+parity_strict!(parity_stdlib_io_print_types, "stdlib", "io_print_types.zz");
 parity_strict!(parity_stdlib_envmod, "stdlib", "envmod.zz");
 parity_strict!(parity_stdlib_env_test, "stdlib", "env_test.zz");
 parity_strict!(

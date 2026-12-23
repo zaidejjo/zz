@@ -6,10 +6,6 @@
 
 pub fn native_impl(name: &str) -> Option<&'static str> {
     match name {
-        // Builtin console I/O (no import required).
-        "println" => Some("zz_io_println"),
-        "print" => Some("zz_io_print"),
-        "input" => Some("zz_io_input"),
         // Internal IO primitives (pure-ZZ `std.io` builds on these).
         "__zz_io_stdout_write" => Some("zz_io_stdout_write"),
         "__zz_io_stdout_flush" => Some("zz_io_stdout_flush"),
