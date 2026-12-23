@@ -50,27 +50,6 @@ fn argv_to_json(argv: &Value, name: &str, span: Span) -> Result<String, EvalErro
     }
 }
 
-/// Serialize a `Value` expected to hold an array of string arguments as a JSON
-/// array of strings. `Value` is not `serde::Serialize` (it holds opaque
-/// handles such as `Func`, `Native`, `TcpStream`), so we extract the string
-/// elements here. Falls back to `"[]"` for anything that is not a string array.
-#[allow(dead_code)]
-fn args_to_json(argv: &Value) -> String {
-    match argv {
-        Value::Array(items) => {
-            let strs: Vec<&str> = items
-                .iter()
-                .filter_map(|v| match v {
-                    Value::Str(s) => Some(s.as_str()),
-                    _ => None,
-                })
-                .collect();
-            serde_json::to_string(&strs).unwrap_or_else(|_| "[]".to_string())
-        }
-        _ => "[]".to_string(),
-    }
-}
-
 pub(crate) fn process_run(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
