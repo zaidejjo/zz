@@ -218,6 +218,10 @@ pub const PURE_ZZ: &[&str] = &[
     "time.add_days",
     "std.time.diff_days",
     "time.diff_days",
+    // io helpers (pure-ZZ, compiled from zz/io/*.zz)
+    "print",
+    "println",
+    "input",
     // map helpers (pure-ZZ, zz/collections/map.zz)
     "std.map.has",
     "map.has",

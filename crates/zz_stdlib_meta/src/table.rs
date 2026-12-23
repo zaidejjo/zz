@@ -146,10 +146,7 @@ pub fn build() -> HashMap<String, FuncSig> {
     let t = Type::Named("T".to_string());
     m.insert("print".into(), sig_t(vec![("v", t.clone())], Type::Unit));
     m.insert("println".into(), sig_t(vec![("v", t.clone())], Type::Unit));
-    m.insert(
-        "input".into(),
-        sig_t(vec![("prompt", Type::Str)], Type::Str),
-    );
+    m.insert("input".into(), sig(vec![("prompt", Type::Str)], Type::Str));
 
     // Internal IO primitives — `__`-prefixed, NOT part of the public `std`
     // API. Raw, unbuffered byte access to stdout/stdin. The VM's bare

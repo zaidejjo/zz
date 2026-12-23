@@ -1,0 +1,3 @@
+// Pure-ZZ std.io module — console I/O built on the internal `__zz_io_*`
+// primitives. Bodies live in split files below; this file is the canonical
+// module entry.

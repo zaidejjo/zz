@@ -1,0 +1,3 @@
+func print<T>(v: T) {
+    __zz_io_stdout_write(__zz_io_format(v))
+}

@@ -1,0 +1,8 @@
+func input(prompt: str) -> str {
+    __zz_io_stdout_write(prompt)
+    __zz_io_stdout_flush()
+    return match __zz_io_stdin_read_line() {
+        .ok(s) => s
+        .err(_) => ""
+    }
+}

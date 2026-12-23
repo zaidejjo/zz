@@ -1,0 +1,4 @@
+func println<T>(v: T) {
+    __zz_io_stdout_write(__zz_io_format(v))
+    __zz_io_stdout_write("\n")
+}

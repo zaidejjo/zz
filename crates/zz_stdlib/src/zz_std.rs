@@ -36,6 +36,10 @@ const DEC_MOD_ZZ: &str = include_str!("../zz/dec/mod.zz");
 const BYTES_MOD_ZZ: &str = include_str!("../zz/bytes/mod.zz");
 const CSV_MOD_ZZ: &str = include_str!("../zz/csv/mod.zz");
 const PROPERTY_MOD_ZZ: &str = include_str!("../zz/property/mod.zz");
+const IO_MOD_ZZ: &str = include_str!("../zz/io/mod.zz");
+const IO_PRINT_ZZ: &str = include_str!("../zz/io/print.zz");
+const IO_PRINTLN_ZZ: &str = include_str!("../zz/io/println.zz");
+const IO_INPUT_ZZ: &str = include_str!("../zz/io/input.zz");
 
 /// All embedded source files, in compilation order.
 ///
@@ -67,6 +71,10 @@ pub const ZZ_SOURCES: &[(&str, &str)] = &[
     ("std:bytes.mod.zz", BYTES_MOD_ZZ),
     ("std:csv.mod.zz", CSV_MOD_ZZ),
     ("std:property.mod.zz", PROPERTY_MOD_ZZ),
+    ("std:io.mod.zz", IO_MOD_ZZ),
+    ("std:io.print.zz", IO_PRINT_ZZ),
+    ("std:io.println.zz", IO_PRINTLN_ZZ),
+    ("std:io.input.zz", IO_INPUT_ZZ),
 ];
 
 /// Compiled pure-ZZ stdlib programs, computed once.
@@ -223,7 +231,15 @@ const PROGRAM_DEPS: &[&[usize]] = &[
     &[],   // 20 bytes/mod.zz
     &[10], // 21 csv/mod.zz (csv.to_json via json.parse_or_null)
     &[],   // 22 property/mod.zz (natives + builtins only)
+    &[],   // 23 io/mod.zz (bare builtins; canonical module entry)
+    &[],   // 24 io/print.zz (bare `print`; baseline builtin)
+    &[],   // 25 io/println.zz (bare `println`; baseline builtin)
+    &[],   // 26 io/input.zz (bare `input`; baseline builtin)
 ];
+
+/// Programs defining bare baseline builtins (`print`/`println`/`input`).
+/// These require no import, so every run links them.
+const ALWAYS_LOADED: &[usize] = &[23, 24, 25, 26];
 
 /// Loader modules each program serves, by `ZZ_SOURCES` index. Used by
 /// [`stdlib_program_closure`] WITHOUT compiling anything — compiling to
@@ -256,6 +272,10 @@ const PROGRAM_MODULES: &[&[&str]] = &[
     &["bytes", "str"], // 20 bytes/mod.zz (also defines str builders)
     &["csv"],          // 21 csv/mod.zz
     &["property"],     // 22 property/mod.zz
+    &[],               // 23 io/mod.zz (bare builtins: no dotted namespace)
+    &[],               // 24 io/print.zz
+    &[],               // 25 io/println.zz
+    &[],               // 26 io/input.zz
 ];
 
 /// Dotted short names one program declares (`ns.name`), test oracle for
@@ -282,6 +302,9 @@ pub fn stdlib_program_closure(modules: &[String]) -> Vec<usize> {
     // compilation — calling `zz_stdlib_programs()` here would compile all
     // fifteen sources on every run, defeating scoped execution).
     let mut need = vec![false; PROGRAM_MODULES.len()];
+    for &idx in ALWAYS_LOADED {
+        need[idx] = true;
+    }
     for (idx, namespaces) in PROGRAM_MODULES.iter().enumerate() {
         if namespaces.iter().any(|ns| modules.iter().any(|m| m == ns)) {
             need[idx] = true;
@@ -910,12 +933,25 @@ mod tests {
     #[test]
     fn stdlib_program_closure_shape() {
         let only_str = super::stdlib_program_closure(&["str".to_string()]);
-        // str helpers live in str/mod.zz (0) and bytes/mod.zz (20).
-        assert_eq!(only_str, vec![0, 20], "str closure, got {only_str:?}");
+        // str helpers live in str/mod.zz (0) and bytes/mod.zz (20); the
+        // always-loaded bare builtins (io, 23..=26) ride along.
+        assert_eq!(
+            only_str,
+            vec![0, 20, 23, 24, 25, 26],
+            "str closure, got {only_str:?}"
+        );
         let none = super::stdlib_program_closure(&["sqlz".to_string()]);
-        assert!(none.is_empty(), "native-only modules need no programs");
+        assert_eq!(
+            none,
+            vec![23, 24, 25, 26],
+            "native-only modules still need the bare builtins"
+        );
         let empty = super::stdlib_program_closure(&[]);
-        assert!(empty.is_empty(), "no imports need no programs");
+        assert_eq!(
+            empty,
+            vec![23, 24, 25, 26],
+            "import-free programs still need the bare builtins"
+        );
     }
 
     /// The static [`super::PROGRAM_MODULES`] table must cover every dotted
