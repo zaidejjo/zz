@@ -2,7 +2,7 @@
 
 use zz_checker_core::{Checker, FuncSig, Resolution, UsageUsage, VarData};
 use zz_diag_core::{
-    error_at, warning_at, DiagKind, ErrorCode, FixIt, LevelSet, LintGroup, LintLevel, Severity,
+    warning_at, DiagKind, ErrorCode, FixIt, LevelSet, LintGroup, LintLevel, Severity,
 };
 use zz_infer::InferOps;
 use zz_scope::ScopeOps;
@@ -1675,7 +1675,7 @@ impl TypeCheckOps for Checker {
                         let conflict = (a.len() < b.len() && b.starts_with(a))
                             || (b.len() < a.len() && a.starts_with(b));
                         if conflict {
-                            let (outer, inner) = if a.len() < b.len() { (a, b) } else { (b, a) };
+                            let (outer, _inner) = if a.len() < b.len() { (a, b) } else { (b, a) };
                             let mut diag = DiagKind::EnumInitError {
                                 name: name.clone(),
                                 span: *span,

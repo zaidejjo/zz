@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::Arc;
 use zz_diag_core::{
     warning_at, DiagKind, ErrorCode, FixIt, LevelSet, LintGroup, LintLevel, SecondaryLabel,
+    Severity,
 };
 use zz_scope::ScopeOps;
 
@@ -1594,14 +1595,14 @@ fn check_program_impl(
             }
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(
-                format!(
-                    "unused private function `{name}`, consider prefixing with `_{name}` or removing it"
-                ),
-            )
-            .with_note("function is never called or referenced"),
-        );
+        let mut diag = zz_diag_core::warning(format!(
+            "unused private function `{name}`, consider prefixing with `_{name}` or removing it"
+        ))
+        .with_note("function is never called or referenced");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
+        checker.errors.push(diag);
     }
 
     // Emit unused enum variant warnings. A variant that is never
@@ -1632,14 +1633,16 @@ fn check_program_impl(
                 }
                 continue;
             }
-            checker.errors.push(
-                zz_diag_core::warning(
-                    format!(
-                        "unused enum variant `{ename}.{vname}`, consider prefixing with `_{vname}` or removing it"
-                    ),
-                )
-                .with_note("variant is never constructed or pattern-matched"),
-            );
+            let mut diag = zz_diag_core::warning(
+                format!(
+                    "unused enum variant `{ename}.{vname}`, consider prefixing with `_{vname}` or removing it"
+                ),
+            )
+            .with_note("variant is never constructed or pattern-matched");
+            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+                diag = diag.with_severity(Severity::Error);
+            }
+            checker.errors.push(diag);
         }
     }
 
@@ -1675,15 +1678,17 @@ fn check_program_impl(
                 }
                 continue;
             }
-            checker.errors.push(
-                DiagKind::UnusedField {
-                    struct_name: sname.clone(),
-                    field: fname.clone(),
-                    span: Span::new(0, 0),
-                    custom_message: None,
-                }
-                .into_raw(),
-            );
+            let mut diag = DiagKind::UnusedField {
+                struct_name: sname.clone(),
+                field: fname.clone(),
+                span: Span::new(0, 0),
+                custom_message: None,
+            }
+            .into_raw();
+            if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+                diag = diag.with_severity(Severity::Error);
+            }
+            checker.errors.push(diag);
         }
     }
 
@@ -1715,6 +1720,9 @@ fn check_program_impl(
         }
         .into_raw();
         diag = diag.with_note("struct is never used");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
         checker.errors.push(diag);
     }
 
@@ -1739,9 +1747,12 @@ fn check_program_impl(
             }
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!("unused enum `{ename}`")).with_note("enum is never used"),
-        );
+        let mut diag =
+            zz_diag_core::warning(format!("unused enum `{ename}`")).with_note("enum is never used");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
+        checker.errors.push(diag);
     }
 
     // Emit unused trait warnings. A trait that is never used as a bound
@@ -1765,12 +1776,14 @@ fn check_program_impl(
             }
             continue;
         }
-        checker.errors.push(
-            zz_diag_core::warning(format!(
-                "unused trait `{tname}`, consider prefixing with `_{tname}` or removing it"
-            ))
-            .with_note("trait is never used as a bound"),
-        );
+        let mut diag = zz_diag_core::warning(format!(
+            "unused trait `{tname}`, consider prefixing with `_{tname}` or removing it"
+        ))
+        .with_note("trait is never used as a bound");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
+        checker.errors.push(diag);
     }
 
     // Emit unused type alias warnings. An alias that is never used as a
@@ -1803,6 +1816,9 @@ fn check_program_impl(
         }
         .into_raw();
         diag = diag.with_note("type alias is never referenced");
+        if decl_levels.level_for(LintGroup::Unused) == LintLevel::Deny {
+            diag = diag.with_severity(Severity::Error);
+        }
         checker.errors.push(diag);
     }
 

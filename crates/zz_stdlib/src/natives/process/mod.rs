@@ -54,6 +54,7 @@ fn argv_to_json(argv: &Value, name: &str, span: Span) -> Result<String, EvalErro
 /// array of strings. `Value` is not `serde::Serialize` (it holds opaque
 /// handles such as `Func`, `Native`, `TcpStream`), so we extract the string
 /// elements here. Falls back to `"[]"` for anything that is not a string array.
+#[allow(dead_code)]
 fn args_to_json(argv: &Value) -> String {
     match argv {
         Value::Array(items) => {

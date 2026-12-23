@@ -227,7 +227,7 @@ impl<'a> Parser<'a> {
                 if self.is_link_directive() {
                     self.parse_link()
                 } else {
-                    self.parse_decorated_func(false)
+                    self.parse_decorated_stmt(false)
                 }
             }
             TokenKind::Extern => self.parse_extern_block(),
@@ -893,6 +893,7 @@ impl<'a> Parser<'a> {
             span,
             node_id: self.node_id(),
             pub_,
+            decorators: Vec::new(),
         }
     }
 
@@ -1076,6 +1077,7 @@ impl<'a> Parser<'a> {
             node_id: self.node_id(),
             pub_,
             deprecated: None,
+            decorators: Vec::new(),
         }
     }
 
@@ -1526,6 +1528,7 @@ impl<'a> Parser<'a> {
             span,
             node_id: self.node_id(),
             pub_,
+            decorators: Vec::new(),
         }
     }
 
@@ -1636,6 +1639,7 @@ impl<'a> Parser<'a> {
             node_id: self.node_id(),
             pub_,
             variable,
+            decorators: Vec::new(),
         }
     }
 
@@ -2038,6 +2042,113 @@ impl<'a> Parser<'a> {
         stmt
     }
 
+    /// Parse `@dec` decorators followed by a declaration (`func`, `struct`,
+    /// `enum`, `trait`, or `type`).
+    ///
+    /// Grammar: (`@` dotted_ident (`(` call_args `)`)? StmtEnd*)+ (`pub`)?
+    /// (`func` | `struct` | `enum` | `trait` | `type`).
+    ///
+    /// `@link(...)` is NOT a decorator — it is handled before calling here.
+    pub(crate) fn parse_decorated_stmt(&mut self, pub_: bool) -> Stmt {
+        let mut decorators = self.parse_decorator_list();
+        self.skip_stmt_ends();
+        // `pub` may appear after the decorators: `@dec pub func f()`.
+        let is_pub = if self.at(TokenKind::Pub) {
+            self.advance();
+            true
+        } else {
+            pub_
+        };
+        let stmt = match self.peek_kind() {
+            TokenKind::Func => {
+                let mut stmt = self.parse_func(is_pub);
+                if let Stmt::Func {
+                    decorators: ref mut slot,
+                    span: ref mut func_span,
+                    ..
+                } = stmt
+                {
+                    if !decorators.is_empty() {
+                        let first = decorators.first().unwrap().span;
+                        func_span.start = func_span.start.min(first.start);
+                    }
+                    *slot = std::mem::take(&mut decorators);
+                }
+                stmt
+            }
+            TokenKind::Struct => {
+                let mut stmt = self.parse_struct(is_pub);
+                if let Stmt::Struct {
+                    decorators: ref mut slot,
+                    ..
+                } = stmt
+                {
+                    *slot = std::mem::take(&mut decorators);
+                }
+                stmt
+            }
+            TokenKind::Trait => {
+                let mut stmt = self.parse_trait(is_pub);
+                if let Stmt::Trait {
+                    decorators: ref mut slot,
+                    ..
+                } = stmt
+                {
+                    *slot = std::mem::take(&mut decorators);
+                }
+                stmt
+            }
+            TokenKind::Ident if self.at_enum_start() => {
+                let mut stmt = self.parse_enum(is_pub);
+                if let Stmt::Enum {
+                    decorators: ref mut slot,
+                    ..
+                } = stmt
+                {
+                    *slot = std::mem::take(&mut decorators);
+                }
+                stmt
+            }
+            TokenKind::Ident if self.at_type_alias_start() => {
+                let mut stmt = self.parse_type_alias(is_pub);
+                if let Stmt::TypeAlias {
+                    decorators: ref mut slot,
+                    ..
+                } = stmt
+                {
+                    *slot = std::mem::take(&mut decorators);
+                }
+                stmt
+            }
+            other => {
+                self.error_here(format!(
+                    "expected `func`, `struct`, `enum`, `trait`, or `type` after decorator, found {other:?}"
+                ));
+                // Recover with an empty function so later passes terminate.
+                let span = decorators
+                    .first()
+                    .map(|d: &Decorator| d.span)
+                    .unwrap_or_else(|| self.peek().span);
+                Stmt::Func {
+                    name: vec![String::new()],
+                    generics: Vec::new(),
+                    params: Vec::new(),
+                    ret: None,
+                    body: Block {
+                        stmts: Vec::new(),
+                        span,
+                        node_id: self.node_id(),
+                    },
+                    span,
+                    node_id: self.node_id(),
+                    pub_: is_pub,
+                    decorators: Vec::new(),
+                }
+            }
+        };
+        stmt
+    }
+
     /// Parse one or more `@path` / `@path(args)` lines. The caller must have
     /// excluded `@link(...)`. Each decorator must start at `At`; blank lines
     /// (StmtEnd) between decorators are skipped.
@@ -2235,6 +2346,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
             fields,
             span: mut sp,
             pub_,
+            decorators,
             node_id,
         } => {
             span(&mut sp);
@@ -2244,6 +2356,7 @@ fn pub_started(stmt: Stmt, pub_span: Span) -> Stmt {
                 fields,
                 span: sp,
                 pub_,
+                decorators,
                 node_id,
             }
         }

@@ -3327,7 +3327,7 @@ func main() -> int {
 
     let zz_bin = env!("CARGO_BIN_EXE_zz");
     let mut child = Command::new(zz_bin)
-        .args(&["check", "--watch", "--warn-dead-suppression", file_str])
+        .args(["check", "--watch", "--warn-dead-suppression", file_str])
         .current_dir(&dir)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
