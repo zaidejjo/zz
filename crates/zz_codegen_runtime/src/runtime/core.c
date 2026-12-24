@@ -1538,6 +1538,85 @@ zz_value zz_io_print_args(zz_value arr, zz_value sep, zz_value newline, int *err
     return zz_unit();
 }
 
+/// `__zz_io_print_one(v)` — format `v` (unwrap `.ok`/`.some`, `.none` →
+/// `none`, `.err` → throw, functions → error) and write to stdout exactly
+/// once. Single-argument fast path for `print(v)`.
+zz_value zz_io_print_one(zz_value v, int *err) {
+    SB sb = { NULL, 0, 0 };
+
+    // Unwrap Ok/Some layers (mirrors `zz_io_format`).
+    for (;;) {
+        if (v.tag == ZZ_RESULT_OK && v.payload) { v = *v.payload; continue; }
+        if (v.tag == ZZ_OPTION_SOME && v.payload) { v = *v.payload; continue; }
+        break;
+    }
+
+    if (v.tag == ZZ_OPTION_NONE) {
+        sb_str(&sb, "none", 4);
+    } else if (v.tag == ZZ_RESULT_ERR && v.payload) {
+        zz_throw_printed_err(v.payload);
+        free(sb.buf);
+        return zz_unit(); // unreachable: zz_throw_printed_err exits
+    } else if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
+        fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+        fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+        fprintf(stderr, "zz: program failed\n");
+        fflush(stderr);
+        free(sb.buf);
+        exit(1);
+    } else {
+        char *s = zz_value_to_display_string(&v);
+        sb_str(&sb, s, strlen(s));
+        free(s);
+    }
+
+    char *out = sb_take(&sb);
+    zz_value result = zz_str_owned(out);
+    zz_io_stdout_write(result, err);
+    zz_release(&result);
+    return zz_unit();
+}
+
+/// `__zz_io_println_one(v)` — like `zz_io_print_one` but appends `\n`.
+/// Single-argument fast path for `println(v)`.
+zz_value zz_io_println_one(zz_value v, int *err) {
+    SB sb = { NULL, 0, 0 };
+
+    // Unwrap Ok/Some layers (mirrors `zz_io_format`).
+    for (;;) {
+        if (v.tag == ZZ_RESULT_OK && v.payload) { v = *v.payload; continue; }
+        if (v.tag == ZZ_OPTION_SOME && v.payload) { v = *v.payload; continue; }
+        break;
+    }
+
+    if (v.tag == ZZ_OPTION_NONE) {
+        sb_str(&sb, "none", 4);
+    } else if (v.tag == ZZ_RESULT_ERR && v.payload) {
+        zz_throw_printed_err(v.payload);
+        free(sb.buf);
+        return zz_unit(); // unreachable: zz_throw_printed_err exits
+    } else if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
+        fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+        fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+        fprintf(stderr, "zz: program failed\n");
+        fflush(stderr);
+        free(sb.buf);
+        exit(1);
+    } else {
+        char *s = zz_value_to_display_string(&v);
+        sb_str(&sb, s, strlen(s));
+        free(s);
+    }
+
+    sb_str(&sb, "\n", 1);
+
+    char *out = sb_take(&sb);
+    zz_value result = zz_str_owned(out);
+    zz_io_stdout_write(result, err);
+    zz_release(&result);
+    return zz_unit();
+}
+
 /// `time.now_ms()` — monotonic milliseconds since an arbitrary epoch,
 /// matching the stdlib native's behavior for elapsed-time measurements.
 /// The `zz_value` arg is ignored (native has zero zz-level arguments).

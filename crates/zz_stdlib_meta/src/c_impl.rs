@@ -12,6 +12,8 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "__zz_io_stdin_read_line" => Some("zz_io_stdin_read_line"),
         "__zz_io_format" => Some("zz_io_format"),
         "__zz_io_print_args" => Some("zz_io_print_args"),
+        "__zz_io_print_one" => Some("zz_io_print_one"),
+        "__zz_io_println_one" => Some("zz_io_println_one"),
         // Builtin assertions — always available, no import required.
         "assert" => Some("zz_assert"),
         "assert_eq" => Some("zz_assert_eq"),

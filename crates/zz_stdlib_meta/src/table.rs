@@ -182,6 +182,18 @@ pub fn build() -> HashMap<String, FuncSig> {
             Type::Unit,
         ),
     );
+    // `__zz_io_print_one(v)` — single-argument fast path for `print(v)`.
+    // Not part of the public `std.io` API; `__`-prefixed.
+    m.insert(
+        "__zz_io_print_one".into(),
+        sig_t(vec![("v", Type::Named("T".to_string()))], Type::Unit),
+    );
+    // `__zz_io_println_one(v)` — single-argument fast path for `println(v)`.
+    // Not part of the public `std.io` API; `__`-prefixed.
+    m.insert(
+        "__zz_io_println_one".into(),
+        sig_t(vec![("v", Type::Named("T".to_string()))], Type::Unit),
+    );
 
     // Range and iterator builtins
     let range_t = Type::Range(Box::new(Type::Int));

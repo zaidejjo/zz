@@ -287,3 +287,61 @@ pub(crate) fn io_print_args(
     }
     Ok(Value::Unit)
 }
+
+/// `__zz_io_print_one(v)` — format `v` (via `render_io_value` semantics)
+/// and write the result to stdout exactly once. No separator, no newline.
+/// Single-argument fast path for `print(v)`.
+pub(crate) fn io_print_one(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for __zz_io_print_one", span))?;
+    let s = render_io_value(v, span)?;
+
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&s);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(s.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
+    }
+    Ok(Value::Unit)
+}
+
+/// `__zz_io_println_one(v)` — like `__zz_io_print_one` but appends `\n`.
+/// Single-argument fast path for `println(v)`.
+pub(crate) fn io_println_one(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for __zz_io_println_one", span))?;
+    let mut s = render_io_value(v, span)?;
+    s.push('\n');
+
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&s);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(s.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
+    }
+    Ok(Value::Unit)
+}

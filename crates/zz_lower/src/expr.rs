@@ -5067,10 +5067,53 @@ impl Lowerer {
         // expand to `__zz_io_print_args([args...], " ", newline)` at the
         // call site, preserving space-separated output and zero-arg newline.
         // 1-arg calls keep going through the pure-ZZ body.
+        //
+        // Literal fast path: when all args are string literals, join them at
+        // compile time and emit a single `zz_io_stdout_write(zz_str_static(..))`
+        // instead of building an array and calling `__zz_io_print_args`.
         let is_variadic_print_call = matches!(cname.as_str(), "print" | "println")
             && (ordered_args.is_empty() || ordered_args.len() >= 2)
             && names.lookup(cname.as_str()).is_none();
         if is_variadic_print_call {
+            let all_str_lits = ordered_args.iter().all(|a| matches!(a, Expr::Str { .. }));
+            if all_str_lits {
+                let is_println = cname == "println";
+                let joined: String = ordered_args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Expr::Str { value, .. } => Some(value.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let final_str = if is_println {
+                    format!("{joined}\n")
+                } else {
+                    joined
+                };
+                // Escape for C string literal.
+                let escaped = final_str
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+                    .replace('\t', "\\t");
+                let result_var = names.fresh("__print_result");
+                let call =
+                    format!("zz_call_native1(zz_io_stdout_write, zz_str_static(\"{escaped}\"))");
+                if *self.void_context.borrow() {
+                    out.push_str(&format!("    {{ int _e = 0; {call}; }}\n"));
+                    return "zz_unit()".to_string();
+                } else {
+                    // Declare the result outside the block so it remains in scope
+                    // for the `return` statement below (GNU statement expressions
+                    // are not portable to MSVC, so we hoist instead).
+                    out.push_str(&format!("    zz_value {result_var};\n"));
+                    out.push_str(&format!("    {{ int _e = 0; {result_var} = {call}; }}\n"));
+                    return result_var.to_string();
+                }
+            }
+
             let is_println = cname == "println";
             let result_var = names.fresh("__print_result");
             let arr_var = names.fresh("__print_args");
@@ -5105,6 +5148,35 @@ impl Lowerer {
                 out.push_str(&format!(
                     "    {{ int _e = 0; {result_var} = {call}; zz_release(&{arr_var}); zz_release(&{sep_var}); zz_release(&{nl_var}); }}\n"
                 ));
+                return result_var.to_string();
+            }
+        }
+
+        // Single-argument fast path: `print(v)`/`println(v)` call
+        // `__zz_io_print_one`/`__zz_io_println_one` directly, skipping the
+        // pure-ZZ body's generic instantiation and the intermediate
+        // `Value::Str`.
+        let is_one_arg_print_call = matches!(cname.as_str(), "print" | "println")
+            && ordered_args.len() == 1
+            && names.lookup(cname.as_str()).is_none();
+        if is_one_arg_print_call {
+            let is_println = cname == "println";
+            let arg = &ordered_args[0];
+            let emitted = self.emit_expr(arg, names, out);
+            let boxed = box_scalar_operand(arg, names, &emitted);
+            let native_name = if is_println {
+                "zz_io_println_one"
+            } else {
+                "zz_io_print_one"
+            };
+            let call = format!("zz_call_native1({native_name}, {boxed})");
+            if *self.void_context.borrow() {
+                out.push_str(&format!("    {{ int _e = 0; {call}; }}\n"));
+                return "zz_unit()".to_string();
+            } else {
+                let result_var = names.fresh("__print_one_result");
+                out.push_str(&format!("    zz_value {result_var};\n"));
+                out.push_str(&format!("    {{ int _e = 0; {result_var} = {call}; }}\n"));
                 return result_var.to_string();
             }
         }
