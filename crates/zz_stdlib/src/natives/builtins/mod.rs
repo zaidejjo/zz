@@ -1,11 +1,13 @@
 use std::ffi::c_int;
+use std::sync::Arc;
 
 use zz_native_rt::cabi::{
     cvalue_bool, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, zz_array_at, zz_array_len,
     zz_array_new, zz_array_push, zz_dict_entries, zz_dict_new_exported, zz_dict_set_exported,
     zz_value_release, CValue, TAG_ARRAY, TAG_BOOL, TAG_BYTES, TAG_DICT, TAG_FLOAT, TAG_INT,
-    TAG_OPTION_NONE, TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
+    TAG_OPAQUE, TAG_OPTION_NONE, TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
 };
+use zz_native_rt::lookup;
 use zz_runtime::{DictData, EvalError, Interp, ObjectValue, Span, Value};
 
 extern "C" {
@@ -124,6 +126,14 @@ fn cvalue_to_value(v: CValue) -> Value {
             zz_native_rt::cabi::cvalue_to_bytes(v).unwrap_or_default(),
         ))),
         TAG_OPTION_NONE => Value::Option(None),
+        TAG_OPAQUE => {
+            let (tag, _) =
+                lookup(v.payload as u64).unwrap_or_else(|| ("unknown".to_string(), Arc::new(())));
+            Value::Opaque(Box::new(zz_native_rt::Handle {
+                tag,
+                id: v.payload as u64,
+            }))
+        }
         TAG_RESULT_OK | TAG_RESULT_ERR => match cvalue_to_result(v) {
             Some(val) => val,
             None => Value::Option(None),
@@ -170,6 +180,11 @@ fn value_to_cvalue(v: &Value) -> CValue {
             tag: TAG_OPTION_NONE,
             _pad: 0,
             payload: 0,
+        },
+        Value::Opaque(h) => CValue {
+            tag: TAG_OPAQUE,
+            _pad: 0,
+            payload: h.id as u64,
         },
         _ => CValue {
             tag: TAG_OPTION_NONE,

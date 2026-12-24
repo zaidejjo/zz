@@ -51,6 +51,8 @@ pub const TAG_RESULT_ERR: u32 = 12;
 pub const TAG_BYTES: u32 = 24;
 /// `ZZ_FLAT_STR_ARRAY` (27): flat string array from `str.split`.
 pub const TAG_FLAT_STR_ARRAY: u32 = 27;
+/// `ZZ_OPAQUE` (28): opaque handle (`Value::Opaque`). Payload is the handle ID.
+pub const TAG_OPAQUE: u32 = 28;
 
 impl CValue {
     /// Build a `ZZ_UNIT` value.
