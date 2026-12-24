@@ -133,7 +133,6 @@ fn cvalue_to_value(v: CValue) -> Value {
             } else {
                 let inner = unsafe { inner_ptr.read_unaligned() };
                 let val = cvalue_to_value(inner);
-                unsafe { zz_value_release(inner) };
                 Value::Option(Some(Box::new(val)))
             }
         }
