@@ -39,6 +39,8 @@ pub const TAG_ARRAY: u32 = 5;
 /// `ZZ_DICT` (6): dict payload is a boxed `zz_dict` pointer.
 pub const TAG_DICT: u32 = 6;
 
+/// `ZZ_OPTION_SOME` (9): payload is a boxed `zz_value` pointer to the inner value.
+pub const TAG_OPTION_SOME: u32 = 9;
 /// `ZZ_OPTION_NONE` (10): constructed directly — no linkable `none`
 /// constructor exists, and the payload is always zero.
 pub const TAG_OPTION_NONE: u32 = 10;
