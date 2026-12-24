@@ -1,4 +1,5 @@
 use super::super::{stdlib_funcs, stdlib_natives};
+use super::io::{test_capture_start, test_capture_take};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 fn call(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
@@ -329,4 +330,32 @@ fn io_format_err_throws() {
         ))))],
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn io_print_args_err_before_write() {
+    test_capture_start();
+    let result = call(
+        "__zz_io_print_args",
+        vec![
+            Value::Array(std::sync::Arc::new(vec![
+                Value::Str("a".to_string().into()),
+                Value::Result(Box::new(Err(Value::Str("bad".to_string().into())))),
+                Value::Str("b".to_string().into()),
+            ])),
+            Value::Str(" ".to_string().into()),
+            Value::Bool(false),
+        ],
+    );
+    assert!(
+        result.is_err(),
+        "__zz_io_print_args should error on .err element"
+    );
+    // No bytes may have been written to the capture buffer (stdout) before
+    // the .err throw.
+    let captured = test_capture_take();
+    assert!(
+        captured.is_empty(),
+        "stdout should be empty before .err throw, got: {captured:?}"
+    );
 }

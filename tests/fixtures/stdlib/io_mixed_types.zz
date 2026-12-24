@@ -1,0 +1,4 @@
+// features: print, string-literal, int-arith, bool, option-result
+// E2E: mixed-type variadic args
+println(1, true, "hello", .none, .ok(42), .some(7))
+println("io_mixed_types_ok")

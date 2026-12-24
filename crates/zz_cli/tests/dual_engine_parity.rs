@@ -1677,6 +1677,12 @@ parity_strict!(
     "stdlib",
     "io_expr_context.zz"
 );
+parity_strict!(
+    parity_stdlib_io_variadic_args,
+    "stdlib",
+    "io_variadic_args.zz"
+);
+parity_strict!(parity_stdlib_io_mixed_types, "stdlib", "io_mixed_types.zz");
 parity_strict!(parity_stdlib_envmod, "stdlib", "envmod.zz");
 parity_strict!(parity_stdlib_env_test, "stdlib", "env_test.zz");
 parity_strict!(

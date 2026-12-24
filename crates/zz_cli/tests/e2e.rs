@@ -1018,6 +1018,8 @@ e2e_success_test!(e2e_stdlib_filesystem, "stdlib", "filesystem.zz");
 e2e_success_test!(e2e_stdlib_console, "stdlib", "console.zz");
 e2e_success_test!(e2e_stdlib_io_print_types, "stdlib", "io_print_types.zz");
 e2e_success_test!(e2e_stdlib_io_expr_context, "stdlib", "io_expr_context.zz");
+e2e_success_test!(e2e_stdlib_io_variadic_args, "stdlib", "io_variadic_args.zz");
+e2e_success_test!(e2e_stdlib_io_mixed_types, "stdlib", "io_mixed_types.zz");
 e2e_success_test!(e2e_stdlib_envmod, "stdlib", "envmod.zz");
 e2e_success_test!(e2e_stdlib_time_ops, "stdlib", "time_ops.zz");
 e2e_success_test!(e2e_stdlib_fs_test, "stdlib", "fs_test.zz");
@@ -1656,6 +1658,58 @@ e2e_error_test!(
 );
 e2e_error_test!(e2e_err_suggest_member_fs, "suggest_member_fs.zz");
 e2e_error_test!(e2e_err_suggest_bare_name_typo, "suggest_bare_name_typo.zz");
+
+// stdlib error fixtures: print/println shadowing, first-class value, and
+// std.io spelling. These live under tests/fixtures/stdlib/ (not errors/),
+// so they are registered as manual tests rather than via e2e_error_test!
+// (which hardcodes the errors/ directory).
+#[test]
+fn e2e_stdlib_io_shadow() {
+    let fixtures = fixtures_dir();
+    let path = fixtures.join("stdlib").join("io_shadow.zz");
+    assert!(path.exists(), "fixture not found: {}", path.display());
+    let (exit, _, stderr) = run_zz(&path);
+    assert_ne!(
+        exit, 0,
+        "shadow fixture should fail but exited 0.\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("error"),
+        "shadow fixture should produce diagnostics.\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn e2e_stdlib_io_first_class() {
+    let fixtures = fixtures_dir();
+    let path = fixtures.join("stdlib").join("io_first_class.zz");
+    assert!(path.exists(), "fixture not found: {}", path.display());
+    let (exit, _, stderr) = run_zz(&path);
+    assert_ne!(
+        exit, 0,
+        "first-class print fixture should fail but exited 0.\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("error"),
+        "first-class print fixture should produce diagnostics.\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn e2e_stdlib_io_std_spelling() {
+    let fixtures = fixtures_dir();
+    let path = fixtures.join("stdlib").join("io_std_spelling.zz");
+    assert!(path.exists(), "fixture not found: {}", path.display());
+    let (exit, _, stderr) = run_zz(&path);
+    assert_ne!(
+        exit, 0,
+        "std.io.print fixture should fail but exited 0.\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("error"),
+        "std.io.print fixture should produce diagnostics.\nstderr:\n{stderr}"
+    );
+}
 e2e_error_test!(e2e_err_suggest_member_typo, "suggest_member_typo.zz");
 e2e_error_test!(e2e_err_suggest_ambiguous, "suggest_ambiguous.zz");
 e2e_error_test!(e2e_err_suggest_far_away, "suggest_far_away.zz");

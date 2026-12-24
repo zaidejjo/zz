@@ -1,0 +1,9 @@
+// features: print, string-literal, int-arith
+// E2E: variadic print with 0, 2, and 10 args
+print()
+println()
+print("a", "b")
+println("c", "d")
+print(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+println("x", "y", "z")
+println("io_variadic_args_ok")

@@ -1,0 +1,4 @@
+// features: print, string-literal
+// E2E: first-class print is 1-arg only (known limitation)
+f := print
+f("a", "b")

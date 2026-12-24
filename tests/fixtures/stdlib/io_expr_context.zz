@@ -1,4 +1,4 @@
-// features: print, string-literal, int
+// features: print, string-literal, int-arith
 // E2E: print/println in expression context must work under AOT
 _x := print("a", "b")
 _y := println("c", "d")
