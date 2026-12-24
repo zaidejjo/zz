@@ -7,7 +7,7 @@
 
 use std::ffi::c_int;
 
-use zz_native_rt::cabi::{cvalue_to_string, CValue};
+use zz_native_rt::cabi::{cvalue_to_string, zz_array_at, zz_array_len, zz_value_release, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 extern "C" {
@@ -32,27 +32,58 @@ extern "C" {
 pub(crate) fn pty_open(
     _interp: &mut Interp,
     _args: &mut Vec<Value>,
-    _span: Span,
+    span: Span,
 ) -> Result<Value, EvalError> {
-    let mut err: c_int = 0;
-    let cv = unsafe { zz_pty_open(CValue::unit(), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.pty.open: failed", _span));
+    let mut _err: std::ffi::c_int = 0;
+    let cv = unsafe { zz_pty_open(CValue::unit(), &mut _err) };
+    // `cv` is a Result variant: ZZ_RESULT_OK holds the [master_fd, slave_fd] array.
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let pair = cvalue_to_array_strings(cv, span)?;
+            if pair.len() == 2 {
+                Ok(Value::Result(Box::new(Ok(Value::Array(
+                    std::sync::Arc::new(vec![
+                        Value::Int(pair[0].parse::<i64>().unwrap_or(-1)),
+                        Value::Int(pair[1].parse::<i64>().unwrap_or(-1)),
+                    ]),
+                )))))
+            } else {
+                Err(EvalError::new(
+                    "std.pty.open: invalid result".to_string(),
+                    span,
+                ))
+            }
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Err(EvalError::new(
+                format!(
+                    "std.pty.open: failed: {}",
+                    cvalue_to_string(inner).unwrap_or_default()
+                ),
+                span,
+            ))
+        }
+        _ => Err(EvalError::new(
+            "std.pty.open: unexpected result".to_string(),
+            span,
+        )),
     }
-    // payload points to boxed (fd, path) string pair.
-    let pair = cvalue_to_string(cv).unwrap_or_default();
-    let parts: Vec<&str> = pair.splitn(2, '\0').collect();
-    if parts.len() == 2 {
-        Ok(Value::Array(std::sync::Arc::new(vec![
-            Value::Int(parts[0].parse::<i64>().unwrap_or(-1)),
-            Value::Str(parts[1].to_string().into()),
-        ])))
-    } else {
-        Err(EvalError::new(
-            "std.pty.open: invalid result".to_string(),
-            _span,
-        ))
+}
+
+fn cvalue_to_array_strings(cv: CValue, _span: Span) -> Result<Vec<String>, EvalError> {
+    let inner = unsafe { *(cv.payload as *mut CValue) };
+    let n = unsafe { zz_array_len(inner.as_array_ptr().unwrap_or(std::ptr::null_mut())) };
+    let mut out = Vec::with_capacity(n.min(1_000_000));
+    for i in 0..n.min(1_000_000) {
+        let mut err: c_int = 0;
+        let item = unsafe { zz_array_at(inner, i, &mut err) };
+        debug_assert_eq!(err, 0, "in-range array read must not set err");
+        let s = cvalue_to_string(item).unwrap_or_default();
+        unsafe { zz_value_release(item) };
+        out.push(s);
     }
+    Ok(out)
 }
 
 pub(crate) fn pty_read(
@@ -78,12 +109,26 @@ pub(crate) fn pty_read(
             ))
         }
     };
-    let mut err: c_int = 0;
-    let cv = unsafe { zz_pty_read(CValue::int(fd as i64), CValue::int(n as i64), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.pty.read: failed", span));
+    let mut _err: std::ffi::c_int = 0;
+    let cv = unsafe { zz_pty_read(CValue::int(fd as i64), CValue::int(n as i64), &mut _err) };
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            ))
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
+        _ => Err(EvalError::new(
+            "std.pty.read: unexpected result".to_string(),
+            span,
+        )),
     }
-    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn pty_write(
@@ -114,14 +159,29 @@ pub(crate) fn pty_write(
     let cv = unsafe {
         zz_pty_write(
             CValue::int(fd as i64),
-            zz_native_rt::cabi::cvalue_bytes(data),
+            zz_native_rt::cabi::cvalue_str(data),
             &mut err,
         )
     };
     if err != 0 {
         return Err(EvalError::new("std.pty.write: failed", span));
     }
-    Ok(Value::Int(cv.as_i64().unwrap_or(0)))
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Int(inner.as_i64().unwrap_or(0)))
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
+        _ => Err(EvalError::new(
+            "std.pty.write: unexpected result".to_string(),
+            span,
+        )),
+    }
 }
 
 pub(crate) fn pty_ptsname(
@@ -138,12 +198,26 @@ pub(crate) fn pty_ptsname(
             ))
         }
     };
-    let mut err: c_int = 0;
-    let cv = unsafe { zz_pty_ptsname(CValue::int(fd as i64), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.pty.ptsname: failed", span));
+    let mut _err: std::ffi::c_int = 0;
+    let cv = unsafe { zz_pty_ptsname(CValue::int(fd as i64), &mut _err) };
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            ))
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
+        _ => Err(EvalError::new(
+            "std.pty.ptsname: unexpected result".to_string(),
+            span,
+        )),
     }
-    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
 pub(crate) fn pty_grantpt(
@@ -160,12 +234,20 @@ pub(crate) fn pty_grantpt(
             ))
         }
     };
-    let mut err: c_int = 0;
-    let _cv = unsafe { zz_pty_grantpt(CValue::int(fd as i64), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.pty.grantpt: failed", span));
+    let cv = unsafe { zz_pty_grantpt(CValue::int(fd as i64), &mut 0) };
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => Ok(Value::Unit),
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
+        _ => Err(EvalError::new(
+            "std.pty.grantpt: unexpected result".to_string(),
+            span,
+        )),
     }
-    Ok(Value::Unit)
 }
 
 pub(crate) fn pty_unlockpt(
@@ -182,12 +264,20 @@ pub(crate) fn pty_unlockpt(
             ))
         }
     };
-    let mut err: c_int = 0;
-    let _cv = unsafe { zz_pty_unlockpt(CValue::int(fd as i64), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.pty.unlockpt: failed", span));
+    let cv = unsafe { zz_pty_unlockpt(CValue::int(fd as i64), &mut 0) };
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => Ok(Value::Unit),
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
+        _ => Err(EvalError::new(
+            "std.pty.unlockpt: unexpected result".to_string(),
+            span,
+        )),
     }
-    Ok(Value::Unit)
 }
 
 pub(crate) fn pty_set_winsz(
@@ -222,19 +312,27 @@ pub(crate) fn pty_set_winsz(
             ))
         }
     };
-    let mut err: c_int = 0;
-    let _cv = unsafe {
+    let cv = unsafe {
         zz_pty_set_winsz(
             CValue::int(fd as i64),
             CValue::int(cols),
             CValue::int(rows),
-            &mut err,
+            &mut 0,
         )
     };
-    if err != 0 {
-        return Err(EvalError::new("std.pty.set_winsz: failed", span));
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => Ok(Value::Unit),
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
+        _ => Err(EvalError::new(
+            "std.pty.set_winsz: unexpected result".to_string(),
+            span,
+        )),
     }
-    Ok(Value::Unit)
 }
 
 pub(crate) fn pty_isatty(
@@ -253,8 +351,11 @@ pub(crate) fn pty_isatty(
     };
     let mut err: c_int = 0;
     let cv = unsafe { zz_pty_isatty(CValue::int(fd as i64), &mut err) };
-    if err != 0 {
-        return Ok(Value::Bool(false));
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Bool(inner.as_i64().unwrap_or(0) != 0))
+        }
+        _ => Ok(Value::Bool(false)),
     }
-    Ok(Value::Bool(cv.payload != 0))
 }
