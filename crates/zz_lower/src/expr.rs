@@ -6778,7 +6778,10 @@ impl Lowerer {
                 subst.insert(p.name.name.clone(), a.clone());
             }
             let substituted = self.substitute_expr(ret_expr, &subst);
-            return Some(self.emit_expr(&substituted, names, out));
+            return Some(format!(
+                "zz_clone({})",
+                self.emit_expr(&substituted, names, out)
+            ));
         }
         // Multi-statement body: all preceding statements must be pure
         // (no calls with side effects, no match, no closures). Decl/assign
@@ -6807,7 +6810,10 @@ impl Lowerer {
             let substituted = self.substitute_stmt(stmt, &subst);
             self.emit_stmt(&substituted, names, &mut body_out, false);
         }
-        let ret_val = self.emit_expr(&substituted_ret, names, &mut body_out);
+        let ret_val = format!(
+            "zz_clone({})",
+            self.emit_expr(&substituted_ret, names, &mut body_out)
+        );
         names.pop_scope();
         body_out.push_str(&format!("    {ret_val};\n"));
         Some(format!("({{\n{body_out}}})"))
