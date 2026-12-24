@@ -1020,6 +1020,11 @@ e2e_success_test!(e2e_stdlib_io_print_types, "stdlib", "io_print_types.zz");
 e2e_success_test!(e2e_stdlib_io_expr_context, "stdlib", "io_expr_context.zz");
 e2e_success_test!(e2e_stdlib_io_variadic_args, "stdlib", "io_variadic_args.zz");
 e2e_success_test!(e2e_stdlib_io_mixed_types, "stdlib", "io_mixed_types.zz");
+e2e_success_test!(
+    e2e_stdlib_io_literal_escape,
+    "stdlib",
+    "io_literal_escape.zz"
+);
 e2e_success_test!(e2e_stdlib_envmod, "stdlib", "envmod.zz");
 e2e_success_test!(e2e_stdlib_time_ops, "stdlib", "time_ops.zz");
 e2e_success_test!(e2e_stdlib_fs_test, "stdlib", "fs_test.zz");

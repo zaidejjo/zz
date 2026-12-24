@@ -60,6 +60,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "io_expr_context.zz", false),
     ("stdlib", "io_variadic_args.zz", false),
     ("stdlib", "io_mixed_types.zz", false),
+    ("stdlib", "io_literal_escape.zz", false),
     ("stdlib", "selective_calls.zz", false),
     ("stdlib", "str_extended_test.zz", false),
     ("stdlib", "str_find_test.zz", true),

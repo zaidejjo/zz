@@ -5091,13 +5091,9 @@ impl Lowerer {
                 } else {
                     joined
                 };
-                // Escape for C string literal.
-                let escaped = final_str
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\r', "\\r")
-                    .replace('\t', "\\t");
+                // Escape for C string literal using the shared helper (handles
+                // all control characters via \\xNN hex escapes, not just \n \r \t).
+                let escaped = Self::c_escape(&final_str);
                 let result_var = names.fresh("__print_result");
                 let call =
                     format!("zz_call_native1(zz_io_stdout_write, zz_str_static(\"{escaped}\"))");
