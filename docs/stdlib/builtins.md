@@ -2,7 +2,7 @@
 
 | Function | Signature | Notes |
 |---|---|---|
-| `print` / `println` | `(...values: T) -> unit` | Variadic: prints every argument space-separated (`println()` prints only a newline). Unwrap one layer: `.ok(v)`/`.some(v)` print `v`, bare `.none` prints `none`. Bare `.err` aborts — `match` it. Bare fn value is a compile error. |
+| `print` / `println` | `(...values: T) -> unit` | Variadic: prints every argument space-separated (`println()` prints only a newline). Unwrap one layer: `.ok(v)`/`.some(v)` print `v`, bare `.none` prints `none`. Bare `.err` aborts — `match` it. Bare fn value is a compile error. **Call-site only:** bare-name `print(...)`/`println(...)` are variadic; first-class references (`let f := print`) bind to the 1-arg pure-ZZ body, so `f("a","b")` is an arity error. Use bare `print(...)` for variadic calls. `std.io.print`/`std.io.println` are not importable (`std.io` is not a registered module) and are 1-arg only. |
 | `input` | `(prompt: str) -> str` | Line from stdin. Prompt arg optional. |
 | `typeof` | `(v: T) -> str` | Name string: `"int"`, `"str"`, `"bytes"`, ... |
 | `str` | `(v: T) -> str` | Keeps wrappers (`.ok(1)` stays `".ok(1)"`, unlike `println`). |

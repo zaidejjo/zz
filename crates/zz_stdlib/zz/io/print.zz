@@ -1,3 +1,8 @@
+// Pure-ZZ 1-arg body for `print<T>(v: T)`. Bare-name calls with 0 or >=2
+// args are expanded to `__zz_io_print_args(...)` at the call site (VM,
+// AOT, tree-walker) for variadic behavior. First-class references
+// (`let f := print`) bind to this 1-arg body only — `f("a","b")` is an
+// arity error. Use bare `print(...)` for variadic calls.
 func print<T>(v: T) {
     __zz_io_stdout_write(__zz_io_format(v))
 }

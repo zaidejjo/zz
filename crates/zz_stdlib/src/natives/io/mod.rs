@@ -211,6 +211,11 @@ pub(crate) fn io_format(
 /// (via `__zz_io_format` semantics), join with `sep`, append `\n` when
 /// `newline` is true, and write the result to stdout exactly once. Any
 /// `.err` element throws before anything is written.
+///
+/// Not thread-safe: concurrent calls from multiple threads may interleave
+/// output on stdout. `ZZ` has threads (`task.spawn`), so external
+/// synchronization is required if you need atomic lines from concurrent
+/// `print`/`println` calls.
 pub(crate) fn io_print_args(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
