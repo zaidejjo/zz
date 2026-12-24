@@ -8,7 +8,10 @@
 
 use std::ffi::c_int;
 
-use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, zz_array_new, zz_array_push, CValue};
+use zz_native_rt::cabi::{
+    cvalue_str, cvalue_to_string, zz_array_at, zz_array_len, zz_array_new, zz_array_push,
+    zz_value_release, CValue,
+};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_int, expect_str};
@@ -68,24 +71,47 @@ pub(crate) fn process_run(
     match cv.tag {
         zz_native_rt::cabi::TAG_RESULT_OK => {
             let inner = unsafe { *(cv.payload as *mut CValue) };
-            let s = cvalue_to_string(inner).unwrap_or_default();
-            let parts: Vec<&str> = s.splitn(3, '\0').collect();
-            if parts.len() == 3 {
-                let st: i64 = parts[0].parse().unwrap_or(-1);
-                Ok(Value::Array(std::sync::Arc::new(vec![
-                    Value::Int(st),
-                    Value::Str(parts[1].to_string().into()),
-                    Value::Str(parts[2].to_string().into()),
-                ])))
-            } else {
-                Err(EvalError::new(
+            if inner.tag != zz_native_rt::cabi::TAG_ARRAY {
+                return Err(EvalError::new(
+                    "std.process.run: unexpected result type".to_string(),
+                    _span,
+                ));
+            }
+            let arr_ptr = inner
+                .as_array_ptr()
+                .ok_or_else(|| EvalError::new("std.process.run: null array", _span))?;
+            let n = unsafe { zz_array_len(arr_ptr) };
+            if n < 3 {
+                return Err(EvalError::new(
                     "std.process.run: invalid result".to_string(),
                     _span,
-                ))
+                ));
             }
+            let mut err: c_int = 0;
+            let st_item = unsafe { zz_array_at(inner, 0, &mut err) };
+            let out_item = unsafe { zz_array_at(inner, 1, &mut err) };
+            let err_item = unsafe { zz_array_at(inner, 2, &mut err) };
+            let st = st_item.as_i64().unwrap_or(-1);
+            let out = cvalue_to_string(out_item).unwrap_or_default();
+            let err_s = cvalue_to_string(err_item).unwrap_or_default();
+            unsafe {
+                zz_value_release(st_item);
+                zz_value_release(out_item);
+                zz_value_release(err_item);
+            }
+            Ok(Value::Result(Box::new(Ok(Value::Array(
+                std::sync::Arc::new(vec![
+                    Value::Int(st),
+                    Value::Str(std::sync::Arc::new(out)),
+                    Value::Str(std::sync::Arc::new(err_s)),
+                ]),
+            )))))
         }
         zz_native_rt::cabi::TAG_RESULT_ERR => {
-            Err(EvalError::new("std.process.run: failed".to_string(), _span))
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
         }
         _ => Err(EvalError::new(
             "std.process.run: unexpected result".to_string(),
@@ -151,26 +177,48 @@ pub(crate) fn process_run_with_env(
     match cv.tag {
         zz_native_rt::cabi::TAG_RESULT_OK => {
             let inner = unsafe { *(cv.payload as *mut CValue) };
-            let s = cvalue_to_string(inner).unwrap_or_default();
-            let parts: Vec<&str> = s.splitn(3, '\0').collect();
-            if parts.len() == 3 {
-                let st: i64 = parts[0].parse().unwrap_or(-1);
-                Ok(Value::Array(std::sync::Arc::new(vec![
-                    Value::Int(st),
-                    Value::Str(parts[1].to_string().into()),
-                    Value::Str(parts[2].to_string().into()),
-                ])))
-            } else {
-                Err(EvalError::new(
+            if inner.tag != zz_native_rt::cabi::TAG_ARRAY {
+                return Err(EvalError::new(
+                    "std.process.run_with_env: unexpected result type".to_string(),
+                    span,
+                ));
+            }
+            let arr_ptr = inner
+                .as_array_ptr()
+                .ok_or_else(|| EvalError::new("std.process.run_with_env: null array", span))?;
+            let n = unsafe { zz_array_len(arr_ptr) };
+            if n < 3 {
+                return Err(EvalError::new(
                     "std.process.run_with_env: invalid result".to_string(),
                     span,
-                ))
+                ));
             }
+            let mut err: c_int = 0;
+            let st_item = unsafe { zz_array_at(inner, 0, &mut err) };
+            let out_item = unsafe { zz_array_at(inner, 1, &mut err) };
+            let err_item = unsafe { zz_array_at(inner, 2, &mut err) };
+            let st = st_item.as_i64().unwrap_or(-1);
+            let out = cvalue_to_string(out_item).unwrap_or_default();
+            let err_s = cvalue_to_string(err_item).unwrap_or_default();
+            unsafe {
+                zz_value_release(st_item);
+                zz_value_release(out_item);
+                zz_value_release(err_item);
+            }
+            Ok(Value::Result(Box::new(Ok(Value::Array(
+                std::sync::Arc::new(vec![
+                    Value::Int(st),
+                    Value::Str(std::sync::Arc::new(out)),
+                    Value::Str(std::sync::Arc::new(err_s)),
+                ]),
+            )))))
         }
-        zz_native_rt::cabi::TAG_RESULT_ERR => Err(EvalError::new(
-            "std.process.run_with_env: failed".to_string(),
-            span,
-        )),
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
         _ => Err(EvalError::new(
             "std.process.run_with_env: unexpected result".to_string(),
             span,
@@ -209,15 +257,19 @@ pub(crate) fn process_spawn(
     match cv.tag {
         zz_native_rt::cabi::TAG_RESULT_OK => {
             let pid = unsafe { (*(cv.payload as *mut CValue)).payload as i64 };
-            Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
-                tag: "process".to_string(),
-                id: pid as u64,
-            })))
+            Ok(Value::Result(Box::new(Ok(Value::Opaque(Box::new(
+                zz_native_rt::Handle {
+                    tag: "process".to_string(),
+                    id: pid as u64,
+                },
+            ))))))
         }
-        zz_native_rt::cabi::TAG_RESULT_ERR => Err(EvalError::new(
-            "std.process.spawn: failed".to_string(),
-            _span,
-        )),
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
         _ => Err(EvalError::new(
             "std.process.spawn: unexpected result".to_string(),
             _span,
@@ -267,12 +319,14 @@ pub(crate) fn process_spawn_pty(
     match cv.tag {
         zz_native_rt::cabi::TAG_RESULT_OK => {
             let pid = unsafe { (*(cv.payload as *mut CValue)).payload as i64 };
-            Ok(Value::Int(pid))
+            Ok(Value::Result(Box::new(Ok(Value::Int(pid)))))
         }
-        zz_native_rt::cabi::TAG_RESULT_ERR => Err(EvalError::new(
-            "std.process.spawn_pty: failed".to_string(),
-            span,
-        )),
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
+        }
         _ => Err(EvalError::new(
             "std.process.spawn_pty: unexpected result".to_string(),
             span,
@@ -300,31 +354,47 @@ pub(crate) fn process_wait(
     match cv.tag {
         zz_native_rt::cabi::TAG_RESULT_OK => {
             let inner = unsafe { *(cv.payload as *mut CValue) };
-            let s = cvalue_to_string(inner).unwrap_or_default();
-            let parts: Vec<&str> = s.splitn(3, '\0').collect();
-            if parts.len() == 3 {
-                let st: i64 = parts[0].parse().unwrap_or(-1);
-                Ok(Value::Array(std::sync::Arc::new(vec![
-                    Value::Int(st),
-                    Value::Str(parts[1].to_string().into()),
-                    Value::Str(parts[2].to_string().into()),
-                ])))
-            } else {
-                Err(EvalError::new(
+            if inner.tag != zz_native_rt::cabi::TAG_ARRAY {
+                return Err(EvalError::new(
+                    "std.process.wait: unexpected result type".to_string(),
+                    span,
+                ));
+            }
+            let arr_ptr = inner
+                .as_array_ptr()
+                .ok_or_else(|| EvalError::new("std.process.wait: null array", span))?;
+            let n = unsafe { zz_array_len(arr_ptr) };
+            if n < 3 {
+                return Err(EvalError::new(
                     "std.process.wait: invalid result".to_string(),
                     span,
-                ))
+                ));
             }
+            let mut err: c_int = 0;
+            let st_item = unsafe { zz_array_at(inner, 0, &mut err) };
+            let out_item = unsafe { zz_array_at(inner, 1, &mut err) };
+            let err_item = unsafe { zz_array_at(inner, 2, &mut err) };
+            let st = st_item.as_i64().unwrap_or(-1);
+            let out = cvalue_to_string(out_item).unwrap_or_default();
+            let err_s = cvalue_to_string(err_item).unwrap_or_default();
+            unsafe {
+                zz_value_release(st_item);
+                zz_value_release(out_item);
+                zz_value_release(err_item);
+            }
+            Ok(Value::Result(Box::new(Ok(Value::Array(
+                std::sync::Arc::new(vec![
+                    Value::Int(st),
+                    Value::Str(std::sync::Arc::new(out)),
+                    Value::Str(std::sync::Arc::new(err_s)),
+                ]),
+            )))))
         }
         zz_native_rt::cabi::TAG_RESULT_ERR => {
             let inner = unsafe { *(cv.payload as *mut CValue) };
-            Err(EvalError::new(
-                format!(
-                    "std.process.wait: failed: {}",
-                    cvalue_to_string(inner).unwrap_or_default()
-                ),
-                span,
-            ))
+            Ok(Value::Result(Box::new(Err(Value::Str(
+                cvalue_to_string(inner).unwrap_or_default().into(),
+            )))))
         }
         _ => Err(EvalError::new(
             "std.process.wait: unexpected result".to_string(),
