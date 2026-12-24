@@ -139,11 +139,8 @@ fn cvalue_to_value(v: CValue) -> Value {
         }
         TAG_OPAQUE => {
             let (tag, _) =
-                lookup(v.payload as u64).unwrap_or_else(|| ("unknown".to_string(), Arc::new(())));
-            Value::Opaque(Box::new(zz_native_rt::Handle {
-                tag,
-                id: v.payload as u64,
-            }))
+                lookup(v.payload).unwrap_or_else(|| ("unknown".to_string(), Arc::new(())));
+            Value::Opaque(Box::new(zz_native_rt::Handle { tag, id: v.payload }))
         }
         TAG_RESULT_OK | TAG_RESULT_ERR => match cvalue_to_result(v) {
             Some(val) => val,
@@ -203,7 +200,7 @@ fn value_to_cvalue(v: &Value) -> CValue {
         Value::Opaque(h) => CValue {
             tag: TAG_OPAQUE,
             _pad: 0,
-            payload: h.id as u64,
+            payload: h.id,
         },
         Value::Result(r) => match &**r {
             Ok(v) => {
