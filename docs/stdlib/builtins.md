@@ -2,8 +2,8 @@
 
 | Function | Signature | Notes |
 |---|---|---|
-| `print` / `println` | `(...values: T) -> unit` | Variadic: prints every argument space-separated (`println()` prints only a newline). Unwrap one layer: `.ok(v)`/`.some(v)` print `v`, bare `.none` prints `none`. Bare `.err` aborts — `match` it. Bare fn value is a compile error. **Call-site only:** bare-name `print(...)`/`println(...)` are variadic; first-class references (`let f := print`) bind to the 1-arg pure-ZZ body, so `f("a","b")` is an arity error. Use bare `print(...)` for variadic calls. `std.io.print`/`std.io.println` are not importable (`std.io` is not a registered module) and are 1-arg only. |
-| `input` | `(prompt: str) -> str` | Line from stdin. Prompt arg optional. |
+| `print` / `println` | `(...values: T) -> unit` | Variadic: prints every argument space-separated (`println()` prints only a newline). Unwrap one layer: `.ok(v)`/`.some(v)` print `v`, bare `.none` prints `none`. Bare `.err` aborts — `match` it. Bare fn value is a compile error. **Call-site only:** bare-name `print(...)`/`println(...)` are variadic; first-class references (`let f := print`) bind to the 1-arg pure-ZZ body, so `f("a","b")` is an arity error. Use bare `print(...)` for variadic calls. `std.io.print`/`std.io.println` are not importable (`std.io` is not a registered module) and are 1-arg only. Bare `print`/`println`/`input` are builtins; a locally shadowed name (`print := 5`) shadows the builtin in that scope. A module-level `func print(...)` does override bare `print` (the checker resolves it to the namespaced function), so name it differently (e.g. `my_print`) if you want to keep the builtin. |
+| `input` | `(prompt: str) -> str` | Line from stdin. Takes exactly one prompt argument — `input()` is not valid (`print`/`println` are variadic; `input` is not). |
 | `typeof` | `(v: T) -> str` | Name string: `"int"`, `"str"`, `"bytes"`, ... |
 | `str` | `(v: T) -> str` | Keeps wrappers (`.ok(1)` stays `".ok(1)"`, unlike `println`). |
 | `int` | `(v: T) -> Option<int>` | Parse/convert; `.none` on failure. Use `??` fallback. |

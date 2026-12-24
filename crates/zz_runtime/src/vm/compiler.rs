@@ -5846,6 +5846,18 @@ impl Compiler {
                         // " ", newline)` at the call site. Args are already
                         // compiled on the stack by the loop above. 1-arg
                         // calls keep going through the pure-ZZ body.
+                        //
+                        // Only bare-name calls to `print`/`println` are
+                        // variadic. `resolve` returns a local `Slot` only
+                        // when a local binding shadows the name — those
+                        // calls fall through to normal resolution and
+                        // error appropriately (e.g. `print := 5;
+                        // print("a","b")` fails because `5` isn't callable).
+                        // Module-level `func print(...)` is resolved to a
+                        // namespaced `cname` (e.g. `main.print`) by the
+                        // checker, so `matches!(cname, "print" | "println")`
+                        // is false and the variadic path does not fire —
+                        // the user's function is called instead.
                         let is_variadic_print_call =
                             matches!(func_name.as_str(), "print" | "println")
                                 && (args.is_empty() && named.is_empty()

@@ -174,12 +174,9 @@ fn render_io_value(mut v: Value, span: Span) -> Result<String, EvalError> {
             },
             Value::Option(Some(inner)) => v = *inner,
             Value::Option(None) => return Ok("none".to_string()),
-            Value::Native(nf) => {
+            Value::Native(_nf) => {
                 let mut e = EvalError::new(
-                    format!(
-                        "cannot format function `{}`: call it with arguments",
-                        nf.name
-                    ),
+                    "cannot format function value: call it with arguments".to_string(),
                     span,
                 );
                 e.notes.push(

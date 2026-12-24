@@ -1516,14 +1516,14 @@ zz_value zz_io_print_args(zz_value arr, zz_value sep, zz_value newline, int *err
         if (item.tag == ZZ_OPTION_NONE) { sb_str(&sb, "none", 4); continue; }
         if (item.tag == ZZ_RESULT_ERR && item.payload) {
             zz_throw_printed_err(item.payload);
-            free(sb.buf); *err = 1; return zz_unit(); // unreachable: exits
+            /* zz_throw_printed_err exits the process; no cleanup needed */
         }
         if (item.tag == ZZ_NATIVE || item.tag == ZZ_FUNC) {
             fprintf(stderr, "error: cannot format function value: call it with arguments\n");
             fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
             fprintf(stderr, "zz: program failed\n");
             fflush(stderr);
-            free(sb.buf); exit(1);
+            exit(1);
         }
         char *s = zz_value_to_display_string(&item);
         sb_str(&sb, s, strlen(s));
