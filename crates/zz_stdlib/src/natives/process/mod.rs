@@ -8,7 +8,7 @@
 
 use std::ffi::c_int;
 
-use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, CValue};
+use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, zz_array_new, zz_array_push, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_int, expect_str};
@@ -26,28 +26,15 @@ extern "C" {
     fn zz_process_pid(_unit: CValue, err: *mut c_int) -> CValue;
 }
 
-/// Serialize a `Value` that should be an array of strings as a JSON array.
-/// Used to encode `argv` for the shared C process implementation.
-fn argv_to_json(argv: &Value, name: &str, span: Span) -> Result<String, EvalError> {
-    match argv {
-        Value::Array(items) => {
-            let strings: Vec<String> = items
-                .iter()
-                .map(|item| match item {
-                    Value::Str(s) => Ok((**s).clone()),
-                    other => Err(EvalError::new(
-                        format!("`{name}`: expected array of strings, found `{other}`"),
-                        span,
-                    )),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(serde_json::to_string(&strings).unwrap())
-        }
-        other => Err(EvalError::new(
-            format!("`{name}`: expected array of strings, found `{other}`"),
-            span,
-        )),
+/// Build a `CValue` `TAG_ARRAY` of strings from a `Vec<String>`.
+fn cvalue_str_vec(strings: &[String]) -> CValue {
+    // SAFETY: constructors are provided by the linked AOT program.
+    let arr = unsafe { zz_array_new() };
+    let ptr = arr.as_array_ptr().unwrap_or(std::ptr::null_mut());
+    for s in strings {
+        unsafe { zz_array_push(ptr, cvalue_str(s.as_bytes())) };
     }
+    arr
 }
 
 pub(crate) fn process_run(
@@ -57,29 +44,53 @@ pub(crate) fn process_run(
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.run")?;
     let argv = crate::natives::arg(args, 1, "std.process.run")?;
-    // Pass as JSON-encoded string in a single CValue for simplicity.
-    let argv_json = argv_to_json(argv, "std.process.run", _span)?;
-    let argv_cv = cvalue_str(argv_json.as_bytes());
+    let strings: Vec<String> = match argv {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Str(s) => Ok((**s).clone()),
+                other => Err(EvalError::new(
+                    format!("std.process.run: expected array of strings, found `{other:?}`"),
+                    _span,
+                )),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _other => {
+            return Err(EvalError::new(
+                "std.process.run: expected array of strings",
+                _span,
+            ))
+        }
+    };
+    let argv_cv = cvalue_str_vec(&strings);
     let mut err: c_int = 0;
     let cv = unsafe { zz_process_run(cvalue_str(cmd.as_bytes()), argv_cv, &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.process.run: failed", _span));
-    }
-    // payload points to boxed triple_value string.
-    let s = cvalue_to_string(cv).unwrap_or_default();
-    let parts: Vec<&str> = s.splitn(3, '\0').collect();
-    if parts.len() == 3 {
-        let st: i64 = parts[0].parse().unwrap_or(-1);
-        Ok(Value::Array(std::sync::Arc::new(vec![
-            Value::Int(st),
-            Value::Str(parts[1].to_string().into()),
-            Value::Str(parts[2].to_string().into()),
-        ])))
-    } else {
-        Err(EvalError::new(
-            "std.process.run: invalid result".to_string(),
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            let s = cvalue_to_string(inner).unwrap_or_default();
+            let parts: Vec<&str> = s.splitn(3, '\0').collect();
+            if parts.len() == 3 {
+                let st: i64 = parts[0].parse().unwrap_or(-1);
+                Ok(Value::Array(std::sync::Arc::new(vec![
+                    Value::Int(st),
+                    Value::Str(parts[1].to_string().into()),
+                    Value::Str(parts[2].to_string().into()),
+                ])))
+            } else {
+                Err(EvalError::new(
+                    "std.process.run: invalid result".to_string(),
+                    _span,
+                ))
+            }
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            Err(EvalError::new("std.process.run: failed".to_string(), _span))
+        }
+        _ => Err(EvalError::new(
+            "std.process.run: unexpected result".to_string(),
             _span,
-        ))
+        )),
     }
 }
 
@@ -90,9 +101,27 @@ pub(crate) fn process_run_with_env(
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.run_with_env")?;
     let argv = crate::natives::arg(args, 1, "std.process.run_with_env")?;
-    // Serialize argv before borrowing args again for env (arg() returns a
-    // reference tied to args, so the mutable borrow must end first).
-    let argv_json = argv_to_json(argv, "std.process.run_with_env", span)?;
+    let strings: Vec<String> = match argv {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Str(s) => Ok((**s).clone()),
+                other => Err(EvalError::new(
+                    format!(
+                        "std.process.run_with_env: expected array of strings, found `{other:?}`"
+                    ),
+                    span,
+                )),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _other => {
+            return Err(EvalError::new(
+                "std.process.run_with_env: expected array of strings",
+                span,
+            ))
+        }
+    };
+    let argv_cv = cvalue_str_vec(&strings);
     let env = crate::natives::arg(args, 2, "std.process.run_with_env")?;
     let mut overlays = Vec::with_capacity(0);
     if let Value::Array(items) = env {
@@ -110,33 +139,42 @@ pub(crate) fn process_run_with_env(
             }
         }
     }
-    let env_json = serde_json::to_string(&overlays).unwrap();
+    let env_cv = cvalue_str_vec(
+        &overlays
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>(),
+    );
     let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_process_run_with_env(
-            cvalue_str(cmd.as_bytes()),
-            cvalue_str(argv_json.as_bytes()),
-            cvalue_str(env_json.as_bytes()),
-            &mut err,
-        )
-    };
-    if err != 0 {
-        return Err(EvalError::new("std.process.run_with_env: failed", span));
-    }
-    let s = cvalue_to_string(cv).unwrap_or_default();
-    let parts: Vec<&str> = s.splitn(3, '\0').collect();
-    if parts.len() == 3 {
-        let st: i64 = parts[0].parse().unwrap_or(-1);
-        Ok(Value::Array(std::sync::Arc::new(vec![
-            Value::Int(st),
-            Value::Str(parts[1].to_string().into()),
-            Value::Str(parts[2].to_string().into()),
-        ])))
-    } else {
-        Err(EvalError::new(
-            "std.process.run_with_env: invalid result".to_string(),
+    let cv =
+        unsafe { zz_process_run_with_env(cvalue_str(cmd.as_bytes()), argv_cv, env_cv, &mut err) };
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            let s = cvalue_to_string(inner).unwrap_or_default();
+            let parts: Vec<&str> = s.splitn(3, '\0').collect();
+            if parts.len() == 3 {
+                let st: i64 = parts[0].parse().unwrap_or(-1);
+                Ok(Value::Array(std::sync::Arc::new(vec![
+                    Value::Int(st),
+                    Value::Str(parts[1].to_string().into()),
+                    Value::Str(parts[2].to_string().into()),
+                ])))
+            } else {
+                Err(EvalError::new(
+                    "std.process.run_with_env: invalid result".to_string(),
+                    span,
+                ))
+            }
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => Err(EvalError::new(
+            "std.process.run_with_env: failed".to_string(),
             span,
-        ))
+        )),
+        _ => Err(EvalError::new(
+            "std.process.run_with_env: unexpected result".to_string(),
+            span,
+        )),
     }
 }
 
@@ -147,23 +185,44 @@ pub(crate) fn process_spawn(
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.spawn")?;
     let argv = crate::natives::arg(args, 1, "std.process.spawn")?;
-    let argv_json = argv_to_json(argv, "std.process.spawn", _span)?;
-    let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_process_spawn(
-            cvalue_str(cmd.as_bytes()),
-            cvalue_str(argv_json.as_bytes()),
-            &mut err,
-        )
+    let strings: Vec<String> = match argv {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Str(s) => Ok((**s).clone()),
+                other => Err(EvalError::new(
+                    format!("std.process.spawn: expected array of strings, found `{other:?}`"),
+                    _span,
+                )),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _other => {
+            return Err(EvalError::new(
+                "std.process.spawn: expected array of strings",
+                _span,
+            ))
+        }
     };
-    if err != 0 {
-        return Err(EvalError::new("std.process.spawn: failed", _span));
+    let argv_cv = cvalue_str_vec(&strings);
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_process_spawn(cvalue_str(cmd.as_bytes()), argv_cv, &mut err) };
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let pid = unsafe { (*(cv.payload as *mut CValue)).payload as i64 };
+            Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
+                tag: "process".to_string(),
+                id: pid as u64,
+            })))
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => Err(EvalError::new(
+            "std.process.spawn: failed".to_string(),
+            _span,
+        )),
+        _ => Err(EvalError::new(
+            "std.process.spawn: unexpected result".to_string(),
+            _span,
+        )),
     }
-    let pid = unsafe { *(cv.payload as *mut u64) as i64 };
-    Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
-        tag: "process".to_string(),
-        id: pid as u64,
-    })))
 }
 
 pub(crate) fn process_spawn_pty(
@@ -173,9 +232,25 @@ pub(crate) fn process_spawn_pty(
 ) -> Result<Value, EvalError> {
     let cmd = expect_str(args, 0, "std.process.spawn_pty")?;
     let argv = crate::natives::arg(args, 1, "std.process.spawn_pty")?;
-    // Serialize argv before borrowing args again for slave_fd (arg() returns
-    // a reference tied to args, so the mutable borrow must end first).
-    let argv_json = argv_to_json(argv, "std.process.spawn_pty", span)?;
+    let strings: Vec<String> = match argv {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Str(s) => Ok((**s).clone()),
+                other => Err(EvalError::new(
+                    format!("std.process.spawn_pty: expected array of strings, found `{other:?}`"),
+                    span,
+                )),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _other => {
+            return Err(EvalError::new(
+                "std.process.spawn_pty: expected array of strings",
+                span,
+            ))
+        }
+    };
+    let argv_cv = cvalue_str_vec(&strings);
     let _slave_fd = match args.get(2) {
         Some(Value::Int(n)) => *n as i32,
         other => {
@@ -188,18 +263,21 @@ pub(crate) fn process_spawn_pty(
         }
     };
     let mut err: c_int = 0;
-    let cv = unsafe {
-        zz_process_spawn(
-            cvalue_str(cmd.as_bytes()),
-            cvalue_str(argv_json.as_bytes()),
-            &mut err,
-        )
-    };
-    if err != 0 {
-        return Err(EvalError::new("std.process.spawn_pty: failed", span));
+    let cv = unsafe { zz_process_spawn(cvalue_str(cmd.as_bytes()), argv_cv, &mut err) };
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let pid = unsafe { (*(cv.payload as *mut CValue)).payload as i64 };
+            Ok(Value::Int(pid))
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => Err(EvalError::new(
+            "std.process.spawn_pty: failed".to_string(),
+            span,
+        )),
+        _ => Err(EvalError::new(
+            "std.process.spawn_pty: unexpected result".to_string(),
+            span,
+        )),
     }
-    let pid = unsafe { *(cv.payload as *mut u64) as i64 };
-    Ok(Value::Int(pid))
 }
 
 pub(crate) fn process_wait(
@@ -219,23 +297,39 @@ pub(crate) fn process_wait(
     };
     let mut err: c_int = 0;
     let cv = unsafe { zz_process_wait(CValue::int(id as i64), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.process.wait: failed", span));
-    }
-    let s = cvalue_to_string(cv).unwrap_or_default();
-    let parts: Vec<&str> = s.splitn(3, '\0').collect();
-    if parts.len() == 3 {
-        let st: i64 = parts[0].parse().unwrap_or(-1);
-        Ok(Value::Array(std::sync::Arc::new(vec![
-            Value::Int(st),
-            Value::Str(parts[1].to_string().into()),
-            Value::Str(parts[2].to_string().into()),
-        ])))
-    } else {
-        Err(EvalError::new(
-            "std.process.wait: invalid result".to_string(),
+    match cv.tag {
+        zz_native_rt::cabi::TAG_RESULT_OK => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            let s = cvalue_to_string(inner).unwrap_or_default();
+            let parts: Vec<&str> = s.splitn(3, '\0').collect();
+            if parts.len() == 3 {
+                let st: i64 = parts[0].parse().unwrap_or(-1);
+                Ok(Value::Array(std::sync::Arc::new(vec![
+                    Value::Int(st),
+                    Value::Str(parts[1].to_string().into()),
+                    Value::Str(parts[2].to_string().into()),
+                ])))
+            } else {
+                Err(EvalError::new(
+                    "std.process.wait: invalid result".to_string(),
+                    span,
+                ))
+            }
+        }
+        zz_native_rt::cabi::TAG_RESULT_ERR => {
+            let inner = unsafe { *(cv.payload as *mut CValue) };
+            Err(EvalError::new(
+                format!(
+                    "std.process.wait: failed: {}",
+                    cvalue_to_string(inner).unwrap_or_default()
+                ),
+                span,
+            ))
+        }
+        _ => Err(EvalError::new(
+            "std.process.wait: unexpected result".to_string(),
             span,
-        ))
+        )),
     }
 }
 
