@@ -97,6 +97,13 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: io::io_format,
         },
     );
+    m.insert(
+        "__zz_io_print_args".into(),
+        NativeEntry {
+            arity: 3,
+            f: io::io_print_args,
+        },
+    );
     // Test assertions — top-level builtins available without import.
     // `assert(cond)` = arity 1; `assert(cond, msg)` not supported at VM level
     // (arity is fixed for natives). The 2-arg form is via `std.test.assert`
@@ -2469,7 +2476,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        437,
+        438,
         "natives registry count drifted; update this assertion"
     );
 

@@ -1453,6 +1453,51 @@ impl Interp {
                     }
                     return self.call(f, arg_vals, *span).map(Flow::Value);
                 }
+                // Variadic print/println: unshadowed calls with 0 or >=2
+                // args expand to `__zz_io_print_args([args...], " ",
+                // newline)` at the call site, preserving space-separated
+                // output and zero-arg newline. 1-arg calls keep going
+                // through the pure-ZZ body.
+                let callee_name = match callee.as_ref() {
+                    Expr::Ident { name, .. } => Some(name.as_str()),
+                    Expr::Path { parts, .. } if parts.len() == 1 => Some(parts[0].as_str()),
+                    _ => None,
+                };
+                let is_variadic_print_call = callee_name
+                    .is_some_and(|cn| matches!(cn, "print" | "println"))
+                    && (args.len() + named.len() == 0 || args.len() + named.len() >= 2)
+                    && callee_name.is_some_and(|cn| self.env.get(cn).is_none());
+                if is_variadic_print_call {
+                    let is_println = callee_name.unwrap() == "println";
+                    let mut arg_vals: Vec<Value> = Vec::with_capacity(args.len() + named.len());
+                    for a in args {
+                        arg_vals.push(self.eval(a)?.into_value()?);
+                    }
+                    for (_, v) in named {
+                        arg_vals.push(self.eval(v)?.into_value()?);
+                    }
+                    let arr = Value::Array(std::sync::Arc::new(arg_vals));
+                    let sep = Value::Str(String::from(" ").into());
+                    let newline = Value::Bool(is_println);
+                    let entry =
+                        self.natives
+                            .get("__zz_io_print_args")
+                            .copied()
+                            .ok_or_else(|| {
+                                EvalError::new(
+                                    "internal native __zz_io_print_args not found",
+                                    *span,
+                                )
+                            })?;
+                    let nf = Value::Native(Box::new(NativeFunc {
+                        name: "__zz_io_print_args".to_string(),
+                        arity: entry.arity,
+                    }));
+                    return self
+                        .call(nf, vec![arr, sep, newline], *span)
+                        .map(Flow::Value);
+                }
+
                 let f = self.eval(callee)?.into_value()?;
                 let mut arg_vals: Vec<Value> = Vec::with_capacity(args.len() + named.len());
                 for a in args {

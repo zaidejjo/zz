@@ -1489,6 +1489,55 @@ zz_value zz_io_format(zz_value v, int *err) {
     return zz_str_owned(s);
 }
 
+/// `__zz_io_print_args(arr, sep, newline)` — format every element of `arr`
+/// (unwrap `.ok`/`.some`, `.none` → `none`, `.err` → throw, functions →
+/// error), join with `sep`, append `\n` when `newline` is true, and write
+/// the result to stdout exactly once. Any `.err` element throws before
+/// anything is written, mirroring the Rust `io_print_args` native.
+zz_value zz_io_print_args(zz_value arr, zz_value sep, zz_value newline, int *err) {
+    if (arr.tag != ZZ_ARRAY || !arr.arr) { *err = 1; return zz_unit(); }
+    if (sep.tag != ZZ_STR || !sep.s) { *err = 1; return zz_unit(); }
+    const char *sep_s = zz_str_cptr(sep.s);
+    size_t sep_len = sep.s->len;
+    bool nl = newline.tag == ZZ_BOOL && newline.b;
+
+    size_t n = arr.arr->len;
+    SB sb = { NULL, 0, 0 };
+
+    for (size_t i = 0; i < n; i++) {
+        if (i > 0) sb_str(&sb, sep_s, sep_len);
+        zz_value item = arr.arr->items[i];
+        // Unwrap Ok/Some layers (mirrors `zz_io_format`).
+        for (;;) {
+            if (item.tag == ZZ_RESULT_OK && item.payload) { item = *item.payload; continue; }
+            if (item.tag == ZZ_OPTION_SOME && item.payload) { item = *item.payload; continue; }
+            break;
+        }
+        if (item.tag == ZZ_OPTION_NONE) { sb_str(&sb, "none", 4); continue; }
+        if (item.tag == ZZ_RESULT_ERR && item.payload) {
+            zz_throw_printed_err(item.payload);
+            free(sb.buf); *err = 1; return zz_unit(); // unreachable: exits
+        }
+        if (item.tag == ZZ_NATIVE || item.tag == ZZ_FUNC) {
+            fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+            fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+            fprintf(stderr, "zz: program failed\n");
+            fflush(stderr);
+            free(sb.buf); exit(1);
+        }
+        char *s = zz_value_to_display_string(&item);
+        sb_str(&sb, s, strlen(s));
+        free(s);
+    }
+    if (nl) sb_str(&sb, "\n", 1);
+
+    char *out = sb_take(&sb);
+    zz_value result = zz_str_owned(out); // takes ownership of `out`
+    zz_io_stdout_write(result, err);
+    zz_release(&result);
+    return zz_unit();
+}
+
 /// `time.now_ms()` — monotonic milliseconds since an arbitrary epoch,
 /// matching the stdlib native's behavior for elapsed-time measurements.
 /// The `zz_value` arg is ignored (native has zero zz-level arguments).

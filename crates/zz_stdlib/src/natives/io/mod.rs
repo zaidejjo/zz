@@ -162,17 +162,10 @@ pub(crate) fn io_stdin_read_line(
     }
 }
 
-/// `__zz_io_format(v)` — render a value for display: unwrap `.ok`/`.some`,
-/// print bare `.none` as `none`, keep `.err` as a throwable error.
-pub(crate) fn io_format(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let mut v = args
-        .first()
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for __zz_io_format", span))?;
+/// Render a single value for display: unwrap `.ok`/`.some`, print bare
+/// `.none` as `none`, keep `.err` as a throwable error, error on functions.
+/// Used by `__zz_io_format` and `__zz_io_print_args` so both engines agree.
+fn render_io_value(mut v: Value, span: Span) -> Result<String, EvalError> {
     loop {
         match v {
             Value::Result(r) => match *r {
@@ -180,7 +173,7 @@ pub(crate) fn io_format(
                 Err(e) => return Err(err_to_throw(&e.to_string(), span)),
             },
             Value::Option(Some(inner)) => v = *inner,
-            Value::Option(None) => return Ok(Value::Str("none".to_string().into())),
+            Value::Option(None) => return Ok("none".to_string()),
             Value::Native(nf) => {
                 let mut e = EvalError::new(
                     format!(
@@ -194,7 +187,101 @@ pub(crate) fn io_format(
                 );
                 return Err(e);
             }
-            other => return Ok(Value::Str(other.to_display_string().into())),
+            other => return Ok(other.to_display_string()),
         }
     }
+}
+
+/// `__zz_io_format(v)` — render a value for display: unwrap `.ok`/`.some`,
+/// print bare `.none` as `none`, keep `.err` as a throwable error.
+pub(crate) fn io_format(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for __zz_io_format", span))?;
+    let s = render_io_value(v, span)?;
+    Ok(Value::Str(s.into()))
+}
+
+/// `__zz_io_print_args(arr, sep, newline)` — format every element of `arr`
+/// (via `__zz_io_format` semantics), join with `sep`, append `\n` when
+/// `newline` is true, and write the result to stdout exactly once. Any
+/// `.err` element throws before anything is written.
+pub(crate) fn io_print_args(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let arr = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing array argument for __zz_io_print_args", span))?;
+    let sep = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing separator argument for __zz_io_print_args", span))?;
+    let newline = args
+        .get(2)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing newline flag for __zz_io_print_args", span))?;
+
+    let items = match &arr {
+        Value::Array(items) => items.iter().cloned().collect::<Vec<_>>(),
+        other => {
+            return Err(EvalError::new(
+                format!("__zz_io_print_args: expected array, got `{other}`"),
+                span,
+            ))
+        }
+    };
+    let sep_str = match &sep {
+        Value::Str(s) => s.to_string(),
+        other => {
+            return Err(EvalError::new(
+                format!("__zz_io_print_args: expected string separator, got `{other}`"),
+                span,
+            ))
+        }
+    };
+    let newline_flag = match &newline {
+        Value::Bool(b) => *b,
+        other => {
+            return Err(EvalError::new(
+                format!("__zz_io_print_args: expected bool newline flag, got `{other}`"),
+                span,
+            ))
+        }
+    };
+
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(&sep_str);
+        }
+        // Format every element before writing anything: a `.err` element
+        // throws here, so no partial output reaches stdout.
+        out.push_str(&render_io_value(item.clone(), span)?);
+    }
+    if newline_flag {
+        out.push('\n');
+    }
+
+    // Write once to stdout (or the per-test capture buffer).
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&out);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(out.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
+    }
+    Ok(Value::Unit)
 }

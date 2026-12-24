@@ -168,6 +168,20 @@ pub fn build() -> HashMap<String, FuncSig> {
         "__zz_io_format".into(),
         sig_t(vec![("v", Type::Named("T".to_string()))], Type::Str),
     );
+    // `__zz_io_print_args(arr, sep, newline)` — internal variadic print
+    // helper used by call-site expansion of `print`/`println`. Not part of
+    // the public `std.io` API; `__`-prefixed.
+    m.insert(
+        "__zz_io_print_args".into(),
+        sig_t(
+            vec![
+                ("arr", Type::Array(Box::new(Type::Named("T".to_string())))),
+                ("sep", Type::Str),
+                ("newline", Type::Bool),
+            ],
+            Type::Unit,
+        ),
+    );
 
     // Range and iterator builtins
     let range_t = Type::Range(Box::new(Type::Int));

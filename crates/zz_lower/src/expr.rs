@@ -5059,6 +5059,47 @@ impl Lowerer {
             }
         };
 
+        // Variadic print/println: unshadowed calls with 0 or >=2 args
+        // expand to `__zz_io_print_args([args...], " ", newline)` at the
+        // call site, preserving space-separated output and zero-arg newline.
+        // 1-arg calls keep going through the pure-ZZ body.
+        let is_variadic_print_call = matches!(cname.as_str(), "print" | "println")
+            && (ordered_args.is_empty() || ordered_args.len() >= 2)
+            && names.lookup(cname.as_str()).is_none();
+        if is_variadic_print_call {
+            let is_println = cname == "println";
+            let arr_var = names.fresh("__print_args");
+            let ctor = match self.arena_for(callee.span()) {
+                Some(arena) => {
+                    format!("zz_array_new_arena_sized(&{arena}, {})", ordered_args.len())
+                }
+                None => "zz_array_new()".to_string(),
+            };
+            out.push_str(&format!("    zz_value {arr_var} = {ctor};\n"));
+            for a in ordered_args {
+                self.append_container_item(&arr_var, a, names, out);
+            }
+            let sep_var = names.fresh("__print_sep");
+            out.push_str(&format!("    zz_value {sep_var} = zz_str_static(\" \");\n"));
+            let nl_var = names.fresh("__print_nl");
+            out.push_str(&format!(
+                "    zz_value {nl_var} = zz_bool({});\n",
+                if is_println { 1 } else { 0 }
+            ));
+            let call = format!("zz_call_native3(zz_io_print_args, {arr_var}, {sep_var}, {nl_var})");
+            if *self.void_context.borrow() {
+                out.push_str(&format!(
+                    "    {{ int _e = 0; {call}; zz_release(&{arr_var}); zz_release(&{sep_var}); zz_release(&{nl_var}); }}\n"
+                ));
+                return "zz_unit()".to_string();
+            } else {
+                out.push_str(&format!(
+                    "    {{ int _e = 0; zz_value __print_result = {call}; zz_release(&{arr_var}); zz_release(&{sep_var}); zz_release(&{nl_var}); }}\n"
+                ));
+                return "__print_result".to_string();
+            }
+        }
+
         // Plugin `extern "C"` call: direct C invocation with unboxed
         // scalars, bypassing the zz_value calling convention. Only for
         // bare-name calls (externs have no receivers); anything

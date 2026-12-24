@@ -5841,6 +5841,26 @@ impl Compiler {
                         if is_input {
                             self.emit_const(Value::Str(String::new().into()));
                         }
+                        // Variadic print/println: unshadowed calls with 0
+                        // or >=2 args expand to `__zz_io_print_args([args],
+                        // " ", newline)` at the call site. Args are already
+                        // compiled on the stack by the loop above. 1-arg
+                        // calls keep going through the pure-ZZ body.
+                        let is_variadic_print_call =
+                            matches!(func_name.as_str(), "print" | "println")
+                                && (args.is_empty() || args.len() >= 2)
+                                && !matches!(self.resolve(&parts[0]), Resolved::Slot(_));
+                        if is_variadic_print_call {
+                            self.emit(Op::MakeArray(args.len() as u16));
+                            self.emit_const(Value::Str(String::from(" ").into()));
+                            self.emit_const(Value::Bool(matches!(func_name.as_str(), "println")));
+                            self.emit(Op::CallNative {
+                                name: "__zz_io_print_args".into(),
+                                argc: 3,
+                                span: *span,
+                            });
+                            return;
+                        }
                         // (db calls already emitted above — skip so we don't
                         // emit a second call op.)
                         if is_db_call || is_module_db_call {
@@ -6080,6 +6100,34 @@ impl Compiler {
                         args.len() + named.len()
                     };
 
+                    // Variadic print/println: unshadowed calls with 0 or
+                    // >=2 args expand to `__zz_io_print_args([args],
+                    // " ", newline)` at the call site. Do not compile the
+                    // callee — call the internal native directly. 1-arg
+                    // calls keep going through the pure-ZZ body.
+                    let is_variadic_print_call = callee_name
+                        .is_some_and(|cn| matches!(cn, "print" | "println"))
+                        && (args.is_empty() && named.is_empty() || args.len() + named.len() >= 2)
+                        && callee_name
+                            .is_some_and(|cn| !matches!(self.resolve(cn), Resolved::Slot(_)));
+                    if is_variadic_print_call {
+                        for a in args {
+                            self.compile_expr(a);
+                        }
+                        for (_, val) in named {
+                            self.compile_expr(val);
+                        }
+                        let total = args.len() + named.len();
+                        self.emit(Op::MakeArray(total as u16));
+                        self.emit_const(Value::Str(String::from(" ").into()));
+                        self.emit_const(Value::Bool(callee_name.is_some_and(|cn| cn == "println")));
+                        self.emit(Op::CallNative {
+                            name: "__zz_io_print_args".into(),
+                            argc: 3,
+                            span: *span,
+                        });
+                        return;
+                    }
                     if direct_native.is_none() {
                         self.compile_expr(callee);
                     }
