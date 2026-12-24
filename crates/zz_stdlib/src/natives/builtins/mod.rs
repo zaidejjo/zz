@@ -2,10 +2,11 @@ use std::ffi::c_int;
 
 use zz_native_rt::cabi::{
     cvalue_bool, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, zz_array_at, zz_array_len,
-    zz_value_release, CValue, TAG_ARRAY, TAG_BOOL, TAG_BYTES, TAG_FLOAT, TAG_INT, TAG_OPTION_NONE,
-    TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
+    zz_array_new, zz_array_push, zz_dict_entries, zz_dict_new_exported, zz_dict_set_exported,
+    zz_value_release, CValue, TAG_ARRAY, TAG_BOOL, TAG_BYTES, TAG_DICT, TAG_FLOAT, TAG_INT,
+    TAG_OPTION_NONE, TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
 };
-use zz_runtime::{EvalError, Interp, Span, Value};
+use zz_runtime::{DictData, EvalError, Interp, ObjectValue, Span, Value};
 
 extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth
@@ -84,6 +85,41 @@ fn cvalue_to_value(v: CValue) -> Value {
             }
             Value::Array(std::sync::Arc::new(out))
         }
+        TAG_DICT => {
+            let mut err: c_int = 0;
+            let entries_cv = unsafe { zz_dict_entries(v, &mut err) };
+            if err != 0 {
+                return Value::Option(None);
+            }
+            let Some(ptr) = entries_cv.as_array_ptr() else {
+                return Value::Option(None);
+            };
+            let n = unsafe { zz_array_len(ptr) };
+            let mut out = Vec::with_capacity(n.min(1_000_000));
+            for i in 0..n.min(1_000_000) {
+                let mut err: c_int = 0;
+                let pair = unsafe { zz_array_at(entries_cv, i, &mut err) };
+                debug_assert_eq!(err, 0, "in-range array read must not set err");
+                // pair is a TAG_ARRAY of [key, value]
+                let Some(pair_ptr) = pair.as_array_ptr() else {
+                    unsafe { zz_value_release(pair) };
+                    continue;
+                };
+                let pair_n = unsafe { zz_array_len(pair_ptr) };
+                if pair_n < 2 {
+                    unsafe { zz_value_release(pair) };
+                    continue;
+                }
+                let key = unsafe { zz_array_at(pair, 0, &mut err) };
+                let val = unsafe { zz_array_at(pair, 1, &mut err) };
+                out.push((cvalue_to_value(key), cvalue_to_value(val)));
+                unsafe { zz_value_release(key) };
+                unsafe { zz_value_release(val) };
+                unsafe { zz_value_release(pair) };
+            }
+            unsafe { zz_value_release(entries_cv) };
+            Value::Dict(std::sync::Arc::new(zz_runtime::DictData::from_entries(out)))
+        }
         TAG_BYTES => Value::Bytes(Box::new(zz_runtime::BytesData::from_vec(
             zz_native_rt::cabi::cvalue_to_bytes(v).unwrap_or_default(),
         ))),
@@ -110,6 +146,28 @@ fn value_to_cvalue(v: &Value) -> CValue {
         Value::Str(s) => cvalue_str(s.as_bytes()),
         Value::Bytes(_) => CValue {
             tag: TAG_BYTES,
+            _pad: 0,
+            payload: 0,
+        },
+        Value::Array(items) => {
+            // SAFETY: constructors are provided by the linked AOT program.
+            let arr = unsafe { zz_array_new() };
+            let ptr = arr.as_array_ptr().unwrap_or(std::ptr::null_mut());
+            for item in items.iter() {
+                unsafe { zz_array_push(ptr, value_to_cvalue(item)) };
+            }
+            arr
+        }
+        Value::Dict(entries) => {
+            // SAFETY: constructors are provided by the linked AOT program.
+            let dict = unsafe { zz_dict_new_exported() };
+            for (k, v) in entries.iter() {
+                unsafe { zz_dict_set_exported(dict, value_to_cvalue(k), value_to_cvalue(v)) };
+            }
+            dict
+        }
+        Value::FlatArray(_) => CValue {
+            tag: TAG_OPTION_NONE,
             _pad: 0,
             payload: 0,
         },
@@ -224,12 +282,58 @@ pub(crate) fn clone_fn(
         .first()
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument for clone", span))?;
+    // Objects (structs) are deep-cloned natively in Rust to avoid the
+    // complexity of round-tripping through C object representation.
+    // Arrays and dicts go through the C path (zz_clone_deep) which handles
+    // them correctly, matching AOT behavior.
+    if let Value::Object(obj) = &v {
+        let cloned_fields: Vec<(std::sync::Arc<str>, Value)> = obj
+            .fields
+            .iter()
+            .map(|(k, field_val)| (k.clone(), deep_clone_value(field_val)))
+            .collect();
+        return Ok(Value::Object(std::sync::Arc::new(ObjectValue {
+            name: obj.name.clone(),
+            fields: cloned_fields,
+        })));
+    }
     let mut err: c_int = 0;
     let cv = unsafe { zz_clone_deep(value_to_cvalue(&v), &mut err) };
     if err != 0 {
         return Err(EvalError::new("clone: failed", span));
     }
     Ok(cvalue_to_value(cv))
+}
+
+/// Deep-clone a `Value` recursively, producing a fully independent copy.
+/// Used for cloning objects (structs) whose fields may contain arrays,
+/// dicts, or nested objects.
+fn deep_clone_value(v: &Value) -> Value {
+    match v {
+        Value::Array(items) => {
+            let cloned: Vec<Value> = items.iter().map(deep_clone_value).collect();
+            Value::Array(std::sync::Arc::new(cloned))
+        }
+        Value::Dict(entries) => {
+            let cloned: Vec<(Value, Value)> = entries
+                .iter()
+                .map(|(k, v)| (deep_clone_value(k), deep_clone_value(v)))
+                .collect();
+            Value::Dict(std::sync::Arc::new(DictData::from_entries(cloned)))
+        }
+        Value::Object(obj) => {
+            let cloned_fields: Vec<(std::sync::Arc<str>, Value)> = obj
+                .fields
+                .iter()
+                .map(|(k, field_val)| (k.clone(), deep_clone_value(field_val)))
+                .collect();
+            Value::Object(std::sync::Arc::new(ObjectValue {
+                name: obj.name.clone(),
+                fields: cloned_fields,
+            }))
+        }
+        _ => v.clone(),
+    }
 }
 
 /// `weak(v) -> weak`.

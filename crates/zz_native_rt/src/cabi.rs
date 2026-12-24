@@ -157,6 +157,10 @@ extern "C" {
     pub fn zz_dict_get_val(d: CValue, key: CValue, err: *mut c_int) -> CValue;
     /// Return dict entries as an array of [key, value] pairs (external symbol).
     pub fn zz_dict_entries(d: CValue, err: *mut c_int) -> CValue;
+    /// Create a new empty dict (exported for FFI).
+    pub fn zz_dict_new_exported() -> CValue;
+    /// Set a key-value pair on a dict (exported for FFI).
+    pub fn zz_dict_set_exported(dict: CValue, key: CValue, val: CValue) -> CValue;
     /// Current time in ms (core.c-only symbol).
     pub fn zz_time_now_ms(unused: CValue, err: *mut c_int) -> CValue;
     /// Sleep for ms (core.c-only symbol).
