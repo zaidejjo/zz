@@ -5009,8 +5009,12 @@ impl Lowerer {
         // `print`/`println` are variadic (#713): named values are ordinary
         // extra arguments, never reordered into a fixed parameter list.
         let variadic_print = matches!(cname.as_str(), "print" | "println");
+        // Named args are rejected by the checker for print/println ("does not
+        // take named arguments"), so they never reach this point. Keep
+        // ordered_args to positional args only; named-arg chaining would be
+        // dead code.
         let ordered_args: Vec<&Expr> = if variadic_print {
-            args.iter().chain(named.iter().map(|(_, v)| v)).collect()
+            args.iter().collect()
         } else {
             // Look up the function signature for slot-based arg ordering.
             // This handles both named args AND default values.
@@ -5068,6 +5072,7 @@ impl Lowerer {
             && names.lookup(cname.as_str()).is_none();
         if is_variadic_print_call {
             let is_println = cname == "println";
+            let result_var = names.fresh("__print_result");
             let arr_var = names.fresh("__print_args");
             let ctor = match self.arena_for(callee.span()) {
                 Some(arena) => {
@@ -5093,10 +5098,14 @@ impl Lowerer {
                 ));
                 return "zz_unit()".to_string();
             } else {
+                // Declare the result outside the block so it remains in scope
+                // for the `return` statement below (GNU statement expressions
+                // are not portable to MSVC, so we hoist instead).
+                out.push_str(&format!("    zz_value {result_var};\n"));
                 out.push_str(&format!(
-                    "    {{ int _e = 0; zz_value __print_result = {call}; zz_release(&{arr_var}); zz_release(&{sep_var}); zz_release(&{nl_var}); }}\n"
+                    "    {{ int _e = 0; {result_var} = {call}; zz_release(&{arr_var}); zz_release(&{sep_var}); zz_release(&{nl_var}); }}\n"
                 ));
-                return "__print_result".to_string();
+                return result_var.to_string();
             }
         }
 

@@ -5848,7 +5848,8 @@ impl Compiler {
                         // calls keep going through the pure-ZZ body.
                         let is_variadic_print_call =
                             matches!(func_name.as_str(), "print" | "println")
-                                && (args.is_empty() || args.len() >= 2)
+                                && (args.is_empty() && named.is_empty()
+                                    || args.len() + named.len() >= 2)
                                 && !matches!(self.resolve(&parts[0]), Resolved::Slot(_));
                         if is_variadic_print_call {
                             self.emit(Op::MakeArray(args.len() as u16));
