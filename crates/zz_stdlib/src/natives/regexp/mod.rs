@@ -7,8 +7,12 @@
 //! dispatch.
 
 use std::ffi::c_int;
+use std::sync::Arc;
 
-use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, zz_vbox_release, CValue};
+use zz_native_rt::cabi::{
+    cvalue_str, cvalue_to_string, zz_array_at, zz_array_len, zz_value_release, zz_vbox_release,
+    CValue,
+};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_str};
@@ -35,19 +39,20 @@ pub(crate) fn regexp_compile(
     let mut err: c_int = 0;
     let cv = unsafe { zz_regexp_compile(cvalue_str(pat.as_bytes()), &mut err) };
     if err != 0 {
-        return Err(EvalError::new(
-            "std.regexp.compile: invalid pattern".to_string(),
-            _span,
-        ));
+        return Ok(Value::Result(Box::new(Err(Value::Str(
+            std::sync::Arc::new("std.regexp.compile: invalid pattern".to_string()),
+        )))));
     }
-    // payload points to boxed u64 handle id.
-    let id = unsafe { *(cv.payload as *mut u64) };
+    // payload points to a boxed CValue holding the u64 handle id (from zz_variant_ok).
+    let id = unsafe { (*(cv.payload as *mut CValue)).payload as u64 };
     // SAFETY: balances the boxed variant inner value.
     unsafe { zz_vbox_release(cv.payload as *mut CValue) };
-    Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
-        tag: "regexp".to_string(),
-        id,
-    })))
+    Ok(Value::Result(Box::new(Ok(Value::Opaque(Box::new(
+        zz_native_rt::Handle {
+            tag: "regexp".to_string(),
+            id,
+        },
+    ))))))
 }
 
 pub(crate) fn regexp_is_match(
@@ -130,7 +135,17 @@ pub(crate) fn regexp_captures(
         ));
     }
     // captures returns an array of strings.
-    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+    let n = unsafe { zz_array_len(cv.as_array_ptr().expect("captures returned non-array")) };
+    let mut out = Vec::with_capacity(n.min(1_000_000));
+    for i in 0..n.min(1_000_000) {
+        let mut err: c_int = 0;
+        let item = unsafe { zz_array_at(cv, i, &mut err) };
+        debug_assert_eq!(err, 0, "in-range array read must not set err");
+        let s = cvalue_to_string(item).unwrap_or_default();
+        unsafe { zz_value_release(item) };
+        out.push(Value::Str(Arc::new(s)));
+    }
+    Ok(Value::Array(Arc::new(out)))
 }
 
 fn expect_regexp(
