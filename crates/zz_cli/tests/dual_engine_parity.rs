@@ -1688,6 +1688,11 @@ parity_strict!(
     "stdlib",
     "io_literal_escape.zz"
 );
+parity_strict!(
+    parity_stdlib_io_user_print_override_ok,
+    "stdlib",
+    "io_user_print_override_ok.zz"
+);
 parity_strict!(parity_stdlib_envmod, "stdlib", "envmod.zz");
 parity_strict!(parity_stdlib_env_test, "stdlib", "env_test.zz");
 parity_strict!(

@@ -61,6 +61,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "io_variadic_args.zz", false),
     ("stdlib", "io_mixed_types.zz", false),
     ("stdlib", "io_literal_escape.zz", false),
+    ("stdlib", "io_user_print_override_ok.zz", false),
     ("stdlib", "selective_calls.zz", false),
     ("stdlib", "str_extended_test.zz", false),
     ("stdlib", "str_find_test.zz", true),
@@ -541,5 +542,9 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     (
         "stdlib/io_std_spelling.zz",
         "error fixture: std.io.print is 1-arg only (known inconsistency)",
+    ),
+    (
+        "stdlib/io_user_print_override.zz",
+        "error fixture: module-level func print overrides bare print for all arities",
     ),
 ];

@@ -1,0 +1,9 @@
+// features: print, string-literal
+// E2E: module-level func print overrides bare print for ALL arities
+func print(a: str, b: str) {
+    println("USER_PRINT:", a, b)
+}
+print("a", "b")
+print("a")
+print("a", "b", "c")
+print()

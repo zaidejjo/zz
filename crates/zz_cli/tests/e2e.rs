@@ -1021,6 +1021,11 @@ e2e_success_test!(e2e_stdlib_io_expr_context, "stdlib", "io_expr_context.zz");
 e2e_success_test!(e2e_stdlib_io_variadic_args, "stdlib", "io_variadic_args.zz");
 e2e_success_test!(e2e_stdlib_io_mixed_types, "stdlib", "io_mixed_types.zz");
 e2e_success_test!(
+    e2e_stdlib_io_user_print_override_ok,
+    "stdlib",
+    "io_user_print_override_ok.zz"
+);
+e2e_success_test!(
     e2e_stdlib_io_literal_escape,
     "stdlib",
     "io_literal_escape.zz"
@@ -1713,6 +1718,22 @@ fn e2e_stdlib_io_std_spelling() {
     assert!(
         stderr.contains("error"),
         "std.io.print fixture should produce diagnostics.\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn e2e_stdlib_io_user_print_override() {
+    let fixtures = fixtures_dir();
+    let path = fixtures.join("stdlib").join("io_user_print_override.zz");
+    assert!(path.exists(), "fixture not found: {}", path.display());
+    let (exit, _, stderr) = run_zz(&path);
+    assert_ne!(
+        exit, 0,
+        "user print override fixture should fail but exited 0.\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("error"),
+        "user print override fixture should produce diagnostics.\nstderr:\n{stderr}"
     );
 }
 e2e_error_test!(e2e_err_suggest_member_typo, "suggest_member_typo.zz");

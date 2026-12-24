@@ -1,0 +1,7 @@
+// features: print, string-literal
+// E2E: module-level func print(a, b) succeeds for 2-arg calls
+func print(a: str, b: str) {
+    println("USER_PRINT:", a, b)
+}
+print("a", "b")
+println("io_user_print_override_ok")
