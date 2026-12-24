@@ -186,6 +186,27 @@ fn value_to_cvalue(v: &Value) -> CValue {
             _pad: 0,
             payload: h.id as u64,
         },
+        Value::Result(r) => match &**r {
+            Ok(v) => {
+                let inner_cv = value_to_cvalue(v);
+                CValue {
+                    tag: TAG_RESULT_OK,
+                    _pad: 0,
+                    payload: Box::into_raw(Box::new(inner_cv)) as u64,
+                }
+            }
+            Err(e) => {
+                let inner_cv: CValue = match e {
+                    Value::Str(s) => cvalue_str(s.as_bytes()),
+                    other => cvalue_str(other.to_display_string().as_bytes()),
+                };
+                CValue {
+                    tag: TAG_RESULT_ERR,
+                    _pad: 0,
+                    payload: Box::into_raw(Box::new(inner_cv)) as u64,
+                }
+            }
+        },
         _ => CValue {
             tag: TAG_OPTION_NONE,
             _pad: 0,
