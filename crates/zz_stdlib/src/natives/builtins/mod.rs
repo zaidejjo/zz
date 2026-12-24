@@ -215,7 +215,6 @@ pub(crate) fn conv_str(
     Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
 }
 
-/// `int(v) -> Option[int]`.
 pub(crate) fn conv_int(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -230,9 +229,20 @@ pub(crate) fn conv_int(
     if err != 0 {
         return Err(EvalError::new("int: failed", span));
     }
-    match cvalue_to_result(cv) {
-        Some(val) => Ok(val),
-        None => Ok(Value::Option(None)),
+    match cv.tag {
+        TAG_OPTION_SOME => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                Ok(Value::Option(None))
+            } else {
+                let inner = unsafe { inner_ptr.read_unaligned() };
+                let val = cvalue_to_value(inner);
+                unsafe { zz_value_release(inner) };
+                Ok(Value::Option(Some(Box::new(val))))
+            }
+        }
+        TAG_OPTION_NONE => Ok(Value::Option(None)),
+        _ => Ok(Value::Option(None)),
     }
 }
 
