@@ -1,20 +1,20 @@
 first module that broke: <path> <path>
 
-error: Z0025: duplicate definition of type alias `alias_dup.Tokens`
+error: Z0025: duplicate definition of `duplicate definition of type alias `alias_dup.Tokens``
 
 --> <path>
 |
 4 | type Tokens = [int]
 | ^^^^^^^^^^^^^^^^^^^
 
-error: Z0025: previous definition here
+error: Z0025: duplicate definition of `previous definition here`
 
 --> <path>
 |
 3 | type Tokens = [str]
 | ^^^^^^^^^^^^^^^^^^^
 
-warning: unused type alias `alias_dup.Tokens`, consider prefixing with `_alias_dup.Tokens` or removing it
+warning: Z0044: unused type alias `alias_dup.Tokens`, consider prefixing with `_alias_dup.Tokens` or removing it
 
 = type alias is never referenced
 zz: 1 file(s) failed type-check

@@ -1,0 +1,10 @@
+first module that broke: <path> <path>
+
+error: Z0037: unused variable `x` is never read, consider prefixing with `_x`
+
+--> <path>
+|
+4 | x := 1
+| ^ help: rename to ``_x``
+
+zz: 1 file(s) failed type-check
