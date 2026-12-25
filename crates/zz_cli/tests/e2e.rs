@@ -1357,7 +1357,6 @@ e2e_success_test!(
     "range_display_test.zz"
 );
 e2e_success_test!(e2e_stdlib_input_chained, "stdlib", "input_chained.zz");
-e2e_success_test!(e2e_stdlib_read_line_test, "stdlib", "read_line_test.zz");
 e2e_success_test!(e2e_stdlib_http_client_test, "stdlib", "http_client_test.zz");
 e2e_success_test!(e2e_stdlib_http_server_test, "stdlib", "http_server_test.zz");
 e2e_success_test!(
@@ -2651,7 +2650,7 @@ fn write_package_map_project() -> (PathBuf, PathBuf, PathBuf) {
     let test_file = dir.join("tests/math_test.zz");
     std::fs::write(
         &test_file,
-        "import app.math(add as f)\n\n@test\nfunc test_pkg_add() {\n    assert_eq(f(20, 22), 42)\n    println(\"pkgmap ok\")\n}\n",
+        "import std.test\nimport app.math(add as f)\n\n@test\nfunc test_pkg_add() {\n    test.assert_eq(f(20, 22), 42)\n    println(\"pkgmap ok\")\n}\n",
     )
     .unwrap();
     let run_file = dir.join("tests/run_check.zz");

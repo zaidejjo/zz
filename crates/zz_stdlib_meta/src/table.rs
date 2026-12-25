@@ -147,7 +147,7 @@ pub fn build() -> HashMap<String, FuncSig> {
     m.insert("print".into(), sig_t(vec![("v", t.clone())], Type::Unit));
     m.insert("println".into(), sig_t(vec![("v", t.clone())], Type::Unit));
     m.insert("input".into(), sig(vec![("prompt", Type::Str)], Type::Str));
-    m.insert("read_line".into(), sig(vec![], Type::Str));
+
     // Raw error primitive for pure-ZZ assert bodies: raises the message
     // verbatim (user-facing `fail` adds its own `fail: ` prefix).
     m.insert(
@@ -3781,7 +3781,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("std.assert.assert_ne".into(), assert_ne_sig.clone());
+    m.insert("std.test.assert_ne".into(), assert_ne_sig.clone());
     // <T: Num, U: Num, V: Num> + runtime float() casts: mixed int|float
     // per argument, matching the old Rust-native `to_float()` behavior.
     let approx_sig = FuncSig {
@@ -3802,13 +3802,13 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("std.assert.assert_approx_eq".into(), approx_sig.clone());
+    m.insert("std.test.assert_approx_eq".into(), approx_sig.clone());
     // ── std.test pro assertions (P1) ─────────────────────────────
-    // assert_eq/assert_gt/assert_lt/assert_snapshot stay Rust VM-native
-    // under `std.test.*`. assert_ne/assert_approx_eq/assert_contains/
-    // assert_starts_with/assert_ends_with/assert_len/assert_is_* moved
-    // to pure-ZZ under `std.assert.*` (zz/assert/). `assert` and `fail`
-    // remain bare builtins.
+    // One testing library: every assertion lives under `std.test.*`
+    // (PR #983 API). assert_eq/assert_gt/assert_lt/assert_snapshot stay
+    // Rust VM-native; assert_ne/assert_approx_eq/assert_contains/
+    // assert_starts_with/assert_ends_with/assert_len/assert_is_* are
+    // pure-ZZ (zz/test/). `assert` and `fail` remain bare builtins.
     let str_pair_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3850,9 +3850,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("std.assert.assert_contains".into(), str_pair_sig.clone());
-    m.insert("std.assert.assert_starts_with".into(), starts_sig.clone());
-    m.insert("std.assert.assert_ends_with".into(), ends_sig.clone());
+    m.insert("std.test.assert_contains".into(), str_pair_sig.clone());
+    m.insert("std.test.assert_starts_with".into(), starts_sig.clone());
+    m.insert("std.test.assert_ends_with".into(), ends_sig.clone());
     // assert_len accepts any value (array/str/dict/bytes); runtime validates.
     // Generic `T` keeps the checker permissive, mirrors `len`.
     let len_sig = FuncSig {
@@ -3868,7 +3868,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("std.assert.assert_len".into(), len_sig.clone());
+    m.insert("std.test.assert_len".into(), len_sig.clone());
     // Numeric comparisons accept int|float (mixed ok); runtime uses to_float.
     let cmp_sig = FuncSig {
         generics: vec!["T".to_string(), "U".to_string()],
@@ -3896,8 +3896,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("std.assert.assert_is_some".into(), is_some_sig.clone());
-    m.insert("std.assert.assert_is_none".into(), is_some_sig.clone());
+    m.insert("std.test.assert_is_some".into(), is_some_sig.clone());
+    m.insert("std.test.assert_is_none".into(), is_some_sig.clone());
     let res_t = Type::Named("T".to_string());
     let res_e = Type::Named("E".to_string());
     let is_ok_sig = FuncSig {
@@ -3913,8 +3913,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("std.assert.assert_is_ok".into(), is_ok_sig.clone());
-    m.insert("std.assert.assert_is_err".into(), is_ok_sig.clone());
+    m.insert("std.test.assert_is_ok".into(), is_ok_sig.clone());
+    m.insert("std.test.assert_is_err".into(), is_ok_sig.clone());
     // ── std.test pro helpers (P2) ──────────────────────────────
     // `std.test.*` canonical spellings (lockstep with `natives/test_helpers`,
     // `runtime/core.c` `zz_test_*`, `lower/native_impl`).

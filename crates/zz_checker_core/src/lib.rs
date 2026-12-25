@@ -1562,7 +1562,6 @@ pub const STD_MODULES: &[&str] = &[
     "csv",
     "property",
     "cell",
-    "assert",
     "iterators",
     "unix",
     "tls",

@@ -1,38 +1,46 @@
 // features: assert, func-call, imports, locals, print, string-literal, arrays, comparison, option-result
-// E2E: std.assert pro assertions — contains/starts/ends/len/is_some/is_none/is_ok/is_err (bare + std.assert.*).
-import std.assert
+// E2E: std.test pro assertions — contains/starts/ends/len/gt/lt/is_some/is_none/is_ok/is_err (bare + std.test.*).
+import std.test
 
 func main() {
-    // assert
+    // bare builtin assert (no import needed)
     assert(true)
-    // contains / starts_with / ends_with (std.assert.* only)
-    assert.assert_contains("hello world", "world")
-    assert.assert_contains("hello", "")
-    assert.assert_contains("abc", "b")
-    assert.assert_starts_with("hello", "he")
-    assert.assert_starts_with("hello", "")
-    assert.assert_starts_with("hello", "hello")
-    assert.assert_ends_with("hello", "lo")
-    assert.assert_ends_with("hello", "")
-    assert.assert_ends_with("hello", "hello")
+    // contains / starts_with / ends_with
+    test.assert_contains("hello world", "world")
+    test.assert_contains("hello", "")
+    test.assert_contains("abc", "b")
+    test.assert_starts_with("hello", "he")
+    test.assert_starts_with("hello", "")
+    test.assert_starts_with("hello", "hello")
+    test.assert_ends_with("hello", "lo")
+    test.assert_ends_with("hello", "")
+    test.assert_ends_with("hello", "hello")
     // len: array + str (chars)
-    assert.assert_len([1, 2, 3], 3)
-    assert.assert_len([], 0)
-    assert.assert_len("hello", 5)
-    assert.assert_len("héllo", 5)
-    // option
-    assert.assert_is_some(.some(1))
-    assert.assert_is_none(.none)
-    assert.assert_is_some(.some("x"))
-    assert.assert_is_none(.none)
-    // result
-    assert.assert_is_ok(.ok(1))
-    assert.assert_is_err(.err("boom"))
-    assert.assert_is_ok(.ok("v"))
-    assert.assert_is_err(.err("e"))
+    test.assert_len([1, 2, 3], 3)
+    test.assert_len([], 0)
+    test.assert_len("hello", 5)
+    test.assert_len("héllo", 5)
+    // ne
+    test.assert_ne(1, 2)
+    test.assert_ne("a", "b")
+    // gt / lt (int + float mixed)
+    test.assert_gt(2, 1)
+    test.assert_gt(2.5, 2)
+    test.assert_lt(1, 2)
+    test.assert_lt(2, 2.5)
     // approx_eq: float, all-int, and mixed int|float per argument
-    assert.assert_approx_eq(0.1 + 0.2, 0.3, 0.0001)
-    assert.assert_approx_eq(1, 2, 1)
-    assert.assert_approx_eq(1, 1.5, 1)
+    test.assert_approx_eq(0.1 + 0.2, 0.3, 0.0001)
+    test.assert_approx_eq(1, 2, 1)
+    test.assert_approx_eq(1, 1.5, 1)
+    // option
+    test.assert_is_some(.some(1))
+    test.assert_is_none(.none)
+    test.assert_is_some(.some("x"))
+    test.assert_is_none(.none)
+    // result
+    test.assert_is_ok(.ok(1))
+    test.assert_is_err(.err("boom"))
+    test.assert_is_ok(.ok("v"))
+    test.assert_is_err(.err("e"))
     println("test_asserts_ok")
 }

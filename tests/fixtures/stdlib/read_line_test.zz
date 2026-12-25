@@ -1,9 +1,0 @@
-// features: print, stdin, string-literal
-// E2E: read_line() bare builtin — reads a line from stdin without a prompt.
-// Stdin provided via read_line_test.stdin.
-
-func main() {
-    line := read_line()
-    println("{line}")
-    println("read_line_ok")
-}

@@ -1,5 +1,5 @@
 // Pure-ZZ assert — `assert(cond: bool)`.
-// Module: std.assert (bare builtin `assert`, no import required).
+// Bare builtin, no import required (like print/println/input).
 //
 // Assert bodies signal failures via the internal `__zz_fail_raw` primitive,
 // which raises the message verbatim (`error: <msg>`), matching the old

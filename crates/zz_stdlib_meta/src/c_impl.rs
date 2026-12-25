@@ -20,15 +20,21 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "fail" => Some("zz_fail"),
         // Raw error primitive for pure-ZZ assert bodies (no `fail: ` prefix).
         "__zz_fail_raw" => Some("zz_fail_raw"),
-        // `assert_eq`/`assert_gt`/`assert_lt`/`assert_snapshot` stay Rust VM
-        // natives (VM-only tier: structural diffing, mixed numeric comparison,
-        // file I/O). No C twin — they are not resolvable from AOT.
-        // `assert`/`assert_ne`/`assert_approx_eq`/`assert_contains`/
-        // `assert_starts_with`/`assert_ends_with`/`assert_len`/`assert_is_*`
-        // are pure-ZZ — no C twin needed.
+        // `assert_eq`/`assert_gt`/`assert_lt` stay Rust VM natives (structural
+        // diffing, mixed numeric comparison) but each has a C twin in core.c,
+        // so AOT resolves them (CRuntime tier, same as `assert_snapshot`).
+        // `assert_ne`/`assert_approx_eq`/`assert_contains`/`assert_starts_with`/
+        // `assert_ends_with`/`assert_len`/`assert_is_*` are pure-ZZ — no C twin.
         "tmp_dir" => Some("zz_test_temp_dir"),
         "free_port" => Some("zz_test_free_port"),
         "assert_snapshot" => Some("zz_assert_snapshot"),
+        "assert_eq" => Some("zz_assert_eq"),
+        "assert_gt" => Some("zz_assert_gt"),
+        "assert_lt" => Some("zz_assert_lt"),
+        "std.test.assert_snapshot" => Some("zz_assert_snapshot"),
+        "std.test.assert_eq" => Some("zz_assert_eq"),
+        "std.test.assert_gt" => Some("zz_assert_gt"),
+        "std.test.assert_lt" => Some("zz_assert_lt"),
         "black_box" => Some("zz_black_box"),
         // `std.test.*` aliases for the test helpers above.
         "std.test.tmp_dir" => Some("zz_test_temp_dir"),

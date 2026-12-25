@@ -5,7 +5,8 @@
 //!   `assert_approx_eq`, `assert_contains`, `assert_starts_with`,
 //!   `assert_ends_with`, `assert_len`, `assert_is_some`, `assert_is_none`,
 //!   `assert_is_ok`, `assert_is_err`. Bodies live under
-//!   `crates/zz_stdlib/zz/assert/` and are registered in `inventory.rs` PURE_ZZ.
+//!   `crates/zz_stdlib/zz/test/` and are registered in `inventory.rs` PURE_ZZ
+//!   (all under the single `std.test` testing library, PR #983 API).
 //! - Rust VM-native (stay here): `fail` (needs the `EvalError` primitive;
 //!   it *is* the error mechanism, so it cannot be implemented in pure-ZZ)
 //!   and `__zz_fail_raw` (same, but raises the message verbatim — the

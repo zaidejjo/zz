@@ -40,15 +40,14 @@ const IO_MOD_ZZ: &str = include_str!("../zz/io/mod.zz");
 const IO_PRINT_ZZ: &str = include_str!("../zz/io/print.zz");
 const IO_PRINTLN_ZZ: &str = include_str!("../zz/io/println.zz");
 const IO_INPUT_ZZ: &str = include_str!("../zz/io/input.zz");
-const IO_READ_LINE_ZZ: &str = include_str!("../zz/io/read_line.zz");
 const ITERATORS_ENUMERATE_ZZ: &str = include_str!("../zz/iterators/enumerate.zz");
 const ITERATORS_ZIP_ZZ: &str = include_str!("../zz/iterators/zip.zz");
-const ASSERT_ZZ: &str = include_str!("../zz/assert/assert.zz");
-const ASSERT_NE_ZZ: &str = include_str!("../zz/assert/assert_ne.zz");
-const ASSERT_APPROX_EQ_ZZ: &str = include_str!("../zz/assert/assert_approx_eq.zz");
-const ASSERT_CONTAINS_ZZ: &str = include_str!("../zz/assert/assert_contains.zz");
-const ASSERT_LEN_ZZ: &str = include_str!("../zz/assert/assert_len.zz");
-const ASSERT_IS_ZZ: &str = include_str!("../zz/assert/assert_is.zz");
+const ASSERT_ZZ: &str = include_str!("../zz/test/assert.zz");
+const ASSERT_NE_ZZ: &str = include_str!("../zz/test/assert_ne.zz");
+const ASSERT_APPROX_EQ_ZZ: &str = include_str!("../zz/test/assert_approx_eq.zz");
+const ASSERT_CONTAINS_ZZ: &str = include_str!("../zz/test/assert_contains.zz");
+const ASSERT_LEN_ZZ: &str = include_str!("../zz/test/assert_len.zz");
+const ASSERT_IS_ZZ: &str = include_str!("../zz/test/assert_is.zz");
 
 /// All embedded source files, in compilation order.
 ///
@@ -84,13 +83,12 @@ pub const ZZ_SOURCES: &[(&str, &str)] = &[
     ("std:io.print.zz", IO_PRINT_ZZ),
     ("std:io.println.zz", IO_PRINTLN_ZZ),
     ("std:io.input.zz", IO_INPUT_ZZ),
-    ("std:io.read_line.zz", IO_READ_LINE_ZZ),
-    ("std:assert.zz", ASSERT_ZZ),
-    ("std:assert_ne.zz", ASSERT_NE_ZZ),
-    ("std:assert_approx_eq.zz", ASSERT_APPROX_EQ_ZZ),
-    ("std:assert_contains.zz", ASSERT_CONTAINS_ZZ),
-    ("std:assert_len.zz", ASSERT_LEN_ZZ),
-    ("std:assert_is.zz", ASSERT_IS_ZZ),
+    ("std:test.assert.zz", ASSERT_ZZ),
+    ("std:test.assert_ne.zz", ASSERT_NE_ZZ),
+    ("std:test.assert_approx_eq.zz", ASSERT_APPROX_EQ_ZZ),
+    ("std:test.assert_contains.zz", ASSERT_CONTAINS_ZZ),
+    ("std:test.assert_len.zz", ASSERT_LEN_ZZ),
+    ("std:test.assert_is.zz", ASSERT_IS_ZZ),
     ("std:iterators.enumerate.zz", ITERATORS_ENUMERATE_ZZ),
     ("std:iterators.zip.zz", ITERATORS_ZIP_ZZ),
 ];
@@ -253,20 +251,19 @@ const PROGRAM_DEPS: &[&[usize]] = &[
     &[],   // 24 io/print.zz (bare `print`; baseline builtin)
     &[],   // 25 io/println.zz (bare `println`; baseline builtin)
     &[],   // 26 io/input.zz (bare `input`; baseline builtin)
-    &[],   // 27 io/read_line.zz (calls `__zz_io_stdin_read_line` primitive only)
-    &[],   // 28 assert.zz (bare `assert`; calls `fail` native only)
-    &[],   // 29 assert_ne.zz (calls `==` and `fail` native only)
-    &[],   // 30 assert_approx_eq.zz (float casts + inlined abs; natives only)
-    &[0],  // 31 assert_contains.zz (calls str.* in str/mod.zz)
-    &[],   // 32 assert_len.zz (calls `len` native only)
-    &[],   // 33 assert_is.zz (calls `fail` native only)
-    &[],   // 34 iterators/enumerate.zz (calls natives only: vec.push)
-    &[],   // 35 iterators.zip.zz (calls natives only: vec.push, len)
+    &[],   // 27 test/assert.zz (bare `assert`; calls `__zz_fail_raw` native only)
+    &[],   // 28 test/assert_ne.zz (calls `==` and `__zz_fail_raw` native only)
+    &[],   // 29 test/assert_approx_eq.zz (float casts + inlined abs; natives only)
+    &[0],  // 30 test/assert_contains.zz (calls str.* in str/mod.zz)
+    &[],   // 31 test/assert_len.zz (calls `len` native only)
+    &[],   // 32 test/assert_is.zz (calls `__zz_fail_raw` native only)
+    &[],   // 33 iterators/enumerate.zz (calls natives only: vec.push)
+    &[],   // 34 iterators.zip.zz (calls natives only: vec.push, len)
 ];
 
 /// Programs defining bare baseline builtins (`print`/`println`/`input`).
 /// These require no import, so every run links them.
-const ALWAYS_LOADED: &[usize] = &[23, 24, 25, 26, 27, 28, 34, 35];
+const ALWAYS_LOADED: &[usize] = &[23, 24, 25, 26, 27, 33, 34];
 
 /// Loader modules each program serves, by `ZZ_SOURCES` index. Used by
 /// [`stdlib_program_closure`] WITHOUT compiling anything — compiling to
@@ -303,15 +300,14 @@ const PROGRAM_MODULES: &[&[&str]] = &[
     &[],                   // 24 io/print.zz
     &[],                   // 25 io/println.zz
     &[],                   // 26 io/input.zz
-    &[],                   // 27 io/read_line.zz (bare builtin: no dotted namespace)
-    &["assert"],           // 28 assert.zz
-    &["assert"],           // 29 assert_ne.zz
-    &["assert"],           // 30 assert_approx_eq.zz
-    &["assert"],           // 31 assert_contains.zz
-    &["assert"],           // 32 assert_len.zz
-    &["assert"],           // 33 assert_is.zz
-    &["iterators", "vec"], // 34 iterators/enumerate.zz (serves both namespaces)
-    &["iterators", "vec"], // 35 iterators.zip.zz (serves both namespaces)
+    &[],                   // 27 test/assert.zz (bare `assert`: no dotted namespace)
+    &["test"],             // 28 test/assert_ne.zz
+    &["test"],             // 29 test/assert_approx_eq.zz
+    &["test"],             // 30 test/assert_contains.zz
+    &["test"],             // 31 test/assert_len.zz
+    &["test"],             // 32 test/assert_is.zz
+    &["iterators", "vec"], // 33 iterators/enumerate.zz (serves both namespaces)
+    &["iterators", "vec"], // 34 iterators.zip.zz (serves both namespaces)
 ];
 
 /// Dotted short names one program declares (`ns.name`), test oracle for
@@ -970,23 +966,23 @@ mod tests {
     fn stdlib_program_closure_shape() {
         let only_str = super::stdlib_program_closure(&["str".to_string()]);
         // str helpers live in str/mod.zz (0) and bytes/mod.zz (20); the
-        // always-loaded bare builtins (io 23..=27, assert 28, iterators 34, 35)
-        // ride along. zip no longer pulls in math/scalar.zz.
+        // always-loaded bare builtins (io 23..=26, assert 27, iterators 33, 34)
+        // ride along.
         assert_eq!(
             only_str,
-            vec![0, 20, 23, 24, 25, 26, 27, 28, 34, 35],
+            vec![0, 20, 23, 24, 25, 26, 27, 33, 34],
             "str closure, got {only_str:?}"
         );
         let none = super::stdlib_program_closure(&["sqlz".to_string()]);
         assert_eq!(
             none,
-            vec![23, 24, 25, 26, 27, 28, 34, 35],
+            vec![23, 24, 25, 26, 27, 33, 34],
             "native-only modules still need the bare builtins"
         );
         let empty = super::stdlib_program_closure(&[]);
         assert_eq!(
             empty,
-            vec![23, 24, 25, 26, 27, 28, 34, 35],
+            vec![23, 24, 25, 26, 27, 33, 34],
             "import-free programs still need the bare builtins"
         );
     }

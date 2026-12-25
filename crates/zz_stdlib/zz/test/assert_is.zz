@@ -1,8 +1,8 @@
-// Pure-ZZ type assertions — `assert_is_some`, `assert_is_none`,
-// `assert_is_ok`, `assert_is_err`.
-// Module: std.assert
+// Pure-ZZ type assertions — `test.assert_is_some`, `test.assert_is_none`,
+// `test.assert_is_ok`, `test.assert_is_err`.
+// Module: std.test
 
-func assert.assert_is_some<T>(option: Option<T>) {
+func test.assert_is_some<T>(option: Option<T>) {
     match option {
         .some(_) => {
         }
@@ -10,7 +10,7 @@ func assert.assert_is_some<T>(option: Option<T>) {
     }
 }
 
-func assert.assert_is_none<T>(option: Option<T>) {
+func test.assert_is_none<T>(option: Option<T>) {
     match option {
         .none => {
         }
@@ -18,7 +18,7 @@ func assert.assert_is_none<T>(option: Option<T>) {
     }
 }
 
-func assert.assert_is_ok<T, E>(result: Result<T, E>) {
+func test.assert_is_ok<T, E>(result: Result<T, E>) {
     match result {
         .ok(_) => {
         }
@@ -26,7 +26,7 @@ func assert.assert_is_ok<T, E>(result: Result<T, E>) {
     }
 }
 
-func assert.assert_is_err<T, E>(result: Result<T, E>) {
+func test.assert_is_err<T, E>(result: Result<T, E>) {
     match result {
         .err(_) => {
         }

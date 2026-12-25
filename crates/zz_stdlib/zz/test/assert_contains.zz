@@ -1,21 +1,22 @@
-// Pure-ZZ string assertions — `assert_contains`, `assert_starts_with`, `assert_ends_with`.
-// Module: std.assert
+// Pure-ZZ string assertions — `test.assert_contains`,
+// `test.assert_starts_with`, `test.assert_ends_with`.
+// Module: std.test
 
 import std.str
 
-func assert.assert_contains(haystack: str, needle: str) {
+func test.assert_contains(haystack: str, needle: str) {
     if str.contains(haystack, needle) == false {
         __zz_fail_raw("Assertion Failed: Expected \"{haystack}\" to contain \"{needle}\"")
     }
 }
 
-func assert.assert_starts_with(s: str, prefix: str) {
+func test.assert_starts_with(s: str, prefix: str) {
     if str.starts_with(s, prefix) == false {
         __zz_fail_raw("Assertion Failed: Expected \"{s}\" to start with \"{prefix}\"")
     }
 }
 
-func assert.assert_ends_with(s: str, suffix: str) {
+func test.assert_ends_with(s: str, suffix: str) {
     if str.ends_with(s, suffix) == false {
         __zz_fail_raw("Assertion Failed: Expected \"{s}\" to end with \"{suffix}\"")
     }

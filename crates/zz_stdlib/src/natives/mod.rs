@@ -118,14 +118,14 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: io::io_println_one,
         },
     );
-    // Test assertions — top-level builtins available without import.
-    // `assert(cond)` is now pure-ZZ (zz/assert/assert.zz); `fail` stays
-    // a Rust VM native (it is the error primitive itself).
+    // Test assertions — one library: `std.test.*` (PR #983 API).
+    // `assert(cond)` is pure-ZZ (zz/test/assert.zz, bare builtin); `fail`
+    // and `__zz_fail_raw` stay Rust VM natives (the error primitives).
     // `assert_eq`/`assert_gt`/`assert_lt`/`assert_snapshot` stay Rust VM
     // natives (structural diffing, mixed numeric comparison, file I/O).
     // `assert_ne`/`assert_approx_eq`/`assert_contains`/`assert_starts_with`/
     // `assert_ends_with`/`assert_len`/`assert_is_*` are pure-ZZ under
-    // `std.assert.*` (zz/assert/).
+    // `std.test.*` (zz/test/).
 
     m.insert(
         "std.test.assert_eq".into(),

@@ -1,12 +1,12 @@
 // Pure-ZZ assert_approx_eq — mixed int|float accepted per argument.
-// Module: std.assert
+// Module: std.test
 //
 // `<T: Num, U: Num, V: Num>` + `float()` casts restore the old Rust-native
 // behavior (`to_float()` per argument): any int/float mix works.
 // abs() is inlined (not math.abs) to keep the AOT compilation unit
 // self-contained — no cross-module symbol dependency.
 
-func assert.assert_approx_eq<T: Num, U: Num, V: Num>(left: T, right: U, epsilon: V) {
+func test.assert_approx_eq<T: Num, U: Num, V: Num>(left: T, right: U, epsilon: V) {
     l := float(left)
     r := float(right)
     e := float(epsilon)
