@@ -5627,7 +5627,25 @@ impl Lowerer {
             // Auto-box if this argument is a scalar variable or struct field
             let mut boxed = if let Expr::Ident { name, .. } = a {
                 let name_str = name.clone();
-                auto_box(&emitted, names.lookup_type(&name_str))
+                // Flat (unboxed) array locals are raw C pointers (int64_t *),
+                // not zz_value. When passed to a function expecting a zz_value
+                // argument, wrap them via zz_array_wrap_raw_int so the callee
+                // receives a proper boxed array. Emit the wrap as a statement
+                // before the call expression.
+                if names.flat_locals.contains(&name_str) {
+                    let ptr_expr = emitted.clone();
+                    let len_cid = names
+                        .lookup(&(name_str.clone() + "_len"))
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| name_str.clone() + "_len");
+                    let tmp = names.fresh("_arr_tmp");
+                    out.push_str(&format!(
+                        "    zz_value {tmp} = zz_array_wrap_raw_int({ptr_expr}, {len_cid});\n"
+                    ));
+                    tmp
+                } else {
+                    auto_box(&emitted, names.lookup_type(&name_str))
+                }
             } else if let Expr::Path { parts, .. } = a {
                 let joined = parts.join(".");
                 // First try direct lookup (e.g., a local variable named "p.x")

@@ -252,6 +252,22 @@ zz_value zz_array_new_sized(size_t cap) {
     return v;
 }
 
+// Wrap a raw int64_t buffer (e.g. from flat-array lowering) as a zz_value
+// array. Copies the elements into a freshly heap-allocated array so the
+// caller retains ownership of the source buffer. Used by the AOT codegen
+// when a flat (unboxed) array local is passed to a function expecting a
+// boxed zz_value argument.
+zz_value zz_array_wrap_raw_int(const int64_t *ptr, int64_t len) {
+    zz_value v = zz_array_new_sized((size_t)len);
+    if (len > 0) {
+        v.arr->len = (size_t)len;
+        for (int64_t i = 0; i < len; i++) {
+            v.arr->items[i] = zz_int(ptr[i]);
+        }
+    }
+    return v;
+}
+
 // Arena-aware array constructor. When arena is non-NULL, the zz_array
 // header is bump-allocated (no malloc, O(1)). The items buffer still uses
 // malloc since it may realloc on growth.

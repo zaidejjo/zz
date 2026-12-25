@@ -325,6 +325,8 @@ impl Lowerer {
         let box_ctor = |c: &str| match c {
             "double" => "zz_float",
             "bool" => "zz_bool",
+            "int64_t" => "zz_int",
+            "zz_value" => "",
             _ => "zz_int",
         };
         let zero = match ret_c {
@@ -398,7 +400,12 @@ impl Lowerer {
         } else {
             format!("{cname}_u({})", unboxes.join(", "))
         };
-        o.push_str(&format!("    return {}({call});\n}}\n\n", box_ctor(ret_c)));
+        let ctor = box_ctor(ret_c);
+        if ctor.is_empty() {
+            o.push_str(&format!("    return {call};\n}}\n\n"));
+        } else {
+            o.push_str(&format!("    return {ctor}({call});\n}}\n\n"));
+        }
         o
     }
 

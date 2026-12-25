@@ -73,7 +73,9 @@ func set.remove_int(s: [int], x: int) -> [int] {
 func set.union(a: [str], b: [str]) -> [str] {
     out := a
     for v in b {
-        out = set.insert(out, v)
+        if set.has(out, v) == false {
+            out = vec.push(out, v)
+        }
     }
     return out
 }
@@ -81,7 +83,9 @@ func set.union(a: [str], b: [str]) -> [str] {
 func set.union_int(a: [int], b: [int]) -> [int] {
     out := a
     for v in b {
-        out = set.insert_int(out, v)
+        if set.has_int(out, v) == false {
+            out = vec.push(out, v)
+        }
     }
     return out
 }
