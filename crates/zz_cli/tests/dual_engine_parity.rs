@@ -64,19 +64,29 @@ impl Drop for Permit {
 /// per-fixture wall time close to the slowest leg instead of the sum.
 static QUAD_SEM: OnceLock<Semaphore> = OnceLock::new();
 
-// Clears the entire build cache once per test binary invocation, so stale
-// objects from a previous compiler version or build configuration can never
-// cause cross-test undefined-symbol link errors (e.g. running math_ops then
-// math_gaps in the same cargo test session). ZZ_BUILD_CACHE=0 already
-// disables reads/writes of the per-unit object cache, but the stdlib unit
-// cache (stdlib_c/) is not covered by that flag, so a forced clear
-// guarantees a truly clean slate for every test.
+// Clears the stale-sensitive object caches once per test binary
+// invocation, so stale objects from a previous compiler version or build
+// configuration can never cause cross-test undefined-symbol link errors
+// (e.g. running math_ops then math_gaps in the same cargo test session).
+// ZZ_BUILD_CACHE=0 already disables reads/writes of the per-unit object
+// cache, but the stdlib unit cache (stdlib_c/) is not covered by that
+// flag, so a forced clear guarantees a truly clean slate for every test.
+//
+// ONLY stdlib_c/ and objects/ are cleared. The rest of ~/.zz/cache is
+// content-keyed (runtime archives by clang/opts hash, native-rt with its
+// own grace-window pruner) and may be mid-link in a concurrent process —
+// another session's test suite or build sharing ZZ_HOME. Wiping the whole
+// cache deleted resolved libzz_rt.a archives out from under live clang
+// linkers (observed: cross-session clang ENOENT in
+// sql_program_links_sqlite_not_curl).
 static OBJECT_CACHE_CLEARED: OnceLock<()> = OnceLock::new();
 
 fn ensure_object_cache_cleared() {
     OBJECT_CACHE_CLEARED.get_or_init(|| {
         if let Some(home) = std::env::home_dir() {
-            let _ = std::fs::remove_dir_all(home.join(".zz/cache"));
+            let cache = home.join(".zz/cache");
+            let _ = std::fs::remove_dir_all(cache.join("stdlib_c"));
+            let _ = std::fs::remove_dir_all(cache.join("objects"));
         }
     });
 }
