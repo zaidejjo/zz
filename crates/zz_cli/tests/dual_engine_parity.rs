@@ -1679,6 +1679,13 @@ parity_strict!(
     "stdlib",
     "vec_insert_inplace_test.zz"
 );
+// Fused self-assign `x = vec.insert(x, i, v)` lowers to IR via take-home +
+// ArrayInsert + store-back, so it must survive .zzc bytecode round-trip.
+parity_strict!(
+    parity_stdlib_vec_insert_self_assign,
+    "stdlib",
+    "vec_insert_self_assign_test.zz"
+);
 // Statement-position pops/removes borrow the receiver (refs == 1
 // in-place fast path in `zz_vec_pop`/`zz_vec_remove`); alias and
 // expression cases pin the copy-on-write fallback. Batched.
@@ -1943,6 +1950,10 @@ parity_strict_error!(
     parity_err_concurrency_try_join_consumed,
     "concurrency_try_join_consumed_test.zz"
 );
+
+parity_strict_error!(parity_err_vec_insert_oob, "vec_insert_oob_test.zz");
+parity_strict_error!(parity_err_vec_remove_oob, "vec_remove_oob_test.zz");
+parity_strict_error!(parity_err_vec_pop_empty, "vec_pop_empty_test.zz");
 
 // ===========================================================================
 // Known native failure tests — documented bugs

@@ -1,10 +1,6 @@
 // features: error-case, arrays, std-vec
-// E2E: vec.insert out-of-bounds errors at runtime on the VM
+// E2E: vec.insert out-of-bounds errors at runtime on both VM and AOT
 // ("index 5 out of bounds for length 2").
-// NB: not registered for strict engine parity yet — the AOT
-// statement-position write-back path currently swallows the native err
-// and survives (pre-existing divergence, recorded in the tier lock-in
-// plan ledger); this fixture pins the VM-leg contract.
 func main() {
     a:[str] = ["a", "b"]
     a.insert(5, "c")

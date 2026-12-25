@@ -22,6 +22,8 @@ pub enum Op {
     PushConst(u32),
     /// Discard the top of the stack.
     Pop,
+    /// Rotate the top three stack values: `[a, b, c]` -> `[c, a, b]`.
+    Rot3,
     /// Swap the top two stack values. Lets left-to-right evaluation
     /// (base, then value) feed value-below op layouts (`SetField` pops
     /// object-then-value): `obj, value, Swap, SetField`. Stack-neutral
@@ -490,6 +492,10 @@ pub enum Op {
     FlatLen { arr: u16, span: Span },
     /// Pop a value and an array; push the array with the value appended.
     ArrayPush(Span),
+    /// Pop an index, a value, and an array; push the array with the value
+    /// inserted at the index (shifting later elements right).
+    /// Stack effect: [arr, idx, item] -> [arr_with_item].
+    ArrayInsert(Span),
     /// Pop `2n` values (key, value pairs) and push a dict.
     MakeDict(u16),
     /// Pop an index, pop an object, push `object[index]`.
@@ -769,6 +775,7 @@ impl Op {
         match self {
             Op::PushConst(..) => "PushConst",
             Op::Pop => "Pop",
+            Op::Rot3 => "Rot3",
             Op::Swap => "Swap",
             Op::Truthy => "Truthy",
             Op::LoadVar(..) => "LoadVar",
@@ -846,6 +853,7 @@ impl Op {
             Op::MakeFlatArray { .. } => "MakeFlatArray",
             Op::UnpackTuple(..) => "UnpackTuple",
             Op::ArrayPush(..) => "ArrayPush",
+            Op::ArrayInsert(..) => "ArrayInsert",
             Op::FlatGet { .. } => "FlatGet",
             Op::FlatSet { .. } => "FlatSet",
             Op::FlatLen { .. } => "FlatLen",
@@ -941,6 +949,7 @@ impl Op {
 
             Op::PushConst(..)
             | Op::Pop
+            | Op::Rot3
             | Op::PopN { .. }
             | Op::Swap
             | Op::Truthy
@@ -1007,6 +1016,7 @@ impl Op {
             | Op::CompoundIndexOp { .. }
             | Op::SliceOp(..)
             | Op::ArrayPush(..)
+            | Op::ArrayInsert(..)
             | Op::UnpackTuple(..)
             | Op::LoadState(..)
             | Op::StoreState(..)

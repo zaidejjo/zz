@@ -9859,27 +9859,44 @@ int main(int argc, char **argv) {
 zz_value zz_unimplemented_native(const char *name) {
     return zz_variant_err(zz_str_static(name));
 }
+/// Native calls signal arg violations / runtime errors through `*err`.
+/// `zz_call_native*` used to swallow it (err was a dead local); now we
+/// abort like the VM does, so statement-position `arr.insert(5, "c")`
+/// errors on AOT just like on the VM. `zz_call_native_spawn` is excluded:
+/// its OOM degrades to a unit handle by design.
+static inline void zz_native_err_from_code(zz_value r, int err) {
+    if (err) {
+        zz_release(&r);
+        fprintf(stderr, "zz error: native call failed\n");
+        exit(1);
+    }
+}
+
 zz_value zz_call_native1(zz_value (*f)(zz_value, int *), zz_value a) {
     int err = 0;
     zz_value r = f(a, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 
 zz_value zz_call_native0(zz_value (*f)(zz_value, int *)) {
     int err = 0;
     zz_value r = f(zz_unit(), &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 
 zz_value zz_call_native2(zz_value (*f)(zz_value, zz_value, int *), zz_value a, zz_value b) {
     int err = 0;
     zz_value r = f(a, b, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 
 zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c) {
     int err = 0;
     zz_value r = f(a, b, c, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 // 4-arg natives (e.g. http.test/server+method+path+body). Same err
@@ -9888,11 +9905,13 @@ zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_
 zz_value zz_call_native4(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d) {
     int err = 0;
     zz_value r = f(a, b, c, d, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e) {
     int err = 0;
     zz_value r = f(a, b, c, d, e, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 // 6-arg natives (e.g. str.classify/text+markers+bstart+bend+nested+whole).
@@ -9900,6 +9919,7 @@ zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, z
 zz_value zz_call_native6(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e, zz_value g) {
     int err = 0;
     zz_value r = f(a, b, c, d, e, g, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 // Spawn-closure-literal fuse (`task.spawn(|...| ...)`): the lowerer passes

@@ -900,7 +900,10 @@ impl Compiler {
             Op::LoadPath(_, span) | Op::StorePath(_, span) => *span,
             Op::JumpIfFalseBool(_, span) => *span,
             Op::ForSetup { span, .. } | Op::WhileCond { span, .. } => *span,
-            Op::ArrayPush(span) | Op::IndexOp(span) | Op::StoreIndexOp(span) => *span,
+            Op::ArrayPush(span)
+            | Op::ArrayInsert(span)
+            | Op::IndexOp(span)
+            | Op::StoreIndexOp(span) => *span,
             Op::SliceOp(span) | Op::MakeRange(span) => *span,
             Op::MakeStruct { span, .. }
             | Op::GetField(_, span)
@@ -953,6 +956,7 @@ impl Compiler {
         match op {
             Op::PushConst(_) => 1,
             Op::Pop => -1,
+            Op::Rot3 => 0,
             Op::Swap => 0,
             Op::Truthy => 0,
             Op::LoadVar(..) | Op::LoadPath(..) | Op::LoadSlot(_) => 1,
@@ -1022,6 +1026,7 @@ impl Compiler {
             Op::MakeFlatArray { .. } => 0,
             Op::UnpackTuple(n) => *n as i64 - 1,
             Op::ArrayPush(_) => -1,
+            Op::ArrayInsert(_) => -2,
             Op::MakeDict(n) => 1 - 2 * *n as i64,
             Op::IndexOp(_) => -1,
             Op::IndexIntSlot { .. } => 0,

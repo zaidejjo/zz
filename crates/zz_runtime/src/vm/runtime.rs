@@ -1057,6 +1057,11 @@ impl Vm {
                 Op::Pop => {
                     self.stack.pop();
                 }
+                Op::Rot3 => {
+                    let len = self.stack.len();
+                    let c = self.stack.remove(len - 1);
+                    self.stack.insert(len - 3, c);
+                }
                 Op::Swap => {
                     let len = self.stack.len();
                     self.stack.swap(len - 1, len - 2);
@@ -3143,6 +3148,39 @@ impl Vm {
                     };
                     // Owned pop: mutate in place when uniquely owned.
                     std::sync::Arc::make_mut(&mut arr).push(value);
+                    self.stack.push(Value::Array(arr));
+                }
+                Op::ArrayInsert(span) => {
+                    let item = self.stack.pop().unwrap();
+                    let idx_val = self.stack.pop().unwrap();
+                    let mut arr = match self.stack.pop().unwrap() {
+                        Value::Array(a) => a,
+                        other => {
+                            return Err(self.error(
+                                format!("ArrayInsert: expected array, found `{other}`"),
+                                *span,
+                            ));
+                        }
+                    };
+                    let len = arr.len() as i64;
+                    let mut i = match idx_val {
+                        Value::Int(n) => n,
+                        _ => {
+                            return Err(
+                                self.error("`vec.insert` expects an int index".to_string(), *span)
+                            );
+                        }
+                    };
+                    if i < 0 {
+                        i += len;
+                    }
+                    if i < 0 || i > len {
+                        return Err(self.error(
+                            format!("`vec.insert`: index {i} out of bounds for length {len}"),
+                            *span,
+                        ));
+                    }
+                    std::sync::Arc::make_mut(&mut arr).insert(i as usize, item);
                     self.stack.push(Value::Array(arr));
                 }
                 Op::MakeDict(n) => {

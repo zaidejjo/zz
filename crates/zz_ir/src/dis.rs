@@ -56,6 +56,7 @@ fn op_text(module: &Module, op: &Op) -> String {
     match op {
         Op::PushConst(id) => format!("const c{} ; {}", id.0, const_text(module, *id)),
         Op::Pop => "pop".to_string(),
+        Op::Rot3 => "rot3".to_string(),
         Op::Swap => "swap".to_string(),
         Op::PopN(n) => format!("popn {n}"),
         Op::Truthy => "truthy".to_string(),
@@ -270,6 +271,7 @@ fn op_text(module: &Module, op: &Op) -> String {
         Op::MakeArray(n) => format!("makearray {n}"),
         Op::UnpackTuple(n) => format!("unpack {n}"),
         Op::ArrayPush => "arraypush".to_string(),
+        Op::ArrayInsert => "arrayinsert".to_string(),
         Op::MakeDict(n) => format!("makedict {n}"),
         Op::IndexOp => "index".to_string(),
         Op::StoreIndexOp => "storeindex".to_string(),
