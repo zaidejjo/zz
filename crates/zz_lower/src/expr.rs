@@ -5141,6 +5141,36 @@ impl Lowerer {
             }
         }
 
+        // `input(prompt)` — call-site expansion of the pure-ZZ
+        // io/input.zz body: `__zz_io_stdout_write(prompt)` +
+        // `__zz_io_stdout_flush()` + `__zz_io_stdin_read_line()` with
+        // `.err(_) => ""`. Bare single-TU builds link no stdlib bodies,
+        // so — like `print`/`println` — the builtin expands at the call
+        // site instead of calling `zz_fn_input`. The flush lands before
+        // the blocking read, so prompts reach the TTY while the process
+        // still waits on stdin.
+        if cname == "input" && ordered_args.len() == 1 && names.lookup("input").is_none() {
+            let prompt = &ordered_args[0];
+            let emitted = self.emit_expr(prompt, names, out);
+            let boxed = box_scalar_operand(prompt, names, &emitted);
+            // Box struct arguments to zz_value for the native call (structs
+            // are not boxed by box_scalar_operand).
+            let boxed = self.box_struct_operand(prompt, boxed, &emitted, names, out);
+            out.push_str(&format!(
+                "    {{ int _e = 0; zz_call_native1(zz_io_stdout_write, {boxed}); }}\n"
+            ));
+            out.push_str("    { int _e = 0; zz_call_native0(zz_io_stdout_flush); }\n");
+            // `.ok(s) => s, .err(_) => ""` is exactly `unwrap_or("")`.
+            let read = "zz_call_native2(zz_result_unwrap_or, zz_call_native0(zz_io_stdin_read_line), zz_str_static(\"\"))";
+            if *self.void_context.borrow() {
+                // The VM still consumes the line in statement position;
+                // keep the read so stdin advances identically.
+                out.push_str(&format!("    {{ int _e = 0; {read}; }}\n"));
+                return "zz_unit()".to_string();
+            }
+            return read.to_string();
+        }
+
         // Plugin `extern "C"` call: direct C invocation with unboxed
         // scalars, bypassing the zz_value calling convention. Only for
         // bare-name calls (externs have no receivers); anything
@@ -5791,6 +5821,19 @@ impl Lowerer {
             None
         };
         if let Some(impl_name) = native_rt {
+            // ── typeof(struct) — static classification ─────────────────────
+            // Structs have no C-ABI representation (no zz_value tag), so the
+            // generic native call would report "unknown". The lowerer knows
+            // the static type; emit the display name (namespace stripped) to
+            // mirror the VM's `ObjectValue::display_name`.
+            if impl_name == "zz_typeof" && ordered_args.len() == 1 {
+                if let Some(zz_checker::Type::Struct(sname, _)) =
+                    self.ty_at(names, ordered_args[0].span())
+                {
+                    let display = sname.rsplit('.').next().unwrap_or(sname.as_str());
+                    return format!("zz_str_static(\"{display}\")");
+                }
+            }
             // In void context (result discarded), use in-place mutation
             // instead of copy-on-write for vec.push.
             let effective_name = if *self.void_context.borrow() && impl_name == "zz_vec_push" {

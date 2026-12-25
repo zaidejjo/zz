@@ -230,6 +230,19 @@ pub(crate) fn typeof_fn(
         .first()
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument for typeof", span))?;
+    // Ranges and objects have no C-ABI representation (`cabi` has no
+    // TAG_RANGE, structs never cross the boundary), so classify them in
+    // Rust before the C call — the `value_to_cvalue` catch-all tags both
+    // as `.none` and the C side would report "option". Structs report
+    // their display name (namespace stripped), matching the AOT lowerer's
+    // static classification.
+    match &v {
+        Value::Range(_) => return Ok(Value::Str("range".to_string().into())),
+        Value::Object(o) => {
+            return Ok(Value::Str(o.display_name().to_string().into()));
+        }
+        _ => {}
+    }
     let mut err: c_int = 0;
     let cv = unsafe { zz_typeof(value_to_cvalue(&v), &mut err) };
     if err != 0 {
