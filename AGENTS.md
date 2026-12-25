@@ -75,18 +75,42 @@ Contracts for search/byte natives: byte offsets (O(1)), backend-identical,
 matching Rust `str::find` edge semantics. New compiler work needs
 `cargo install --path crates/zz_cli` before dogfooding.
 
+## Stdlib implementation tiers (pick before you write the code)
+
+Every stdlib entry is classified in `zz_stdlib_meta/src/inventory.rs`
+(rendered as `inventory.md`, drift-gated by
+`cargo run -p zz_stdlib_meta --bin regen -- --check`):
+
+- **PureZz** — embedded `.zz` source; the VM interprets it, AOT lowers it
+  to C. One body, both engines, parity by construction. Default for new
+  stdlib.
+- **FfiStaticlib** — one Rust implementation in `zz_native_rt`; the VM
+  calls it directly, AOT calls the same code through one FFI symbol.
+  Default for OS/FFI-heavy natives where per-call overhead is irrelevant.
+- **CRuntime** — duplicated semantics (Rust VM body + C twin). The
+  expensive tier: hot primitives only (refcount, container ops), where an
+  FFI hop would dominate. Growth requires a benchmark justification and
+  an edit to `CRUNTIME_BASELINE` in `zz_stdlib_meta/src/lib.rs` in the
+  same PR (the gate test fails until then); shrinking is encouraged.
+- **VmOnly** — deliberately no AOT symbol (AOT inlines or rejects it).
+- **Const** — lowered as a literal.
+
 ## Pure-ZZ stdlib functions (e.g. std.math)
 
-Not every stdlib function follows the native + C twin lockstep above. `std.math`
-is fully pure-ZZ: its bodies live under `crates/zz_stdlib/zz/math/` (reconciled
-into `zz/math/mod.zz`), there are no Rust native bodies and no C twins for most
-functions, and they are lowered to C directly by the AOT codegen. The VM
-interprets the pure-ZZ bodies. Libm C twins exist in
-`crates/zz_codegen_runtime/src/runtime/math.c` but are intentionally not wired
-into `native_impl` until VM-side libm natives are added (otherwise VM and AOT
-would diverge by ~1 ulp on transcendentals). When adding a pure-ZZ stdlib
-function, only steps 1 (checker signature) and 5 (fixture + parity registration)
-apply; there is no Rust native or C twin to add.
+Not every stdlib function follows the native + C twin lockstep above. Most of
+`std.math` lives under `crates/zz_stdlib/zz/math/` (reconciled into
+`zz/math/mod.zz`): one body, interpreted by the VM and lowered to C directly
+by the AOT codegen. When adding such a function, only steps 1 (checker
+signature) and 5 (fixture + parity registration) apply.
+
+The transcendentals are the wired exception: `math.sin/cos/tan/asin/acos/
+atan/log/log10/exp/sqrt` (plus `floor/ceil/clamp`) reach libm through thin
+`CValue` FFI trampolines over the **same** `zz_math_*` C symbols the AOT
+runtime calls (`zz_stdlib/src/natives/math/mod.rs` →
+`crates/zz_codegen_runtime/src/runtime/math.c`, wired via `c_impl.rs`), so
+both engines share one libm call site and stay bit-identical. `math.pow`
+and `math.abs` deliberately stay pure-ZZ (reasoning at the top of
+`natives/math/mod.rs`).
 
 ## Testing Conventions
 

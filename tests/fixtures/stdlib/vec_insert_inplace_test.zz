@@ -1,0 +1,38 @@
+// features: arrays, for-loop, locals, print, std-vec, string-literal
+// E2E: std.vec.insert — statement-position inserts on a uniquely owned
+// array (AOT borrows the receiver so `zz_vec_insert` mutates in place at
+// refs == 1), alias independence (copy-on-write when shared), expression
+// context returning a fresh array with the original untouched, and
+// literals mutated inside a loop. Both engines must print identical
+// lines. NB: the fused self-assign `x = vec.insert(x, i, v)` form is
+// deliberately absent — Op::VecInsert has no IR lowering yet (pre-existing
+// gap; adding a fixture using it fails bytecode_parity's .zzc leg).
+func main() {
+    // Statement-position inserts at the head: 2000 of them. The AOT
+    // must not clone + dup the array per call (that was O(n) per insert).
+    head:[str] = []
+    for _i in 0..2000 {
+        head.insert(0, "x")
+    }
+    println(len(head))
+    println(head[0])
+    // Alias independence: `b` must not observe the mutation (refs >= 2
+    // forces the copy-on-write path in both engines).
+    a:[str] = ["a", "b", "c"]
+    b := a
+    a.insert(1, "X")
+    println(len(a))
+    println(len(b))
+    println(b[1])
+    // Expression context: `c` gets a fresh array, `a` stays untouched.
+    c := a.insert(0, "Y")
+    println(len(a))
+    println(len(c))
+    // Literal mutated inside a loop: arena-backed literals heal to heap on
+    // write, and each iteration rebuilds the same literal.
+    for _j in 0..3 {
+        lit:[str] = ["m", "n"]
+        lit.insert(1, "o")
+        println(len(lit))
+    }
+}
