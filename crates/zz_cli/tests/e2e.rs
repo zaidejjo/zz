@@ -955,6 +955,11 @@ e2e_success_test!(
     "stdlib",
     "vec_insert_inplace_test.zz"
 );
+e2e_success_test!(
+    e2e_stdlib_vec_pop_remove_inplace,
+    "stdlib",
+    "vec_pop_remove_inplace_test.zz"
+);
 e2e_success_test!(e2e_stdlib_math_ops, "stdlib", "math_ops.zz");
 e2e_success_test!(e2e_stdlib_math_gaps, "stdlib", "math_gaps_test.zz");
 e2e_success_test!(e2e_stdlib_math_scalar_loop, "stdlib", "math_scalar_loop.zz");
@@ -1845,6 +1850,7 @@ e2e_error_test!(e2e_err_edge_min_rem_neg1, "edge_int_min_rem_neg1.zz");
 e2e_error_test!(e2e_err_edge_pow_neg, "edge_int_pow_neg.zz");
 e2e_error_test!(e2e_err_edge_index_oob, "edge_index_oob.zz");
 e2e_error_test!(e2e_err_vec_insert_oob, "vec_insert_oob_test.zz");
+e2e_error_test!(e2e_err_vec_remove_oob, "vec_remove_oob_test.zz");
 
 // ---------------------------------------------------------------------------
 // Eval tests: inline code via `zz eval`

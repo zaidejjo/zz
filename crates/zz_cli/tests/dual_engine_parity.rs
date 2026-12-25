@@ -1650,6 +1650,14 @@ parity_strict!(
     "stdlib",
     "vec_insert_inplace_test.zz"
 );
+// Statement-position pops/removes borrow the receiver (refs == 1
+// in-place fast path in `zz_vec_pop`/`zz_vec_remove`); alias and
+// expression cases pin the copy-on-write fallback. Batched.
+parity_strict!(
+    parity_stdlib_vec_pop_remove_inplace,
+    "stdlib",
+    "vec_pop_remove_inplace_test.zz"
+);
 parity_strict!(parity_stdlib_str_find_test, "stdlib", "str_find_test.zz");
 parity_strict!(parity_stdlib_str_bytes_test, "stdlib", "str_bytes_test.zz");
 parity_strict!(

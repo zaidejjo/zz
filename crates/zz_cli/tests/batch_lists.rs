@@ -56,6 +56,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "str_utf8_parity.zz", true),
     ("stdlib", "vec_nested_str_parity.zz", true),
     ("stdlib", "vec_insert_inplace_test.zz", true),
+    ("stdlib", "vec_pop_remove_inplace_test.zz", true),
     ("stdlib", "console.zz", false),
     ("stdlib", "io_print_types.zz", false),
     ("stdlib", "io_expr_context.zz", false),

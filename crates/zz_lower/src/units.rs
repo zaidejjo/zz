@@ -1274,9 +1274,10 @@ mod tests {
         );
     }
 
-    /// GAP(remove)/GAP(pop): today's lowering for void-context
-    /// `arr.remove(i)` / `arr.pop()` — same clone + unconditional-dup
-    /// shape as insert. Flip when the same recipe lands for them.
+    /// Void (statement) context `arr.remove(i)` / `arr.pop()` on a boxed
+    /// array: the receiver is borrowed (no clone), the C twin mutates in
+    /// place at refs == 1, and the write-back assigns the same handle.
+    /// Aliased receivers (refs >= 2) take the copy-on-write dup path.
     #[test]
     fn vec_remove_pop_void_context_pin() {
         let units = lower_merged(
@@ -1293,13 +1294,12 @@ mod tests {
         let code = &prelude.code;
         assert!(
             code.contains("zz_vec_remove,") && code.contains("zz_vec_pop,"),
-            "void-context remove/pop use the plain dup form today:\n{code}"
+            "void-context remove/pop use the plain form (write-back path):\n{code}"
         );
-        // GAP(remove)/GAP(pop): one receiver clone each.
         assert_eq!(
             code.matches("zz_clone(").count(),
-            2,
-            "receiver is cloned for remove and pop today:\n{code}"
+            0,
+            "void-context remove/pop must borrow the receiver — no clone:\n{code}"
         );
     }
 

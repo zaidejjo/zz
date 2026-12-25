@@ -5365,11 +5365,11 @@ impl Lowerer {
             // overhead in tight push loops. Pass plain Ident receivers
             // borrowed; complex receivers already come out uncloned.
             //
-            // zz_vec_insert borrows only in void context: emit_expr
-            // already retains an Ident receiver once, and the expression
-            // path must keep exactly that single share (a zz_clone wrap
-            // would double it). In void context the write-back stores the
-            // in-place result, so borrowing lets `zz_vec_insert` see
+            // zz_vec_insert/zz_vec_pop/zz_vec_remove borrow only in void
+            // context: emit_expr already retains an Ident receiver once, and
+            // the expression path must keep exactly that single share (a
+            // zz_clone wrap would double it). In void context the write-back
+            // stores the in-place result, so borrowing lets the C twin see
             // refs == 1 and mutate without a copy.
             // Resolve the native impl under both the bare spelling (`vec.push`)
             // and the canonical `std.` spelling (`std.vec.push`); the runtime
@@ -5381,7 +5381,10 @@ impl Lowerer {
             let is_ident_recv = matches!(recv, Expr::Ident { .. });
             let borrow_recv =
                 matches!(recv_impl, Some("zz_vec_push") | Some("zz_vec_append")) && is_ident_recv;
-            let borrow_void_only = matches!(recv_impl, Some("zz_vec_insert")) && is_ident_recv;
+            let borrow_void_only = matches!(
+                recv_impl,
+                Some("zz_vec_insert") | Some("zz_vec_pop") | Some("zz_vec_remove")
+            ) && is_ident_recv;
             // In expression context (result used), clone the receiver so
             // `zz_vec_push` sees refs > 1 and dups (copy-on-write), leaving
             // the original array untouched — preserving ZZ value semantics

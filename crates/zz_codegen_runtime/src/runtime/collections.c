@@ -1661,11 +1661,23 @@ void zz_object_push_field_take(zz_value *obj, const char *field, zz_value item, 
 }
 
 // vec.pop(arr) — remove and return a NEW array without the last element
-// (matches the VM: the input array is left untouched).
+// (matches the VM: the input array is left untouched), or the same array
+// with the last element dropped when uniquely owned (refs == 1): the
+// void-context lowering borrows the receiver, so a statement `arr.pop()`
+// pays no copy; retained callers (the expression-context receiver clone)
+// see refs >= 2 and take the dup path — value semantics either way.
 zz_value zz_vec_pop(zz_value arr, int *err) {
     if (arr.tag != ZZ_ARRAY || arr.arr->len == 0) {
         if (err) *err = 1;  // VM errors on empty pop
         return zz_unit();
+    }
+    // In-place fast path: refs == 1 excludes every sentinel (arena 0,
+    // STACK/LIT/ARENA magics) and any live borrow — same guard reasoning
+    // as `zz_vec_push_take`. The input is borrowed, never consumed.
+    if (arr.arr->refs == 1) {
+        zz_release(&arr.arr->items[arr.arr->len - 1]);
+        arr.arr->len--;
+        return arr;
     }
     zz_value out = zz_array_dup(arr.arr);
     zz_array *a = out.arr;
@@ -1674,7 +1686,9 @@ zz_value zz_vec_pop(zz_value arr, int *err) {
     return out;
 }
 
-// vec.remove(arr, idx) — returns a NEW array with element at idx removed.
+// vec.remove(arr, idx) — returns a NEW array with element at idx removed,
+// or the same array with the element dropped when uniquely owned
+// (refs == 1); same borrow/retain contract as `zz_vec_pop` above.
 zz_value zz_vec_remove(zz_value arr, zz_value idx, int *err) {
     if (arr.tag != ZZ_ARRAY) return zz_unit();
     zz_array *a = arr.arr;
@@ -1684,6 +1698,16 @@ zz_value zz_vec_remove(zz_value arr, zz_value idx, int *err) {
     if (i < 0 || i >= len) {
         if (err) *err = 1;
         return zz_unit();
+    }
+    if (a->refs == 1) {
+        // In-place fast path (sentinel-exclusion guard as above); the
+        // input is borrowed, never consumed.
+        zz_release(&a->items[i]);
+        for (size_t j = (size_t)i; j < a->len - 1; j++) {
+            a->items[j] = a->items[j + 1];
+        }
+        a->len--;
+        return arr;
     }
     zz_value out = zz_array_dup(arr.arr);
     zz_array *o = out.arr;
