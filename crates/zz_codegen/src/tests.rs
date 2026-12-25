@@ -417,7 +417,7 @@ fn generated_source_contains_expected_sections() {
     let lowered = lowerer.lower();
     assert!(lowered.source.contains("zz_main"), "missing zz_main");
     assert!(
-        lowered.source.contains("zz_io_println"),
+        lowered.source.contains("zz_fn_println"),
         "missing println impl"
     );
     // Verify http native functions are NOT in reach.natives when unused.

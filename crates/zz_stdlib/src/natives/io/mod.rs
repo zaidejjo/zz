@@ -6,11 +6,12 @@ use zz_runtime::{EvalError, Interp, Span, Value};
 // Per-test stdout capture for `zz test` (thread-local: parallel tests
 // each capture on their own worker thread).
 //
-// While active, `print`/`println` append to the buffer instead of the
-// real stdout; the runner shows it only for failed tests (or live with
-// `--nocapture`, which never activates capture). Outside tests the
-// buffer is absent and output flows straight through, so `zz run` and
-// the REPL are unaffected.
+// While active, `__zz_io_stdout_write` (used by pure-ZZ
+// `print`/`println`/`input`) appends to the buffer instead of the real
+// stdout; the runner shows it only for failed tests (or live with
+// `--nocapture`, which never activates capture). Outside tests the buffer
+// is absent and output flows straight through, so `zz run` and the REPL are
+// unaffected.
 thread_local! {
     static TEST_CAPTURE: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
@@ -25,65 +26,6 @@ pub fn test_capture_start() {
 /// Empty when capture was never started.
 pub fn test_capture_take() -> String {
     TEST_CAPTURE.with(|c| c.borrow_mut().take().unwrap_or_default())
-}
-
-fn emit_stdout(text: &str) {
-    TEST_CAPTURE.with(|c| {
-        if let Some(buf) = c.borrow_mut().as_mut() {
-            buf.push_str(text);
-        } else {
-            print!("{text}");
-        }
-    });
-}
-
-fn emit_stdout_line(text: &str) {
-    TEST_CAPTURE.with(|c| {
-        if let Some(buf) = c.borrow_mut().as_mut() {
-            buf.push_str(text);
-            buf.push('\n');
-        } else {
-            println!("{text}");
-        }
-    });
-}
-
-/// Unwrap consecutive `Result::Ok` / `Option::Some` layers for stdout
-/// presentation.
-///
-/// `println(.ok(v))` prints `v` directly instead of `.ok(v)`, and
-/// `println(.some(v))` prints `v` instead of `.some(v)`, so standard
-/// execution output stays clean. A bare `.none` prints `none`.
-/// String interpolation (`"{v}"`), `str(v)`, and `print`/`println`
-/// nesting share the same display unwrapping (see
-/// `Value::to_display_string`); only `dbg(...)` and explicit `:?` /
-/// `:debug` specs keep the full `.ok(...)` / `.some(...)` / `.none`
-/// debug representation.
-fn for_stdout(mut v: Value, span: Span) -> Result<Value, EvalError> {
-    loop {
-        match v {
-            Value::Result(r) => match *r {
-                Ok(inner) => v = inner,
-                Err(e) => return Err(err_to_throw(&e.to_string(), span)),
-            },
-            Value::Option(Some(inner)) => v = *inner,
-            Value::Option(None) => return Ok(Value::Str("none".to_string().into())),
-            Value::Native(nf) => {
-                let mut e = EvalError::new(
-                    format!(
-                        "cannot print function `{}`: call it with arguments",
-                        nf.name
-                    ),
-                    span,
-                );
-                e.notes.push(
-                    "hint: a bare function name is the function itself, not its result".to_string(),
-                );
-                return Err(e);
-            }
-            other => return Ok(other),
-        }
-    }
 }
 
 /// Turn a printed `.err(payload)` into a readable, hinted error.
@@ -155,65 +97,251 @@ fn err_to_throw(payload: &str, span: Span) -> EvalError {
     }
 }
 
-pub(crate) fn print(
+/// `__zz_io_stdout_write(s)` — raw, unbuffered write of the UTF-8 bytes of
+/// `s` to stdout, looping on partial writes. Under `zz test` capture the
+/// bytes are buffered instead of written to the real stdout.
+pub(crate) fn io_stdout_write(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
-    emit_stdout(&render_stdout_args(args, span)?);
+    let s = expect_str(args, 0, "__zz_io_stdout_write")?;
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&s);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(s.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
+    }
     Ok(Value::Unit)
 }
 
-pub(crate) fn println(
+/// `__zz_io_stdout_flush()` — flush the stdout buffer. No-op under test
+/// capture (capture is flushed by the test runner).
+pub(crate) fn io_stdout_flush(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if !captured {
+        std::io::stdout()
+            .flush()
+            .map_err(|e| EvalError::new(format!("failed to flush stdout: {e}"), Span::new(0, 0)))?;
+    }
+    Ok(Value::Unit)
+}
+
+/// `__zz_io_stdin_read_line()` — read one line from stdin (dynamic buffer,
+/// no truncation), stripping trailing `\n` and `\r\n`.
+///
+/// Returns `Result<Str, Str>`: `Ok(line)` on success, `Err("eof")` on EOF,
+/// `Err("io")` on a read error.
+pub(crate) fn io_stdin_read_line(
+    _interp: &mut Interp,
+    _args: &mut Vec<Value>,
+    _span: Span,
+) -> Result<Value, EvalError> {
+    let mut buf = String::new();
+    match std::io::stdin().read_line(&mut buf) {
+        Ok(0) => Ok(Value::Result(Box::new(Err(Value::Str(
+            "eof".to_string().into(),
+        ))))),
+        Ok(_) => {
+            buf = buf.trim_end_matches(['\n', '\r']).to_string();
+            Ok(Value::Result(Box::new(Ok(Value::Str(buf.into())))))
+        }
+        Err(_) => Ok(Value::Result(Box::new(Err(Value::Str(
+            "io".to_string().into(),
+        ))))),
+    }
+}
+
+/// Render a single value for display: unwrap `.ok`/`.some`, print bare
+/// `.none` as `none`, keep `.err` as a throwable error, error on functions.
+/// Used by `__zz_io_format` and `__zz_io_print_args` so both engines agree.
+fn render_io_value(mut v: Value, span: Span) -> Result<String, EvalError> {
+    loop {
+        match v {
+            Value::Result(r) => match *r {
+                Ok(inner) => v = inner,
+                Err(e) => return Err(err_to_throw(&e.to_string(), span)),
+            },
+            Value::Option(Some(inner)) => v = *inner,
+            Value::Option(None) => return Ok("none".to_string()),
+            Value::Native(_nf) => {
+                let mut e = EvalError::new(
+                    "cannot format function value: call it with arguments".to_string(),
+                    span,
+                );
+                e.notes.push(
+                    "hint: a bare function name is the function itself, not its result".to_string(),
+                );
+                return Err(e);
+            }
+            other => return Ok(other.to_display_string()),
+        }
+    }
+}
+
+/// `__zz_io_format(v)` — render a value for display: unwrap `.ok`/`.some`,
+/// print bare `.none` as `none`, keep `.err` as a throwable error.
+pub(crate) fn io_format(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
-    emit_stdout_line(&render_stdout_args(args, span)?);
-    Ok(Value::Unit)
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for __zz_io_format", span))?;
+    let s = render_io_value(v, span)?;
+    Ok(Value::Str(s.into()))
 }
 
-/// Render every argument for `print`/`println` (#713), space-separated like
-/// Python/JS. Zero args renders the empty string (`println()` = newline).
-fn render_stdout_args(args: &[Value], span: Span) -> Result<String, EvalError> {
+/// `__zz_io_print_args(arr, sep, newline)` — format every element of `arr`
+/// (via `__zz_io_format` semantics), join with `sep`, append `\n` when
+/// `newline` is true, and write the result to stdout exactly once. Any
+/// `.err` element throws before anything is written.
+///
+/// Not thread-safe: concurrent calls from multiple threads may interleave
+/// output on stdout. `ZZ` has threads (`task.spawn`), so external
+/// synchronization is required if you need atomic lines from concurrent
+/// `print`/`println` calls.
+pub(crate) fn io_print_args(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let arr = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing array argument for __zz_io_print_args", span))?;
+    let sep = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing separator argument for __zz_io_print_args", span))?;
+    let newline = args
+        .get(2)
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing newline flag for __zz_io_print_args", span))?;
+
+    let items = match &arr {
+        Value::Array(items) => items.iter().cloned().collect::<Vec<_>>(),
+        other => {
+            return Err(EvalError::new(
+                format!("__zz_io_print_args: expected array, got `{other}`"),
+                span,
+            ))
+        }
+    };
+    let sep_str = match &sep {
+        Value::Str(s) => s.to_string(),
+        other => {
+            return Err(EvalError::new(
+                format!("__zz_io_print_args: expected string separator, got `{other}`"),
+                span,
+            ))
+        }
+    };
+    let newline_flag = match &newline {
+        Value::Bool(b) => *b,
+        other => {
+            return Err(EvalError::new(
+                format!("__zz_io_print_args: expected bool newline flag, got `{other}`"),
+                span,
+            ))
+        }
+    };
+
     let mut out = String::new();
-    for (i, v) in args.iter().enumerate() {
+    for (i, item) in items.iter().enumerate() {
         if i > 0 {
-            out.push(' ');
+            out.push_str(&sep_str);
         }
-        // A printed `.err` throws (readable + hinted); see `for_stdout`.
-        // Display form unwraps nested Options as well (not just top-level).
-        out.push_str(&for_stdout(v.clone(), span)?.to_display_string());
+        // Format every element before writing anything: a `.err` element
+        // throws here, so no partial output reaches stdout.
+        out.push_str(&render_io_value(item.clone(), span)?);
     }
-    Ok(out)
+    if newline_flag {
+        out.push('\n');
+    }
+
+    // Write once to stdout (or the per-test capture buffer).
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&out);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(out.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
+    }
+    Ok(Value::Unit)
 }
 
-pub(crate) fn read_line(
+/// `__zz_io_print_one(v)` — format `v` (via `render_io_value` semantics)
+/// and write the result to stdout exactly once. No separator, no newline.
+/// Single-argument fast path for `print(v)`.
+pub(crate) fn io_print_one(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     span: Span,
 ) -> Result<Value, EvalError> {
-    // Optional prompt argument
-    if !args.is_empty() {
-        let prompt = expect_str(args, 0, "input")?;
-        // Under test capture the prompt joins the buffer (nothing is
-        // really flushed); otherwise behave exactly as before.
-        let capturing = TEST_CAPTURE.with(|c| c.borrow().is_some());
-        if capturing {
-            emit_stdout(&prompt);
-        } else {
-            print!("{prompt}");
-            std::io::stdout()
-                .flush()
-                .map_err(|e| EvalError::new(format!("failed to flush stdout: {e}"), span))?;
-        }
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for __zz_io_print_one", span))?;
+    let s = render_io_value(v, span)?;
+
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&s);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(s.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
     }
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| EvalError::new(format!("failed to read line: {e}"), span))?;
-    // Strip the trailing newline (and CR for Windows line endings).
-    Ok(Value::Str(
-        line.trim_end_matches(['\n', '\r']).to_string().into(),
-    ))
+    Ok(Value::Unit)
+}
+
+/// `__zz_io_println_one(v)` — like `__zz_io_print_one` but appends `\n`.
+/// Single-argument fast path for `println(v)`.
+pub(crate) fn io_println_one(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let v = args
+        .first()
+        .cloned()
+        .ok_or_else(|| EvalError::new("missing argument for __zz_io_println_one", span))?;
+    let mut s = render_io_value(v, span)?;
+    s.push('\n');
+
+    let captured = TEST_CAPTURE.with(|c| c.borrow().is_some());
+    if captured {
+        TEST_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push_str(&s);
+            }
+        });
+    } else {
+        std::io::stdout()
+            .write_all(s.as_bytes())
+            .map_err(|e| EvalError::new(format!("failed to write stdout: {e}"), span))?;
+    }
+    Ok(Value::Unit)
 }

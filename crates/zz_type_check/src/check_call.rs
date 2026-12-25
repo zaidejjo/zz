@@ -720,6 +720,16 @@ pub(crate) fn check_call_input_range(
             .into_raw();
             diag.span = Some(span);
             checker.errors.push(diag);
+        } else if args.len() + named.len() == 0 {
+            let mut diag = DiagKind::CallArity {
+                expected: 1,
+                found: 0,
+                span,
+                custom_message: Some("expected 1 argument, found 0".to_string()),
+            }
+            .into_raw();
+            diag.span = Some(span);
+            checker.errors.push(diag);
         } else if args.len() + named.len() == 1 {
             let arg_expr = if !args.is_empty() {
                 &args[0]

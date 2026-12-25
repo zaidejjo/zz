@@ -1,0 +1,6 @@
+// features: print, string-literal
+// E2E: literal fast path must preserve escapes identically on VM and AOT
+println("a\nb", "c\"d", "e\\f")
+println("tab\there", "cr\rhere")
+println("utf8: é", "→", "日本語")
+println("io_literal_escape_ok")

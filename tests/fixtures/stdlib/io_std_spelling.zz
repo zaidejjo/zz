@@ -1,0 +1,5 @@
+// features: print, string-literal
+// E2E: std.io.print is 1-arg only (known inconsistency vs bare print)
+import std.io
+
+std.io.print("a", "b")

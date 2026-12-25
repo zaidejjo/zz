@@ -117,6 +117,29 @@ fn check_stmt_decl(
     is_const: bool,
     is_state: bool,
 ) -> Type {
+    // Builtin function names are taken: shadowing one with a variable is an
+    // error at the declaration, not just at a call site. Derived from the
+    // seeded signature table; module-level declarations carry the module
+    // namespace prefix (`mod.name`), so inspect the bare last component.
+    // Import aliases are loader-generated bindings, not shadowing.
+    let short = name.name.rsplit('.').next().unwrap_or(&name.name);
+    let shadows_builtin = !short.starts_with("__zz_")
+        && !checker.local_funcs.contains(short)
+        && !checker.import_aliases.contains_key(short)
+        && checker.funcs.contains_key(short);
+    if shadows_builtin {
+        let mut diag = DiagKind::DuplicateDefinition {
+            name: short.to_string(),
+            span: name.span,
+            custom_message: Some(format!(
+                "`{0}` is a builtin function and cannot be shadowed by a variable; declare `func {0}(...)` to override it or choose another name",
+                short
+            )),
+        }
+        .into_raw();
+        diag.span = Some(name.span);
+        checker.errors.push(diag);
+    }
     // #518: `x := x + 1` inside a nested block declares a *new*
     // `x` scoped to that block — the outer binding never advances.
     // The initializer is checked before the new binding exists, so

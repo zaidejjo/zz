@@ -68,26 +68,54 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // `SpawnClosure` op always finds it.
     let _ = zz_runtime::SPAWN_HOOK.get_or_init(|| concurrency::spawn_hook);
     let mut m = HashMap::new();
-    // Builtin console I/O — no import required.
+    // Internal IO primitives (pure-ZZ `std.io` builds on these).
     m.insert(
-        "print".into(),
+        "__zz_io_stdout_write".into(),
         NativeEntry {
             arity: 1,
-            f: io::print,
+            f: io::io_stdout_write,
         },
     );
     m.insert(
-        "println".into(),
+        "__zz_io_stdout_flush".into(),
         NativeEntry {
-            arity: 1,
-            f: io::println,
+            arity: 0,
+            f: io::io_stdout_flush,
         },
     );
     m.insert(
-        "input".into(),
+        "__zz_io_stdin_read_line".into(),
+        NativeEntry {
+            arity: 0,
+            f: io::io_stdin_read_line,
+        },
+    );
+    m.insert(
+        "__zz_io_format".into(),
         NativeEntry {
             arity: 1,
-            f: io::read_line,
+            f: io::io_format,
+        },
+    );
+    m.insert(
+        "__zz_io_print_args".into(),
+        NativeEntry {
+            arity: 3,
+            f: io::io_print_args,
+        },
+    );
+    m.insert(
+        "__zz_io_print_one".into(),
+        NativeEntry {
+            arity: 1,
+            f: io::io_print_one,
+        },
+    );
+    m.insert(
+        "__zz_io_println_one".into(),
+        NativeEntry {
+            arity: 1,
+            f: io::io_println_one,
         },
     );
     // Test assertions — top-level builtins available without import.
@@ -2462,7 +2490,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        436,
+        440,
         "natives registry count drifted; update this assertion"
     );
 

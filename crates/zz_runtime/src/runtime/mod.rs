@@ -111,11 +111,10 @@ pub struct NativeEntry {
     pub f: NativeFn,
 }
 
-/// Native functions whose argument count is not fixed. `print`/`println`
-/// accept any number of values (#713); the runtime skips its defensive
-/// arity gate for them (the checker already validates each argument).
-pub fn is_variadic_native(name: &str) -> bool {
-    matches!(name, "print" | "println")
+/// Native functions whose argument count is not fixed. No variadic
+/// natives remain: `print`/`println` are pure-ZZ single-argument builtins.
+pub fn is_variadic_native(_name: &str) -> bool {
+    false
 }
 
 /// Shared mutable state for the ZZ runtime. Extracted from `Interp` so

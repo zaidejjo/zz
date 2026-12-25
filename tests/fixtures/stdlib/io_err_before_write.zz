@@ -1,0 +1,3 @@
+// features: print, option-result, error-case
+// E2E: .err throws before any output
+print("a", .err("bad"), "b")

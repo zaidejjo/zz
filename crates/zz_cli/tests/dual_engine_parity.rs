@@ -1671,6 +1671,28 @@ parity_strict!(
     "fs_read_invalid_utf8_test.zz"
 );
 parity_strict!(parity_stdlib_console, "stdlib", "console.zz");
+parity_strict!(parity_stdlib_io_print_types, "stdlib", "io_print_types.zz");
+parity_strict!(
+    parity_stdlib_io_expr_context,
+    "stdlib",
+    "io_expr_context.zz"
+);
+parity_strict!(
+    parity_stdlib_io_variadic_args,
+    "stdlib",
+    "io_variadic_args.zz"
+);
+parity_strict!(parity_stdlib_io_mixed_types, "stdlib", "io_mixed_types.zz");
+parity_strict!(
+    parity_stdlib_io_literal_escape,
+    "stdlib",
+    "io_literal_escape.zz"
+);
+parity_strict!(
+    parity_stdlib_io_user_print_override_ok,
+    "stdlib",
+    "io_user_print_override_ok.zz"
+);
 parity_strict!(parity_stdlib_envmod, "stdlib", "envmod.zz");
 parity_strict!(parity_stdlib_env_test, "stdlib", "env_test.zz");
 parity_strict!(

@@ -1475,12 +1475,13 @@ zz_value zz_call_native_spawn(zz_dispatch_fn fn, void **cells,
                               size_t nenv, int is_green);
 
 // ---- io / math / time natives ------------------------------------------
-zz_value zz_io_println(zz_value v, int *err);
-zz_value zz_io_print(zz_value v, int *err);
-// Variadic print/println (#713): space-separated values, no fixed arity.
-zz_value zz_io_print_args(size_t argc, const zz_value *args);
-zz_value zz_io_println_args(size_t argc, const zz_value *args);
-zz_value zz_io_input(zz_value prompt, int *err);
+zz_value zz_io_stdout_write(zz_value s, int *err);
+zz_value zz_io_stdout_flush(zz_value unit, int *err);
+zz_value zz_io_stdin_read_line(zz_value unit, int *err);
+zz_value zz_io_format(zz_value v, int *err);
+zz_value zz_io_print_args(zz_value arr, zz_value sep, zz_value newline, int *err);
+zz_value zz_io_print_one(zz_value v, int *err);
+zz_value zz_io_println_one(zz_value v, int *err);
 zz_value zz_dbg(zz_value v, int *err);
 zz_value zz_assert(zz_value v, int *err);
 zz_value zz_assert_eq(zz_value a, zz_value b, int *err);

@@ -56,6 +56,12 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "str_utf8_parity.zz", true),
     ("stdlib", "vec_nested_str_parity.zz", true),
     ("stdlib", "console.zz", false),
+    ("stdlib", "io_print_types.zz", false),
+    ("stdlib", "io_expr_context.zz", false),
+    ("stdlib", "io_variadic_args.zz", false),
+    ("stdlib", "io_mixed_types.zz", false),
+    ("stdlib", "io_literal_escape.zz", false),
+    ("stdlib", "io_user_print_override_ok.zz", false),
     ("stdlib", "selective_calls.zz", false),
     ("stdlib", "str_extended_test.zz", false),
     ("stdlib", "str_find_test.zz", true),
@@ -524,5 +530,21 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     (
         "stdlib/c_runtime_b11_handoff_inline_nest.zz",
         "spawn/timing-sensitive",
+    ),
+    (
+        "stdlib/io_shadow.zz",
+        "error fixture: local shadowing of print fails at check time",
+    ),
+    (
+        "stdlib/io_first_class.zz",
+        "error fixture: `print` is a taken name; using it as a value is an error",
+    ),
+    (
+        "stdlib/io_std_spelling.zz",
+        "error fixture: std.io.print is 1-arg only (known inconsistency)",
+    ),
+    (
+        "stdlib/io_user_print_override.zz",
+        "error fixture: module-level func print overrides bare print for all arities",
     ),
 ];

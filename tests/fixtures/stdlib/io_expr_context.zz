@@ -1,0 +1,9 @@
+// features: print, string-literal, int-arith
+// E2E: print/println in expression context must work under AOT
+_x := print("a", "b")
+_y := println("c", "d")
+b := true
+if b {
+    println("g", "h")
+}
+println("io_expr_context_ok")

@@ -1,0 +1,4 @@
+// features: print, string-literal
+// E2E: `print` is a taken name — using it as a value is a compile error
+f := print
+f("a", "b")

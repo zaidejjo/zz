@@ -146,9 +146,53 @@ pub fn build() -> HashMap<String, FuncSig> {
     let t = Type::Named("T".to_string());
     m.insert("print".into(), sig_t(vec![("v", t.clone())], Type::Unit));
     m.insert("println".into(), sig_t(vec![("v", t.clone())], Type::Unit));
+    m.insert("input".into(), sig(vec![("prompt", Type::Str)], Type::Str));
+
+    // Internal IO primitives — `__`-prefixed, NOT part of the public `std`
+    // API. Raw, unbuffered byte access to stdout/stdin. The VM's bare
+    // `print`/`println`/`input` Rust natives delegate to these; a future
+    // pure-ZZ `std.io` module can call them directly.
     m.insert(
-        "input".into(),
-        sig_t(vec![("prompt", Type::Str)], Type::Str),
+        "__zz_io_stdout_write".into(),
+        sig_t(vec![("s", Type::Str)], Type::Unit),
+    );
+    m.insert("__zz_io_stdout_flush".into(), sig_t(vec![], Type::Unit));
+    m.insert(
+        "__zz_io_stdin_read_line".into(),
+        sig_t(
+            vec![],
+            Type::Result(Box::new(Type::Str), Box::new(Type::Str)),
+        ),
+    );
+    m.insert(
+        "__zz_io_format".into(),
+        sig_t(vec![("v", Type::Named("T".to_string()))], Type::Str),
+    );
+    // `__zz_io_print_args(arr, sep, newline)` — internal variadic print
+    // helper used by call-site expansion of `print`/`println`. Not part of
+    // the public `std.io` API; `__`-prefixed.
+    m.insert(
+        "__zz_io_print_args".into(),
+        sig_t(
+            vec![
+                ("arr", Type::Array(Box::new(Type::Named("T".to_string())))),
+                ("sep", Type::Str),
+                ("newline", Type::Bool),
+            ],
+            Type::Unit,
+        ),
+    );
+    // `__zz_io_print_one(v)` — single-argument fast path for `print(v)`.
+    // Not part of the public `std.io` API; `__`-prefixed.
+    m.insert(
+        "__zz_io_print_one".into(),
+        sig_t(vec![("v", Type::Named("T".to_string()))], Type::Unit),
+    );
+    // `__zz_io_println_one(v)` — single-argument fast path for `println(v)`.
+    // Not part of the public `std.io` API; `__`-prefixed.
+    m.insert(
+        "__zz_io_println_one".into(),
+        sig_t(vec![("v", Type::Named("T".to_string()))], Type::Unit),
     );
 
     // Range and iterator builtins
@@ -167,6 +211,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         s.readonly = true;
         s
     });
+    // Generic element type `T` for vec helpers below.
+    let t = Type::Named("T".to_string());
     m.insert("len".into(), {
         let mut s = sig_t(vec![("v", t.clone())], Type::Int);
         s.readonly = true;

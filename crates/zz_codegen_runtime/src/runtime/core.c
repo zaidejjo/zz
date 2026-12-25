@@ -976,84 +976,8 @@ void zz_frame_free(zz_task_frame *fr) {
 }
 
 // Forward: renders a printed `.err` as a readable, hinted diagnostic and
-// aborts. Defined after the socket include block (needs isatty/fileno).
+// aborts. Defined here — after the socket include block — for isatty/fileno.
 static void zz_throw_printed_err(const zz_value *payload);
-
-// Render one value for stdout (shared by `print`/`println` and their
-// variadic forms). Unwraps `Result::Ok` / `Option::Some`, prints bare
-// `.none` as `none`, and keeps the existing function-value/.err errors.
-static void zz_print_stdout_value(zz_value v) {
-    for (;;) {
-        if (v.tag == ZZ_RESULT_OK && v.payload) {
-            v = *v.payload;
-        } else if (v.tag == ZZ_OPTION_SOME && v.payload) {
-            v = *v.payload;
-        } else {
-            break;
-        }
-    }
-    if (v.tag == ZZ_OPTION_NONE) {
-        fputs("none", stdout);
-        return;
-    }
-    if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
-        int tty;
-#ifdef ZZ_OS_WINDOWS
-        tty = _isatty(_fileno(stderr));
-#else
-        tty = isatty(fileno(stderr));
-#endif
-        if (tty) {
-            fprintf(stderr, "\033[1;31merror\033[0m: cannot print a function value: call it with arguments\n");
-            fprintf(stderr, "    \033[1;36m=\033[0m \033[36mhint: a bare function name is the function itself, not its result\033[0m\n");
-        } else {
-            fprintf(stderr, "error: cannot print a function value: call it with arguments\n");
-            fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
-        }
-        fprintf(stderr, "zz: program failed\n");
-        fflush(stderr);
-        exit(1);
-    }
-    if (v.tag == ZZ_RESULT_ERR && v.payload) {
-        zz_throw_printed_err(v.payload);
-        // Unreachable: `zz_throw_printed_err` exits the process.
-        return;
-    }
-    zz_print_value_display(stdout, &v);
-}
-
-// Space-separated variadic printing (#713), matching the VM: `print(a, b)`
-// writes `a b`; `println()` writes only the newline.
-static void zz_print_stdout_args(size_t argc, const zz_value *args, int newline) {
-    for (size_t i = 0; i < argc; i++) {
-        if (i > 0) fputc(' ', stdout);
-        zz_print_stdout_value(args[i]);
-    }
-    if (newline) fputc('\n', stdout);
-    fflush(stdout);
-}
-
-zz_value zz_io_println(zz_value v, int *err) {
-    (void)err;
-    zz_print_stdout_args(1, &v, 1);
-    return zz_unit();
-}
-
-zz_value zz_io_print(zz_value v, int *err) {
-    (void)err;
-    zz_print_stdout_args(1, &v, 0);
-    return zz_unit();
-}
-
-zz_value zz_io_print_args(size_t argc, const zz_value *args) {
-    zz_print_stdout_args(argc, args, 0);
-    return zz_unit();
-}
-
-zz_value zz_io_println_args(size_t argc, const zz_value *args) {
-    zz_print_stdout_args(argc, args, 1);
-    return zz_unit();
-}
 
 zz_value zz_dbg(zz_value v, int *err) {
     (void)err;
@@ -1384,26 +1308,313 @@ zz_value zz_assert_is_err(zz_value v, int *err) {
     exit(1);
 }
 
-/// `input("prompt")` — print the prompt and read a line from stdin.
-/// The prompt string lacks a trailing newline, so stdout must be flushed
-/// explicitly or the terminal stays silent while the program blocks on
-/// `fgets`.
-zz_value zz_io_input(zz_value prompt, int *err) {
+/// `__zz_io_stdout_write(s)` — raw, unbuffered write of the UTF-8 bytes of
+/// `s` to stdout, looping on partial writes. Portable: POSIX `write(1, ..)`
+/// on Unix, `WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), ..)` on Windows.
+#if defined(ZZ_OS_WINDOWS)
+#include <windows.h>
+#endif
+#if !defined(ZZ_OS_WINDOWS)
+#include <unistd.h>
+#endif
+#include <stdlib.h>
+#include <string.h>
+
+zz_value zz_io_stdout_write(zz_value s, int *err) {
+    const char *p = zz_str_cptr(s.s);
+    size_t len = s.s->len;
+    size_t written = 0;
+#if defined(ZZ_OS_WINDOWS)
+    while (written < len) {
+        DWORD n = 0;
+        if (!WriteFile(
+                GetStdHandle(STD_OUTPUT_HANDLE),
+                p + written,
+                (DWORD)(len - written),
+                &n,
+                NULL)) {
+            *err = 1;
+            return zz_unit();
+        }
+        if (n == 0) {
+            break; // avoid spinning on zero progress
+        }
+        written += (size_t)n;
+    }
+#else
+    while (written < len) {
+        ssize_t n = write(1, p + written, len - written);
+        if (n < 0) {
+            *err = 1;
+            return zz_unit();
+        }
+        if (n == 0) {
+            break;
+        }
+        written += (size_t)n;
+    }
+#endif
+    return zz_unit();
+}
+
+/// `__zz_io_stdout_flush()` — flush the stdout buffer.
+zz_value zz_io_stdout_flush(zz_value unit, int *err) {
+    (void)unit;
+#if defined(ZZ_OS_WINDOWS)
+    FlushFileBuffers(GetStdHandle(STD_OUTPUT_HANDLE));
+#else
+    fflush(stdout);
+#endif
     (void)err;
-    if (prompt.tag == ZZ_STR) {
-        fwrite(zz_str_cptr(prompt.s), 1, prompt.s->len, stdout);
-        fflush(stdout);
+    return zz_unit();
+}
+
+/// `__zz_io_stdin_read_line()` — read one line from stdin with a dynamic
+/// buffer (no truncation), stripping trailing `\n` and `\r\n`.
+///
+/// `Ok(line)` on success, `Err("eof")` on EOF, `Err("io")` on read error.
+zz_value zz_io_stdin_read_line(zz_value unit, int *err) {
+    (void)unit;
+    // Growable buffer: start small, double as needed. No fixed 1024 cap.
+    size_t cap = 256;
+    size_t len = 0;
+    bool hit_eof = false;
+    char *buf = malloc(cap);
+    if (!buf) {
+        *err = 1;
+        return zz_variant_err(zz_str_static("io"));
     }
-    char buf[1024];
-    if (fgets(buf, sizeof buf, stdin) == NULL) {
-        return zz_str_static("");
+#if defined(ZZ_OS_WINDOWS)
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    for (;;) {
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *nb = realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                *err = 1;
+                return zz_variant_err(zz_str_static("io"));
+            }
+            buf = nb;
+        }
+        DWORD n = 0;
+        if (!ReadFile(h, buf + len, (DWORD)(cap - len - 1), &n, NULL)) {
+            free(buf);
+            *err = 1;
+            return zz_variant_err(zz_str_static("io"));
+        }
+        if (n == 0) {
+            hit_eof = true;
+            break; // EOF
+        }
+        len += (size_t)n;
+        // Stop at newline (include it so we can strip; matches read_line).
+        if (memchr(buf + len - n, '\n', n) != NULL) {
+            break;
+        }
     }
-    // Strip trailing newline (and CR for Windows line endings).
-    size_t len = strlen(buf);
+#else
+    for (;;) {
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *nb = realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                *err = 1;
+                return zz_variant_err(zz_str_static("io"));
+            }
+            buf = nb;
+        }
+        ssize_t n = read(0, buf + len, cap - len - 1);
+        if (n < 0) {
+            free(buf);
+            *err = 1;
+            return zz_variant_err(zz_str_static("io"));
+        }
+        if (n == 0) {
+            hit_eof = true;
+            break; // EOF
+        }
+        len += (size_t)n;
+        if (memchr(buf + len - n, '\n', n) != NULL) {
+            break;
+        }
+    }
+#endif
+    buf[len] = '\0';
+    // Strip trailing \n and \r\n (and lone \r).
     while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
         buf[--len] = '\0';
     }
-    return zz_str_new(buf, len);
+    // EOF with no data read → Err("eof"). EOF after reading data → Ok("").
+    if (hit_eof && len == 0) {
+        free(buf);
+        return zz_variant_err(zz_str_static("eof"));
+    }
+    zz_value out = zz_str_new(buf, len);
+    free(buf);
+    return zz_variant_ok(out);
+}
+
+/// `__zz_io_format(v)` — render a value for display: unwrap `.ok`/`.some`,
+/// print bare `.none` as `none`, throw on bare `.err`, error on functions.
+zz_value zz_io_format(zz_value v, int *err) {
+    (void)err;
+    for (;;) {
+        if (v.tag == ZZ_RESULT_OK && v.payload) {
+            v = *v.payload;
+        } else if (v.tag == ZZ_OPTION_SOME && v.payload) {
+            v = *v.payload;
+        } else {
+            break;
+        }
+    }
+    if (v.tag == ZZ_OPTION_NONE) {
+        return zz_str_static("none");
+    }
+    if (v.tag == ZZ_RESULT_ERR && v.payload) {
+        zz_throw_printed_err(v.payload);
+        return zz_str_static(""); // unreachable: zz_throw_printed_err exits
+    }
+    if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
+        // zz_call_native1 ignores *err, so abort directly like the old print
+        // path did (the checker rejects static function values already).
+        fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+        fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+        fprintf(stderr, "zz: program failed\n");
+        fflush(stderr);
+        exit(1);
+    }
+    char *s = zz_value_to_display_string(&v);
+    return zz_str_owned(s);
+}
+
+/// `__zz_io_print_args(arr, sep, newline)` — format every element of `arr`
+/// (unwrap `.ok`/`.some`, `.none` → `none`, `.err` → throw, functions →
+/// error), join with `sep`, append `\n` when `newline` is true, and write
+/// the result to stdout exactly once. Any `.err` element throws before
+/// anything is written, mirroring the Rust `io_print_args` native.
+zz_value zz_io_print_args(zz_value arr, zz_value sep, zz_value newline, int *err) {
+    if (arr.tag != ZZ_ARRAY || !arr.arr) { *err = 1; return zz_unit(); }
+    if (sep.tag != ZZ_STR || !sep.s) { *err = 1; return zz_unit(); }
+    const char *sep_s = zz_str_cptr(sep.s);
+    size_t sep_len = sep.s->len;
+    bool nl = newline.tag == ZZ_BOOL && newline.b;
+
+    size_t n = arr.arr->len;
+    SB sb = { NULL, 0, 0 };
+
+    for (size_t i = 0; i < n; i++) {
+        if (i > 0) sb_str(&sb, sep_s, sep_len);
+        zz_value item = arr.arr->items[i];
+        // Unwrap Ok/Some layers (mirrors `zz_io_format`).
+        for (;;) {
+            if (item.tag == ZZ_RESULT_OK && item.payload) { item = *item.payload; continue; }
+            if (item.tag == ZZ_OPTION_SOME && item.payload) { item = *item.payload; continue; }
+            break;
+        }
+        if (item.tag == ZZ_OPTION_NONE) { sb_str(&sb, "none", 4); continue; }
+        if (item.tag == ZZ_RESULT_ERR && item.payload) {
+            zz_throw_printed_err(item.payload);
+            /* zz_throw_printed_err exits the process; no cleanup needed */
+        }
+        if (item.tag == ZZ_NATIVE || item.tag == ZZ_FUNC) {
+            fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+            fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+            fprintf(stderr, "zz: program failed\n");
+            fflush(stderr);
+            exit(1);
+        }
+        char *s = zz_value_to_display_string(&item);
+        sb_str(&sb, s, strlen(s));
+        free(s);
+    }
+    if (nl) sb_str(&sb, "\n", 1);
+
+    char *out = sb_take(&sb);
+    zz_value result = zz_str_owned(out); // takes ownership of `out`
+    zz_io_stdout_write(result, err);
+    zz_release(&result);
+    return zz_unit();
+}
+
+/// `__zz_io_print_one(v)` — format `v` (unwrap `.ok`/`.some`, `.none` →
+/// `none`, `.err` → throw, functions → error) and write to stdout exactly
+/// once. Single-argument fast path for `print(v)`.
+zz_value zz_io_print_one(zz_value v, int *err) {
+    SB sb = { NULL, 0, 0 };
+
+    // Unwrap Ok/Some layers (mirrors `zz_io_format`).
+    for (;;) {
+        if (v.tag == ZZ_RESULT_OK && v.payload) { v = *v.payload; continue; }
+        if (v.tag == ZZ_OPTION_SOME && v.payload) { v = *v.payload; continue; }
+        break;
+    }
+
+    if (v.tag == ZZ_OPTION_NONE) {
+        sb_str(&sb, "none", 4);
+    } else if (v.tag == ZZ_RESULT_ERR && v.payload) {
+        zz_throw_printed_err(v.payload);
+        free(sb.buf);
+        return zz_unit(); // unreachable: zz_throw_printed_err exits
+    } else if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
+        fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+        fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+        fprintf(stderr, "zz: program failed\n");
+        fflush(stderr);
+        free(sb.buf);
+        exit(1);
+    } else {
+        char *s = zz_value_to_display_string(&v);
+        sb_str(&sb, s, strlen(s));
+        free(s);
+    }
+
+    char *out = sb_take(&sb);
+    zz_value result = zz_str_owned(out);
+    zz_io_stdout_write(result, err);
+    zz_release(&result);
+    return zz_unit();
+}
+
+/// `__zz_io_println_one(v)` — like `zz_io_print_one` but appends `\n`.
+/// Single-argument fast path for `println(v)`.
+zz_value zz_io_println_one(zz_value v, int *err) {
+    SB sb = { NULL, 0, 0 };
+
+    // Unwrap Ok/Some layers (mirrors `zz_io_format`).
+    for (;;) {
+        if (v.tag == ZZ_RESULT_OK && v.payload) { v = *v.payload; continue; }
+        if (v.tag == ZZ_OPTION_SOME && v.payload) { v = *v.payload; continue; }
+        break;
+    }
+
+    if (v.tag == ZZ_OPTION_NONE) {
+        sb_str(&sb, "none", 4);
+    } else if (v.tag == ZZ_RESULT_ERR && v.payload) {
+        zz_throw_printed_err(v.payload);
+        free(sb.buf);
+        return zz_unit(); // unreachable: zz_throw_printed_err exits
+    } else if (v.tag == ZZ_NATIVE || v.tag == ZZ_FUNC) {
+        fprintf(stderr, "error: cannot format function value: call it with arguments\n");
+        fprintf(stderr, "    = hint: a bare function name is the function itself, not its result\n");
+        fprintf(stderr, "zz: program failed\n");
+        fflush(stderr);
+        free(sb.buf);
+        exit(1);
+    } else {
+        char *s = zz_value_to_display_string(&v);
+        sb_str(&sb, s, strlen(s));
+        free(s);
+    }
+
+    sb_str(&sb, "\n", 1);
+
+    char *out = sb_take(&sb);
+    zz_value result = zz_str_owned(out);
+    zz_io_stdout_write(result, err);
+    zz_release(&result);
+    return zz_unit();
 }
 
 /// `time.now_ms()` — monotonic milliseconds since an arbitrary epoch,

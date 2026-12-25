@@ -5009,8 +5009,12 @@ impl Lowerer {
         // `print`/`println` are variadic (#713): named values are ordinary
         // extra arguments, never reordered into a fixed parameter list.
         let variadic_print = matches!(cname.as_str(), "print" | "println");
+        // Named args are rejected by the checker for print/println ("does not
+        // take named arguments"), so they never reach this point. Keep
+        // ordered_args to positional args only; named-arg chaining would be
+        // dead code.
         let ordered_args: Vec<&Expr> = if variadic_print {
-            args.iter().chain(named.iter().map(|(_, v)| v)).collect()
+            args.iter().collect()
         } else {
             // Look up the function signature for slot-based arg ordering.
             // This handles both named args AND default values.
@@ -5058,6 +5062,123 @@ impl Lowerer {
                 args.iter().collect()
             }
         };
+
+        // Variadic print/println: unshadowed calls with 0 or >=2 args
+        // expand to `__zz_io_print_args([args...], " ", newline)` at the
+        // call site, preserving space-separated output and zero-arg newline.
+        // 1-arg calls keep going through the pure-ZZ body.
+        //
+        // Literal fast path: when all args are string literals, join them at
+        // compile time and emit a single `zz_io_stdout_write(zz_str_static(..))`
+        // instead of building an array and calling `__zz_io_print_args`.
+        let is_variadic_print_call = matches!(cname.as_str(), "print" | "println")
+            && (ordered_args.is_empty() || ordered_args.len() >= 2)
+            && names.lookup(cname.as_str()).is_none();
+        if is_variadic_print_call {
+            let all_str_lits = ordered_args.iter().all(|a| matches!(a, Expr::Str { .. }));
+            if all_str_lits {
+                let is_println = cname == "println";
+                let joined: String = ordered_args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Expr::Str { value, .. } => Some(value.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let final_str = if is_println {
+                    format!("{joined}\n")
+                } else {
+                    joined
+                };
+                // Escape for C string literal using the shared helper (handles
+                // all control characters via \\xNN hex escapes, not just \n \r \t).
+                let escaped = Self::c_escape(&final_str);
+                let result_var = names.fresh("__print_result");
+                let call =
+                    format!("zz_call_native1(zz_io_stdout_write, zz_str_static(\"{escaped}\"))");
+                if *self.void_context.borrow() {
+                    out.push_str(&format!("    {{ int _e = 0; {call}; }}\n"));
+                    return "zz_unit()".to_string();
+                } else {
+                    // Declare the result outside the block so it remains in scope
+                    // for the `return` statement below (GNU statement expressions
+                    // are not portable to MSVC, so we hoist instead).
+                    out.push_str(&format!("    zz_value {result_var};\n"));
+                    out.push_str(&format!("    {{ int _e = 0; {result_var} = {call}; }}\n"));
+                    return result_var.to_string();
+                }
+            }
+
+            let is_println = cname == "println";
+            let result_var = names.fresh("__print_result");
+            let arr_var = names.fresh("__print_args");
+            let ctor = match self.arena_for(callee.span()) {
+                Some(arena) => {
+                    format!("zz_array_new_arena_sized(&{arena}, {})", ordered_args.len())
+                }
+                None => "zz_array_new()".to_string(),
+            };
+            out.push_str(&format!("    zz_value {arr_var} = {ctor};\n"));
+            for a in ordered_args {
+                self.append_container_item(&arr_var, a, names, out);
+            }
+            let sep_var = names.fresh("__print_sep");
+            out.push_str(&format!("    zz_value {sep_var} = zz_str_static(\" \");\n"));
+            let nl_var = names.fresh("__print_nl");
+            out.push_str(&format!(
+                "    zz_value {nl_var} = zz_bool({});\n",
+                if is_println { 1 } else { 0 }
+            ));
+            let call = format!("zz_call_native3(zz_io_print_args, {arr_var}, {sep_var}, {nl_var})");
+            if *self.void_context.borrow() {
+                out.push_str(&format!(
+                    "    {{ int _e = 0; {call}; zz_release(&{arr_var}); zz_release(&{sep_var}); zz_release(&{nl_var}); }}\n"
+                ));
+                return "zz_unit()".to_string();
+            } else {
+                // Declare the result outside the block so it remains in scope
+                // for the `return` statement below (GNU statement expressions
+                // are not portable to MSVC, so we hoist instead).
+                out.push_str(&format!("    zz_value {result_var};\n"));
+                out.push_str(&format!(
+                    "    {{ int _e = 0; {result_var} = {call}; zz_release(&{arr_var}); zz_release(&{sep_var}); zz_release(&{nl_var}); }}\n"
+                ));
+                return result_var.to_string();
+            }
+        }
+
+        // Single-argument fast path: `print(v)`/`println(v)` call
+        // `__zz_io_print_one`/`__zz_io_println_one` directly, skipping the
+        // pure-ZZ body's generic instantiation and the intermediate
+        // `Value::Str`.
+        let is_one_arg_print_call = matches!(cname.as_str(), "print" | "println")
+            && ordered_args.len() == 1
+            && names.lookup(cname.as_str()).is_none();
+        if is_one_arg_print_call {
+            let is_println = cname == "println";
+            let arg = &ordered_args[0];
+            let emitted = self.emit_expr(arg, names, out);
+            let boxed = box_scalar_operand(arg, names, &emitted);
+            // Box struct arguments to zz_value for the native call (structs
+            // are not boxed by box_scalar_operand).
+            let boxed = self.box_struct_operand(arg, boxed, &emitted, names, out);
+            let native_name = if is_println {
+                "zz_io_println_one"
+            } else {
+                "zz_io_print_one"
+            };
+            let call = format!("zz_call_native1({native_name}, {boxed})");
+            if *self.void_context.borrow() {
+                out.push_str(&format!("    {{ int _e = 0; {call}; }}\n"));
+                return "zz_unit()".to_string();
+            } else {
+                let result_var = names.fresh("__print_one_result");
+                out.push_str(&format!("    zz_value {result_var};\n"));
+                out.push_str(&format!("    {{ int _e = 0; {result_var} = {call}; }}\n"));
+                return result_var.to_string();
+            }
+        }
 
         // Plugin `extern "C"` call: direct C invocation with unboxed
         // scalars, bypassing the zz_value calling convention. Only for
@@ -5708,24 +5829,6 @@ impl Lowerer {
             None
         };
         if let Some(impl_name) = native_rt {
-            // `print`/`println` are variadic (#713): emit one C call with
-            // the whole argument array instead of a fixed-arity shim.
-            if matches!(impl_name, "zz_io_print" | "zz_io_println") {
-                let fn_name = if impl_name == "zz_io_print" {
-                    "zz_io_print_args"
-                } else {
-                    "zz_io_println_args"
-                };
-                return if arg_items.is_empty() {
-                    format!("{fn_name}(0, NULL)")
-                } else {
-                    format!(
-                        "{fn_name}({}, (zz_value[]){{{}}})",
-                        arg_items.len(),
-                        arg_items.join(", ")
-                    )
-                };
-            }
             // In void context (result discarded), use in-place mutation
             // instead of copy-on-write for vec.push.
             let effective_name = if *self.void_context.borrow() && impl_name == "zz_vec_push" {

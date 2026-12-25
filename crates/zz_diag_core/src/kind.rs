@@ -1230,7 +1230,14 @@ impl DiagKind {
                 }
                 format!("cannot use `?` on non-`Result`/`Option` type `{ty}`")
             }
-            DiagKind::DuplicateDefinition { name, .. } => {
+            DiagKind::DuplicateDefinition {
+                name,
+                custom_message,
+                ..
+            } => {
+                if let Some(msg) = custom_message {
+                    return msg.clone();
+                }
                 format!("duplicate definition of `{name}`")
             }
             DiagKind::GenericParameterBoundViolation {

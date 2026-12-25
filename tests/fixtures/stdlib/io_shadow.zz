@@ -1,0 +1,4 @@
+// features: print, string-literal
+// E2E: local shadowing of print must error
+print := 5
+print("a", "b")

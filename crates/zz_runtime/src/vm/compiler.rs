@@ -5831,6 +5831,46 @@ impl Compiler {
                         } else if has_named_or_defaults {
                             self.compile_reordered_args(&func_name, args, named);
                         } else if !is_db_call && !is_module_db_call {
+                            // Variadic print/println literal fast path: when all
+                            // args are string literals, join them at compile time
+                            // and emit a single `__zz_io_stdout_write(joined)`
+                            // instead of `MakeArray` + `CallNative(__zz_io_print_args)`.
+                            // Must run before arg compilation to avoid stack
+                            // pollution from unused compiled args.
+                            let is_variadic_print_call =
+                                matches!(func_name.as_str(), "print" | "println")
+                                    && (args.is_empty() && named.is_empty()
+                                        || args.len() + named.len() >= 2)
+                                    && !matches!(self.resolve(&parts[0]), Resolved::Slot(_));
+                            if is_variadic_print_call {
+                                let all_str_lits = args
+                                    .iter()
+                                    .chain(named.iter().map(|(_, v)| v))
+                                    .all(|a| matches!(a, Expr::Str { .. }));
+                                if all_str_lits {
+                                    let is_println = matches!(func_name.as_str(), "println");
+                                    let joined: String = args
+                                        .iter()
+                                        .filter_map(|a| match a {
+                                            Expr::Str { value, .. } => Some(value.as_str()),
+                                            _ => None,
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
+                                    let final_str = if is_println {
+                                        format!("{joined}\n")
+                                    } else {
+                                        joined
+                                    };
+                                    self.emit_const(Value::Str(final_str.into()));
+                                    self.emit(Op::CallNative {
+                                        name: "__zz_io_stdout_write".into(),
+                                        argc: 1,
+                                        span: *span,
+                                    });
+                                    return;
+                                }
+                            }
                             // (db calls already emitted above with CallMethod
                             // or CallNative; compiling args again would
                             // duplicate them.)
@@ -5840,6 +5880,64 @@ impl Compiler {
                         }
                         if is_input {
                             self.emit_const(Value::Str(String::new().into()));
+                        }
+                        // Variadic print/println: unshadowed calls with 0
+                        // or >=2 args expand to `__zz_io_print_args([args],
+                        // " ", newline)` at the call site. Args are already
+                        // compiled on the stack by the loop above. 1-arg
+                        // calls keep going through the pure-ZZ body.
+                        //
+                        // Only bare-name calls to `print`/`println` are
+                        // variadic. `resolve` returns a local `Slot` only
+                        // when a local binding shadows the name — those
+                        // calls fall through to normal resolution and
+                        // error appropriately (e.g. `print := 5;
+                        // print("a","b")` fails because `5` isn't callable).
+                        // Module-level `func print(...)` is resolved to a
+                        // namespaced `cname` (e.g. `main.print`) by the
+                        // checker, so `matches!(cname, "print" | "println")`
+                        // is false and the variadic path does not fire —
+                        // the user's function is called instead.
+                        let is_variadic_print_call =
+                            matches!(func_name.as_str(), "print" | "println")
+                                && (args.is_empty() && named.is_empty()
+                                    || args.len() + named.len() >= 2)
+                                && !matches!(self.resolve(&parts[0]), Resolved::Slot(_));
+                        if is_variadic_print_call {
+                            self.emit(Op::MakeArray(args.len() as u16));
+                            self.emit_const(Value::Str(String::from(" ").into()));
+                            self.emit_const(Value::Bool(matches!(func_name.as_str(), "println")));
+                            self.emit(Op::CallNative {
+                                name: "__zz_io_print_args".into(),
+                                argc: 3,
+                                span: *span,
+                            });
+                            return;
+                        }
+                        // Single-argument fast path: `print(v)`/`println(v)`
+                        // call `__zz_io_print_one`/`__zz_io_println_one`
+                        // directly, skipping the pure-ZZ body's generic
+                        // instantiation and the intermediate `Value::Str`.
+                        // Must come after the variadic check (1-arg calls
+                        // don't match `args.is_empty() || args.len() >= 2`).
+                        let is_one_arg_print_call =
+                            matches!(func_name.as_str(), "print" | "println")
+                                && args.len() == 1
+                                && named.is_empty()
+                                && !matches!(self.resolve(&parts[0]), Resolved::Slot(_));
+                        if is_one_arg_print_call {
+                            let is_println = matches!(func_name.as_str(), "println");
+                            self.compile_expr(&args[0]);
+                            self.emit(Op::CallNative {
+                                name: if is_println {
+                                    "__zz_io_println_one".into()
+                                } else {
+                                    "__zz_io_print_one".into()
+                                },
+                                argc: 1,
+                                span: *span,
+                            });
+                            return;
                         }
                         // (db calls already emitted above — skip so we don't
                         // emit a second call op.)
@@ -6080,6 +6178,99 @@ impl Compiler {
                         args.len() + named.len()
                     };
 
+                    // Variadic print/println literal fast path: when all
+                    // args are string literals, join them at compile time
+                    // and emit a single `__zz_io_stdout_write(joined)`
+                    // instead of `MakeArray` + `CallNative(__zz_io_print_args)`.
+                    // Must run before arg compilation below to avoid stack
+                    // pollution from unused compiled args.
+                    let is_variadic_print_call = callee_name
+                        .is_some_and(|cn| matches!(cn, "print" | "println"))
+                        && (args.is_empty() && named.is_empty() || args.len() + named.len() >= 2)
+                        && callee_name
+                            .is_some_and(|cn| !matches!(self.resolve(cn), Resolved::Slot(_)));
+                    if is_variadic_print_call {
+                        let all_str_lits = args
+                            .iter()
+                            .chain(named.iter().map(|(_, v)| v))
+                            .all(|a| matches!(a, Expr::Str { .. }));
+                        if all_str_lits {
+                            let is_println = callee_name.is_some_and(|cn| cn == "println");
+                            let joined: String = args
+                                .iter()
+                                .filter_map(|a| match a {
+                                    Expr::Str { value, .. } => Some(value.as_str()),
+                                    _ => None,
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let final_str = if is_println {
+                                format!("{joined}\n")
+                            } else {
+                                joined
+                            };
+                            self.emit_const(Value::Str(final_str.into()));
+                            self.emit(Op::CallNative {
+                                name: "__zz_io_stdout_write".into(),
+                                argc: 1,
+                                span: *span,
+                            });
+                            return;
+                        }
+                    }
+
+                    // Variadic print/println: unshadowed calls with 0 or
+                    // >=2 args expand to `__zz_io_print_args([args],
+                    // " ", newline)` at the call site. Do not compile the
+                    // callee — call the internal native directly. 1-arg
+                    // calls keep going through the pure-ZZ body.
+                    let is_variadic_print_call = callee_name
+                        .is_some_and(|cn| matches!(cn, "print" | "println"))
+                        && (args.is_empty() && named.is_empty() || args.len() + named.len() >= 2)
+                        && callee_name
+                            .is_some_and(|cn| !matches!(self.resolve(cn), Resolved::Slot(_)));
+                    if is_variadic_print_call {
+                        for a in args {
+                            self.compile_expr(a);
+                        }
+                        for (_, val) in named {
+                            self.compile_expr(val);
+                        }
+                        let total = args.len() + named.len();
+                        self.emit(Op::MakeArray(total as u16));
+                        self.emit_const(Value::Str(String::from(" ").into()));
+                        self.emit_const(Value::Bool(callee_name.is_some_and(|cn| cn == "println")));
+                        self.emit(Op::CallNative {
+                            name: "__zz_io_print_args".into(),
+                            argc: 3,
+                            span: *span,
+                        });
+                        return;
+                    }
+                    // Single-argument fast path: `print(v)`/`println(v)`
+                    // call `__zz_io_print_one`/`__zz_io_println_one`
+                    // directly, skipping the pure-ZZ body's generic
+                    // instantiation and the intermediate `Value::Str`.
+                    let is_one_arg_print_call = callee_name
+                        .is_some_and(|cn| matches!(cn, "print" | "println"))
+                        && args.len() == 1
+                        && named.is_empty()
+                        && callee_name
+                            .is_some_and(|cn| !matches!(self.resolve(cn), Resolved::Slot(_)));
+                    if is_one_arg_print_call {
+                        let is_println = callee_name.is_some_and(|cn| cn == "println");
+                        self.compile_expr(&args[0]);
+                        self.emit(Op::CallNative {
+                            name: if is_println {
+                                "__zz_io_println_one".into()
+                            } else {
+                                "__zz_io_print_one".into()
+                            },
+                            argc: 1,
+                            span: *span,
+                        });
+                        return;
+                    }
                     if direct_native.is_none() {
                         self.compile_expr(callee);
                     }
