@@ -451,6 +451,25 @@ fn native_skip_reason(file: &Path) -> Option<&'static str> {
         "pty_open_test" | "spawn_pty_test" | "signal_test" => {
             Some("needs /dev/pts + fork (VM-only pty/signal primitives)")
         }
+        // Intentional error fixtures that live under stdlib/ (not
+        // errors/): the e2e suite asserts their failure (e2e.rs manual
+        // tests) and batch_lists excludes them. The sweep must not
+        // expect them to pass.
+        "io_shadow" => Some(
+            "error fixture: local shadowing of print fails at check time (e2e_stdlib_io_shadow)",
+        ),
+        "io_first_class" => Some(
+            "error fixture: `print` is a taken name; value use fails at check time (e2e_stdlib_io_first_class)",
+        ),
+        "io_std_spelling" => {
+            Some("error fixture: std.io is not a module (e2e_stdlib_io_std_spelling)")
+        }
+        "io_user_print_override" => Some(
+            "error fixture: non-matching arities fail against the user print override (e2e_stdlib_io_user_print_override)",
+        ),
+        "io_err_before_write" => {
+            Some("error fixture: `.err` throws before any output")
+        }
         _ => None,
     }
 }
