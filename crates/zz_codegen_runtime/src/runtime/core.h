@@ -1547,10 +1547,6 @@ zz_value zz_bool_cast(zz_value v, int *err);
 // uninitialized `.f` memory.
 double zz_val_to_double(zz_value v);
 
-// ---- weak references ----------------------------------------------------
-zz_value zz_value_weak(zz_value v, int *err);
-zz_value zz_value_upgrade(zz_value v, int *err);
-
 // ---- env natives --------------------------------------------------------
 zz_value zz_env_get(zz_value name, int *err);
 zz_value zz_env_var(zz_value name, int *err);
