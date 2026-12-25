@@ -1851,6 +1851,7 @@ e2e_error_test!(e2e_err_edge_pow_neg, "edge_int_pow_neg.zz");
 e2e_error_test!(e2e_err_edge_index_oob, "edge_index_oob.zz");
 e2e_error_test!(e2e_err_vec_insert_oob, "vec_insert_oob_test.zz");
 e2e_error_test!(e2e_err_vec_remove_oob, "vec_remove_oob_test.zz");
+e2e_error_test!(e2e_err_vec_pop_empty, "vec_pop_empty_test.zz");
 
 // ---------------------------------------------------------------------------
 // Eval tests: inline code via `zz eval`
