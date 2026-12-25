@@ -4292,6 +4292,27 @@ pub(crate) fn raw_scalar_text(
             }
         }
     }
+    // Constant-folded emission (`zz_int(14)` from `fold_constant_expr`):
+    // the emitted literal is authoritative for the foldable expression
+    // kinds. Re-deriving raw C from the AST below would discard the fold
+    // (`zz_int(14)` → `zz_int((2 + (3 * 4)))`), so unbox the literal and
+    // let the caller re-wrap it.
+    if matches!(
+        e,
+        Expr::Binary { .. } | Expr::Unary { .. } | Expr::Paren { .. }
+    ) {
+        for (ctor, t) in [
+            ("zz_int(", "int64_t"),
+            ("zz_float(", "double"),
+            ("zz_bool(", "bool"),
+        ] {
+            if let Some(inner) = emitted.strip_prefix(ctor).and_then(|s| s.strip_suffix(')')) {
+                if !inner.is_empty() {
+                    return Some((inner.to_string(), t));
+                }
+            }
+        }
+    }
     if let (Some(raw), Some(t)) = (scalar_operand_c(e, names), scalar_operand_type(e, names)) {
         return Some((raw, t));
     }
