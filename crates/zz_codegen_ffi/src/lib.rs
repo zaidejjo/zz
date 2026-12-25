@@ -1146,9 +1146,15 @@ fn snapshot_staticlib(lib: &std::path::Path, strip: bool) -> Result<PathBuf, Ffi
             // if the source was truncated+rewritten mid-copy (even changed
             // back within one mtime grain). Reject unless tmp equals lib now.
             same_content(lib, &tmp) && {
-                // Settling window: source must stay put across it.
-                std::thread::sleep(Duration::from_millis(2));
-                stamp(lib) == Some(before.unwrap())
+                // Settling window: the source must stay put across it —
+                // length AND bytes. A writer preempted mid-`write_all` can
+                // hold a torn length steady for the whole comparison pass
+                // (observed tearing under parallel-suite load with a 2ms
+                // window), so the window must dwarf a scheduler-scale
+                // stall. A torn publish is cached under its content key and
+                // reused, so it must be waited out, never published.
+                std::thread::sleep(Duration::from_millis(25));
+                stamp(lib) == Some(before.unwrap()) && same_content(lib, &tmp)
             }
         } else {
             false
