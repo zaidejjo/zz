@@ -1,0 +1,24 @@
+// features: locals, print, string-literal, assert
+// E2E: string self-prepend (`s = "x" + s`) inside a loop must be
+// alias-independent and produce correct results. Both engines must print
+// identical lines. Prepend is O(n^2) due to memmove shifting; the hoisted
+// AOT path (zz_str_prepend_mut_lit) reduces the constant factor but cannot
+// change the asymptotic complexity.
+func main() {
+    // Basic prepend build (reverse order).
+    s:str = ""
+    for i in 0..1000 {
+        s = "x" + s
+    }
+    assert(len(s) == 1000)
+    println("prepend_len: " + str(len(s)))
+    // Aliasing inside a loop: `t := s` then `s = "x" + s` must leave `t` unchanged.
+    s:str = "abc"
+    t := s
+    for i in 0..1 {
+        s = "x" + s
+    }
+    assert(s == "xabc")
+    assert(t == "abc")
+    println("prepend_ok")
+}

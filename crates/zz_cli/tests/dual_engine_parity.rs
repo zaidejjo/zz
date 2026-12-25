@@ -1106,6 +1106,11 @@ parity_strict!(
     "syntax",
     "str_concat_loop.zz"
 );
+parity_strict!(
+    parity_stdlib_str_concat_prepend_loop,
+    "stdlib",
+    "str_concat_prepend_loop_test.zz"
+);
 parity_strict!(parity_syntax_field_store, "syntax", "field_store.zz");
 parity_strict!(parity_syntax_path_store, "syntax", "path_store.zz");
 parity_strict!(parity_syntax_call_inline, "syntax", "call_inline.zz");
