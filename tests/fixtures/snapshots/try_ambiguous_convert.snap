@@ -7,7 +7,7 @@ error: Z0024: ambiguous conversion from `try_ambiguous_convert.ErrA`: already co
 10 | func convert_to_ErrB2(self) -> ErrB {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: Z0025: previous conversion here
+error: Z0025: duplicate definition of `previous conversion here`
 
 --> <path>
 |
@@ -23,11 +23,10 @@ error: Z0006: function returns `try_ambiguous_convert.ErrB` but its body can fal
 
 = named functions return a value only through `return`; the last expression is discarded
 
-warning: unused struct field `try_ambiguous_convert.ErrB.msg`
+warning: Z0042: unused struct field `try_ambiguous_convert.ErrB.msg`
 
-= field is never read
 
-warning: unused struct `try_ambiguous_convert.ErrA`
+warning: Z0079: unused struct `try_ambiguous_convert.ErrA`
 
 = struct is never used
 

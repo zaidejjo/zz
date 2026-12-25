@@ -1,0 +1,9 @@
+first module that broke: <path> <path>
+
+error: Z0005: unreachable match arm: already covered by an earlier arm
+
+--> <path>
+|
+7 | 1 => 2
+| ^
+zz: 1 file(s) failed type-check

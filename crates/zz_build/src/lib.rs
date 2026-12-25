@@ -1784,7 +1784,13 @@ pub fn build_release(
     let native_rt_needed =
         opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives, &reach.funcs);
     let mut features = zz_codegen::ffi::native_rt_features(&reach.natives, &reach.funcs);
-    if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
+    // `float-fmt` must be enabled whenever the program links the native
+    // runtime, so `zz_float_format_raw` is defined for float Display. It is
+    // harmless dead code (dropped by `--gc-sections`) when no float is
+    // formatted, and it avoids a fragile ordering dependency on
+    // `apply_link_needs` (which sets `opts.float_link` only later in
+    // `build_native`).
+    if !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
     features.sort();
@@ -2150,7 +2156,13 @@ pub fn build_release_prechecked(
     let native_rt_needed =
         opts.native_rt || zz_codegen::ffi::needs_native_rt(&reach.natives, &reach.funcs);
     let mut features = zz_codegen::ffi::native_rt_features(&reach.natives, &reach.funcs);
-    if (opts.float_link || user_float) && !features.contains(&"float-fmt".to_string()) {
+    // `float-fmt` must be enabled whenever the program links the native
+    // runtime, so `zz_float_format_raw` is defined for float Display. It is
+    // harmless dead code (dropped by `--gc-sections`) when no float is
+    // formatted, and it avoids a fragile ordering dependency on
+    // `apply_link_needs` (which sets `opts.float_link` only later in
+    // `build_native`).
+    if !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
     features.sort();

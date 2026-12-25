@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0053: `state_d2_user_call.foo` cannot be called in a statement that WRITES `state`
+error: Z0053: `state_d2_user_call.foo` is a non-whitelisted native or user call in auto-atomic statement
 hint: wrap the statement in `atomic { }` (reads of state are allowed without `atomic`)
 
 --> <path>

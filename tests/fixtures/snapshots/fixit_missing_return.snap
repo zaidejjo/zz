@@ -6,6 +6,11 @@ error: Z0002: value of type `int` discarded: `if` without `else` used as a state
 |
 6 | 1
 | ^
+--> <path>
+
+6 | 1
+| - found ``int`` here
+
 = assign the value or end the branch with a statement of type `unit`
 
 error: Z0002: type mismatch: expected `int`, found `unit`

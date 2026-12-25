@@ -9,7 +9,9 @@
 
 use std::ffi::c_int;
 
-use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, zz_vbox_release, CValue};
+use zz_native_rt::cabi::{
+    cvalue_str, cvalue_to_string, zz_array_new, zz_array_push, zz_value_release, CValue,
+};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_int, expect_str};
@@ -114,10 +116,8 @@ pub(crate) fn args_parser(
             span,
         ));
     }
-    // payload points to boxed u64 id.
-    let id = unsafe { *(cv.payload as *mut u64) };
-    // SAFETY: balances the boxed variant inner value.
-    unsafe { zz_vbox_release(cv.payload as *mut CValue) };
+    // `cv.payload` holds the u64 parser id directly (not a boxed pointer).
+    let id = cv.payload as u64;
     Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
         tag: "args".to_string(),
         id,
@@ -133,7 +133,7 @@ pub(crate) fn args_str_flag(
     let name = expect_str(args, 1, "std.args.str_flag")?;
     let default = expect_str(args, 2, "std.args.str_flag")?;
     let mut err: c_int = 0;
-    let cv = unsafe {
+    let _cv = unsafe {
         zz_args_str_flag(
             CValue::int(h as i64),
             cvalue_str(name.as_bytes()),
@@ -141,7 +141,7 @@ pub(crate) fn args_str_flag(
             &mut err,
         )
     };
-    if err != 0 || cv.payload == 0 {
+    if err != 0 {
         return Err(EvalError::new(
             "`std.args.str_flag`: parser handle is no longer valid".to_string(),
             span,
@@ -159,7 +159,7 @@ pub(crate) fn args_int_flag(
     let name = expect_str(args, 1, "std.args.int_flag")?;
     let default = expect_int(args, 2, "std.args.int_flag")?;
     let mut err: c_int = 0;
-    let cv = unsafe {
+    let _cv = unsafe {
         zz_args_int_flag(
             CValue::int(h as i64),
             cvalue_str(name.as_bytes()),
@@ -167,7 +167,7 @@ pub(crate) fn args_int_flag(
             &mut err,
         )
     };
-    if err != 0 || cv.payload == 0 {
+    if err != 0 {
         return Err(EvalError::new(
             "`std.args.int_flag`: parser handle is no longer valid".to_string(),
             span,
@@ -184,9 +184,9 @@ pub(crate) fn args_bool_flag(
     let h = expect_parser(args, 0, "std.args.bool_flag", span)?;
     let name = expect_str(args, 1, "std.args.bool_flag")?;
     let mut err: c_int = 0;
-    let cv =
+    let _cv =
         unsafe { zz_args_bool_flag(CValue::int(h as i64), cvalue_str(name.as_bytes()), &mut err) };
-    if err != 0 || cv.payload == 0 {
+    if err != 0 {
         return Err(EvalError::new(
             "`std.args.bool_flag`: parser handle is no longer valid".to_string(),
             span,
@@ -202,11 +202,14 @@ pub(crate) fn args_parse(
 ) -> Result<Value, EvalError> {
     let h = expect_parser(args, 0, "std.args.parse", span)?;
     let argv = expect_argv(args, 1, "std.args.parse", span)?;
-    // Build array value and pass via CValue. argv array elements are strings.
-    // We encode argv as a JSON-ish array? For now use a placeholder empty array.
-    let _argv = argv;
+    // Build a C array of C string values from the argv strings.
+    let arr = unsafe { zz_array_new() };
+    for s in &argv {
+        unsafe { zz_array_push(arr.as_array_ptr().unwrap(), cvalue_str(s.as_bytes())) };
+    }
     let mut err: c_int = 0;
-    let cv = unsafe { zz_args_parse(CValue::int(h as i64), CValue::unit(), &mut err) };
+    let cv = unsafe { zz_args_parse(CValue::int(h as i64), arr, &mut err) };
+    unsafe { zz_value_release(arr) };
     if err != 0 {
         return Err(EvalError::new(
             "`std.args.parse`: parser handle is no longer valid".to_string(),

@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0020: method `draw` is ambiguous for type parameter `T`: provided by `trait_method_ambiguous.Draw` and `trait_method_ambiguous.Paint`
+error: Z0070: method `draw` is ambiguous for type parameter `T`: provided by `trait_method_ambiguous.Draw` and `trait_method_ambiguous.Paint`
 
 --> <path>
 |

@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0051: `state` cannot hold a closure or function value (bad)
+error: Z0051: `state` cannot hold a closure or function value <path>
 hint: store the data the closure needs instead of the closure itself
 
 --> <path>

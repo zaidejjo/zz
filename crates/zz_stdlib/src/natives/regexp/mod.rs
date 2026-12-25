@@ -7,8 +7,12 @@
 //! dispatch.
 
 use std::ffi::c_int;
+use std::sync::Arc;
 
-use zz_native_rt::cabi::{cvalue_str, cvalue_to_string, zz_vbox_release, CValue};
+use zz_native_rt::cabi::{
+    cvalue_str, cvalue_to_string, zz_array_at, zz_array_len, zz_value_release, zz_vbox_release,
+    CValue, TAG_OPTION_NONE, TAG_OPTION_SOME, TAG_RESULT_OK,
+};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 use crate::natives::{arg, expect_str};
@@ -34,20 +38,25 @@ pub(crate) fn regexp_compile(
     let pat = expect_str(args, 0, "std.regexp.compile")?;
     let mut err: c_int = 0;
     let cv = unsafe { zz_regexp_compile(cvalue_str(pat.as_bytes()), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new(
+    // `zz_regexp_compile` returns TAG_RESULT_OK (handle id) or TAG_RESULT_ERR
+    // (error message); `err` is only set for non-string input, so inspect the
+    // tag to distinguish a rejected pattern from a compiled one.
+    if cv.tag != TAG_RESULT_OK {
+        unsafe { zz_vbox_release(cv.payload as *mut CValue) };
+        return Ok(Value::Result(Box::new(Err(Value::Str(Arc::new(
             "std.regexp.compile: invalid pattern".to_string(),
-            _span,
-        ));
+        ))))));
     }
-    // payload points to boxed u64 handle id.
-    let id = unsafe { *(cv.payload as *mut u64) };
+    // payload points to a boxed CValue holding the u64 handle id (from zz_variant_ok).
+    let id = unsafe { (*(cv.payload as *mut CValue)).payload as u64 };
     // SAFETY: balances the boxed variant inner value.
     unsafe { zz_vbox_release(cv.payload as *mut CValue) };
-    Ok(Value::Opaque(Box::new(zz_native_rt::Handle {
-        tag: "regexp".to_string(),
-        id,
-    })))
+    Ok(Value::Result(Box::new(Ok(Value::Opaque(Box::new(
+        zz_native_rt::Handle {
+            tag: "regexp".to_string(),
+            id,
+        },
+    ))))))
 }
 
 pub(crate) fn regexp_is_match(
@@ -84,7 +93,23 @@ pub(crate) fn regexp_find(
             span,
         ));
     }
-    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+    // `zz_regexp_find` returns TAG_OPTION_SOME(inner str) on match or
+    // TAG_OPTION_NONE on no match; unwrap the variant into a ZZ Option.
+    match cv.tag {
+        TAG_OPTION_SOME => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                Ok(Value::Option(None))
+            } else {
+                let inner = unsafe { inner_ptr.read_unaligned() };
+                let s = cvalue_to_string(inner).unwrap_or_default();
+                unsafe { zz_vbox_release(inner_ptr) };
+                Ok(Value::Option(Some(Box::new(Value::Str(Arc::new(s))))))
+            }
+        }
+        TAG_OPTION_NONE => Ok(Value::Option(None)),
+        _ => Ok(Value::Option(None)),
+    }
 }
 
 pub(crate) fn regexp_replace_all(
@@ -130,7 +155,17 @@ pub(crate) fn regexp_captures(
         ));
     }
     // captures returns an array of strings.
-    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+    let n = unsafe { zz_array_len(cv.as_array_ptr().expect("captures returned non-array")) };
+    let mut out = Vec::with_capacity(n.min(1_000_000));
+    for i in 0..n.min(1_000_000) {
+        let mut err: c_int = 0;
+        let item = unsafe { zz_array_at(cv, i, &mut err) };
+        debug_assert_eq!(err, 0, "in-range array read must not set err");
+        let s = cvalue_to_string(item).unwrap_or_default();
+        unsafe { zz_value_release(item) };
+        out.push(Value::Str(Arc::new(s)));
+    }
+    Ok(Value::Array(Arc::new(out)))
 }
 
 fn expect_regexp(

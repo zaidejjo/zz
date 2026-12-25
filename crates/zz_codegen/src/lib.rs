@@ -327,7 +327,10 @@ pub fn build_native_units_with_sink(
     // any of these leaves libzz_native_rt.a without the zz_*_raw symbols the link
     // force-extracts (-u zz_float_format_raw, -u zz_pg_*_raw).
     let mut features = crate::ffi::native_rt_features(&reach.natives, &reach.funcs);
-    if opts.float_link && !features.contains(&"float-fmt".to_string()) {
+    // `float-fmt` must be enabled so `zz_float_format_raw` is defined for
+    // float Display; it is harmless dead code (dropped by `--gc-sections`)
+    // when no float is formatted.
+    if !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
     features.sort();
@@ -499,7 +502,10 @@ pub fn build_native_with_sink(
     // any of these leaves libzz_native_rt.a without the zz_*_raw symbols the link
     // force-extracts (-u zz_float_format_raw, -u zz_pg_*_raw).
     let mut features = crate::ffi::native_rt_features(&reach.natives, &reach.funcs);
-    if opts.float_link && !features.contains(&"float-fmt".to_string()) {
+    // `float-fmt` must be enabled so `zz_float_format_raw` is defined for
+    // float Display; it is harmless dead code (dropped by `--gc-sections`)
+    // when no float is formatted.
+    if !features.contains(&"float-fmt".to_string()) {
         features.push("float-fmt".to_string());
     }
     features.sort();

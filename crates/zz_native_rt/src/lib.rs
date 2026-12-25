@@ -41,7 +41,6 @@ pub mod encoding;
 /// Canonical float formatting (IR spec §4): shortest round-trip `Display`
 /// semantics produced by the Rust core; the C backend calls it via the
 /// C ABI instead of reimplementing float printing.
-#[cfg(feature = "float-fmt")]
 pub mod float_fmt;
 /// `std.log` logging + tracing (levels, sinks, JSON, spans).
 #[cfg(feature = "log")]

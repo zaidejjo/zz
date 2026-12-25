@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0020: `std.http.route`: unknown method `FROB` (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)
+error: Z0070: `std.http.route`: unknown method `FROB` (expected GET, POST, PUT, DELETE, PATCH, HEAD or OPTIONS)
 
 --> <path>
 |

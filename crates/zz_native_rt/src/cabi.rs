@@ -39,6 +39,8 @@ pub const TAG_ARRAY: u32 = 5;
 /// `ZZ_DICT` (6): dict payload is a boxed `zz_dict` pointer.
 pub const TAG_DICT: u32 = 6;
 
+/// `ZZ_OPTION_SOME` (9): payload is a boxed `zz_value` pointer to the inner value.
+pub const TAG_OPTION_SOME: u32 = 9;
 /// `ZZ_OPTION_NONE` (10): constructed directly — no linkable `none`
 /// constructor exists, and the payload is always zero.
 pub const TAG_OPTION_NONE: u32 = 10;
@@ -51,6 +53,8 @@ pub const TAG_RESULT_ERR: u32 = 12;
 pub const TAG_BYTES: u32 = 24;
 /// `ZZ_FLAT_STR_ARRAY` (27): flat string array from `str.split`.
 pub const TAG_FLAT_STR_ARRAY: u32 = 27;
+/// `ZZ_OPAQUE` (28): opaque handle (`Value::Opaque`). Payload is the handle ID.
+pub const TAG_OPAQUE: u32 = 28;
 
 impl CValue {
     /// Build a `ZZ_UNIT` value.
@@ -157,6 +161,10 @@ extern "C" {
     pub fn zz_dict_get_val(d: CValue, key: CValue, err: *mut c_int) -> CValue;
     /// Return dict entries as an array of [key, value] pairs (external symbol).
     pub fn zz_dict_entries(d: CValue, err: *mut c_int) -> CValue;
+    /// Create a new empty dict (exported for FFI).
+    pub fn zz_dict_new_exported() -> CValue;
+    /// Set a key-value pair on a dict (exported for FFI).
+    pub fn zz_dict_set_exported(dict: CValue, key: CValue, val: CValue) -> CValue;
     /// Current time in ms (core.c-only symbol).
     pub fn zz_time_now_ms(unused: CValue, err: *mut c_int) -> CValue;
     /// Sleep for ms (core.c-only symbol).
@@ -346,4 +354,3 @@ pub fn cvalue_to_flat_str_vec(v: CValue) -> Option<Vec<String>> {
     unsafe { zz_release_flat_str_array(v.payload as *mut ZzFlatStrArray) };
     Some(out)
 }
-

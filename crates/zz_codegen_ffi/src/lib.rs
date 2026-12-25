@@ -685,12 +685,21 @@ fn build_staticlib(
     release: bool,
     features: &[String],
 ) -> Result<(PathBuf, RtSource), FfiError> {
+    // `float-fmt` is always enabled: `zz_float_format_raw` must be defined in
+    // `libzz_native_rt.a` so any program that formats floats can link. It is
+    // harmless dead code (dropped by `--gc-sections`) when no float is
+    // formatted, and it avoids fragile feature-computation ordering between
+    // `build_release_prechecked` and `apply_link_needs`.
+    let mut features = features.to_vec();
+    if !features.contains(&"float-fmt".to_string()) {
+        features.push("float-fmt".to_string());
+    }
     // Content-addressed user cache first: survives `cargo clean`, crate
     // re-clones and separate checkouts of the same source. The key covers
     // the whole runtime tree, the workspace manifest/lockfile and
     // rustflags, so a hit is byte-equivalent to rebuilding.
     let cache_base = zz_paths::paths::build_cache_dir();
-    if let Some(hit) = cached_native_rt(&cache_base, root, release, features) {
+    if let Some(hit) = cached_native_rt(&cache_base, root, release, &features[..]) {
         return Ok((hit, RtSource::Cached));
     }
 
@@ -717,7 +726,7 @@ fn build_staticlib(
             if !src_dir_mtime_newer_than(&src_dir, lib_mtime) && sidecar_matches {
                 let snap = snapshot_staticlib(&lib, release)?;
                 return Ok(
-                    match publish_native_rt(&cache_base, root, release, features, &snap) {
+                    match publish_native_rt(&cache_base, root, release, &features[..], &snap) {
                         Some(path) => (path, RtSource::Cached),
                         None => (snap, RtSource::Cargo),
                     },
@@ -781,7 +790,7 @@ fn build_staticlib(
     // never mutates the cargo output (a linker may be reading it).
     let snap = snapshot_staticlib(&lib, release)?;
     Ok(
-        match publish_native_rt(&cache_base, root, release, features, &snap) {
+        match publish_native_rt(&cache_base, root, release, &features[..], &snap) {
             Some(path) => (path, RtSource::Cached),
             None => (snap, RtSource::Cargo),
         },

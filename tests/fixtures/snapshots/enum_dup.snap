@@ -1,13 +1,13 @@
 first module that broke: <path> <path>
 
-error: Z0025: duplicate definition of enum `enum_dup.Token`
+error: Z0025: duplicate definition of `duplicate definition of enum `enum_dup.Token``
 
 --> <path>
 |
 7 | enum Token {
 | ^^^^^^^^^^^^^^^^^^^^^^^
 
-error: Z0025: previous definition here
+error: Z0025: duplicate definition of `previous definition here`
 
 --> <path>
 |
