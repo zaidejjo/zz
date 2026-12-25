@@ -963,6 +963,7 @@ e2e_success_test!(
 e2e_success_test!(e2e_stdlib_math_ops, "stdlib", "math_ops.zz");
 e2e_success_test!(e2e_stdlib_math_gaps, "stdlib", "math_gaps_test.zz");
 e2e_success_test!(e2e_stdlib_math_scalar_loop, "stdlib", "math_scalar_loop.zz");
+e2e_success_test!(e2e_stdlib_float_cast, "stdlib", "float_cast_test.zz");
 e2e_success_test!(
     e2e_stdlib_math_sin_import,
     "stdlib",

@@ -1,12 +1,16 @@
 // features: float-arith, imports, locals, print, std-math, while-loop
 // E2E: std.math — scalar loop box elimination validation
+// Loop is 200k, not 1M (the 1M variant is bench/native/categories/math.zz):
+// the VM interprets the pure-ZZ Taylor series, so a 1M loop runs ~60s
+// standalone and exceeds the 300s parity timeout under full-suite parallel
+// load. 200k still fully exercises the AOT scalar box-elimination paths.
 import std.math
 
 func main() {
     acc := 0.0
     i := 0
-    while i < 1000000 {
-        x := float(i) * 0.001
+    while i < 200000 {
+        x := float(i).unwrap_or(0.0) * 0.001
         acc = acc + math.sin(x) + math.cos(x) + math.log(x + 1.0) + math.sqrt(x + 1.0) + math.pow(x + 1.0, 2.0)
         i = i + 1
     }

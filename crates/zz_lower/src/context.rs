@@ -4059,6 +4059,29 @@ pub(crate) fn scalar_operand_type(e: &Expr, names: &NameCtx) -> Option<&'static 
         Expr::Binary {
             op, left, right, ..
         } => {
+            // `int(X) ?? d` / `float(X) ?? d` with scalar X: the casts
+            // never fail on scalars, so the whole Elvis is the unwrapped
+            // conversion — a raw int64_t / double. Must stay in lockstep
+            // with the scalar_operand_c Elvis folds that lower these to
+            // raw C; without this arm the parent binop's scalar gate
+            // rejects the node and those folds never fire.
+            if matches!(op, zz_frontend::ast::BinOp::Elvis) {
+                let Expr::Call { callee, args, .. } = left.as_ref() else {
+                    return None;
+                };
+                let Expr::Ident { name, .. } = callee.as_ref() else {
+                    return None;
+                };
+                if args.len() != 1 {
+                    return None;
+                }
+                let arg_t = scalar_operand_type(&args[0], names)?;
+                return match (name.as_str(), arg_t) {
+                    ("int" | "std.int", "int64_t" | "double") => Some("int64_t"),
+                    ("float" | "std.float", "int64_t" | "double") => Some("double"),
+                    _ => None,
+                };
+            }
             // Binary ops on scalar operands stay scalar, so arithmetic in
             // generic call args (e.g. `math.exp(x * 0.5)`) classifies as
             // raw C scalar and can be passed to `_u`/monomorphized functions
@@ -4288,6 +4311,27 @@ pub(crate) fn raw_scalar_text(
             if callee_name == "zz_int" && args.len() == 1 {
                 if let Expr::Int { value, .. } = &args[0] {
                     return Some((value.to_string(), "int64_t"));
+                }
+            }
+        }
+    }
+    // Constant-folded emission (`zz_int(14)` from `fold_constant_expr`):
+    // the emitted literal is authoritative for the foldable expression
+    // kinds. Re-deriving raw C from the AST below would discard the fold
+    // (`zz_int(14)` → `zz_int((2 + (3 * 4)))`), so unbox the literal and
+    // let the caller re-wrap it.
+    if matches!(
+        e,
+        Expr::Binary { .. } | Expr::Unary { .. } | Expr::Paren { .. }
+    ) {
+        for (ctor, t) in [
+            ("zz_int(", "int64_t"),
+            ("zz_float(", "double"),
+            ("zz_bool(", "bool"),
+        ] {
+            if let Some(inner) = emitted.strip_prefix(ctor).and_then(|s| s.strip_suffix(')')) {
+                if !inner.is_empty() {
+                    return Some((inner.to_string(), t));
                 }
             }
         }
@@ -4765,6 +4809,31 @@ pub(crate) fn scalar_operand_c(e: &Expr, names: &NameCtx) -> Option<String> {
                     // Outer `(int64_t)(` keeps every raw-scalar detector in
                     // this crate treating the result as an unboxed int.
                     Some("double") => Some(format!("(int64_t)(zz_i64_sat({inner}))")),
+                    _ => None,
+                };
+            }
+            // `float(X) ?? default` with scalar X — `zz_float_cast` never
+            // fails on scalars, so the fallback is dead; widen int to
+            // double, identity for double. The result is a raw `double`,
+            // so wrap-recognizing detectors see an unboxed float.
+            if matches!(op, zz_frontend::ast::BinOp::Elvis) {
+                if scalar_operand_type(e, names) != Some("double") {
+                    return None;
+                }
+                let Expr::Call { callee, args, .. } = left.as_ref() else {
+                    return None;
+                };
+                let Expr::Ident { name, .. } = callee.as_ref() else {
+                    return None;
+                };
+                if !(name == "float" || name == "std.float") || args.len() != 1 {
+                    return None;
+                }
+                let arg = &args[0];
+                let inner = scalar_operand_c(arg, names)?;
+                return match scalar_operand_type(arg, names) {
+                    Some("int64_t") => Some(format!("((double)({inner}))")),
+                    Some("double") => Some(format!("({inner})")),
                     _ => None,
                 };
             }

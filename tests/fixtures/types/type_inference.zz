@@ -33,5 +33,11 @@ println(typeof(x))
 println(typeof(y))
 println(typeof(z))
 println(typeof(w))
+println(typeof(0..5))
+struct Pt {
+    x: int,
+}
+pt := Pt{x: 1}
+println(typeof(pt))
 
 println("infer_ok")

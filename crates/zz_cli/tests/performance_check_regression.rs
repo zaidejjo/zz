@@ -468,9 +468,33 @@ fn regression_bench_matrix_mul_completes_with_expected_checksum() {
 // Uses the release/dev `zz` binary already built by `cargo test`
 // (CARGO_BIN_EXE_zz). Writes the generated program to a temp file so it
 // does not pollute the repo.
+/// Child CPU time (cutime+cstime of reaped children) in ms, read from
+/// /proc/self/stat. Linux only: `None` on other platforms (the caller
+/// falls back to wall time).
+///
+/// Timing gates must survive co-tenant load: parallel agent sessions and
+/// test suites inflate *wall* time 5-10x with zero checker involvement
+/// (observed: identical binary and input, 14s..76s wall). CPU time is
+/// the actual regression signal and is immune to scheduling noise.
+fn child_cpu_ms() -> Option<f64> {
+    // USER_HZ: clock-tick rate of /proc stat counters. 100 on every
+    // mainstream Linux (x86_64, aarch64); sysconf(CLK_TCK) is not exposed
+    // by std, and this test is best-effort anyway (wall fallback exists).
+    const CLK_TCK: f64 = 100.0;
+    let stat = fs::read_to_string("/proc/self/stat").ok()?;
+    // comm (field 2) can contain spaces and parens: parse after the last ')'.
+    let after = stat.rsplit_once(')')?.1;
+    let f: Vec<&str> = after.split_whitespace().collect();
+    // Tokens after comm start at stat field 3 (state), so cutime (field
+    // 16) is index 13 and cstime (field 17) is index 14.
+    let cutime: f64 = f.get(13)?.parse().ok()?;
+    let cstime: f64 = f.get(14)?.parse().ok()?;
+    Some((cutime + cstime) * 1000.0 / CLK_TCK)
+}
+
 #[test]
 fn regression_check_20k_lines_under_15s() {
-    const CHECK_TARGET_MS: u128 = 15_000; // 15 s, generous-but-real for debug CI
+    const CHECK_TARGET_MS: u128 = 15_000; // 15 s CPU, generous-but-real for debug CI
     const TARGET_LINES: usize = 20_000;
 
     let root = workspace_root();
@@ -528,6 +552,9 @@ fn regression_check_20k_lines_under_15s() {
     let actual_lines = prog.lines().count();
 
     // --- measure cold `zz check` ------------------------------------
+    // CPU time, not wall: wall is co-tenant noise on multi-session dev
+    // boxes (see child_cpu_ms). Falls back to wall where /proc is absent.
+    let cpu_before = child_cpu_ms();
     let start = Instant::now();
     let output = Command::new(&zz)
         .arg("check")
@@ -536,6 +563,10 @@ fn regression_check_20k_lines_under_15s() {
         .output()
         .expect("failed to invoke `zz check`");
     let wall_ms = start.elapsed().as_millis();
+    let cpu_ms = match (cpu_before, child_cpu_ms()) {
+        (Some(before), Some(after)) => after - before,
+        _ => wall_ms as f64,
+    };
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
@@ -543,8 +574,10 @@ fn regression_check_20k_lines_under_15s() {
         "`zz check` failed on generated {actual_lines}-line program.\nstderr:\n{stderr}"
     );
     assert!(
-        wall_ms < CHECK_TARGET_MS,
-        "`zz check` on {actual_lines} lines took {wall_ms}ms, exceeds target {CHECK_TARGET_MS}ms"
+        cpu_ms < CHECK_TARGET_MS as f64,
+        "`zz check` on {actual_lines} lines used {cpu_ms:.0}ms CPU (wall {wall_ms}ms), exceeds target {CHECK_TARGET_MS}ms"
     );
-    eprintln!("PERF: zz check {actual_lines} lines in {wall_ms}ms (target < {CHECK_TARGET_MS}ms)");
+    eprintln!(
+        "PERF: zz check {actual_lines} lines in {cpu_ms:.0}ms CPU / {wall_ms}ms wall (target < {CHECK_TARGET_MS}ms CPU)"
+    );
 }

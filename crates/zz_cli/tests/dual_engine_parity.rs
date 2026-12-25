@@ -64,19 +64,29 @@ impl Drop for Permit {
 /// per-fixture wall time close to the slowest leg instead of the sum.
 static QUAD_SEM: OnceLock<Semaphore> = OnceLock::new();
 
-// Clears the entire build cache once per test binary invocation, so stale
-// objects from a previous compiler version or build configuration can never
-// cause cross-test undefined-symbol link errors (e.g. running math_ops then
-// math_gaps in the same cargo test session). ZZ_BUILD_CACHE=0 already
-// disables reads/writes of the per-unit object cache, but the stdlib unit
-// cache (stdlib_c/) is not covered by that flag, so a forced clear
-// guarantees a truly clean slate for every test.
+// Clears the stale-sensitive object caches once per test binary
+// invocation, so stale objects from a previous compiler version or build
+// configuration can never cause cross-test undefined-symbol link errors
+// (e.g. running math_ops then math_gaps in the same cargo test session).
+// ZZ_BUILD_CACHE=0 already disables reads/writes of the per-unit object
+// cache, but the stdlib unit cache (stdlib_c/) is not covered by that
+// flag, so a forced clear guarantees a truly clean slate for every test.
+//
+// ONLY stdlib_c/ and objects/ are cleared. The rest of ~/.zz/cache is
+// content-keyed (runtime archives by clang/opts hash, native-rt with its
+// own grace-window pruner) and may be mid-link in a concurrent process —
+// another session's test suite or build sharing ZZ_HOME. Wiping the whole
+// cache deleted resolved libzz_rt.a archives out from under live clang
+// linkers (observed: cross-session clang ENOENT in
+// sql_program_links_sqlite_not_curl).
 static OBJECT_CACHE_CLEARED: OnceLock<()> = OnceLock::new();
 
 fn ensure_object_cache_cleared() {
     OBJECT_CACHE_CLEARED.get_or_init(|| {
         if let Some(home) = std::env::home_dir() {
-            let _ = std::fs::remove_dir_all(home.join(".zz/cache"));
+            let cache = home.join(".zz/cache");
+            let _ = std::fs::remove_dir_all(cache.join("stdlib_c"));
+            let _ = std::fs::remove_dir_all(cache.join("objects"));
         }
     });
 }
@@ -450,6 +460,25 @@ fn native_skip_reason(file: &Path) -> Option<&'static str> {
         }
         "pty_open_test" | "spawn_pty_test" | "signal_test" => {
             Some("needs /dev/pts + fork (VM-only pty/signal primitives)")
+        }
+        // Intentional error fixtures that live under stdlib/ (not
+        // errors/): the e2e suite asserts their failure (e2e.rs manual
+        // tests) and batch_lists excludes them. The sweep must not
+        // expect them to pass.
+        "io_shadow" => Some(
+            "error fixture: local shadowing of print fails at check time (e2e_stdlib_io_shadow)",
+        ),
+        "io_first_class" => Some(
+            "error fixture: `print` is a taken name; value use fails at check time (e2e_stdlib_io_first_class)",
+        ),
+        "io_std_spelling" => {
+            Some("error fixture: std.io is not a module (e2e_stdlib_io_std_spelling)")
+        }
+        "io_user_print_override" => Some(
+            "error fixture: non-matching arities fail against the user print override (e2e_stdlib_io_user_print_override)",
+        ),
+        "io_err_before_write" => {
+            Some("error fixture: `.err` throws before any output")
         }
         _ => None,
     }
@@ -1991,6 +2020,7 @@ parity_strict!(
     "stdlib",
     "math_scalar_loop.zz"
 );
+parity_strict!(parity_stdlib_float_cast, "stdlib", "float_cast_test.zz");
 parity_strict!(parity_stdlib_str_gaps, "stdlib", "str_gaps_test.zz");
 parity_strict!(parity_stdlib_vec_gaps, "stdlib", "vec_gaps_test.zz");
 parity_strict!(parity_stdlib_json_gaps, "stdlib", "json_gaps_test.zz");

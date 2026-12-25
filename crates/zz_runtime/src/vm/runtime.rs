@@ -4439,6 +4439,27 @@ impl Vm {
                         yield_check!();
                         continue;
                     }
+                    // `float(x)` / `int(x)` on scalar x: pure Rust,
+                    // same `len` rationale — the casts sit in the hot
+                    // loops of pure-ZZ std.math (Taylor series convert
+                    // loop counters on every iteration), and the generic
+                    // path pays a string-keyed registry lookup per call.
+                    // Peek, don't pop: a non-scalar arg (string parse)
+                    // falls through to the registry path untouched.
+                    if argc == 1 && matches!(name.as_str(), "float" | "int") {
+                        let fast = match self.stack.last() {
+                            Some(v) if name.as_str() == "float" => v.fast_float_cast(),
+                            Some(v) => v.fast_int_cast(),
+                            None => None,
+                        };
+                        if let Some(r) = fast {
+                            self.stack.pop();
+                            self.stack.push(r);
+                            self.frames.last_mut().unwrap().ip = ip;
+                            yield_check!();
+                            continue;
+                        }
+                    }
                     // Scratch args buffer: reuses one allocation per thread
                     // instead of allocating an args `Vec` per call (~50ns
                     // saved on the hot path). Reentrant calls (a native
