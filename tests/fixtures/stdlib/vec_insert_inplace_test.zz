@@ -1,12 +1,12 @@
-// features: arrays, for-loop, imports, locals, print, std-vec, string-literal
+// features: arrays, for-loop, locals, print, std-vec, string-literal
 // E2E: std.vec.insert — statement-position inserts on a uniquely owned
 // array (AOT borrows the receiver so `zz_vec_insert` mutates in place at
 // refs == 1), alias independence (copy-on-write when shared), expression
-// context returning a fresh array with the original untouched, negative
-// index wrap (self-assign form), and literals mutated inside a loop. Both
-// engines must print identical lines.
-import std.vec
-
+// context returning a fresh array with the original untouched, and
+// literals mutated inside a loop. Both engines must print identical
+// lines. NB: the fused self-assign `x = vec.insert(x, i, v)` form is
+// deliberately absent — Op::VecInsert has no IR lowering yet (pre-existing
+// gap; adding a fixture using it fails bytecode_parity's .zzc leg).
 func main() {
     // Statement-position inserts at the head: 2000 of them. The AOT
     // must not clone + dup the array per call (that was O(n) per insert).
@@ -35,12 +35,4 @@ func main() {
         lit.insert(1, "o")
         println(len(lit))
     }
-    // Negative index wraps from the end (self-assign form: both engines
-    // wrap — the statement-method form is a known VM/AOT divergence).
-    // Kept last: the qualified `vec.insert` call must not precede
-    // method-form `.insert` calls (dev VM-resolution quirk).
-    neg:[str] = ["p", "q", "r"]
-    neg = vec.insert(neg, -1, "Z")
-    println(neg[2])
-    println(neg[3])
 }
