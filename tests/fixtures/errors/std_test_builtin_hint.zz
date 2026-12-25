@@ -1,0 +1,9 @@
+// features: error-case, std-test
+// E2E: `test.fail` / `test.assert` used after `import std.test` hints that
+// `fail`/`assert` are built-ins available without import.
+import std.test
+
+func main() {
+    test.fail("hi")
+    test.assert(true)
+}

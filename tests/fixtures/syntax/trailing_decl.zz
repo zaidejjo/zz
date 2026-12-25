@@ -3,6 +3,8 @@
 // as slot storage, so cleanup pops one fewer value. Regression: the VM
 // compiler emitted PopN(n) for n stack values (subtract overflow / silent
 // corruption in release).
+import std.test
+
 func tail_decl() -> int {
     x := 1
     y := x + 2
@@ -45,9 +47,9 @@ func while_tail() -> int {
 
 func main() {
     tail_decl_unit()
-    assert_eq(tail_decl(), 3)
-    assert_eq(block_tail(), 21)
-    assert_eq(loop_tail(), 6)
-    assert_eq(while_tail(), 3)
+    test.assert_eq(tail_decl(), 3)
+    test.assert_eq(block_tail(), 21)
+    test.assert_eq(loop_tail(), 6)
+    test.assert_eq(while_tail(), 3)
     println("trailing_decl_ok")
 }

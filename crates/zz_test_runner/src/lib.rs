@@ -3736,14 +3736,14 @@ mod tests {
     fn alias_main_imports_retargets_qualified_uses() {
         // #401: bare `*.main` import + qualified use → aliased import +
         // retargeted uses. Strings, comments, and `main(` calls untouched.
-        let src = "import nrepro.main\n@test\nfunc t() {\n    assert_eq(main.answer(), 42)\n    println(\"main.answer() in a string\")\n    // main.answer() in a comment\n}\n";
+        let src = "import nrepro.main\nimport std.test\n@test\nfunc t() {\n    test.assert_eq(main.answer(), 42)\n    println(\"main.answer() in a string\")\n    // main.answer() in a comment\n}\n";
         let out = alias_main_imports(src);
         assert!(
             out.contains("import nrepro.main as __zz_harness_main_mod"),
             "import not aliased: {out}"
         );
         assert!(
-            out.contains("assert_eq(__zz_harness_main_mod.answer(), 42)"),
+            out.contains("test.assert_eq(__zz_harness_main_mod.answer(), 42)"),
             "qualified use not retargeted: {out}"
         );
         assert!(

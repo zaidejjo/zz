@@ -1,0 +1,28 @@
+first module that broke: <path> <path>
+
+error: Z0030: no such member `fail` on namespace `std.test`
+
+--> <path>
+|
+7 | test.fail("hi")
+| ^^^^^^^^^ help: replace with builtin ``fail``
+
+= `fail` is not a member of `std.test`. `fail` is a built-in function — use it bare without importing: `fail(...)`
+
+error: Z0030: no such member `assert` on namespace `std.test`
+
+--> <path>
+|
+8 | test.assert(true)
+| ^^^^^^^^^^^ help: replace with builtin ``assert``
+
+= `assert` is not a member of `std.test`. `assert` is a built-in function — use it bare without importing: `assert(...)`
+
+warning: Z0038: unused import `test`
+
+--> <path>
+|
+4 | import std.test
+| ^^^^^^^^^^^^^^^
+= remove this import or use it in the program
+zz: 1 file(s) failed type-check

@@ -4,6 +4,8 @@
 // corruption from unaccounted jump pops and double-counted && / ||
 // branches). Every check prints its value; the harness matches the
 // trailing marker.
+import std.test
+
 func pair(ok: bool) -> Result<[int], str> {
     return if ok {
         .ok([640, 480])
@@ -14,11 +16,11 @@ func pair(ok: bool) -> Result<[int], str> {
 
 func dims(ok: bool) -> [int] {
     return match pair(ok) {
-        .ok(v) => v,
+        .ok(v) => v
         .err(e) => {
             fail("dims {e}")
             [0, 0]
-        },
+        }
     }
 }
 
@@ -44,8 +46,8 @@ func and_declare(a: bool, b: bool) -> bool {
 func guard_read(x: int) -> int {
     r := dims(true)
     m := match x {
-        v if v > 0 => r[0] + v,
-        _ => 0,
+        v if v > 0 => r[0] + v
+        _ => 0
     }
     return m + r[1]
 }
@@ -56,8 +58,8 @@ func main() {
     println("{and_declare(true, true)} {and_declare(true, false)}")
     r := dims(true)
     s := dims(true)
-    assert_eq(s[0], r[0])
-    assert_eq(s[1], r[1])
+    test.assert_eq(s[0], r[0])
+    test.assert_eq(s[1], r[1])
     assert(r[0] <= 640 && r[1] <= 480)
     println("{guard_read(5)}")
     println("frame_slots_ok")

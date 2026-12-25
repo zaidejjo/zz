@@ -1,6 +1,7 @@
 // features: assert, bool-logic, comparison, float-arith, func-call, imports, int-arith, locals, print, std-math, string-literal, zz-test
 // E2E: Basic @test assertions — assert, assert_eq, assert_ne, assert_approx_eq
 import std.math
+import std.test
 
 @test
 func test_assert_true() {
@@ -10,30 +11,30 @@ func test_assert_true() {
 
 @test
 func test_assert_eq_int() {
-    assert_eq(1 + 1, 2)
-    assert_eq(0, 0)
-    assert_eq(-1, -1)
+    test.assert_eq(1 + 1, 2)
+    test.assert_eq(0, 0)
+    test.assert_eq(-1, -1)
     println("assert_eq(int) ok")
 }
 
 @test
 func test_assert_eq_str() {
-    assert_eq("hello", "hello")
-    assert_eq("", "")
+    test.assert_eq("hello", "hello")
+    test.assert_eq("", "")
     println("assert_eq(str) ok")
 }
 
 @test
 func test_assert_ne() {
-    assert_ne(1, 2)
-    assert_ne("a", "b")
+    test.assert_ne(1, 2)
+    test.assert_ne("a", "b")
     println("assert_ne ok")
 }
 
 @test
 func test_assert_approx_eq() {
-    assert_approx_eq(1.0, 1.0001, 0.01)
-    assert_approx_eq(0.0, 0.0, 0.0)
+    test.assert_approx_eq(1.0, 1.0001, 0.01)
+    test.assert_approx_eq(0.0, 0.0, 0.0)
     println("assert_approx_eq ok")
 }
 
@@ -41,7 +42,7 @@ func test_assert_approx_eq() {
 func test_assert_with_bare_name() {
     x := 42
     assert(x == 42)
-    assert_eq(x, 42)
+    test.assert_eq(x, 42)
     println("bare name assertions ok")
 }
 

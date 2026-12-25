@@ -690,10 +690,25 @@ impl ScopeOps for Checker {
                                 };
                                 diag = diag.with_note(note);
                             } else {
-                                diag = diag.with_note(format!(
-                                    "`{mod_name}` is imported; `{member}` is not a member of `{mod_name}`",
-                                    member = func
-                                ));
+                                // Builtin hint: `test.fail` / `test.assert`
+                                // used after `import std.test`, but these
+                                // are bare builtins — suggest using them
+                                // without import.
+                                if self.funcs.contains_key(func) && !func.contains('.') {
+                                    let note = format!(
+                                        "`{func}` is not a member of `{mod_name}`. `{func}` is a built-in function — use it bare without importing: `{func}(...)`",
+                                    );
+                                    diag = diag.with_note(note).with_fixit(FixIt::safe(
+                                        span,
+                                        func.to_string(),
+                                        "replace with builtin",
+                                    ));
+                                } else {
+                                    diag = diag.with_note(format!(
+                                        "`{mod_name}` is imported; `{member}` is not a member of `{mod_name}`",
+                                        member = func
+                                    ));
+                                }
                             }
                         }
                     }
@@ -1228,6 +1243,21 @@ impl ScopeOps for Checker {
                         }
                         .into_raw();
                         diag.span = Some(span);
+                        // Builtin hint: `test.fail` / `test.assert` used
+                        // after `import std.test`, but these are bare
+                        // builtins — suggest using them without import.
+                        if field == "fail" || field == "assert" {
+                            let note = format!(
+                                "`{field}` is not a member of `{ns}`. `{field}` is a built-in function — use it bare without importing: `{field}(...)`",
+                            );
+                            diag = diag.with_note(note).with_fixit(FixIt::safe(
+                                span,
+                                field.to_string(),
+                                "replace with builtin",
+                            ));
+                            self.errors.push(diag);
+                            return Type::Error;
+                        }
                         // Require a shared leading character (like suggest_top3)
                         // so a far/no-prefix candidate such as `math.INF` is
                         // never suggested for a typo like `math.remve`.
