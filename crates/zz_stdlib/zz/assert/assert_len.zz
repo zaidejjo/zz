@@ -3,6 +3,11 @@
 //
 // `len` is a bare builtin (generic over any type); the runtime rejects
 // non-measurable values with its own error, mirroring the old Rust path.
+//
+// NOTE: the error message for unmeasurable types now comes from `len`
+// ("len expects array, tuple, bytes, string, dict, or range, found ...")
+// rather than the old Rust-native "`assert_len` expects array/str/dict/bytes,
+// found ...". Code that pattern-matches on the old message will break.
 
 func assert.assert_len<T>(val: T, n: int) {
     if n < 0 {

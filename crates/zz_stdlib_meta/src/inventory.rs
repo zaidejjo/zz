@@ -582,7 +582,6 @@ pub const VM_ONLY: &[&str] = &[
     "std.test.assert_eq",
     "std.test.assert_gt",
     "std.test.assert_lt",
-    "std.test.assert_snapshot",
 ];
 
 pub fn is_pure_zz(name: &str) -> bool {

@@ -5,9 +5,13 @@
 // (no range literal as a first-class value in pure-ZZ), and `len` dispatches
 // on the runtime type of a generic `T` (no type matching in pure-ZZ).
 // `map`/`filter` remain Rust VM natives (closure dispatch not available in pure-ZZ).
+//
+// NOTE: `enumerate` accepts `[T]` arrays only, not `Range` values. Unlike the
+// old Rust-native which used `value_to_items()` and accepted both arrays and
+// ranges, the pure-ZZ signature requires `[T]`. Callers with ranges must
+// collect them to an array first or use a `for` loop directly over the range.
 
 import std.iterators
-import std.math
 import std.vec
 
 func iterators.enumerate<T>(arr: [T]) -> [(int, T)] {

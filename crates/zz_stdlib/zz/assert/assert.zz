@@ -4,6 +4,11 @@
 // The `fail` builtin is the error primitive and stays a Rust VM native;
 // every other assert function below calls `fail` to surface failures,
 // so VM and AOT share one body with zero divergence.
+//
+// NOTE: error messages are prefixed with "fail: " because assert delegates
+// to `fail()`, which renders as "fail: <msg>". This differs from the old
+// Rust-native assert, which produced "Assertion failed: <msg>" directly.
+// Both VM and AOT share this format.
 
 func assert(cond: bool) {
     if !cond {

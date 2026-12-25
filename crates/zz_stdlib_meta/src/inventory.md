@@ -11,7 +11,8 @@ Total entries: 680
 | Const | 6 |
 | FfiStaticlib | 154 |
 | PureZz | 251 |
-| VmOnly | 7 |
+| Unknown | 1 |
+| VmOnly | 6 |
 
 | tier | name | implementation |
 |---|---|---|
@@ -598,7 +599,7 @@ Total entries: 680
 | VmOnly | `std.test.assert_eq` | `AOT-inlined` |
 | VmOnly | `std.test.assert_gt` | `AOT-inlined` |
 | VmOnly | `std.test.assert_lt` | `AOT-inlined` |
-| VmOnly | `std.test.assert_snapshot` | `AOT-inlined` |
+| Unknown | `std.test.assert_snapshot` | `AOT-inlined` |
 | CRuntime | `std.test.black_box` | `zz_black_box` |
 | CRuntime | `std.test.free_port` | `zz_test_free_port` |
 | CRuntime | `std.test.tmp_dir` | `zz_test_temp_dir` |

@@ -3,6 +3,13 @@
 //
 // Uses `math.abs` for the tolerance check; `math.abs` is itself pure-ZZ
 // (zz/math/scalar.zz) so VM and AOT stay in lockstep.
+//
+// NOTE: only `float` arguments are accepted. Unlike the old Rust-native
+// version which used `to_float()` and accepted both `int` and `float`, the
+// pure-ZZ signature requires `float` exactly. Callers with `int` values
+// must cast with `float(...)` first. This matches `assert_gt`/`assert_lt`,
+// which remain Rust VM-native precisely because mixed int|float comparison
+// cannot be expressed in pure-ZZ yet.
 
 import std.math
 
