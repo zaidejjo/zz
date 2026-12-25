@@ -4,8 +4,9 @@ use std::sync::Arc;
 use zz_native_rt::cabi::{
     cvalue_bool, cvalue_float, cvalue_int, cvalue_str, cvalue_to_string, zz_array_at, zz_array_len,
     zz_array_new, zz_array_push, zz_dict_entries, zz_dict_new_exported, zz_dict_set_exported,
-    zz_value_release, CValue, TAG_ARRAY, TAG_BOOL, TAG_BYTES, TAG_DICT, TAG_FLOAT, TAG_INT,
-    TAG_OPAQUE, TAG_OPTION_NONE, TAG_OPTION_SOME, TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
+    zz_value_release, zz_variant_err, zz_variant_ok, zz_variant_some, zz_vbox_release, CValue,
+    TAG_ARRAY, TAG_BOOL, TAG_BYTES, TAG_DICT, TAG_FLOAT, TAG_INT, TAG_OPAQUE, TAG_OPTION_NONE,
+    TAG_OPTION_SOME, TAG_RESULT_ERR, TAG_RESULT_OK, TAG_STR, TAG_UNIT,
 };
 use zz_native_rt::lookup;
 use zz_runtime::{DictData, EvalError, Interp, ObjectValue, Span, Value};
@@ -50,7 +51,7 @@ fn cvalue_to_result(v: CValue) -> Option<Value> {
     }
     let inner = unsafe { inner_ptr.read_unaligned() };
     let val = cvalue_to_value(inner);
-    unsafe { zz_value_release(inner) };
+    unsafe { zz_vbox_release(inner_ptr) };
     if v.tag == TAG_RESULT_OK {
         Some(Value::Result(Box::new(Ok(val))))
     } else {
@@ -133,6 +134,7 @@ fn cvalue_to_value(v: CValue) -> Value {
             } else {
                 let inner = unsafe { inner_ptr.read_unaligned() };
                 let val = cvalue_to_value(inner);
+                unsafe { zz_vbox_release(inner_ptr) };
                 Value::Option(Some(Box::new(val)))
             }
         }
@@ -159,11 +161,7 @@ fn value_to_cvalue(v: &Value) -> CValue {
         },
         Value::Option(Some(v)) => {
             let inner_cv = value_to_cvalue(v.as_ref());
-            CValue {
-                tag: TAG_OPTION_SOME,
-                _pad: 0,
-                payload: Box::into_raw(Box::new(inner_cv)) as u64,
-            }
+            unsafe { zz_variant_some(inner_cv) }
         }
         Value::Int(i) => cvalue_int(*i),
         Value::Float(f) => cvalue_float(*f),
@@ -204,22 +202,14 @@ fn value_to_cvalue(v: &Value) -> CValue {
         Value::Result(r) => match &**r {
             Ok(v) => {
                 let inner_cv = value_to_cvalue(v);
-                CValue {
-                    tag: TAG_RESULT_OK,
-                    _pad: 0,
-                    payload: Box::into_raw(Box::new(inner_cv)) as u64,
-                }
+                unsafe { zz_variant_ok(inner_cv) }
             }
             Err(e) => {
                 let inner_cv: CValue = match e {
                     Value::Str(s) => cvalue_str(s.as_bytes()),
                     other => cvalue_str(other.to_display_string().as_bytes()),
                 };
-                CValue {
-                    tag: TAG_RESULT_ERR,
-                    _pad: 0,
-                    payload: Box::into_raw(Box::new(inner_cv)) as u64,
-                }
+                unsafe { zz_variant_err(inner_cv) }
             }
         },
         _ => CValue {
@@ -288,7 +278,7 @@ pub(crate) fn conv_int(
             } else {
                 let inner = unsafe { inner_ptr.read_unaligned() };
                 let val = cvalue_to_value(inner);
-                unsafe { zz_value_release(inner) };
+                unsafe { zz_vbox_release(inner_ptr) };
                 Ok(Value::Option(Some(Box::new(val))))
             }
         }

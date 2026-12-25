@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use zz_native_rt::cabi::{
     cvalue_str, cvalue_to_string, zz_array_at, zz_array_len, zz_value_release, zz_vbox_release,
-    CValue,
+    CValue, TAG_OPTION_NONE, TAG_OPTION_SOME, TAG_RESULT_OK,
 };
 use zz_runtime::{EvalError, Interp, Span, Value};
 
@@ -38,10 +38,14 @@ pub(crate) fn regexp_compile(
     let pat = expect_str(args, 0, "std.regexp.compile")?;
     let mut err: c_int = 0;
     let cv = unsafe { zz_regexp_compile(cvalue_str(pat.as_bytes()), &mut err) };
-    if err != 0 {
-        return Ok(Value::Result(Box::new(Err(Value::Str(
-            std::sync::Arc::new("std.regexp.compile: invalid pattern".to_string()),
-        )))));
+    // `zz_regexp_compile` returns TAG_RESULT_OK (handle id) or TAG_RESULT_ERR
+    // (error message); `err` is only set for non-string input, so inspect the
+    // tag to distinguish a rejected pattern from a compiled one.
+    if cv.tag != TAG_RESULT_OK {
+        unsafe { zz_vbox_release(cv.payload as *mut CValue) };
+        return Ok(Value::Result(Box::new(Err(Value::Str(Arc::new(
+            "std.regexp.compile: invalid pattern".to_string(),
+        ))))));
     }
     // payload points to a boxed CValue holding the u64 handle id (from zz_variant_ok).
     let id = unsafe { (*(cv.payload as *mut CValue)).payload as u64 };
@@ -89,7 +93,23 @@ pub(crate) fn regexp_find(
             span,
         ));
     }
-    Ok(Value::Str(cvalue_to_string(cv).unwrap_or_default().into()))
+    // `zz_regexp_find` returns TAG_OPTION_SOME(inner str) on match or
+    // TAG_OPTION_NONE on no match; unwrap the variant into a ZZ Option.
+    match cv.tag {
+        TAG_OPTION_SOME => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                Ok(Value::Option(None))
+            } else {
+                let inner = unsafe { inner_ptr.read_unaligned() };
+                let s = cvalue_to_string(inner).unwrap_or_default();
+                unsafe { zz_vbox_release(inner_ptr) };
+                Ok(Value::Option(Some(Box::new(Value::Str(Arc::new(s))))))
+            }
+        }
+        TAG_OPTION_NONE => Ok(Value::Option(None)),
+        _ => Ok(Value::Option(None)),
+    }
 }
 
 pub(crate) fn regexp_replace_all(
