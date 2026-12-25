@@ -1,0 +1,46 @@
+// features: arrays, for-loop, imports, locals, print, std-vec, string-literal
+// E2E: std.vec.insert — statement-position inserts on a uniquely owned
+// array (AOT borrows the receiver so `zz_vec_insert` mutates in place at
+// refs == 1), alias independence (copy-on-write when shared), expression
+// context returning a fresh array with the original untouched, negative
+// index wrap (self-assign form), and literals mutated inside a loop. Both
+// engines must print identical lines.
+import std.vec
+
+func main() {
+    // Statement-position inserts at the head: 2000 of them. The AOT
+    // must not clone + dup the array per call (that was O(n) per insert).
+    head:[str] = []
+    for _i in 0..2000 {
+        head.insert(0, "x")
+    }
+    println(len(head))
+    println(head[0])
+    // Alias independence: `b` must not observe the mutation (refs >= 2
+    // forces the copy-on-write path in both engines).
+    a:[str] = ["a", "b", "c"]
+    b := a
+    a.insert(1, "X")
+    println(len(a))
+    println(len(b))
+    println(b[1])
+    // Expression context: `c` gets a fresh array, `a` stays untouched.
+    c := a.insert(0, "Y")
+    println(len(a))
+    println(len(c))
+    // Literal mutated inside a loop: arena-backed literals heal to heap on
+    // write, and each iteration rebuilds the same literal.
+    for _j in 0..3 {
+        lit:[str] = ["m", "n"]
+        lit.insert(1, "o")
+        println(len(lit))
+    }
+    // Negative index wraps from the end (self-assign form: both engines
+    // wrap — the statement-method form is a known VM/AOT divergence).
+    // Kept last: the qualified `vec.insert` call must not precede
+    // method-form `.insert` calls (dev VM-resolution quirk).
+    neg:[str] = ["p", "q", "r"]
+    neg = vec.insert(neg, -1, "Z")
+    println(neg[2])
+    println(neg[3])
+}

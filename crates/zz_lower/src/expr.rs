@@ -5364,16 +5364,24 @@ impl Lowerer {
             // so the atomic retain that Ident emission adds is pure
             // overhead in tight push loops. Pass plain Ident receivers
             // borrowed; complex receivers already come out uncloned.
+            //
+            // zz_vec_insert borrows only in void context: emit_expr
+            // already retains an Ident receiver once, and the expression
+            // path must keep exactly that single share (a zz_clone wrap
+            // would double it). In void context the write-back stores the
+            // in-place result, so borrowing lets `zz_vec_insert` see
+            // refs == 1 and mutate without a copy.
             // Resolve the native impl under both the bare spelling (`vec.push`)
             // and the canonical `std.` spelling (`std.vec.push`); the runtime
             // table only registers the qualified form, so a bare lookup misses
             // and statement-position pushes fall through to the cloning path,
             // silently dropping the mutation.
             let std_cname = format!("std.{cname}");
-            let borrow_recv = matches!(
-                native_impl(&cname).or_else(|| native_impl(&std_cname)),
-                Some("zz_vec_push") | Some("zz_vec_append")
-            ) && matches!(recv, Expr::Ident { .. });
+            let recv_impl = native_impl(&cname).or_else(|| native_impl(&std_cname));
+            let is_ident_recv = matches!(recv, Expr::Ident { .. });
+            let borrow_recv =
+                matches!(recv_impl, Some("zz_vec_push") | Some("zz_vec_append")) && is_ident_recv;
+            let borrow_void_only = matches!(recv_impl, Some("zz_vec_insert")) && is_ident_recv;
             // In expression context (result used), clone the receiver so
             // `zz_vec_push` sees refs > 1 and dups (copy-on-write), leaving
             // the original array untouched — preserving ZZ value semantics
@@ -5387,6 +5395,18 @@ impl Lowerer {
                 let emitted = self.emit_expr(recv, names, out);
                 format!("zz_clone({emitted})")
             } else if borrow_recv {
+                if let Expr::Ident { name, .. } = recv {
+                    names
+                        .lookup(name)
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| self.emit_expr(recv, names, out))
+                } else {
+                    self.emit_expr(recv, names, out)
+                }
+            } else if borrow_void_only && *self.void_context.borrow() {
+                // Void context: borrow the receiver so `zz_vec_insert`
+                // sees refs == 1 and mutates in place; the write-back
+                // stores the same handle back.
                 if let Expr::Ident { name, .. } = recv {
                     names
                         .lookup(name)

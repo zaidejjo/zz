@@ -1695,9 +1695,54 @@ zz_value zz_vec_remove(zz_value arr, zz_value idx, int *err) {
     return out;
 }
 
-// vec.insert(arr, idx, item) — returns a NEW array with item inserted.
+// vec.insert(arr, idx, item) — returns a NEW array with item inserted,
+// or the same array mutated in place when `arr` is uniquely owned
+// (refs == 1). The void-context lowering borrows the receiver, so a
+// statement `arr.insert(i, v)` pays no copy; retained callers (the
+// expression-context receiver clone) see refs >= 2 and take the dup
+// path, which leaves the original untouched — value semantics either way.
 zz_value zz_vec_insert(zz_value arr, zz_value idx, zz_value item, int *err) {
     if (arr.tag != ZZ_ARRAY) return zz_unit();
+    // In-place fast path: refs == 1 excludes every sentinel (arena 0,
+    // STACK/LIT/ARENA magics) and any live borrow, so the items buffer is
+    // malloc'd (or NULL when empty) and growth is sound — the same guard
+    // reasoning as `zz_vec_push_take`. The input is borrowed, never
+    // consumed: the caller keeps its share either way.
+    if (arr.arr && arr.arr->refs == 1) {
+        zz_array *a = arr.arr;
+        int64_t i = idx.tag == ZZ_INT ? idx.i : 0;
+        int64_t len = (int64_t)a->len;
+        if (i < 0) i += len;  // VM supports negative indices
+        if (i < 0 || i > len) {
+            if (err) *err = 1;
+            return zz_unit();
+        }
+        if (a->len >= a->cap) {
+            size_t new_cap;
+            if (a->cap == 0) {
+                new_cap = 8;
+            } else if (a->cap > SIZE_MAX / 2) {
+                if (err) *err = 1;
+                return zz_unit();
+            } else {
+                new_cap = a->cap * 2;
+            }
+            zz_value *new_items = (zz_value *)malloc(new_cap * sizeof(zz_value));
+            if (!new_items) { if (err) *err = 1; return zz_unit(); }
+            for (size_t j = 0; j < a->len; j++) new_items[j] = a->items[j];
+            free(a->items);
+            a->items = new_items;
+            a->cap = new_cap;
+        }
+        for (size_t j = a->len; j > (size_t)i; j--) {
+            a->items[j] = a->items[j - 1];
+        }
+        // Share convention, like the dup path: free-form callers retain
+        // `item`, so adopt an own refcounted share.
+        a->items[i] = zz_clone_for_store(item);
+        a->len += 1;
+        return arr;
+    }
     zz_array *a = arr.arr;
     int64_t i = idx.tag == ZZ_INT ? idx.i : 0;
     int64_t len = (int64_t)a->len;

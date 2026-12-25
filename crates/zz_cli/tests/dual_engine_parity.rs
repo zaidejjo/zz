@@ -1642,6 +1642,14 @@ parity_strict!(
     "stdlib",
     "vec_nested_str_parity.zz"
 );
+// Statement-position inserts borrow the receiver (refs == 1 in-place
+// fast path in `zz_vec_insert`); alias/expression cases pin the
+// copy-on-write fallback. Batched (see batch_lists ELIGIBLE).
+parity_strict!(
+    parity_stdlib_vec_insert_inplace,
+    "stdlib",
+    "vec_insert_inplace_test.zz"
+);
 parity_strict!(parity_stdlib_str_find_test, "stdlib", "str_find_test.zz");
 parity_strict!(parity_stdlib_str_bytes_test, "stdlib", "str_bytes_test.zz");
 parity_strict!(

@@ -1234,14 +1234,12 @@ mod tests {
         })
     }
 
-    /// Today's lowering for void (statement) context vec mutators: the
-    /// receiver is cloned before the call, the C twin dups the array
-    /// unconditionally, and the result is written back — one full copy
-    /// per statement, O(n) in a building loop. `arr.push(x)` is NOT a
-    /// gap: it routes to `zz_vec_append`, which mutates the borrowed
-    /// receiver in place. GAP(insert): flip when `zz_vec_insert`
-    /// mutates in place at refs == 1 and the void-context receiver is
-    /// borrowed.
+    /// Void (statement) context `arr.insert(i, x)` on a boxed array: the
+    /// receiver is borrowed (no clone), `zz_vec_insert` sees refs == 1 and
+    /// mutates in place, and the write-back assigns the same handle. With
+    /// an alias (refs >= 2) the C twin takes the copy-on-write dup path, so
+    /// value semantics hold either way. `arr.push(x)` routes to the
+    /// in-place `zz_vec_append` — same contract, kept as the control.
     #[test]
     fn vec_insert_void_context_pin() {
         let units = lower_merged(
@@ -1263,18 +1261,16 @@ mod tests {
         );
         assert!(
             code.contains("zz_vec_insert,") && !code.contains("zz_vec_insert_take"),
-            "void-context insert uses the plain dup form today:\n{code}"
+            "void-context insert uses the plain form (write-back path, not take):\n{code}"
         );
         assert!(
             code.contains("zz_assign("),
             "void-context insert writes the result back to the receiver:\n{code}"
         );
-        // GAP(insert): the receiver is cloned before the call — flip to
-        // zero when the void-context receiver is borrowed.
         assert_eq!(
             code.matches("zz_clone(").count(),
-            1,
-            "receiver is cloned for insert today:\n{code}"
+            0,
+            "void-context insert must borrow the receiver — no clone:\n{code}"
         );
     }
 
