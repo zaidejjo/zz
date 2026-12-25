@@ -131,46 +131,52 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: assert::assert_fn,
         },
     );
+    // std.test pro assertions (P1): `std.test.*` canonical spellings only.
+    for (name, arity, func) in [
+        (
+            "std.test.assert_contains",
+            2,
+            assert::assert_contains_fn as zz_runtime::NativeFn,
+        ),
+        (
+            "std.test.assert_starts_with",
+            2,
+            assert::assert_starts_with_fn,
+        ),
+        ("std.test.assert_ends_with", 2, assert::assert_ends_with_fn),
+        ("std.test.assert_len", 2, assert::assert_len_fn),
+        ("std.test.assert_gt", 2, assert::assert_gt_fn),
+        ("std.test.assert_lt", 2, assert::assert_lt_fn),
+        ("std.test.assert_is_some", 1, assert::assert_is_some_fn),
+        ("std.test.assert_is_none", 1, assert::assert_is_none_fn),
+        ("std.test.assert_is_ok", 1, assert::assert_is_ok_fn),
+        ("std.test.assert_is_err", 1, assert::assert_is_err_fn),
+    ] {
+        m.insert(name.into(), NativeEntry { arity, f: func });
+    }
+    // `std.test` pro assertions added as bare builtins earlier were removed;
+    // assert_eq/ne/approx_eq are now registered below alongside the aliases.
     m.insert(
-        "assert_eq".into(),
+        "std.test.assert_eq".into(),
         NativeEntry {
             arity: 2,
             f: assert::assert_eq_fn,
         },
     );
     m.insert(
-        "assert_ne".into(),
+        "std.test.assert_ne".into(),
         NativeEntry {
             arity: 2,
             f: assert::assert_ne_fn,
         },
     );
     m.insert(
-        "assert_approx_eq".into(),
+        "std.test.assert_approx_eq".into(),
         NativeEntry {
             arity: 3,
             f: assert::assert_approx_eq_fn,
         },
     );
-    // std.test pro assertions (P1): bare builtins + `std.test.*` aliases.
-    for (name, arity, func) in [
-        (
-            "assert_contains",
-            2,
-            assert::assert_contains_fn as zz_runtime::NativeFn,
-        ),
-        ("assert_starts_with", 2, assert::assert_starts_with_fn),
-        ("assert_ends_with", 2, assert::assert_ends_with_fn),
-        ("assert_len", 2, assert::assert_len_fn),
-        ("assert_gt", 2, assert::assert_gt_fn),
-        ("assert_lt", 2, assert::assert_lt_fn),
-        ("assert_is_some", 1, assert::assert_is_some_fn),
-        ("assert_is_none", 1, assert::assert_is_none_fn),
-        ("assert_is_ok", 1, assert::assert_is_ok_fn),
-        ("assert_is_err", 1, assert::assert_is_err_fn),
-    ] {
-        m.insert(name.into(), NativeEntry { arity, f: func });
-    }
     // `std.test` namespace — canonical spellings only.
     m.insert(
         "std.test.tmp_dir".into(),
@@ -2490,7 +2496,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        440,
+        430,
         "natives registry count drifted; update this assertion"
     );
 
