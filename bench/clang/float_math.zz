@@ -3,7 +3,7 @@ import std.math
 
 acc := 0.0
 for i in range(50000) {
-    x := float(i)
+    x := float(i).unwrap_or(0.0)
     acc = acc + math.sqrt(x + 1.0)
 }
 println(acc > 0.0)

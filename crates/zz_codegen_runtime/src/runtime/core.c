@@ -9877,27 +9877,44 @@ int main(int argc, char **argv) {
 zz_value zz_unimplemented_native(const char *name) {
     return zz_variant_err(zz_str_static(name));
 }
+/// Native calls signal arg violations / runtime errors through `*err`.
+/// `zz_call_native*` used to swallow it (err was a dead local); now we
+/// abort like the VM does, so statement-position `arr.insert(5, "c")`
+/// errors on AOT just like on the VM. `zz_call_native_spawn` is excluded:
+/// its OOM degrades to a unit handle by design.
+static inline void zz_native_err_from_code(zz_value r, int err) {
+    if (err) {
+        zz_release(&r);
+        fprintf(stderr, "zz error: native call failed\n");
+        exit(1);
+    }
+}
+
 zz_value zz_call_native1(zz_value (*f)(zz_value, int *), zz_value a) {
     int err = 0;
     zz_value r = f(a, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 
 zz_value zz_call_native0(zz_value (*f)(zz_value, int *)) {
     int err = 0;
     zz_value r = f(zz_unit(), &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 
 zz_value zz_call_native2(zz_value (*f)(zz_value, zz_value, int *), zz_value a, zz_value b) {
     int err = 0;
     zz_value r = f(a, b, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 
 zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c) {
     int err = 0;
     zz_value r = f(a, b, c, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 // 4-arg natives (e.g. http.test/server+method+path+body). Same err
@@ -9906,11 +9923,13 @@ zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_
 zz_value zz_call_native4(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d) {
     int err = 0;
     zz_value r = f(a, b, c, d, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e) {
     int err = 0;
     zz_value r = f(a, b, c, d, e, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 // 6-arg natives (e.g. str.classify/text+markers+bstart+bend+nested+whole).
@@ -9918,6 +9937,7 @@ zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, z
 zz_value zz_call_native6(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e, zz_value g) {
     int err = 0;
     zz_value r = f(a, b, c, d, e, g, &err);
+    zz_native_err_from_code(r, err);
     return r;
 }
 // Spawn-closure-literal fuse (`task.spawn(|...| ...)`): the lowerer passes
@@ -9974,39 +9994,6 @@ zz_value zz_clone_deep(zz_value v, int *err) {
 }
 
 // ---- weak references ----------------------------------------------------
-
-// `weak(v)`: clone `v` into a new zz_weak control block (strong=1 leaked,
-// weak=1). Returns `zz_value{ZZ_WEAK, weak: ptr}`.
-// The strong ref is deliberately leaked so upgrade() always succeeds; the
-// control block is freed when the last Weak handle is dropped.
-zz_value zz_value_weak(zz_value v, int *err) {
-    (void)err;
-    zz_weak *w = (zz_weak *)malloc(sizeof(zz_weak));
-    if (!w) {
-        fprintf(stderr, "zz: weak out of memory\n");
-        exit(1);
-    }
-    w->strong = 1;
-    w->weak = 1;
-    w->value = zz_value_dup(v); // deep clone: referent is independently owned
-    return (zz_value){ZZ_WEAK, {.weak = w}};
-}
-
-// `upgrade(w)`: if the referent is still alive (strong > 0), return a deep
-// clone of it; otherwise return ZZ_OPTION_NONE. Non-weak values are
-// returned as-is (handled by the caller, but we handle it here too for
-// safety).
-zz_value zz_value_upgrade(zz_value v, int *err) {
-    (void)err;
-    if (v.tag != ZZ_WEAK || !v.weak) {
-        return zz_value_dup(v);
-    }
-    size_t s = __atomic_load_n(&v.weak->strong, __ATOMIC_ACQUIRE);
-    if (s == 0) {
-        return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
-    }
-    return zz_value_dup(v.weak->value);
-}
 
 // int(v) — parse to Option[int] (mirrors the VM `conv_int`).
 // INT/FLOAT wrap in `.some`; STR trims ASCII whitespace then requires an
@@ -10069,21 +10056,31 @@ zz_value zz_int_cast(zz_value v, int *err) {
     }
 }
 
-// float(v) — cast to float.
+// float(v) — cast to float. Returns an option: `.some(f)` on success,
+// `.none` on invalid input (matches `zz_int_cast` / `int(v)`).
 zz_value zz_float_cast(zz_value v, int *err) {
     (void)err;
     switch (v.tag) {
-        case ZZ_FLOAT: return v;
-        case ZZ_INT: return (zz_value){ZZ_FLOAT, {.f = (double)v.i}};
-        case ZZ_BOOL: return (zz_value){ZZ_FLOAT, {.f = v.b ? 1.0 : 0.0}};
+        case ZZ_FLOAT: return zz_variant_some(v);
+        case ZZ_INT: return zz_variant_some((zz_value){ZZ_FLOAT, {.f = (double)v.i}});
         case ZZ_STR: {
             char *end;
             double n = strtod(zz_str_cptr(v.s), &end);
-            if (end == zz_str_cptr(v.s)) return (zz_value){ZZ_FLOAT, {.f = 0.0}};
-            return (zz_value){ZZ_FLOAT, {.f = n}};
+            if (end == zz_str_cptr(v.s)) {
+                return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
+            }
+            return zz_variant_some((zz_value){ZZ_FLOAT, {.f = n}});
         }
-        default: return (zz_value){ZZ_FLOAT, {.f = 0.0}};
+        default: return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
     }
+}
+
+// zz_float_widen(v) — lowerer-internal int→float widening for checker-recorded
+// coercions (int arg passed to a float param). Returns a bare ZZ_FLOAT, never
+// an option — coercion can't fail. Identity for non-int tags.
+zz_value zz_float_widen(zz_value v) {
+    if (v.tag == ZZ_INT) return (zz_value){ZZ_FLOAT, {.f = (double)v.i}};
+    return v;
 }
 
 // Coerce a boxed zz_value to a raw C double, mirroring the VM's `to_float`:

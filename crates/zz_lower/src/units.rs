@@ -1234,6 +1234,105 @@ mod tests {
         })
     }
 
+    /// Void (statement) context `arr.insert(i, x)` on a boxed array: the
+    /// receiver is borrowed (no clone), `zz_vec_insert` sees refs == 1 and
+    /// mutates in place, and the write-back assigns the same handle. With
+    /// an alias (refs >= 2) the C twin takes the copy-on-write dup path, so
+    /// value semantics hold either way. `arr.push(x)` routes to the
+    /// in-place `zz_vec_append` — same contract, kept as the control.
+    #[test]
+    fn vec_insert_void_context_pin() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := [\"a\", \"b\"]
+                n := 1
+                arr.push(\"c\")
+                arr.insert(n, \"e\")
+                println(len(arr))
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        assert!(
+            code.contains("zz_vec_append") && !code.contains("zz_vec_push"),
+            "void-context push must route to the in-place append:\n{code}"
+        );
+        assert!(
+            code.contains("zz_vec_insert,") && !code.contains("zz_vec_insert_take"),
+            "void-context insert uses the plain form (write-back path, not take):\n{code}"
+        );
+        assert!(
+            code.contains("zz_assign("),
+            "void-context insert writes the result back to the receiver:\n{code}"
+        );
+        assert_eq!(
+            code.matches("zz_clone(").count(),
+            0,
+            "void-context insert must borrow the receiver — no clone:\n{code}"
+        );
+    }
+
+    /// Void (statement) context `arr.remove(i)` / `arr.pop()` on a boxed
+    /// array: the receiver is borrowed (no clone), the C twin mutates in
+    /// place at refs == 1, and the write-back assigns the same handle.
+    /// Aliased receivers (refs >= 2) take the copy-on-write dup path.
+    #[test]
+    fn vec_remove_pop_void_context_pin() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := [\"a\", \"b\"]
+                arr.remove(0)
+                arr.pop()
+                println(len(arr))
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        assert!(
+            code.contains("zz_vec_remove,") && code.contains("zz_vec_pop,"),
+            "void-context remove/pop use the plain form (write-back path):\n{code}"
+        );
+        assert_eq!(
+            code.matches("zz_clone(").count(),
+            0,
+            "void-context remove/pop must borrow the receiver — no clone:\n{code}"
+        );
+    }
+
+    /// Expression-context calls keep full copy semantics (receiver cloned,
+    /// original untouched) and the self-assign forms take the in-place
+    /// `_take` paths. These pins must never flip.
+    #[test]
+    fn vec_mutator_expression_and_self_assign_pin() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := [\"a\", \"b\"]
+                n := 1
+                c := arr.insert(0, \"z\")
+                arr = vec.insert(arr, n, \"f\")
+                println(len(arr) + len(c))
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        assert!(
+            code.contains("zz_vec_insert_take("),
+            "self-assign insert must keep the take path:\n{code}"
+        );
+        // Expression-context receiver clone: value semantics — never flips.
+        assert_eq!(
+            code.matches("zz_clone(").count(),
+            1,
+            "expression-context insert clones the receiver exactly once:\n{code}"
+        );
+    }
+
     /// A `name := []` declaration whose pushes reveal a scalar element type
     /// through the self-append assignment (`name = vec.push(name, x)`) gets
     /// the inferred flat layout: contiguous `bool *` buffer, inline push, and

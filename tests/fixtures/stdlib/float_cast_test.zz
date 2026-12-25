@@ -1,0 +1,26 @@
+// features: casts, comparison, float-arith, locals, print, string-literal
+// E2E: float() returns Option[float], mirroring int() — valid parses yield
+// `.some`, invalid input (bad/empty string, non-numeric types) yields `.none`.
+// Users unwrap with `??`, `.unwrap_or`, or `match`. Both engines must agree.
+
+if float("2.5").unwrap_or(-1.0) != 2.5 {
+    fail("float(\"2.5\") must be .some(2.5)")
+}
+if float("x").unwrap_or(-1.0) != -1.0 {
+    fail("float(\"x\") must be .none")
+}
+if float("").unwrap_or(-1.0) != -1.0 {
+    fail("float(\"\") must be .none")
+}
+if float(true).unwrap_or(-1.0) != -1.0 {
+    fail("float(true) must be .none, matching int(true)")
+}
+if float(3).unwrap_or(-1.0) != 3.0 {
+    fail("float(3) must be .some(3.0)")
+}
+if float(1.5).unwrap_or(-1.0) != 1.5 {
+    fail("float(1.5) must be identity")
+}
+println(float("7.25").unwrap_or(0.0))
+println(float("oops") ?? 42.0)
+println("float_cast_ok")

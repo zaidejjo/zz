@@ -2663,12 +2663,6 @@ pub fn build() -> HashMap<String, FuncSig> {
     // Built-in: `clone(v)` — deep copy, fully independent value (#267).
     m.insert("clone".into(), sig_t(vec![("v", t.clone())], t.clone()));
 
-    // Built-in: `weak(v)` — weak reference for cycle breaking.
-    m.insert("weak".into(), sig_t(vec![("v", t.clone())], t.clone()));
-
-    // Built-in: `upgrade(w)` — upgrade a weak reference to strong.
-    m.insert("upgrade".into(), sig_t(vec![("v", t.clone())], t.clone()));
-
     // Built-in conversions.
     // `str(v)` — stringify any value (total).
     m.insert("str".into(), sig_t(vec![("v", t.clone())], Type::Str));
@@ -2681,7 +2675,11 @@ pub fn build() -> HashMap<String, FuncSig> {
         sig_t(vec![("v", t.clone())], Type::Option(Box::new(Type::Int))),
     );
     // `float(v)` — widen an int to float, identity for float, parse from str.
-    m.insert("float".into(), sig_t(vec![("v", t.clone())], Type::Float));
+    // Invalid parses yield `.none` (matches `int`).
+    m.insert(
+        "float".into(),
+        sig_t(vec![("v", t.clone())], Type::Option(Box::new(Type::Float))),
+    );
 
     // std.math — pure-ZZ implementations (from zz/math/{scalar,int,stats,linalg,rounding,log,trig}.zz,
     // reconciled into zz/math/mod.zz). No Rust native bodies and no C twins exist for these functions;

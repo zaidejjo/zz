@@ -1,0 +1,7 @@
+// E2E: vec.pop out-of-bounds errors at runtime on both VM and AOT
+// ("pop from empty array").
+func main() {
+    a:[str] = []
+    a.pop()
+    println("unreachable")
+}

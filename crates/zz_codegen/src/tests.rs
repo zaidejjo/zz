@@ -246,8 +246,8 @@ fn native_scalar_copy_matches_vm() {
     // --native` can.
     let src = r#"
 func fit(cur_w: int, cur_h: int, want_w: int, want_h: int) -> float {
-    sx := float(want_w) / float(cur_w)
-    sy := float(want_h) / float(cur_h)
+    sx := float(want_w).unwrap_or(0.0) / float(cur_w).unwrap_or(0.0)
+    sy := float(want_h).unwrap_or(0.0) / float(cur_h).unwrap_or(0.0)
     s := sx
     if sy < sx {
         s = sy
@@ -416,9 +416,12 @@ fn generated_source_contains_expected_sections() {
     );
     let lowered = lowerer.lower();
     assert!(lowered.source.contains("zz_main"), "missing zz_main");
+    // `println` lowers as a call-site expansion onto the
+    // `__zz_io_println_one` native (the pure-ZZ body lives in the stdlib
+    // units, not the bare single-TU build).
     assert!(
-        lowered.source.contains("zz_fn_println"),
-        "missing println impl"
+        lowered.source.contains("zz_io_println_one"),
+        "missing println expansion"
     );
     // Verify http native functions are NOT in reach.natives when unused.
     // (they live in the modular C runtime under src/runtime/ and are
@@ -895,7 +898,14 @@ println(used(1))
     );
     let lowered = lowerer.lower();
     assert!(lowered.source.contains("zz_fn_used"));
-    assert!(!lowered.source.contains("zz_fn_unused"));
+    // The body must be pruned; a harmless forward declaration (emitted for
+    // every `tp.funcs` key) is fine — declarations generate no code.
+    assert!(
+        !lowered
+            .source
+            .contains("zz_fn_unused(zz_value *args, size_t argc) {"),
+        "unused function body must be pruned"
+    );
 }
 
 #[test]

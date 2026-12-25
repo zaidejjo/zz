@@ -1451,6 +1451,44 @@ impl Value {
         }
     }
 
+    /// `float(v)` fast path for scalar `v`: a conversion that can never
+    /// fail, evaluated in Rust without the C-ABI round trip (FFI + C-side
+    /// option malloc). Byte-identical to `zz_float_cast`'s ZZ_INT/ZZ_FLOAT
+    /// arms: int widens exactly, float is identity. `None` for
+    /// non-scalars — string parsing keeps the C twin's strtod path.
+    pub fn fast_float_cast(&self) -> Option<Value> {
+        match self {
+            Value::Int(i) => Some(Value::Option(Some(Box::new(Value::Float(*i as f64))))),
+            Value::Float(_) => Some(Value::Option(Some(Box::new(self.clone())))),
+            _ => None,
+        }
+    }
+
+    /// `int(v)` fast path for scalar `v`. Mirrors `zz_int_cast`'s
+    /// ZZ_FLOAT arm exactly (NaN→0, ±∞/out-of-range saturate to the i64
+    /// ends, otherwise truncate toward zero) and passes ints through.
+    /// `None` for non-scalars — string parsing keeps the C twin.
+    pub fn fast_int_cast(&self) -> Option<Value> {
+        match self {
+            Value::Int(_) => Some(Value::Option(Some(Box::new(self.clone())))),
+            Value::Float(f) => {
+                // Explicit isnan: never rely on the (saturating) `as`
+                // cast for the ends — NaN maps to 0, not 0-saturation.
+                let n = if f.is_nan() {
+                    0
+                } else if *f >= i64::MAX as f64 {
+                    i64::MAX
+                } else if *f <= i64::MIN as f64 {
+                    i64::MIN
+                } else {
+                    *f as i64
+                };
+                Some(Value::Option(Some(Box::new(Value::Int(n)))))
+            }
+            _ => None,
+        }
+    }
+
     /// Compiled-function projection for the VM's direct-call fast path:
     /// the bytecode chunk, the definition environment, and the declared
     /// arity — everything entering a frame needs, without the

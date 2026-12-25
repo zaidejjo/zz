@@ -2330,24 +2330,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         },
     );
 
-    // Built-in: `weak(v)` — weak reference for cycle breaking.
-    m.insert(
-        "weak".into(),
-        NativeEntry {
-            arity: 1,
-            f: builtins::weak_fn,
-        },
-    );
-
-    // Built-in: `upgrade(w)` — upgrade a weak reference to strong.
-    m.insert(
-        "upgrade".into(),
-        NativeEntry {
-            arity: 1,
-            f: builtins::upgrade_fn,
-        },
-    );
-
     // Built-in conversions.
     m.insert(
         "str".into(),
@@ -2392,7 +2374,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        418,
+        416,
         "natives registry count drifted; update this assertion"
     );
 

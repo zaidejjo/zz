@@ -30,12 +30,6 @@ extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth
     /// in `zz_codegen_runtime/src/runtime/core.c`).
     fn zz_clone_deep(v: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth
-    /// in `zz_codegen_runtime/src/runtime/core.c`).
-    fn zz_value_weak(v: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth
-    /// in `zz_codegen_runtime/src/runtime/core.c`).
-    fn zz_value_upgrade(v: CValue, err: *mut c_int) -> CValue;
 }
 
 /// Read a `ZZ_RESULT_OK`/`ZZ_RESULT_ERR` CValue into a Rust `Value`.
@@ -230,6 +224,19 @@ pub(crate) fn typeof_fn(
         .first()
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument for typeof", span))?;
+    // Ranges and objects have no C-ABI representation (`cabi` has no
+    // TAG_RANGE, structs never cross the boundary), so classify them in
+    // Rust before the C call — the `value_to_cvalue` catch-all tags both
+    // as `.none` and the C side would report "option". Structs report
+    // their display name (namespace stripped), matching the AOT lowerer's
+    // static classification.
+    match &v {
+        Value::Range(_) => return Ok(Value::Str("range".to_string().into())),
+        Value::Object(o) => {
+            return Ok(Value::Str(o.display_name().to_string().into()));
+        }
+        _ => {}
+    }
     let mut err: c_int = 0;
     let cv = unsafe { zz_typeof(value_to_cvalue(&v), &mut err) };
     if err != 0 {
@@ -265,6 +272,11 @@ pub(crate) fn conv_int(
         .first()
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument for int", span))?;
+    // Scalar fast path: no C-ABI round trip for int/float args (the
+    // infallible conversions). Strings keep the C twin's parse.
+    if let Some(r) = v.fast_int_cast() {
+        return Ok(r);
+    }
     let mut err: c_int = 0;
     let cv = unsafe { zz_int_cast(value_to_cvalue(&v), &mut err) };
     if err != 0 {
@@ -287,7 +299,7 @@ pub(crate) fn conv_int(
     }
 }
 
-/// `float(v) -> float`.
+/// `float(v) -> option[float]`. Invalid parses yield `.none` (matches `int`).
 pub(crate) fn conv_float(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -297,12 +309,31 @@ pub(crate) fn conv_float(
         .first()
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument for float", span))?;
+    // Scalar fast path: no C-ABI round trip for int/float args (the
+    // infallible conversions). Strings keep the C twin's strtod parse.
+    if let Some(r) = v.fast_float_cast() {
+        return Ok(r);
+    }
     let mut err: c_int = 0;
     let cv = unsafe { zz_float_cast(value_to_cvalue(&v), &mut err) };
     if err != 0 {
         return Err(EvalError::new("float: failed", span));
     }
-    Ok(Value::Float(cv.as_f64().unwrap_or(f64::NAN)))
+    match cv.tag {
+        TAG_OPTION_SOME => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                Ok(Value::Option(None))
+            } else {
+                let inner = unsafe { inner_ptr.read_unaligned() };
+                let val = cvalue_to_value(inner);
+                unsafe { zz_vbox_release(inner_ptr) };
+                Ok(Value::Option(Some(Box::new(val))))
+            }
+        }
+        TAG_OPTION_NONE => Ok(Value::Option(None)),
+        _ => Ok(Value::Option(None)),
+    }
 }
 
 /// `dbg(v)` — debug print preserving Option wrappers.
@@ -385,42 +416,6 @@ fn deep_clone_value(v: &Value) -> Value {
         }
         _ => v.clone(),
     }
-}
-
-/// `weak(v) -> weak`.
-pub(crate) fn weak_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let v = args
-        .first()
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for weak", span))?;
-    let mut err: c_int = 0;
-    let cv = unsafe { zz_value_weak(value_to_cvalue(&v), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("weak: failed", span));
-    }
-    Ok(cvalue_to_value(cv))
-}
-
-/// `upgrade(w) -> Option[T]` or `T` if not weak.
-pub(crate) fn upgrade_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let v = args
-        .first()
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for upgrade", span))?;
-    let mut err: c_int = 0;
-    let cv = unsafe { zz_value_upgrade(value_to_cvalue(&v), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("upgrade: failed", span));
-    }
-    Ok(cvalue_to_value(cv))
 }
 
 // Push is `vec.push(v, x)` plus the method form `xs.push(x)`: the old

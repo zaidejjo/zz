@@ -69,6 +69,8 @@ pub enum Op {
     PushConst(ConstId),
     /// Discard the top of the stack.
     Pop,
+    /// Rotate the top three stack values: `[a, b, c]` -> `[c, a, b]`.
+    Rot3,
     /// Swap the top two stack values (left-to-right evaluation feeding
     /// value-below op layouts).
     Swap,
@@ -400,6 +402,10 @@ pub enum Op {
     UnpackTuple(u8),
     /// Pop a value and an array; push the array with the value appended.
     ArrayPush,
+    /// Pop an index, a value, and an array; push the array with the value
+    /// inserted at the index (shifting later elements right). Stack: [arr,
+    /// idx, item] -> [arr_with_item]. Mirrors `zz_vec_insert`.
+    ArrayInsert,
     /// Pop `2n` values (key/value pairs), push a dict.
     MakeDict(u16),
     /// Pop an index and an object; push `object[index]`.
@@ -676,6 +682,8 @@ impl Op {
             Op::Atomic { .. } => 104,
             Op::StateBatchBegin => 105,
             Op::StateBatchEnd => 106,
+            Op::ArrayInsert => 109,
+            Op::Rot3 => 110,
         }
     }
 
@@ -684,6 +692,7 @@ impl Op {
         match self {
             Op::PushConst(_) => "const",
             Op::Pop => "pop",
+            Op::Rot3 => "rot3",
             Op::Swap => "swap",
             Op::PopN(_) => "popn",
             Op::Truthy => "truthy",
@@ -748,6 +757,7 @@ impl Op {
             Op::MakeArray(_) => "makearray",
             Op::UnpackTuple(_) => "unpack",
             Op::ArrayPush => "arraypush",
+            Op::ArrayInsert => "arrayinsert",
             Op::MakeDict(_) => "makedict",
             Op::IndexOp => "index",
             Op::StoreIndexOp => "storeindex",

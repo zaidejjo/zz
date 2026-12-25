@@ -1538,6 +1538,8 @@ fn decode_op(r: &mut Reader) -> Result<Op, IrError> {
         35 => Ok(Op::MakeArray(r.u16()?)),
         36 => Ok(Op::UnpackTuple(r.u8()?)),
         37 => Ok(Op::ArrayPush),
+        109 => Ok(Op::ArrayInsert),
+        110 => Ok(Op::Rot3),
         38 => Ok(Op::MakeDict(r.u16()?)),
         39 => Ok(Op::IndexOp),
         40 => Ok(Op::StoreIndexOp),

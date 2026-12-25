@@ -1,0 +1,25 @@
+// features: arrays, locals, print, std-vec, string-literal
+// E2E: std.vec.pop / std.vec.remove — statement-position calls on a
+// uniquely owned array (AOT borrows the receiver so the C twin mutates
+// in place at refs == 1), alias independence (copy-on-write when
+// shared), and expression context returning a fresh array with the
+// original untouched. Both engines must print identical lines.
+func main() {
+    // Statement-position remove + pop on a uniquely owned array.
+    xs:[str] = ["a", "b", "c", "d", "e"]
+    xs.remove(0)
+    xs.pop()
+    println(len(xs))
+    println(xs[0])
+    // Alias independence: `b2` must not observe the mutation.
+    a2:[str] = ["a", "b", "c"]
+    b2 := a2
+    a2.remove(1)
+    println(len(a2))
+    println(len(b2))
+    // Expression context: fresh array back, original untouched.
+    c2 := a2.pop()
+    println(len(a2))
+    println(len(c2))
+    println(c2[0])
+}

@@ -1291,6 +1291,24 @@ impl Lowerer {
                                         }
                                     }
                                 }
+                                // `float(X) ?? default` where X is scalar — the
+                                // int mirror: `zz_float_cast` always returns
+                                // `Some` for int/float inputs, so the fallback
+                                // is dead. Widens int to double; identity for
+                                // double.
+                                if (name == "float" || name == "std.float") && args.len() == 1 {
+                                    let t = scalar_operand_type(&args[0], names);
+                                    if matches!(t, Some("int64_t") | Some("double")) {
+                                        if let Some(c) = scalar_operand_c(&args[0], names) {
+                                            let c = if t == Some("int64_t") {
+                                                format!("(double)({c})")
+                                            } else {
+                                                c
+                                            };
+                                            return c;
+                                        }
+                                    }
+                                }
                             }
                         }
                         // Boxed fallback (statements were emitted above).
@@ -3925,8 +3943,6 @@ impl Lowerer {
         }
     }
 
-    // ── Cast inlining: `float(int)` → `(double)(x)`, `int(float)` → `(int64_t)(x)` ──
-
     /// applying the closure body directly to each element, avoiding the
     /// per-element indirect closure call via `zz_iter_map`/`zz_iter_filter`.
     ///
@@ -4013,43 +4029,6 @@ impl Lowerer {
         }
 
         Some(out_cid.to_string())
-    }
-
-    /// Cast inlining: `float(int|float)` → `(double)(x)`.
-    ///
-    /// Only fires when the argument is provably scalar (int64_t or double).
-    /// `float()` returns `Float` (an unboxed `double`), so the raw cast matches
-    /// its C type. `int()` returns `Option<Int>` (a boxed `zz_value`), so it
-    /// must NOT be inlined to a raw `int64_t` here — doing so mis-types a
-    /// standalone `x := int(...)` global (declared `zz_value`) as a raw int
-    /// store. `int()` used without `??` still needs the boxed Option path via
-    /// `zz_call_native1(zz_int_cast, ...)`; `int(X) ?? default` is handled in
-    /// the Elvis arm; `int()` as a binary-op operand is folded separately in
-    /// `scalar_operand_c`.
-    fn try_emit_cast_raw(effective_name: &str, args: &[Expr], names: &NameCtx) -> Option<String> {
-        if args.len() != 1 {
-            return None;
-        }
-        let arg = &args[0];
-        let t = scalar_operand_type(arg, names)?;
-        if t != "int64_t" && t != "double" {
-            return None;
-        }
-        let c = scalar_operand_c(arg, names)?;
-        match effective_name {
-            "zz_float_cast" => {
-                let c = if t == "int64_t" {
-                    format!("(double)({c})")
-                } else {
-                    c
-                };
-                Some(format!("(double)({c})"))
-            }
-            // `zz_int_cast` returns `Option<Int>` (boxed `zz_value`), never a
-            // raw `int64_t` — leave it to the boxed native-call path.
-            "zz_int_cast" => None,
-            _ => None,
-        }
     }
 
     /// Checker-resolved call target for `call_node`, mapped to the
@@ -5180,6 +5159,36 @@ impl Lowerer {
             }
         }
 
+        // `input(prompt)` — call-site expansion of the pure-ZZ
+        // io/input.zz body: `__zz_io_stdout_write(prompt)` +
+        // `__zz_io_stdout_flush()` + `__zz_io_stdin_read_line()` with
+        // `.err(_) => ""`. Bare single-TU builds link no stdlib bodies,
+        // so — like `print`/`println` — the builtin expands at the call
+        // site instead of calling `zz_fn_input`. The flush lands before
+        // the blocking read, so prompts reach the TTY while the process
+        // still waits on stdin.
+        if cname == "input" && ordered_args.len() == 1 && names.lookup("input").is_none() {
+            let prompt = &ordered_args[0];
+            let emitted = self.emit_expr(prompt, names, out);
+            let boxed = box_scalar_operand(prompt, names, &emitted);
+            // Box struct arguments to zz_value for the native call (structs
+            // are not boxed by box_scalar_operand).
+            let boxed = self.box_struct_operand(prompt, boxed, &emitted, names, out);
+            out.push_str(&format!(
+                "    {{ int _e = 0; zz_call_native1(zz_io_stdout_write, {boxed}); }}\n"
+            ));
+            out.push_str("    { int _e = 0; zz_call_native0(zz_io_stdout_flush); }\n");
+            // `.ok(s) => s, .err(_) => ""` is exactly `unwrap_or("")`.
+            let read = "zz_call_native2(zz_result_unwrap_or, zz_call_native0(zz_io_stdin_read_line), zz_str_static(\"\"))";
+            if *self.void_context.borrow() {
+                // The VM still consumes the line in statement position;
+                // keep the read so stdin advances identically.
+                out.push_str(&format!("    {{ int _e = 0; {read}; }}\n"));
+                return "zz_unit()".to_string();
+            }
+            return read.to_string();
+        }
+
         // Plugin `extern "C"` call: direct C invocation with unboxed
         // scalars, bypassing the zz_value calling convention. Only for
         // bare-name calls (externs have no receivers); anything
@@ -5364,16 +5373,27 @@ impl Lowerer {
             // so the atomic retain that Ident emission adds is pure
             // overhead in tight push loops. Pass plain Ident receivers
             // borrowed; complex receivers already come out uncloned.
+            //
+            // zz_vec_insert/zz_vec_pop/zz_vec_remove borrow only in void
+            // context: emit_expr already retains an Ident receiver once, and
+            // the expression path must keep exactly that single share (a
+            // zz_clone wrap would double it). In void context the write-back
+            // stores the in-place result, so borrowing lets the C twin see
+            // refs == 1 and mutate without a copy.
             // Resolve the native impl under both the bare spelling (`vec.push`)
             // and the canonical `std.` spelling (`std.vec.push`); the runtime
             // table only registers the qualified form, so a bare lookup misses
             // and statement-position pushes fall through to the cloning path,
             // silently dropping the mutation.
             let std_cname = format!("std.{cname}");
-            let borrow_recv = matches!(
-                native_impl(&cname).or_else(|| native_impl(&std_cname)),
-                Some("zz_vec_push") | Some("zz_vec_append")
-            ) && matches!(recv, Expr::Ident { .. });
+            let recv_impl = native_impl(&cname).or_else(|| native_impl(&std_cname));
+            let is_ident_recv = matches!(recv, Expr::Ident { .. });
+            let borrow_recv =
+                matches!(recv_impl, Some("zz_vec_push") | Some("zz_vec_append")) && is_ident_recv;
+            let borrow_void_only = matches!(
+                recv_impl,
+                Some("zz_vec_insert") | Some("zz_vec_pop") | Some("zz_vec_remove")
+            ) && is_ident_recv;
             // In expression context (result used), clone the receiver so
             // `zz_vec_push` sees refs > 1 and dups (copy-on-write), leaving
             // the original array untouched — preserving ZZ value semantics
@@ -5387,6 +5407,18 @@ impl Lowerer {
                 let emitted = self.emit_expr(recv, names, out);
                 format!("zz_clone({emitted})")
             } else if borrow_recv {
+                if let Expr::Ident { name, .. } = recv {
+                    names
+                        .lookup(name)
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| self.emit_expr(recv, names, out))
+                } else {
+                    self.emit_expr(recv, names, out)
+                }
+            } else if borrow_void_only && *self.void_context.borrow() {
+                // Void context: borrow the receiver so `zz_vec_insert`
+                // sees refs == 1 and mutates in place; the write-back
+                // stores the same handle back.
                 if let Expr::Ident { name, .. } = recv {
                     names
                         .lookup(name)
@@ -5784,11 +5816,12 @@ impl Lowerer {
                 box_scalar_operand(a, names, &emitted)
             };
             // Coercion: if the checker recorded an Int→Float coercion for this
-            // argument, wrap the emitted value with zz_float_cast.
+            // argument, widen the emitted value in place. `zz_float_widen`
+            // returns a bare ZZ_FLOAT (never an option) — coercion can't fail.
             if let Some(zz_checker::Resolution::Coercion { .. }) =
                 self.tp.resolution(a.node_id()).cloned()
             {
-                boxed = format!("zz_float_cast({boxed})");
+                boxed = format!("zz_float_widen({boxed})");
             }
             arg_items.push(boxed);
         }
@@ -5847,6 +5880,19 @@ impl Lowerer {
             None
         };
         if let Some(impl_name) = native_rt {
+            // ── typeof(struct) — static classification ─────────────────────
+            // Structs have no C-ABI representation (no zz_value tag), so the
+            // generic native call would report "unknown". The lowerer knows
+            // the static type; emit the display name (namespace stripped) to
+            // mirror the VM's `ObjectValue::display_name`.
+            if impl_name == "zz_typeof" && ordered_args.len() == 1 {
+                if let Some(zz_checker::Type::Struct(sname, _)) =
+                    self.ty_at(names, ordered_args[0].span())
+                {
+                    let display = sname.rsplit('.').next().unwrap_or(sname.as_str());
+                    return format!("zz_str_static(\"{display}\")");
+                }
+            }
             // In void context (result discarded), use in-place mutation
             // instead of copy-on-write for vec.push.
             let effective_name = if *self.void_context.borrow() && impl_name == "zz_vec_push" {
@@ -6168,16 +6214,12 @@ impl Lowerer {
                     }
                 }
             }
-            // Cast inlining: `float(int)` → `(double)(x)`, `int(float)` →
-            // `(int64_t)(x)` — bypass the zz_value tag-dispatch + Option
-            // round-trip through zz_int_cast/zz_float_cast. Only fires when
-            // the argument is provably scalar (int64_t or double), which is
-            // the case for `float(px)`, `float(width)`, etc. in the mandel
-            // loop. `int()` used without `??` still needs the boxed Option
-            // path; `int(X) ?? default` is handled in the Elvis arm below.
-            if let Some(c_expr) = Self::try_emit_cast_raw(effective_name, args, names) {
-                return c_expr;
-            }
+            // `int()`/`float()` return `Option<T>` (a boxed `zz_value`), so
+            // neither cast is ever inlined to a raw C scalar — both take the
+            // boxed native-call path (`zz_call_native1(zz_int_cast, ...)` /
+            // `zz_call_native1(zz_float_cast, ...)`). `int(X) ?? default`
+            // with scalar X is handled in the Elvis arm; `int()` as a
+            // binary-op operand is folded separately in `scalar_operand_c`.
             return match arg_items.len() {
                 1 => {
                     let a = &arg_items[0];

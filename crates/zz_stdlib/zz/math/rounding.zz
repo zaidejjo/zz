@@ -13,10 +13,13 @@ import std.math
 func math.floor(v: float) -> int {
     n := int(v)
     match n {
-        .some(i) => return if v < 0.0 && v - float(i) != 0.0 {
-            i - 1
-        } else {
-            i
+        .some(i) => {
+            f := (float(i) ?? 0.0)
+            return if v < 0.0 && v - f != 0.0 {
+                i - 1
+            } else {
+                i
+            }
         }
         .none => return 0
     }
@@ -25,10 +28,13 @@ func math.floor(v: float) -> int {
 func math.ceil(v: float) -> int {
     n := int(v)
     match n {
-        .some(i) => return if v > 0.0 && v - float(i) != 0.0 {
-            i + 1
-        } else {
-            i
+        .some(i) => {
+            f := (float(i) ?? 0.0)
+            return if v > 0.0 && v - f != 0.0 {
+                i + 1
+            } else {
+                i
+            }
         }
         .none => return 0
     }
@@ -37,7 +43,7 @@ func math.ceil(v: float) -> int {
 func math.trunc(v: float) -> float {
     n := int(v)
     match n {
-        .some(i) => return float(i)
+        .some(i) => return (float(i) ?? 0.0)
         .none => return 0.0
     }
 }
@@ -45,8 +51,8 @@ func math.trunc(v: float) -> float {
 func math.round(v: float) -> float {
     // round(x) = sign(x) * floor(abs(x) + 0.5)
     if v < 0.0 {
-        return -float(math.floor(-v + 0.5))
+        return -(float(math.floor(-v + 0.5)) ?? 0.0)
     } else {
-        return float(math.floor(v + 0.5))
+        return (float(math.floor(v + 0.5)) ?? 0.0)
     }
 }

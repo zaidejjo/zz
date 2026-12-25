@@ -1057,6 +1057,11 @@ impl Vm {
                 Op::Pop => {
                     self.stack.pop();
                 }
+                Op::Rot3 => {
+                    let len = self.stack.len();
+                    let c = self.stack.remove(len - 1);
+                    self.stack.insert(len - 3, c);
+                }
                 Op::Swap => {
                     let len = self.stack.len();
                     self.stack.swap(len - 1, len - 2);
@@ -3145,6 +3150,39 @@ impl Vm {
                     std::sync::Arc::make_mut(&mut arr).push(value);
                     self.stack.push(Value::Array(arr));
                 }
+                Op::ArrayInsert(span) => {
+                    let item = self.stack.pop().unwrap();
+                    let idx_val = self.stack.pop().unwrap();
+                    let mut arr = match self.stack.pop().unwrap() {
+                        Value::Array(a) => a,
+                        other => {
+                            return Err(self.error(
+                                format!("ArrayInsert: expected array, found `{other}`"),
+                                *span,
+                            ));
+                        }
+                    };
+                    let len = arr.len() as i64;
+                    let mut i = match idx_val {
+                        Value::Int(n) => n,
+                        _ => {
+                            return Err(
+                                self.error("`vec.insert` expects an int index".to_string(), *span)
+                            );
+                        }
+                    };
+                    if i < 0 {
+                        i += len;
+                    }
+                    if i < 0 || i > len {
+                        return Err(self.error(
+                            format!("`vec.insert`: index {i} out of bounds for length {len}"),
+                            *span,
+                        ));
+                    }
+                    std::sync::Arc::make_mut(&mut arr).insert(i as usize, item);
+                    self.stack.push(Value::Array(arr));
+                }
                 Op::MakeDict(n) => {
                     let mut pairs = Vec::with_capacity(*n as usize);
                     for _ in 0..*n {
@@ -4438,6 +4476,27 @@ impl Vm {
                         self.frames.last_mut().unwrap().ip = ip;
                         yield_check!();
                         continue;
+                    }
+                    // `float(x)` / `int(x)` on scalar x: pure Rust,
+                    // same `len` rationale — the casts sit in the hot
+                    // loops of pure-ZZ std.math (Taylor series convert
+                    // loop counters on every iteration), and the generic
+                    // path pays a string-keyed registry lookup per call.
+                    // Peek, don't pop: a non-scalar arg (string parse)
+                    // falls through to the registry path untouched.
+                    if argc == 1 && matches!(name.as_str(), "float" | "int") {
+                        let fast = match self.stack.last() {
+                            Some(v) if name.as_str() == "float" => v.fast_float_cast(),
+                            Some(v) => v.fast_int_cast(),
+                            None => None,
+                        };
+                        if let Some(r) = fast {
+                            self.stack.pop();
+                            self.stack.push(r);
+                            self.frames.last_mut().unwrap().ip = ip;
+                            yield_check!();
+                            continue;
+                        }
                     }
                     // Scratch args buffer: reuses one allocation per thread
                     // instead of allocating an args `Vec` per call (~50ns

@@ -1,0 +1,8 @@
+// features: error-case, arrays, std-vec
+// E2E: vec.remove out-of-bounds errors at runtime on both VM and AOT
+// ("index 5 out of bounds for length 2").
+func main() {
+    a:[str] = ["a", "b"]
+    a.remove(5)
+    println("unreachable")
+}

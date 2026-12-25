@@ -19,6 +19,7 @@ fn effect(op: &Op) -> i64 {
     match op {
         Op::PushConst(_) => 1,
         Op::Pop => -1,
+        Op::Rot3 => 0,
         Op::Swap => 0,
         Op::PopN(n) => -(*n as i64),
         Op::Truthy => 0,
@@ -73,6 +74,7 @@ fn effect(op: &Op) -> i64 {
         Op::MakeArray(n) => 1 - *n as i64,
         Op::UnpackTuple(n) => *n as i64 - 1,
         Op::ArrayPush => -1,
+        Op::ArrayInsert => -2,
         Op::MakeDict(n) => 1 - 2 * *n as i64,
         Op::IndexOp => -1,
         Op::StoreIndexOp => -2,
@@ -1221,6 +1223,14 @@ fn infer_func(
             Op::Pop => {
                 let _ = st.pop();
             }
+            Op::Rot3 => {
+                if st.len() < 3 {
+                    return Err(IrError::spanned("rot3 needs three stack values", span));
+                }
+                let len = st.len();
+                let c = st.remove(len - 1);
+                st.insert(len - 3, c);
+            }
             Op::Swap => {
                 if st.len() < 2 {
                     return Err(IrError::spanned("swap needs two stack values", span));
@@ -1534,6 +1544,26 @@ fn infer_func(
                 let v = pop(&mut st, pc)?;
                 let a = pop(&mut st, pc)?;
                 match (a, v) {
+                    (TV::T(IrType::Array(e)), TV::T(t)) => {
+                        let keep = module
+                            .types
+                            .get(e.0 as usize)
+                            .map(|et| et == &t)
+                            .unwrap_or(false);
+                        if keep {
+                            st.push(TV::T(IrType::Array(e)));
+                        } else {
+                            st.push(TV::U);
+                        }
+                    }
+                    _ => st.push(TV::U),
+                }
+            }
+            Op::ArrayInsert => {
+                let item = pop(&mut st, pc)?;
+                let _idx = pop(&mut st, pc)?;
+                let arr = pop(&mut st, pc)?;
+                match (arr, item) {
                     (TV::T(IrType::Array(e)), TV::T(t)) => {
                         let keep = module
                             .types
