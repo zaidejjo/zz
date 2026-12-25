@@ -246,8 +246,8 @@ fn native_scalar_copy_matches_vm() {
     // --native` can.
     let src = r#"
 func fit(cur_w: int, cur_h: int, want_w: int, want_h: int) -> float {
-    sx := float(want_w) / float(cur_w)
-    sy := float(want_h) / float(cur_h)
+    sx := float(want_w).unwrap_or(0.0) / float(cur_w).unwrap_or(0.0)
+    sy := float(want_h).unwrap_or(0.0) / float(cur_h).unwrap_or(0.0)
     s := sx
     if sy < sx {
         s = sy

@@ -3925,8 +3925,6 @@ impl Lowerer {
         }
     }
 
-    // ── Cast inlining: `float(int)` → `(double)(x)`, `int(float)` → `(int64_t)(x)` ──
-
     /// applying the closure body directly to each element, avoiding the
     /// per-element indirect closure call via `zz_iter_map`/`zz_iter_filter`.
     ///
@@ -4013,43 +4011,6 @@ impl Lowerer {
         }
 
         Some(out_cid.to_string())
-    }
-
-    /// Cast inlining: `float(int|float)` → `(double)(x)`.
-    ///
-    /// Only fires when the argument is provably scalar (int64_t or double).
-    /// `float()` returns `Float` (an unboxed `double`), so the raw cast matches
-    /// its C type. `int()` returns `Option<Int>` (a boxed `zz_value`), so it
-    /// must NOT be inlined to a raw `int64_t` here — doing so mis-types a
-    /// standalone `x := int(...)` global (declared `zz_value`) as a raw int
-    /// store. `int()` used without `??` still needs the boxed Option path via
-    /// `zz_call_native1(zz_int_cast, ...)`; `int(X) ?? default` is handled in
-    /// the Elvis arm; `int()` as a binary-op operand is folded separately in
-    /// `scalar_operand_c`.
-    fn try_emit_cast_raw(effective_name: &str, args: &[Expr], names: &NameCtx) -> Option<String> {
-        if args.len() != 1 {
-            return None;
-        }
-        let arg = &args[0];
-        let t = scalar_operand_type(arg, names)?;
-        if t != "int64_t" && t != "double" {
-            return None;
-        }
-        let c = scalar_operand_c(arg, names)?;
-        match effective_name {
-            "zz_float_cast" => {
-                let c = if t == "int64_t" {
-                    format!("(double)({c})")
-                } else {
-                    c
-                };
-                Some(format!("(double)({c})"))
-            }
-            // `zz_int_cast` returns `Option<Int>` (boxed `zz_value`), never a
-            // raw `int64_t` — leave it to the boxed native-call path.
-            "zz_int_cast" => None,
-            _ => None,
-        }
     }
 
     /// Checker-resolved call target for `call_node`, mapped to the
@@ -5766,11 +5727,12 @@ impl Lowerer {
                 box_scalar_operand(a, names, &emitted)
             };
             // Coercion: if the checker recorded an Int→Float coercion for this
-            // argument, wrap the emitted value with zz_float_cast.
+            // argument, widen the emitted value in place. `zz_float_widen`
+            // returns a bare ZZ_FLOAT (never an option) — coercion can't fail.
             if let Some(zz_checker::Resolution::Coercion { .. }) =
                 self.tp.resolution(a.node_id()).cloned()
             {
-                boxed = format!("zz_float_cast({boxed})");
+                boxed = format!("zz_float_widen({boxed})");
             }
             arg_items.push(boxed);
         }
@@ -6150,16 +6112,12 @@ impl Lowerer {
                     }
                 }
             }
-            // Cast inlining: `float(int)` → `(double)(x)`, `int(float)` →
-            // `(int64_t)(x)` — bypass the zz_value tag-dispatch + Option
-            // round-trip through zz_int_cast/zz_float_cast. Only fires when
-            // the argument is provably scalar (int64_t or double), which is
-            // the case for `float(px)`, `float(width)`, etc. in the mandel
-            // loop. `int()` used without `??` still needs the boxed Option
-            // path; `int(X) ?? default` is handled in the Elvis arm below.
-            if let Some(c_expr) = Self::try_emit_cast_raw(effective_name, args, names) {
-                return c_expr;
-            }
+            // `int()`/`float()` return `Option<T>` (a boxed `zz_value`), so
+            // neither cast is ever inlined to a raw C scalar — both take the
+            // boxed native-call path (`zz_call_native1(zz_int_cast, ...)` /
+            // `zz_call_native1(zz_float_cast, ...)`). `int(X) ?? default`
+            // with scalar X is handled in the Elvis arm; `int()` as a
+            // binary-op operand is folded separately in `scalar_operand_c`.
             return match arg_items.len() {
                 1 => {
                     let a = &arg_items[0];

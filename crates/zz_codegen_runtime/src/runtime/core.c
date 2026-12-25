@@ -10051,21 +10051,31 @@ zz_value zz_int_cast(zz_value v, int *err) {
     }
 }
 
-// float(v) — cast to float.
+// float(v) — cast to float. Returns an option: `.some(f)` on success,
+// `.none` on invalid input (matches `zz_int_cast` / `int(v)`).
 zz_value zz_float_cast(zz_value v, int *err) {
     (void)err;
     switch (v.tag) {
-        case ZZ_FLOAT: return v;
-        case ZZ_INT: return (zz_value){ZZ_FLOAT, {.f = (double)v.i}};
-        case ZZ_BOOL: return (zz_value){ZZ_FLOAT, {.f = v.b ? 1.0 : 0.0}};
+        case ZZ_FLOAT: return zz_variant_some(v);
+        case ZZ_INT: return zz_variant_some((zz_value){ZZ_FLOAT, {.f = (double)v.i}});
         case ZZ_STR: {
             char *end;
             double n = strtod(zz_str_cptr(v.s), &end);
-            if (end == zz_str_cptr(v.s)) return (zz_value){ZZ_FLOAT, {.f = 0.0}};
-            return (zz_value){ZZ_FLOAT, {.f = n}};
+            if (end == zz_str_cptr(v.s)) {
+                return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
+            }
+            return zz_variant_some((zz_value){ZZ_FLOAT, {.f = n}});
         }
-        default: return (zz_value){ZZ_FLOAT, {.f = 0.0}};
+        default: return (zz_value){ZZ_OPTION_NONE, {.payload = NULL}};
     }
+}
+
+// zz_float_widen(v) — lowerer-internal int→float widening for checker-recorded
+// coercions (int arg passed to a float param). Returns a bare ZZ_FLOAT, never
+// an option — coercion can't fail. Identity for non-int tags.
+zz_value zz_float_widen(zz_value v) {
+    if (v.tag == ZZ_INT) return (zz_value){ZZ_FLOAT, {.f = (double)v.i}};
+    return v;
 }
 
 // Coerce a boxed zz_value to a raw C double, mirroring the VM's `to_float`:

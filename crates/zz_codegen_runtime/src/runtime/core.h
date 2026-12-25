@@ -1537,7 +1537,11 @@ static inline int64_t zz_i64_sat(double f) {
 zz_value zz_typeof(zz_value v, int *err);
 zz_value zz_clone_deep(zz_value v, int *err);
 zz_value zz_int_cast(zz_value v, int *err);
+// float(v) — cast to float; returns ZZ_OPTION_SOME(float) or ZZ_OPTION_NONE.
 zz_value zz_float_cast(zz_value v, int *err);
+// Lowerer-internal int→float coercion widening: bare ZZ_FLOAT, never an
+// option (coercion can't fail). Identity for non-int tags.
+zz_value zz_float_widen(zz_value v);
 zz_value zz_bool_cast(zz_value v, int *err);
 
 // Coerce a boxed zz_value to a raw C double, matching the VM's `to_float`:

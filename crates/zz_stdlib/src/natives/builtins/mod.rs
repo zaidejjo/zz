@@ -287,7 +287,7 @@ pub(crate) fn conv_int(
     }
 }
 
-/// `float(v) -> float`.
+/// `float(v) -> option[float]`. Invalid parses yield `.none` (matches `int`).
 pub(crate) fn conv_float(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -302,7 +302,21 @@ pub(crate) fn conv_float(
     if err != 0 {
         return Err(EvalError::new("float: failed", span));
     }
-    Ok(Value::Float(cv.as_f64().unwrap_or(f64::NAN)))
+    match cv.tag {
+        TAG_OPTION_SOME => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                Ok(Value::Option(None))
+            } else {
+                let inner = unsafe { inner_ptr.read_unaligned() };
+                let val = cvalue_to_value(inner);
+                unsafe { zz_vbox_release(inner_ptr) };
+                Ok(Value::Option(Some(Box::new(val))))
+            }
+        }
+        TAG_OPTION_NONE => Ok(Value::Option(None)),
+        _ => Ok(Value::Option(None)),
+    }
 }
 
 /// `dbg(v)` — debug print preserving Option wrappers.

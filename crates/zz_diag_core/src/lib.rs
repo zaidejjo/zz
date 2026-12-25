@@ -413,7 +413,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         title: "cannot compare values of different types",
         description: "A comparison mixes incompatible types (e.g. `int` and `float`); cast one side explicitly.",
         bad_example: "if 1 < 2.0 { }",
-        fixed_example: "if float(1) < 2.0 { }",
+        fixed_example: "if float(1).unwrap_or(0.0) < 2.0 { }",
     },
     ErrorCatalogEntry {
         code: ErrorCode(36),

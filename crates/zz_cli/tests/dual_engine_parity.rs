@@ -1975,6 +1975,7 @@ parity_strict!(
     "stdlib",
     "math_scalar_loop.zz"
 );
+parity_strict!(parity_stdlib_float_cast, "stdlib", "float_cast_test.zz");
 parity_strict!(parity_stdlib_str_gaps, "stdlib", "str_gaps_test.zz");
 parity_strict!(parity_stdlib_vec_gaps, "stdlib", "vec_gaps_test.zz");
 parity_strict!(parity_stdlib_json_gaps, "stdlib", "json_gaps_test.zz");
