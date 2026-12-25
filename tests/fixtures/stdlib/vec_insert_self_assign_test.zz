@@ -1,0 +1,13 @@
+// features: arrays, locals, print, std-vec
+// E2E: fused self-assign vec.insert (`x = vec.insert(x, i, v)`) lowers to IR
+// via take-home + ArrayInsert + store-back, so it survives .zzc bytecode
+// round-trip. Both engines must print identical lines.
+import std.vec
+
+func main() {
+    // Single self-assign insert at head (fuses to Op::VecInsert)
+    xs:[str] = ["a", "c"]
+    xs = vec.insert(xs, 1, "b")
+    println(len(xs))
+    println(xs[1])
+}

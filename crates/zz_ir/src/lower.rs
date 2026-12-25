@@ -537,15 +537,35 @@ impl<'a> Lowerer<'a> {
                 }
                 Ok(seq)
             }
-            VmOp::VecInsert { home: _, span: _ } => {
-                // `VecInsert` is a VM-level fused take→insert→store op that
-                // executes directly in the chunk VM. It has no IR twin
-                // (insert-at-index cannot be represented as `ArrayPush`), so
-                // it cannot be lowered to `.zzc` IR. Returning an error here
-                // means programs using `vec.insert` take fusion are not stored
-                // in the run cache (they recompile on each run) but remain
-                // correct — the chunk VM executes `VmOp::VecInsert` directly.
-                Err(IrError::new("VecInsert cannot be lowered to IR"))
+            VmOp::VecInsert { home, span: _ } => {
+                // Unfuse the VM-level take→insert→store into IR ops:
+                // take home (load home_val, store unit), then two Swaps to
+                // arrange [home_val, idx, elem] for ArrayInsert, then store back.
+                // Stack before: [..., idx, elem]
+                let (slot, var) = self.lower_home(home);
+                let unit = self.unit_const();
+                let mut seq = Vec::with_capacity(8);
+                match (slot, var) {
+                    (Some(s), _) => {
+                        seq.push(Op::LoadSlot(s));
+                        seq.push(Op::PushConst(unit));
+                        seq.push(Op::StoreSlot(s));
+                    }
+                    (_, Some(v)) => {
+                        seq.push(Op::LoadVar(v));
+                        seq.push(Op::PushConst(unit));
+                        seq.push(Op::StoreVar(v));
+                    }
+                    (None, None) => return Err(IrError::new("VecInsert without a home")),
+                }
+                // Rearrange [idx, elem, home_val] -> [home_val, idx, elem]
+                seq.push(Op::Rot3);
+                seq.push(Op::ArrayInsert);
+                match home {
+                    TakeHome::Slot(s) => seq.push(Op::StoreSlot(*s)),
+                    TakeHome::Env(name) => seq.push(Op::StoreVar(self.intern(name))),
+                }
+                Ok(seq)
             }
             VmOp::MakeFlatArray { .. } => {
                 // Lower to boxed equivalent: discard the length, push an empty boxed array.
@@ -856,6 +876,8 @@ impl<'a> Lowerer<'a> {
             VmOp::MakeArray(n) => Ok(vec![Op::MakeArray(*n)]),
             VmOp::UnpackTuple(n) => Ok(vec![Op::UnpackTuple(*n)]),
             VmOp::ArrayPush(_) => Ok(vec![Op::ArrayPush]),
+            VmOp::ArrayInsert(_) => Ok(vec![Op::ArrayInsert]),
+            VmOp::Rot3 => Ok(vec![Op::Rot3]),
             VmOp::MakeDict(n) => Ok(vec![Op::MakeDict(*n)]),
             VmOp::IndexOp(_) => Ok(vec![Op::IndexOp]),
             VmOp::StoreIndexOp(_) => Ok(vec![Op::StoreIndexOp]),

@@ -956,6 +956,11 @@ e2e_success_test!(
     "vec_insert_inplace_test.zz"
 );
 e2e_success_test!(
+    e2e_stdlib_vec_insert_self_assign,
+    "stdlib",
+    "vec_insert_self_assign_test.zz"
+);
+e2e_success_test!(
     e2e_stdlib_vec_pop_remove_inplace,
     "stdlib",
     "vec_pop_remove_inplace_test.zz"

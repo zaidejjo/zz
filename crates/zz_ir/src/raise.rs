@@ -306,6 +306,7 @@ impl<'a> Raiser<'a> {
                 Ok(VmOp::PushConst(u32::MAX))
             }
             Op::Pop => Ok(VmOp::Pop),
+            Op::Rot3 => Ok(VmOp::Rot3),
             Op::Swap => Ok(VmOp::Swap),
             Op::PopN(n) => Ok(VmOp::PopN {
                 n: *n,
@@ -591,6 +592,7 @@ impl<'a> Raiser<'a> {
             Op::MakeArray(n) => Ok(VmOp::MakeArray(*n)),
             Op::UnpackTuple(n) => Ok(VmOp::UnpackTuple(*n)),
             Op::ArrayPush => Ok(VmOp::ArrayPush(VmSpan::default())),
+            Op::ArrayInsert => Ok(VmOp::ArrayInsert(VmSpan::default())),
             Op::MakeDict(n) => Ok(VmOp::MakeDict(*n)),
             Op::IndexOp => Ok(VmOp::IndexOp(VmSpan::default())),
             Op::StoreIndexOp => Ok(VmOp::StoreIndexOp(VmSpan::default())),
