@@ -30,12 +30,6 @@ extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth
     /// in `zz_codegen_runtime/src/runtime/core.c`).
     fn zz_clone_deep(v: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth
-    /// in `zz_codegen_runtime/src/runtime/core.c`).
-    fn zz_value_weak(v: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth
-    /// in `zz_codegen_runtime/src/runtime/core.c`).
-    fn zz_value_upgrade(v: CValue, err: *mut c_int) -> CValue;
 }
 
 /// Read a `ZZ_RESULT_OK`/`ZZ_RESULT_ERR` CValue into a Rust `Value`.
@@ -385,42 +379,6 @@ fn deep_clone_value(v: &Value) -> Value {
         }
         _ => v.clone(),
     }
-}
-
-/// `weak(v) -> weak`.
-pub(crate) fn weak_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let v = args
-        .first()
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for weak", span))?;
-    let mut err: c_int = 0;
-    let cv = unsafe { zz_value_weak(value_to_cvalue(&v), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("weak: failed", span));
-    }
-    Ok(cvalue_to_value(cv))
-}
-
-/// `upgrade(w) -> Option[T]` or `T` if not weak.
-pub(crate) fn upgrade_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let v = args
-        .first()
-        .cloned()
-        .ok_or_else(|| EvalError::new("missing argument for upgrade", span))?;
-    let mut err: c_int = 0;
-    let cv = unsafe { zz_value_upgrade(value_to_cvalue(&v), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("upgrade: failed", span));
-    }
-    Ok(cvalue_to_value(cv))
 }
 
 // Push is `vec.push(v, x)` plus the method form `xs.push(x)`: the old
