@@ -290,6 +290,77 @@ func main() {
     );
 }
 
+// ----- bench_stdlib_str_concat ---------------------------------------
+// String self-concat (`s = s + rhs`) must be linear-time on both engines:
+// the VM fuses it to an in-place `Arc::get_mut`+`push_str`
+// (vm/runtime.rs:3511), and AOT `zz_binop_cat` appends in place when the
+// receiver is uniquely owned (strings.c:1531). These benchmarks assert that
+// neither engine accidentally clones the receiver per append, which would
+// make building an N-char string O(n^2).
+#[test]
+fn regression_stdlib_str_concat_stays_linear() {
+    const N: u64 = 50_000;
+    let src = format!(
+        "s:str = \"\nfunc main() {{\n    for _i in 0..{} {{\n        s = s + \"x\"\n    }}\n    println(\"len: \" + str(len(s)))\n}}\n",
+        N
+    );
+    let Some(bin) = build_inline("str_concat_straight_line", &src) else {
+        return;
+    };
+    let (stdout, wall, peak_kib) = run_meas_live(&bin);
+    let _ = bin;
+
+    assert!(
+        stdout.contains(&format!("len: {}", N)),
+        "missing length marker (crash or wrong result).\nstdout:\n{stdout}"
+    );
+
+    let wall_ms = wall.as_millis();
+    assert!(
+        wall_ms < BASELINE_CPU_WALL_MS,
+        "straight-line str concat wall time {wall_ms}ms exceeds 60s (O(n^2) copy loop?)"
+    );
+
+    let peak_mb = peak_kib / 1024;
+    assert!(
+        peak_mb < BASELINE_STR_PEAK_MB,
+        "straight-line str concat peak RSS {peak_mb}MB exceeds 32MB (retained shares?)"
+    );
+}
+
+#[test]
+fn regression_stdlib_str_concat_nested_stays_linear() {
+    const OUTER: u64 = 1_000;
+    const INNER: u64 = 1_000;
+    let src = format!(
+        "s:str = \"\nfunc main() {{\n    for _i in 0..{} {{\n        for _j in 0..{} {{\n            s = s + \"x\"\n        }}\n    }}\n    println(\"len: \" + str(len(s)))\n}}\n",
+        OUTER, INNER
+    );
+    let total = OUTER * INNER;
+    let Some(bin) = build_inline("str_concat_nested", &src) else {
+        return;
+    };
+    let (stdout, wall, peak_kib) = run_meas_live(&bin);
+    let _ = bin;
+
+    assert!(
+        stdout.contains(&format!("len: {}", total)),
+        "missing length marker (crash or wrong result).\nstdout:\n{stdout}"
+    );
+
+    let wall_ms = wall.as_millis();
+    assert!(
+        wall_ms < BASELINE_CPU_WALL_MS,
+        "nested str concat wall time {wall_ms}ms exceeds 60s (O(n^2) copy loop?)"
+    );
+
+    let peak_mb = peak_kib / 1024;
+    assert!(
+        peak_mb < BASELINE_STR_PEAK_MB,
+        "nested str concat peak RSS {peak_mb}MB exceeds 32MB (retained shares?)"
+    );
+}
+
 // ----- bench_cpu_intensive -----------------------------------------
 #[test]
 fn regression_bench_cpu_intensive_completes_and_stays_under_baseline() {
