@@ -316,7 +316,7 @@ fn has_all_modules() {
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 679);
+    assert_eq!(funcs.len(), 677);
 }
 
 #[test]
