@@ -1,24 +1,23 @@
 first module that broke: <path> <path>
 
-error: Z0025: duplicate implementation of trait `trait_overlap.Draw` for type `trait_overlap.Circle`
+error: Z0025: duplicate definition of `duplicate implementation of trait `trait_overlap.Draw` for type `trait_overlap.Circle``
 
 --> <path>
 |
 18 | impl Draw for Circle {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: Z0025: previous implementation of `trait_overlap.Draw` for `trait_overlap.Circle` here
+error: Z0025: duplicate definition of `previous implementation of `trait_overlap.Draw` for `trait_overlap.Circle` here`
 
 --> <path>
 |
 12 | impl Draw for Circle {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: unused struct field `trait_overlap.Circle.r`
+warning: Z0042: unused struct field `trait_overlap.Circle.r`
 
-= field is never read
 
-warning: unused struct `trait_overlap.Circle`
+warning: Z0079: unused struct `trait_overlap.Circle`
 
 = struct is never used
 

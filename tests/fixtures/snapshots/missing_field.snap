@@ -15,15 +15,13 @@ warning: Z0037: unused variable `p` is never read, consider prefixing with `_p`
 | ^ help: rename to ``_p``
 
 
-warning: unused struct field `missing_field.Point.x`
+warning: Z0042: unused struct field `missing_field.Point.x`
 
-= field is never read
 
-warning: unused struct field `missing_field.Point.y`
+warning: Z0042: unused struct field `missing_field.Point.y`
 
-= field is never read
 
-warning: unused struct `missing_field.Point`
+warning: Z0079: unused struct `missing_field.Point`
 
 = struct is never used
 zz: 1 file(s) failed type-check

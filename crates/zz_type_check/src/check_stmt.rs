@@ -4,11 +4,11 @@
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
 use zz_checker_core::{is_unresolved_container, Checker, VarData};
-use zz_diag_core::{DiagKind, FixIt};
+use zz_diag_core::{DiagKind, FixIt, LevelSet};
 use zz_infer::{contains_var, default_variant_vars, InferOps};
 use zz_lints::http_lint::HttpLintOps;
 use zz_scope::ScopeOps;
-use zz_span_ast::ast::{BinOp, Expr, ImportItem, Pattern, Stmt, Ty};
+use zz_span_ast::ast::{BinOp, Decorator, Expr, ImportItem, Pattern, Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
 use zz_unify::{UnifyError, VarOrigin};
@@ -42,12 +42,32 @@ pub(crate) fn check_stmt(checker: &mut Checker, stmt: &Stmt) -> Type {
         Stmt::Impl { name, methods, .. } => check_stmt_impl(checker, name, methods),
         Stmt::Return { value, span, .. } => check_stmt_return(checker, value, *span),
         Stmt::Expr(e) => check_stmt_expr(checker, e),
-        Stmt::Struct { .. } => Type::Unit,
-        Stmt::TypeAlias { .. } => Type::Unit,
-        Stmt::Enum { .. } => Type::Unit,
+        Stmt::Struct {
+            name, decorators, ..
+        } => {
+            process_lint_decorators_for_decl(checker, name, decorators);
+            Type::Unit
+        }
+        Stmt::TypeAlias {
+            name, decorators, ..
+        } => {
+            process_lint_decorators_for_decl(checker, name, decorators);
+            Type::Unit
+        }
+        Stmt::Enum {
+            name, decorators, ..
+        } => {
+            process_lint_decorators_for_decl(checker, name, decorators);
+            Type::Unit
+        }
         // Trait declarations are registered in an earlier pass; their
         // signatures carry no bodies to check.
-        Stmt::Trait { .. } => Type::Unit,
+        Stmt::Trait {
+            name, decorators, ..
+        } => {
+            process_lint_decorators_for_decl(checker, name, decorators);
+            Type::Unit
+        }
         Stmt::For {
             vars,
             iter,
@@ -2392,4 +2412,26 @@ fn value_to_string(expr: &Expr) -> String {
         Expr::Path { parts, .. } => parts.join("."),
         _ => "expr".to_string(),
     }
+}
+
+/// Process `@lint` decorators on non-function declarations (struct, enum,
+/// trait, alias) and store the merged levels in `decl_lint_levels` so the
+/// post-check loop can consult them when emitting declaration-level warnings
+/// (unused struct, unused enum, unused trait, unused type alias).
+fn process_lint_decorators_for_decl(
+    checker: &mut Checker,
+    name: &[String],
+    decorators: &[Decorator],
+) {
+    let (overrides, decor_errors) = checker.parse_lint_decorators(decorators);
+    checker.errors.extend(decor_errors);
+    if overrides.is_empty() {
+        return;
+    }
+    let decl_name = name.join(".");
+    let mut decl_levels = LevelSet::default();
+    for (group, level, _span) in &overrides {
+        decl_levels.set(*group, *level);
+    }
+    checker.decl_lint_levels.insert(decl_name, decl_levels);
 }

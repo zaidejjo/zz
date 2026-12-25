@@ -483,3 +483,299 @@ func f() -> int { return 0 }
         );
     }
 }
+
+/// `@lint(allow = unused)` suppresses the "unused struct" warning.
+#[test]
+fn lint_allow_unused_suppresses_unused_struct() {
+    let src = r#"
+@lint(allow = unused)
+struct Point { x: int, y: int }
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        !r.errors.iter().any(|e| e.message.contains("unused struct")),
+        "@lint(allow = unused) should suppress unused struct warning, got: {r:?}"
+    );
+}
+
+/// `@lint(deny = unused)` upgrades unused struct to an error.
+#[test]
+fn lint_deny_unused_upgrades_unused_struct_to_error() {
+    let src = r#"
+@lint(deny = unused)
+struct Point { x: int, y: int }
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("unused struct")
+                && e.severity == zz_diag_core::Severity::Error),
+        "@lint(deny = unused) should upgrade unused struct to error, got: {r:?}"
+    );
+}
+
+/// `@lint(allow = unused)` suppresses unused struct field warnings.
+#[test]
+fn lint_allow_unused_suppresses_unused_struct_field() {
+    let src = r#"
+@lint(allow = unused)
+struct Point { x: int, y: int }
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("unused struct field")),
+        "@lint(allow = unused) should suppress unused struct field warnings, got: {r:?}"
+    );
+}
+
+/// `@lint(allow = unused)` suppresses unused enum warning.
+#[test]
+fn lint_allow_unused_suppresses_unused_enum() {
+    let src = r#"
+@lint(allow = unused)
+enum E { A, B }
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        !r.errors.iter().any(|e| e.message.contains("unused enum")),
+        "@lint(allow = unused) should suppress unused enum warning, got: {r:?}"
+    );
+}
+
+/// `@lint(allow = unused)` suppresses unused enum variant warning.
+#[test]
+fn lint_allow_unused_suppresses_unused_enum_variant() {
+    let src = r#"
+@lint(allow = unused)
+enum E { A, B }
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("unused enum variant")),
+        "@lint(allow = unused) should suppress unused enum variant warning, got: {r:?}"
+    );
+}
+
+/// `@lint(allow = unused)` suppresses unused trait warning.
+#[test]
+fn lint_allow_unused_suppresses_unused_trait() {
+    let src = r#"
+@lint(allow = unused)
+trait Draw { func draw(self) -> int }
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        !r.errors.iter().any(|e| e.message.contains("unused trait")),
+        "@lint(allow = unused) should suppress unused trait warning, got: {r:?}"
+    );
+}
+
+/// `@lint(allow = unused)` suppresses unused type alias warning.
+#[test]
+fn lint_allow_unused_suppresses_unused_alias() {
+    let src = r#"
+@lint(allow = unused)
+type Point = int
+func main() -> int { return 0 }
+"#;
+    let r = check_src(src);
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("unused type alias")),
+        "@lint(allow = unused) should suppress unused type alias warning, got: {r:?}"
+    );
+}
+
+/// Dead suppression does NOT fire when @lint(allow = unused) on an unused
+/// struct actually suppresses the unused struct warning.
+#[test]
+fn dead_suppression_struct_not_dead_when_suppressed() {
+    use zz_checker::check_program_with_module_ns_typed;
+    use zz_checker_core::CheckerConfig;
+    use zz_diag_core::{LevelSet, LintGroup, LintLevel};
+
+    let src = r#"
+@lint(allow = unused)
+struct Point { x: int, y: int }
+func main() -> int { return 0 }
+"#;
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let mut levels = LevelSet::default();
+    levels.set(LintGroup::Unused, LintLevel::Warn);
+    let config = CheckerConfig {
+        warn_dead_suppression: true,
+    };
+    let (r, _) = check_program_with_module_ns_typed(
+        &parsed.program,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        "",
+        &[],
+        levels,
+        config,
+    );
+    // No unused struct warning should be present (suppressed by @lint).
+    assert!(
+        !r.errors.iter().any(|e| e.message.contains("unused struct")),
+        "@lint(allow = unused) should suppress unused struct warning, got: {r:?}"
+    );
+    // Z0083 should NOT fire because something WAS suppressed.
+    let has_z0083 = r.errors.iter().any(|e| e.code == Some(ErrorCode(83)));
+    assert!(
+        !has_z0083,
+        "Z0083 should NOT fire when @lint(allow = unused) suppresses something, got: {r:?}"
+    );
+}
+
+/// Dead suppression does NOT fire when @lint(allow = unused) on struct
+/// with unused fields actually suppresses them.
+#[test]
+fn dead_suppression_struct_not_dead_when_field_suppressed() {
+    use zz_checker::check_program_with_module_ns_typed;
+    use zz_checker_core::CheckerConfig;
+    use zz_diag_core::{LevelSet, LintGroup, LintLevel};
+
+    let src = r#"
+@lint(allow = unused)
+struct Point { x: int, y: int }
+func main() -> int {
+    p = Point { x: 1, y: 2 }
+    return p.x
+}
+"#;
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let mut levels = LevelSet::default();
+    levels.set(LintGroup::Unused, LintLevel::Warn);
+    let config = CheckerConfig {
+        warn_dead_suppression: true,
+    };
+    let (r, _) = check_program_with_module_ns_typed(
+        &parsed.program,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        "",
+        &[],
+        levels,
+        config,
+    );
+    let has_z0083 = r.errors.iter().any(|e| e.code == Some(ErrorCode(83)));
+    assert!(
+        !has_z0083,
+        "Z0083 should NOT fire when @lint(allow = unused) suppresses an unused field, got: {r:?}"
+    );
+}
+
+/// Z0083 fires when @lint(allow = unused) on a function that IS called,
+/// because the function IS used, so @lint(allow = unused) suppresses nothing.
+#[test]
+fn dead_suppression_struct_fires_z0083() {
+    use zz_checker::check_program_with_module_ns_typed;
+    use zz_checker_core::CheckerConfig;
+    use zz_diag_core::{LevelSet, LintGroup, LintLevel};
+
+    let src = r#"
+@lint(allow = unused)
+func used_func() -> int { return 42 }
+func main() -> int {
+    return used_func()
+}
+"#;
+    let parsed = zz_frontend::parse(src);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let mut levels = LevelSet::default();
+    levels.set(LintGroup::Unused, LintLevel::Warn);
+    let config = CheckerConfig {
+        warn_dead_suppression: true,
+    };
+    let (r, _) = check_program_with_module_ns_typed(
+        &parsed.program,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        "",
+        &[],
+        levels,
+        config,
+    );
+    // used_func is called, so used_func_names contains "used_func".
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("unused function `used_func`")),
+        "used_func is called, should not warn, got: {r:?}"
+    );
+    // Z0083 SHOULD fire because @lint(allow = unused) suppresses nothing.
+    let has_z0083 = r.errors.iter().any(|e| e.code == Some(ErrorCode(83)));
+    assert!(
+        has_z0083,
+        "Z0083 should fire when @lint(allow = unused) suppresses nothing, got: {r:?}"
+    );
+}
+
+#[test]
+fn lint_scope_does_not_leak_to_next_declaration() {
+    let src = r#"
+@lint(allow = unused)
+struct Point { x: int, y: int }
+func f(p: Point) -> int { return p.x }
+func main() -> int {
+    return 0
+}
+struct Unused { x: int }
+"#;
+    let r = check_src(src);
+    // Point is used as a parameter type, so used_struct_names contains "Point".
+    assert!(
+        !r.errors
+            .iter()
+            .any(|e| e.message.contains("unused struct Point")),
+        "Point is used as a parameter type, should not warn, got: {r:?}"
+    );
+    // Unused is NOT decorated, so it SHOULD warn.
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("unused struct `Unused`")),
+        "Unused struct should warn (no @lint on it), got: {r:?}"
+    );
+}

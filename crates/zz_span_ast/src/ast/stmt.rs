@@ -195,6 +195,9 @@ pub enum Stmt {
         fields: Vec<(Ident, Ty)>,
         span: Span,
         pub_: bool,
+        /// Explicit decorators (`@name` / `@name(args)`) awaiting the
+        /// compile-time desugar pass. Always empty after expansion.
+        decorators: Vec<Decorator>,
         node_id: NodeId,
     },
     /// `trait Draw { func draw(self) }` — a static-dispatch trait
@@ -210,6 +213,9 @@ pub enum Stmt {
         /// Optional `#[deprecated]` span — when set, using this trait as
         /// a bound emits a deprecation warning.
         deprecated: Option<Span>,
+        /// Explicit decorators (`@name` / `@name(args)`) awaiting the
+        /// compile-time desugar pass. Always empty after expansion.
+        decorators: Vec<Decorator>,
         node_id: NodeId,
     },
     /// `impl Point { func dist(self) -> int { ... } }` — method block.
@@ -244,6 +250,9 @@ pub enum Stmt {
         target: Ty,
         span: Span,
         pub_: bool,
+        /// Explicit decorators (`@name` / `@name(args)`) awaiting the
+        /// compile-time desugar pass. Always empty after expansion.
+        decorators: Vec<Decorator>,
         node_id: NodeId,
     },
     /// `enum Token { IntLit(int), Eof }` — a user-defined tagged union.
@@ -267,6 +276,9 @@ pub enum Stmt {
         span: Span,
         pub_: bool,
         variable: bool,
+        /// Explicit decorators (`@name` / `@name(args)`) awaiting the
+        /// compile-time desugar pass. Always empty after expansion.
+        decorators: Vec<Decorator>,
         node_id: NodeId,
     },
     /// `for x in xs { ... }` or `for k, v in dict { ... }` — iterate an

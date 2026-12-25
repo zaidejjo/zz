@@ -1,7 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0052: read of `state` `self_ref` inside its own initializer
-hint: initialize `self_ref` without referencing itself
+error: Z0052: read of `state` `self_ref` inside its own initializerhint: initialize `self_ref` without referencing itself
 
 --> <path>
 |

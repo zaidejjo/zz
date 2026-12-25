@@ -13,11 +13,10 @@ error: expected `:` in struct initialization, found `=` — did you mean `:`?
 |
 5 | u := User{name = "Alice", age = 30}
 | ^
-warning: unused struct field `struct_init_assign_error.User.age`
+warning: Z0042: unused struct field `struct_init_assign_error.User.age`
 
-= field is never read
 
-warning: unused struct `struct_init_assign_error.User`
+warning: Z0079: unused struct `struct_init_assign_error.User`
 
 = struct is never used
 zz: 1 file(s) failed type-check

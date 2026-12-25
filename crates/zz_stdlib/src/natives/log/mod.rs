@@ -205,5 +205,5 @@ pub(crate) fn span_end(
     if err != 0 {
         return Err(EvalError::new("std.log.span.end: failed to end span", span));
     }
-    Ok(Value::Bool(cv.payload != 0))
+    Ok(Value::Int(cv.payload as i64))
 }

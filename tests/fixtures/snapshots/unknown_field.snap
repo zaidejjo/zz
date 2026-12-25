@@ -9,15 +9,13 @@ error: Z0010: struct `unknown_field.Point` has no field `z`
 
 = did you mean field `x`?
 
-warning: unused struct field `unknown_field.Point.x`
+warning: Z0042: unused struct field `unknown_field.Point.x`
 
-= field is never read
 
-warning: unused struct field `unknown_field.Point.y`
+warning: Z0042: unused struct field `unknown_field.Point.y`
 
-= field is never read
 
-warning: unused struct `unknown_field.Point`
+warning: Z0079: unused struct `unknown_field.Point`
 
 = struct is never used
 zz: 1 file(s) failed type-check

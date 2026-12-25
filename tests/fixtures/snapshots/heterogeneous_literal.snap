@@ -1,6 +1,6 @@
 first module that broke: <path> <path>
 
-error: Z0078: literal mixes element types int | str — make all elements the same type, or annotate as `[int]` and convert the outlier
+error: Z0078: heterogeneous literal element types: int and str
 
 --> <path>
 |

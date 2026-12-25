@@ -15,10 +15,6 @@ func at(v: [int], idx: int) -> int {
     return v[idx]
 }
 
-func slot_val(s: Slot) -> [int] {
-    return s.val
-}
-
 func main() -> Result<int, str> {
     errs := 0
     // Loop-built arrays (arena) stored in cells, read back across resets.
@@ -116,7 +112,7 @@ func main() -> Result<int, str> {
     }
     match cell.get(h) {
         .ok(v) => {
-            arr := slot_val(v)
+            arr := v.val
             last := at(arr, 0)
             println("struct_ok: {last}")
             if last == 15 {

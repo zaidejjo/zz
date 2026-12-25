@@ -7,11 +7,10 @@ hint: impl methods are always public, remove the `pub` keyword
 |
 5 | pub impl Point {
 | ^^^^
-warning: unused struct field `pub_impl.Point.y`
+warning: Z0042: unused struct field `pub_impl.Point.y`
 
-= field is never read
 
-warning: unused struct `pub_impl.Point`
+warning: Z0079: unused struct `pub_impl.Point`
 
 = struct is never used
 

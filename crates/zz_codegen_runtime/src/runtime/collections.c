@@ -590,6 +590,16 @@ zz_value zz_dict_new(void) {
     return v;
 }
 
+// Exported wrappers for FFI access from Rust (zz_clone on dicts).
+zz_value zz_dict_new_exported(void) {
+    return zz_dict_new();
+}
+
+zz_value zz_dict_set_exported(zz_value dict, zz_value key, zz_value val) {
+    zz_dict_set(dict.dict, key, val);
+    return dict;
+}
+
 // Arena-aware dict constructor.
 zz_value zz_dict_new_arena(zz_arena *arena) {
     zz_dict *d;

@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use zz_arena::Interner;
-use zz_diag_core::{error_at, ErrorCode, LevelSet, LintGroup, RawDiag, SecondaryLabel};
-use zz_span_ast::ast::{NodeId, Stmt, Ty};
+use zz_diag_core::{error_at, ErrorCode, LevelSet, LintGroup, LintLevel, RawDiag, SecondaryLabel};
+use zz_span_ast::ast::{Decorator, Expr, NodeId, Stmt, Ty};
 use zz_span_ast::span::Span;
 use zz_types::Type;
 use zz_unify::{Snapshot, Unifier, UnifyError, VarOrigin};
@@ -752,6 +752,11 @@ pub struct Checker {
     /// Suppressed-lint counts per group during the current `@lint` scope.
     /// Snapshotted/restored alongside `levels` to detect dead suppressions.
     pub suppressed_lints: HashMap<LintGroup, u32>,
+    /// Lint levels overridden by `@lint` decorators, keyed by declaration
+    /// name. Populated during initial checking (functions, structs, enums,
+    /// traits, aliases) and consulted by the post-check loop when emitting
+    /// declaration-level warnings (unused function, unused struct, etc.).
+    pub decl_lint_levels: HashMap<String, LevelSet>,
     /// Enclosing-item scope stack for [`SpanKey`] recording. Holds the
     /// top-level function (or `Type.method`) whose body is being checked;
     /// empty at top level (keys then use [`TOP_SCOPE`]).
@@ -810,6 +815,99 @@ impl Checker {
     /// decorators that suppress nothing (dead suppressions).
     pub fn note_lint_suppressed(&mut self, group: LintGroup) {
         *self.suppressed_lints.entry(group).or_insert(0) += 1;
+    }
+
+    /// Parse `@lint` decorators and return the resulting level overrides plus
+    /// any validation errors.
+    ///
+    /// Only decorators with path `["lint"]` are considered. Each override is a
+    /// `(group, level, span)` triple where `span` points at the decorator for
+    /// dead-suppression diagnostics (Z0083). Validation errors cover unknown
+    /// actions (Z0080), duplicate keys (Z0082), invalid targets (Z0081), and
+    /// positional arguments.
+    pub fn parse_lint_decorators(
+        &mut self,
+        decorators: &[Decorator],
+    ) -> (Vec<(LintGroup, LintLevel, Span)>, Vec<RawDiag>) {
+        let mut overrides = Vec::new();
+        let mut errors = Vec::new();
+        let mut seen_keys: Vec<String> = Vec::new();
+
+        for d in decorators {
+            if d.path != ["lint"] {
+                continue;
+            }
+            if !d.args.is_empty() {
+                errors.push(error_at(
+                    "@lint does not accept positional arguments",
+                    d.span,
+                ));
+                continue;
+            }
+            for (key, value) in &d.named {
+                let action = key.name.as_str();
+                let level = match action {
+                    "allow" => LintLevel::Allow,
+                    "deny" => LintLevel::Deny,
+                    other => {
+                        errors.push(
+                            error_at(format!("unknown lint action '{other}'"), d.span)
+                                .with_code(ErrorCode(80)),
+                        );
+                        continue;
+                    }
+                };
+                if seen_keys.contains(&action.to_string()) {
+                    errors.push(
+                        error_at(format!("duplicate lint key '{action}'"), d.span)
+                            .with_code(ErrorCode(82)),
+                    );
+                    continue;
+                }
+                seen_keys.push(action.to_string());
+                let target = match value {
+                    Expr::Ident { name, .. } => name.as_str(),
+                    Expr::Str { value, .. } => value.as_str(),
+                    _ => {
+                        // Best-effort render of a non-identifier/string target
+                        // so the unified message still names the value.
+                        let rendered = match value {
+                            Expr::Int { value, .. } => value.to_string(),
+                            Expr::Float { value, .. } => value.to_string(),
+                            Expr::Bool { value, .. } => value.to_string(),
+                            _ => "<expression>".to_string(),
+                        };
+                        errors.push(
+                            error_at(
+                                format!("invalid lint target '{rendered}' for action '{action}'"),
+                                d.span,
+                            )
+                            .with_code(ErrorCode(81)),
+                        );
+                        continue;
+                    }
+                };
+                let group = match target {
+                    "unused" => LintGroup::Unused,
+                    "match" => LintGroup::Match,
+                    "naming" => LintGroup::Naming,
+                    "style" => LintGroup::Style,
+                    other => {
+                        errors.push(
+                            error_at(
+                                format!("invalid lint target '{other}' for action '{action}'"),
+                                d.span,
+                            )
+                            .with_code(ErrorCode(81)),
+                        );
+                        continue;
+                    }
+                };
+                overrides.push((group, level, d.span));
+            }
+        }
+
+        (overrides, errors)
     }
 
     /// Does `ty` carry a registered implementation of the user trait
@@ -964,6 +1062,7 @@ impl Checker {
             levels: LevelSet::default(),
             config: CheckerConfig::default(),
             suppressed_lints: HashMap::new(),
+            decl_lint_levels: HashMap::new(),
             type_annotation_cache: std::collections::HashMap::new(),
             state_names: std::collections::HashSet::new(),
             atomic_depth: 0,

@@ -6881,7 +6881,22 @@ impl Lowerer {
                 subst.insert(p.name.name.clone(), a.clone());
             }
             let substituted = self.substitute_expr(ret_expr, &subst);
-            return Some(self.emit_expr(&substituted, names, out));
+            let emitted = self.emit_expr(&substituted, names, out);
+            // Scalar-returning functions produce raw C scalars (int64_t/
+            // double/bool), not boxed zz_value. zz_clone expects a zz_value,
+            // so wrapping a raw scalar is a C type error. Only wrap
+            // non-scalar return types.
+            let returns_scalar = matches!(
+                self.tp.funcs.get(name.as_str()).map(|f| &f.ret),
+                Some(zz_checker::Type::Int)
+                    | Some(zz_checker::Type::Float)
+                    | Some(zz_checker::Type::Bool)
+            );
+            return Some(if returns_scalar {
+                emitted
+            } else {
+                format!("zz_clone({emitted})")
+            });
         }
         // Multi-statement body: all preceding statements must be pure
         // (no calls with side effects, no match, no closures). Decl/assign
@@ -6910,7 +6925,22 @@ impl Lowerer {
             let substituted = self.substitute_stmt(stmt, &subst);
             self.emit_stmt(&substituted, names, &mut body_out, false);
         }
-        let ret_val = self.emit_expr(&substituted_ret, names, &mut body_out);
+        let ret_val = {
+            let emitted = self.emit_expr(&substituted_ret, names, &mut body_out);
+            // Scalar-returning functions produce raw C scalars, not boxed
+            // zz_value — zz_clone expects a zz_value, so skip it for scalars.
+            let returns_scalar = matches!(
+                self.tp.funcs.get(name.as_str()).map(|f| &f.ret),
+                Some(zz_checker::Type::Int)
+                    | Some(zz_checker::Type::Float)
+                    | Some(zz_checker::Type::Bool)
+            );
+            if returns_scalar {
+                emitted
+            } else {
+                format!("zz_clone({emitted})")
+            }
+        };
         names.pop_scope();
         body_out.push_str(&format!("    {ret_val};\n"));
         Some(format!("({{\n{body_out}}})"))

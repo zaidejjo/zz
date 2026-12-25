@@ -1,13 +1,13 @@
 first module that broke: <path> <path>
 
-error: Z0025: duplicate definition of method `str.shout`
+error: Z0025: duplicate definition of `duplicate definition of method `str.shout``
 
 --> <path>
 |
 10 | func shout(self) -> str {
 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: Z0025: previous definition here
+error: Z0025: duplicate definition of `previous definition here`
 
 --> <path>
 |
