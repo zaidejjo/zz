@@ -148,10 +148,20 @@ pub fn ensure_rt_a(
     // directory removed by a parallel `zz cache clean`, a momentarily
     // unwritable temp dir) must not fail a native build. Compile failures
     // are *not* retried — they are deterministic.
-    match ensure_rt_a_once(opts, clang, target) {
-        Err(BuildError::Io(_)) => ensure_rt_a_once(opts, clang, target),
-        other => other,
+    //
+    // After `ensure_rt_a_once` returns Ok(path), verify the archive still
+    // exists: another process sharing ZZ_HOME (e.g. a sibling worktree
+    // running an older `dual_engine_parity` that wipes the whole
+    // `~/.zz/cache`) can delete the archive between our metadata check and
+    // the clang link. Retry once to rebuild it.
+    let first = ensure_rt_a_once(opts, clang, target)?;
+    if let Ok(meta) = std::fs::metadata(&first) {
+        if meta.len() >= 1024 {
+            return Ok(first);
+        }
     }
+    let _ = std::fs::remove_file(&first);
+    ensure_rt_a_once(opts, clang, target)
 }
 
 fn ensure_rt_a_once(
