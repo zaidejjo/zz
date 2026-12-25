@@ -1,0 +1,15 @@
+// Pure-ZZ assert_len — `assert_len<T>(val: T, n: int)`.
+// Module: std.assert
+//
+// `len` is a bare builtin (generic over any type); the runtime rejects
+// non-measurable values with its own error, mirroring the old Rust path.
+
+func assert.assert_len<T>(val: T, n: int) {
+    if n < 0 {
+        fail("assert_len expects n >= 0")
+    }
+    got := len(val)
+    if got != n {
+        fail("Assertion Failed: Expected length {n}, got {got}")
+    }
+}

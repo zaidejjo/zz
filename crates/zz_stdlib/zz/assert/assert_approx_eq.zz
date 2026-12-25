@@ -1,0 +1,17 @@
+// Pure-ZZ assert_approx_eq — `assert_approx_eq(left: float, right: float, epsilon: float)`.
+// Module: std.assert
+//
+// Uses `math.abs` for the tolerance check; `math.abs` is itself pure-ZZ
+// (zz/math/scalar.zz) so VM and AOT stay in lockstep.
+
+import std.math
+
+func assert.assert_approx_eq(left: float, right: float, epsilon: float) {
+    if epsilon < 0.0 {
+        fail("assert_approx_eq epsilon must be >= 0")
+    }
+    diff := math.abs(left - right)
+    if diff > epsilon {
+        fail("Assertion Failed: Expected approx equality within epsilon {epsilon}\n- Left:  {left}\n+ Right: {right}\n  Diff: {diff} > epsilon")
+    }
+}

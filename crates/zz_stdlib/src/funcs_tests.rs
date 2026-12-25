@@ -145,6 +145,7 @@ fn has_all_modules() {
     assert!(funcs.contains_key("std.colors.color256"));
     assert!(funcs.contains_key("std.colors.bg_256"));
     assert!(funcs.contains_key("dbg"));
+    assert!(funcs.contains_key("read_line"));
     // net method aliases + binary transfers + close.
     for name in [
         "std.net.tcp_read_bytes",
@@ -299,24 +300,27 @@ fn has_all_modules() {
         "std.str.rfind",
         "std.str.ord",
         "std.str.chr",
-        "std.test.assert_contains",
-        "std.test.assert_starts_with",
-        "std.test.assert_ends_with",
-        "std.test.assert_len",
+        "std.test.assert_eq",
         "std.test.assert_gt",
         "std.test.assert_lt",
-        "std.test.assert_is_some",
-        "std.test.assert_is_none",
-        "std.test.assert_is_ok",
-        "std.test.assert_is_err",
+        "std.test.assert_snapshot",
         "std.test.tmp_dir",
         "std.test.free_port",
-        "std.test.assert_snapshot",
         "std.test.black_box",
+        "std.assert.assert_ne",
+        "std.assert.assert_approx_eq",
+        "std.assert.assert_contains",
+        "std.assert.assert_starts_with",
+        "std.assert.assert_ends_with",
+        "std.assert.assert_len",
+        "std.assert.assert_is_some",
+        "std.assert.assert_is_none",
+        "std.assert.assert_is_ok",
+        "std.assert.assert_is_err",
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 679);
+    assert_eq!(funcs.len(), 680);
 }
 
 #[test]

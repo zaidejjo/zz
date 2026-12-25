@@ -15,36 +15,15 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "__zz_io_print_one" => Some("zz_io_print_one"),
         "__zz_io_println_one" => Some("zz_io_println_one"),
         // Builtin assertions — always available, no import required.
-        "assert" => Some("zz_assert"),
-        "assert_eq" => Some("zz_assert_eq"),
-        "assert_ne" => Some("zz_assert_ne"),
-        "assert_approx_eq" => Some("zz_assert_approx_eq"),
+        // `fail` stays a Rust VM native with a C twin (called from pure-ZZ
+        // `assert`, so it must remain resolvable in both engines).
         "fail" => Some("zz_fail"),
-        "assert_contains" => Some("zz_assert_contains"),
-        "assert_starts_with" => Some("zz_assert_starts_with"),
-        "assert_ends_with" => Some("zz_assert_ends_with"),
-        "assert_len" => Some("zz_assert_len"),
-        "assert_gt" => Some("zz_assert_gt"),
-        "assert_lt" => Some("zz_assert_lt"),
-        "assert_is_some" => Some("zz_assert_is_some"),
-        "assert_is_none" => Some("zz_assert_is_none"),
-        "assert_is_ok" => Some("zz_assert_is_ok"),
-        "assert_is_err" => Some("zz_assert_is_err"),
-        // `std.test.assert_*` aliases resolve to the same builtin symbols.
-        "std.test.assert_contains" => Some("zz_assert_contains"),
-        "std.test.assert_starts_with" => Some("zz_assert_starts_with"),
-        "std.test.assert_ends_with" => Some("zz_assert_ends_with"),
-        "std.test.assert_len" => Some("zz_assert_len"),
-        "std.test.assert_gt" => Some("zz_assert_gt"),
-        "std.test.assert_lt" => Some("zz_assert_lt"),
-        "std.test.assert_is_some" => Some("zz_assert_is_some"),
-        "std.test.assert_is_none" => Some("zz_assert_is_none"),
-        "std.test.assert_is_ok" => Some("zz_assert_is_ok"),
-        "std.test.assert_is_err" => Some("zz_assert_is_err"),
-        "std.test.assert_eq" => Some("zz_assert_eq"),
-        "std.test.assert_ne" => Some("zz_assert_ne"),
-        "std.test.assert_approx_eq" => Some("zz_assert_approx_eq"),
-        "std.test.assert_snapshot" => Some("zz_assert_snapshot"),
+        // `assert_eq`/`assert_gt`/`assert_lt`/`assert_snapshot` stay Rust VM
+        // natives (VM-only tier: structural diffing, mixed numeric comparison,
+        // file I/O). No C twin — they are not resolvable from AOT.
+        // `assert`/`assert_ne`/`assert_approx_eq`/`assert_contains`/
+        // `assert_starts_with`/`assert_ends_with`/`assert_len`/`assert_is_*`
+        // are pure-ZZ — no C twin needed.
         "tmp_dir" => Some("zz_test_temp_dir"),
         "free_port" => Some("zz_test_free_port"),
         "assert_snapshot" => Some("zz_assert_snapshot"),
@@ -60,8 +39,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.str.chr" => Some("zz_chr"),
         "std.vec.map" => Some("zz_iter_map"),
         "std.vec.filter" => Some("zz_iter_filter"),
-        "std.vec.enumerate" => Some("zz_iter_enumerate"),
-        "std.vec.zip" => Some("zz_iter_zip"),
         "clone" => Some("zz_clone_deep"),
         "weak" => Some("zz_value_weak"),
         "upgrade" => Some("zz_value_upgrade"),

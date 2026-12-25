@@ -1,0 +1,21 @@
+// Pure-ZZ zip — array-only iterator.
+// Module: std.iteritors (also served as std.vec for method dispatch).
+
+import std.iterators
+import std.math
+import std.vec
+
+func iterators.zip<T, U>(a: [T], b: [U]) -> [(T, U)] {
+    result := []
+    n := math.min(len(a), len(b))
+    i := 0
+    while i < n {
+        result = vec.push(result, (a[i], b[i]))
+        i = i + 1
+    }
+    return result
+}
+
+func vec.zip<T, U>(a: [T], b: [U]) -> [(T, U)] {
+    return iterators.zip(a, b)
+}

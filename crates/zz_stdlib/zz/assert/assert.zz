@@ -1,0 +1,12 @@
+// Pure-ZZ assert — `assert(cond: bool)`.
+// Module: std.assert (bare builtin `assert`, no import required).
+//
+// The `fail` builtin is the error primitive and stays a Rust VM native;
+// every other assert function below calls `fail` to surface failures,
+// so VM and AOT share one body with zero divergence.
+
+func assert(cond: bool) {
+    if !cond {
+        fail("Assertion failed: expected true")
+    }
+}

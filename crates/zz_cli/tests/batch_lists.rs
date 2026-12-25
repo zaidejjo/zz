@@ -303,6 +303,7 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "connects to localhost:3306 (collide in batch)",
     ),
     ("stdlib/input_chained.zz", "needs .stdin (shared in batch)"),
+    ("stdlib/read_line_test.zz", "needs .stdin (shared in batch)"),
     (
         "stdlib/http_request_response.zz",
         "binds ports (collide in batch)",

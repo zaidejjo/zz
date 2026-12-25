@@ -222,6 +222,38 @@ pub const PURE_ZZ: &[&str] = &[
     "print",
     "println",
     "input",
+    "read_line",
+    // assert helpers (pure-ZZ, compiled from zz/assert/*.zz)
+    "assert",
+    "std.assert.assert_ne",
+    "assert.ne",
+    "std.assert.assert_approx_eq",
+    "assert.approx_eq",
+    "std.assert.assert_contains",
+    "assert.contains",
+    "std.assert.assert_starts_with",
+    "assert.starts_with",
+    "std.assert.assert_ends_with",
+    "assert.ends_with",
+    "std.assert.assert_len",
+    "assert.len",
+    "std.assert.assert_is_some",
+    "assert.is_some",
+    "std.assert.assert_is_none",
+    "assert.is_none",
+    "std.assert.assert_is_ok",
+    "assert.is_ok",
+    "std.assert.assert_is_err",
+    "assert.is_err",
+    // iterator helpers (pure-ZZ, compiled from zz/iterators/*.zz)
+    "std.iterators.enumerate",
+    "iterators.enumerate",
+    "std.vec.enumerate",
+    "vec.enumerate",
+    "std.iterators.zip",
+    "iterators.zip",
+    "std.vec.zip",
+    "vec.zip",
     // map helpers (pure-ZZ, zz/collections/map.zz)
     "std.map.has",
     "map.has",
@@ -546,6 +578,11 @@ pub const VM_ONLY: &[&str] = &[
     "std.debug.state_lock_depth",
     "std.sqlz.transaction",
     "sqlz.transaction",
+    // assert — stay Rust VM-native (see natives/assert/mod.rs for reasons).
+    "std.test.assert_eq",
+    "std.test.assert_gt",
+    "std.test.assert_lt",
+    "std.test.assert_snapshot",
 ];
 
 pub fn is_pure_zz(name: &str) -> bool {
@@ -608,6 +645,7 @@ fn pure_zz_module(name: &str) -> &'static str {
     match head.as_str() {
         "str" => "zz/str/mod.zz",
         "math" => "zz/math/mod.zz",
+        "iterators" => "zz/iterators/enumerate.zz",
         "vec" => "zz/collections/vec.zz",
         "json" => "zz/json/mod.zz",
         "regexp" => "zz/regexp/mod.zz",

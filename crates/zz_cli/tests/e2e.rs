@@ -1357,6 +1357,7 @@ e2e_success_test!(
     "range_display_test.zz"
 );
 e2e_success_test!(e2e_stdlib_input_chained, "stdlib", "input_chained.zz");
+e2e_success_test!(e2e_stdlib_read_line_test, "stdlib", "read_line_test.zz");
 e2e_success_test!(e2e_stdlib_http_client_test, "stdlib", "http_client_test.zz");
 e2e_success_test!(e2e_stdlib_http_server_test, "stdlib", "http_server_test.zz");
 e2e_success_test!(

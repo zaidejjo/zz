@@ -1,0 +1,25 @@
+// Pure-ZZ enumerate / zip — array-only iterators.
+// Module: std.iteritors (also served as std.vec for method dispatch: xs.enumerate(), xs.zip()).
+//
+// `range`/`len` remain Rust VM natives: `range()` constructs a `Range` value
+// (no range literal as a first-class value in pure-ZZ), and `len` dispatches
+// on the runtime type of a generic `T` (no type matching in pure-ZZ).
+// `map`/`filter` remain Rust VM natives (closure dispatch not available in pure-ZZ).
+
+import std.iterators
+import std.math
+import std.vec
+
+func iterators.enumerate<T>(arr: [T]) -> [(int, T)] {
+    result := []
+    i := 0
+    for x in arr {
+        result = vec.push(result, (i, x))
+        i = i + 1
+    }
+    return result
+}
+
+func vec.enumerate<T>(arr: [T]) -> [(int, T)] {
+    return iterators.enumerate(arr)
+}
