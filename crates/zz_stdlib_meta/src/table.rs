@@ -3776,13 +3776,19 @@ pub fn build() -> HashMap<String, FuncSig> {
         extern_c_symbol: None,
     };
     m.insert("std.assert.assert_ne".into(), assert_ne_sig.clone());
+    // <T: Num, U: Num, V: Num> + runtime float() casts: mixed int|float
+    // per argument, matching the old Rust-native `to_float()` behavior.
     let approx_sig = FuncSig {
-        generics: Vec::new(),
-        bounds: Vec::new(),
+        generics: vec!["T".to_string(), "U".to_string(), "V".to_string()],
+        bounds: vec![
+            ("T".to_string(), vec![TraitBound::Num]),
+            ("U".to_string(), vec![TraitBound::Num]),
+            ("V".to_string(), vec![TraitBound::Num]),
+        ],
         params: vec![
-            ("left".to_string(), Type::Float),
-            ("right".to_string(), Type::Float),
-            ("epsilon".to_string(), Type::Float),
+            ("left".to_string(), Type::Named("T".to_string())),
+            ("right".to_string(), Type::Named("U".to_string())),
+            ("epsilon".to_string(), Type::Named("V".to_string())),
         ],
         has_default: vec![false, false, false],
         ret: Type::Unit,

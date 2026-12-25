@@ -30,5 +30,9 @@ func main() {
     assert.assert_is_err(.err("boom"))
     assert.assert_is_ok(.ok("v"))
     assert.assert_is_err(.err("e"))
+    // approx_eq: float, all-int, and mixed int|float per argument
+    assert.assert_approx_eq(0.1 + 0.2, 0.3, 0.0001)
+    assert.assert_approx_eq(1, 2, 1)
+    assert.assert_approx_eq(1, 1.5, 1)
     println("test_asserts_ok")
 }

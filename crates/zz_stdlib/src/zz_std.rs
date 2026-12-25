@@ -256,7 +256,7 @@ const PROGRAM_DEPS: &[&[usize]] = &[
     &[],   // 27 io/read_line.zz (calls `__zz_io_stdin_read_line` primitive only)
     &[],   // 28 assert.zz (bare `assert`; calls `fail` native only)
     &[],   // 29 assert_ne.zz (calls `==` and `fail` native only)
-    &[1],  // 30 assert_approx_eq.zz (calls math.abs in math/scalar.zz)
+    &[],   // 30 assert_approx_eq.zz (float casts + inlined abs; natives only)
     &[0],  // 31 assert_contains.zz (calls str.* in str/mod.zz)
     &[],   // 32 assert_len.zz (calls `len` native only)
     &[],   // 33 assert_is.zz (calls `fail` native only)

@@ -1,24 +1,23 @@
-// Pure-ZZ assert_approx_eq — `assert_approx_eq(left: float, right: float, epsilon: float)`.
+// Pure-ZZ assert_approx_eq — mixed int|float accepted per argument.
 // Module: std.assert
 //
-// Uses `math.abs` for the tolerance check; `math.abs` is itself pure-ZZ
-// (zz/math/scalar.zz) so VM and AOT stay in lockstep.
-//
-// NOTE: only `float` arguments are accepted. Unlike the old Rust-native
-// version which used `to_float()` and accepted both `int` and `float`, the
-// pure-ZZ signature requires `float` exactly. Callers with `int` values
-// must cast with `float(...)` first. This matches `assert_gt`/`assert_lt`,
-// which remain Rust VM-native precisely because mixed int|float comparison
-// cannot be expressed in pure-ZZ yet.
+// `<T: Num, U: Num, V: Num>` + `float()` casts restore the old Rust-native
+// behavior (`to_float()` per argument): any int/float mix works.
+// abs() is inlined (not math.abs) to keep the AOT compilation unit
+// self-contained — no cross-module symbol dependency.
 
-import std.math
-
-func assert.assert_approx_eq(left: float, right: float, epsilon: float) {
-    if epsilon < 0.0 {
+func assert.assert_approx_eq<T: Num, U: Num, V: Num>(left: T, right: U, epsilon: V) {
+    l := float(left)
+    r := float(right)
+    e := float(epsilon)
+    if e < 0.0 {
         fail("assert_approx_eq epsilon must be >= 0")
     }
-    diff := math.abs(left - right)
-    if diff > epsilon {
-        fail("Assertion Failed: Expected approx equality within epsilon {epsilon}\n- Left:  {left}\n+ Right: {right}\n  Diff: {diff} > epsilon")
+    diff := l - r
+    if diff < 0.0 {
+        diff = -diff
+    }
+    if diff > e {
+        fail("Assertion Failed: Expected approx equality within epsilon {e}\n- Left:  {l}\n+ Right: {r}\n  Diff: {diff} > epsilon")
     }
 }
