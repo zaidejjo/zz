@@ -118,106 +118,20 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: io::io_println_one,
         },
     );
-    // Test assertions — top-level builtins available without import.
-    // `assert(cond)` = arity 1; `assert(cond, msg)` not supported at VM level
-    // (arity is fixed for natives). The 2-arg form is via `std.test.assert`
-    // which the checker allows via has_default; for simplicity we register
-    // a single-arg `assert` native. Users wanting messages use `fail()` or
-    // `assert_eq` for richer output.
-    m.insert(
-        "assert".into(),
-        NativeEntry {
-            arity: 1,
-            f: assert::assert_fn,
-        },
-    );
-    // std.test pro assertions (P1): `std.test.*` canonical spellings only.
-    for (name, arity, func) in [
-        (
-            "std.test.assert_contains",
-            2,
-            assert::assert_contains_fn as zz_runtime::NativeFn,
-        ),
-        (
-            "std.test.assert_starts_with",
-            2,
-            assert::assert_starts_with_fn,
-        ),
-        ("std.test.assert_ends_with", 2, assert::assert_ends_with_fn),
-        ("std.test.assert_len", 2, assert::assert_len_fn),
-        ("std.test.assert_gt", 2, assert::assert_gt_fn),
-        ("std.test.assert_lt", 2, assert::assert_lt_fn),
-        ("std.test.assert_is_some", 1, assert::assert_is_some_fn),
-        ("std.test.assert_is_none", 1, assert::assert_is_none_fn),
-        ("std.test.assert_is_ok", 1, assert::assert_is_ok_fn),
-        ("std.test.assert_is_err", 1, assert::assert_is_err_fn),
-    ] {
-        m.insert(name.into(), NativeEntry { arity, f: func });
-    }
-    // `std.test` pro assertions added as bare builtins earlier were removed;
-    // assert_eq/ne/approx_eq are now registered below alongside the aliases.
+    // Test assertions — one library: `std.test.*` (PR #983 API).
+    // `assert(cond)` is pure-ZZ (zz/test/assert.zz, bare builtin); `fail`
+    // and `__zz_fail_raw` stay Rust VM natives (the error primitives).
+    // `assert_eq`/`assert_gt`/`assert_lt`/`assert_snapshot` stay Rust VM
+    // natives (structural diffing, mixed numeric comparison, file I/O).
+    // `assert_ne`/`assert_approx_eq`/`assert_contains`/`assert_starts_with`/
+    // `assert_ends_with`/`assert_len`/`assert_is_*` are pure-ZZ under
+    // `std.test.*` (zz/test/).
+
     m.insert(
         "std.test.assert_eq".into(),
         NativeEntry {
             arity: 2,
             f: assert::assert_eq_fn,
-        },
-    );
-    m.insert(
-        "std.test.assert_ne".into(),
-        NativeEntry {
-            arity: 2,
-            f: assert::assert_ne_fn,
-        },
-    );
-    m.insert(
-        "std.test.assert_approx_eq".into(),
-        NativeEntry {
-            arity: 3,
-            f: assert::assert_approx_eq_fn,
-        },
-    );
-    // `std.test` namespace — canonical spellings only.
-    m.insert(
-        "std.test.tmp_dir".into(),
-        NativeEntry {
-            arity: 1,
-            f: test_helpers::test_temp_dir,
-        },
-    );
-    m.insert(
-        "std.test.free_port".into(),
-        NativeEntry {
-            arity: 0,
-            f: test_helpers::test_free_port,
-        },
-    );
-    m.insert(
-        "std.test.assert_contains".into(),
-        NativeEntry {
-            arity: 2,
-            f: assert::assert_contains_fn as zz_runtime::NativeFn,
-        },
-    );
-    m.insert(
-        "std.test.assert_starts_with".into(),
-        NativeEntry {
-            arity: 2,
-            f: assert::assert_starts_with_fn,
-        },
-    );
-    m.insert(
-        "std.test.assert_ends_with".into(),
-        NativeEntry {
-            arity: 2,
-            f: assert::assert_ends_with_fn,
-        },
-    );
-    m.insert(
-        "std.test.assert_len".into(),
-        NativeEntry {
-            arity: 2,
-            f: assert::assert_len_fn,
         },
     );
     m.insert(
@@ -234,32 +148,19 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: assert::assert_lt_fn,
         },
     );
+    // `std.test` namespace — canonical spellings only.
     m.insert(
-        "std.test.assert_is_some".into(),
+        "std.test.tmp_dir".into(),
         NativeEntry {
             arity: 1,
-            f: assert::assert_is_some_fn,
+            f: test_helpers::test_temp_dir,
         },
     );
     m.insert(
-        "std.test.assert_is_none".into(),
+        "std.test.free_port".into(),
         NativeEntry {
-            arity: 1,
-            f: assert::assert_is_none_fn,
-        },
-    );
-    m.insert(
-        "std.test.assert_is_ok".into(),
-        NativeEntry {
-            arity: 1,
-            f: assert::assert_is_ok_fn,
-        },
-    );
-    m.insert(
-        "std.test.assert_is_err".into(),
-        NativeEntry {
-            arity: 1,
-            f: assert::assert_is_err_fn,
+            arity: 0,
+            f: test_helpers::test_free_port,
         },
     );
     m.insert(
@@ -281,6 +182,15 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         NativeEntry {
             arity: 1,
             f: assert::fail_fn,
+        },
+    );
+    // Internal error primitive for the pure-ZZ assert bodies: raises the
+    // message verbatim (no `fail: ` prefix). C twin: zz_fail_raw.
+    m.insert(
+        "__zz_fail_raw".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::fail_raw_fn,
         },
     );
 
@@ -407,20 +317,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         NativeEntry {
             arity: 2,
             f: iterators::filter,
-        },
-    );
-    m.insert(
-        "std.vec.enumerate".into(),
-        NativeEntry {
-            arity: 1,
-            f: iterators::enumerate,
-        },
-    );
-    m.insert(
-        "std.vec.zip".into(),
-        NativeEntry {
-            arity: 2,
-            f: iterators::zip,
         },
     );
 
@@ -2478,7 +2374,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        428,
+        416,
         "natives registry count drifted; update this assertion"
     );
 

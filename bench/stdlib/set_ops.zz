@@ -1,0 +1,56 @@
+// Phase P1 baseline benchmark: std.set.union, std.set.intersect, std.set.diff.
+// Usage: zz run bench/stdlib/set_ops.zz   (VM)
+//        zz build -p -o /tmp/set_ops_bench bench/stdlib/set_ops.zz && /tmp/set_ops_bench   (AOT)
+
+import std.set
+import std.time
+import std.vec
+
+func build_set(n: int, offset: int) -> [str] {
+    s := []
+    i := 0
+    while i < n {
+        s = set.insert(s, "key_{i + offset}")
+        i = i + 1
+    }
+    return s
+}
+
+func bench_union(n: int) {
+    a := build_set(n, 0)
+    b := build_set(n, n / 2)
+    // 50% overlap
+    t0 := time.now_ms()
+    result := set.union(a, b)
+    t1 := time.now_ms()
+    println("union n={n}: {t1 - t0}ms result={vec.len(result)}")
+}
+
+func bench_intersect(n: int) {
+    a := build_set(n, 0)
+    b := build_set(n, n / 2)
+    // 50% overlap
+    t0 := time.now_ms()
+    result := set.intersect(a, b)
+    t1 := time.now_ms()
+    println("intersect n={n}: {t1 - t0}ms result={vec.len(result)}")
+}
+
+func bench_diff(n: int) {
+    a := build_set(n, 0)
+    b := build_set(n, n / 2)
+    // 50% overlap
+    t0 := time.now_ms()
+    result := set.diff(a, b)
+    t1 := time.now_ms()
+    println("diff n={n}: {t1 - t0}ms result={vec.len(result)}")
+}
+
+func main() {
+    bench_union(100)
+    bench_union(500)
+    bench_intersect(100)
+    bench_intersect(500)
+    bench_diff(100)
+    bench_diff(500)
+}

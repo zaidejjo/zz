@@ -1,37 +1,29 @@
 //! `assert`, `assert_eq`, `assert_ne`, `assert_approx_eq`, `fail` natives.
 //!
+//! Tier split (see `plans/plan.md` Phase 1):
+//! - Pure-ZZ (shared by VM + AOT, zero divergence): `assert`, `assert_ne`,
+//!   `assert_approx_eq`, `assert_contains`, `assert_starts_with`,
+//!   `assert_ends_with`, `assert_len`, `assert_is_some`, `assert_is_none`,
+//!   `assert_is_ok`, `assert_is_err`. Bodies live under
+//!   `crates/zz_stdlib/zz/test/` and are registered in `inventory.rs` PURE_ZZ
+//!   (all under the single `std.test` testing library, PR #983 API).
+//! - Rust VM-native (stay here): `fail` (needs the `EvalError` primitive;
+//!   it *is* the error mechanism, so it cannot be implemented in pure-ZZ)
+//!   and `__zz_fail_raw` (same, but raises the message verbatim — the
+//!   pure-ZZ assert bodies call it so their failure output has no
+//!   `fail: ` prefix), `assert_eq` (structural diffing via Myers
+//!   algorithm — no pure-ZZ equivalent of `Value` introspection),
+//!   `assert_snapshot` (file-backed golden values with name-traversal
+//!   validation — simpler and safer in Rust), `assert_gt`/`assert_lt`
+//!   (mixed int|float comparison via `to_float`, no cross-type numeric
+//!   bound expressible in pure-ZZ yet).
+//!
 //! Structural diffing is rendered into the `EvalError` message so both
 //! `zz run` and the `zz test` harness surface a human-readable failure
 //! without a separate reporter. P4's reporter re-uses the same helpers
 //! for colored terminal/JUnit rendering.
 
 use zz_runtime::{EvalError, Interp, Span, Value};
-
-fn expect_bool(v: &Value, name: &str, span: Span) -> Result<bool, EvalError> {
-    match v {
-        Value::Bool(b) => Ok(*b),
-        other => Err(EvalError::new(
-            format!(
-                "`{name}` expects `bool`, found `{other}` ({})",
-                other.type_name()
-            ),
-            span,
-        )),
-    }
-}
-
-fn expect_str(v: &Value, name: &str, span: Span) -> Result<String, EvalError> {
-    match v {
-        Value::Str(s) => Ok(s.to_string()),
-        other => Err(EvalError::new(
-            format!(
-                "`{name}` expects `str`, found `{other}` ({})",
-                other.type_name()
-            ),
-            span,
-        )),
-    }
-}
 
 fn val_to_string(v: &Value) -> String {
     format!("{v}")
@@ -269,36 +261,6 @@ fn diff_dicts(a: &[(Value, Value)], b: &[(Value, Value)], indent: usize) -> Stri
 
 // ── natives ───────────────────────────────────────────────────────────────
 
-pub(crate) fn assert_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::new(
-            "`assert` expects at least 1 argument (cond: bool)",
-            span,
-        ));
-    }
-    let cond = expect_bool(&args[0], "assert", span)?;
-    if cond {
-        Ok(Value::Unit)
-    } else {
-        let msg = if args.len() >= 2 {
-            expect_str(&args[1], "assert", span)?
-        } else {
-            "expected true".to_string()
-        };
-        let mut out = String::new();
-        out.push_str("Assertion failed");
-        if !msg.is_empty() {
-            out.push_str(": ");
-            out.push_str(&msg);
-        }
-        Err(EvalError::new(out, span))
-    }
-}
-
 pub(crate) fn assert_eq_fn(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -321,68 +283,6 @@ pub(crate) fn assert_eq_fn(
     }
 }
 
-pub(crate) fn assert_ne_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.len() < 2 {
-        return Err(EvalError::new(
-            "`assert_ne` expects 2 arguments (left, right)",
-            span,
-        ));
-    }
-    let left = args[0].clone();
-    let right = args[1].clone();
-    if left != right {
-        Ok(Value::Unit)
-    } else {
-        let msg = format!(
-            "Assertion Failed: Expected inequality but both were equal\n  Value: {}",
-            val_to_string(&left)
-        );
-        Err(EvalError::new(msg, span))
-    }
-}
-
-pub(crate) fn assert_approx_eq_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.len() < 3 {
-        return Err(EvalError::new(
-            "`assert_approx_eq` expects 3 arguments (left: float, right: float, epsilon: float)",
-            span,
-        ));
-    }
-    let left = args[0]
-        .to_float()
-        .ok_or_else(|| EvalError::new("`assert_approx_eq` left must be numeric", span))?;
-    let right = args[1]
-        .to_float()
-        .ok_or_else(|| EvalError::new("`assert_approx_eq` right must be numeric", span))?;
-    let eps = args[2]
-        .to_float()
-        .ok_or_else(|| EvalError::new("`assert_approx_eq` epsilon must be numeric", span))?;
-    if eps < 0.0 {
-        return Err(EvalError::new(
-            "`assert_approx_eq` epsilon must be >= 0",
-            span,
-        ));
-    }
-    let diff = (left - right).abs();
-    if diff <= eps {
-        Ok(Value::Unit)
-    } else {
-        let msg = format!(
-            "Assertion Failed: Expected approx equality within epsilon {}\n- Left:  {}\n+ Right: {}\n  Diff: {} > epsilon",
-            eps, left, right, diff
-        );
-        Err(EvalError::new(msg, span))
-    }
-}
-
 pub(crate) fn fail_fn(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
@@ -391,9 +291,23 @@ pub(crate) fn fail_fn(
     let msg = if args.is_empty() {
         "explicit fail()".to_string()
     } else {
-        expect_str(&args[0], "fail", span)?
+        expect_str_arg(args, 0, "fail", span)?
     };
     Err(EvalError::new(format!("fail: {msg}"), span))
+}
+
+/// `__zz_fail_raw(msg)` — raise `msg` verbatim, without the user-facing
+/// `fail: ` prefix. Internal primitive for the pure-ZZ assert bodies so
+/// their failure messages match the old Rust-native assert output
+/// (`error: <msg>`); user-facing `fail()` keeps its prefix. C twin:
+/// `zz_fail_raw` (same task/top-level split as `zz_fail`).
+pub(crate) fn fail_raw_fn(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let msg = expect_str_arg(args, 0, "__zz_fail_raw", span)?;
+    Err(EvalError::new(msg, span))
 }
 
 // ── std.test pro assertions (P1) ────────────────────────────────────
@@ -414,135 +328,6 @@ fn expect_str_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<
         )),
         None => Err(EvalError::new(
             format!("`{name}` expects {} arguments", idx + 1),
-            span,
-        )),
-    }
-}
-
-fn expect_int_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<i64, EvalError> {
-    match args.get(idx) {
-        Some(Value::Int(n)) => Ok(*n),
-        Some(other) => Err(EvalError::new(
-            format!(
-                "`{name}` expects `int` for arg {}, found `{other}` ({})",
-                idx,
-                other.type_name()
-            ),
-            span,
-        )),
-        None => Err(EvalError::new(
-            format!("`{name}` expects {} arguments", idx + 1),
-            span,
-        )),
-    }
-}
-
-fn measurable_len(v: &Value) -> Option<usize> {
-    match v {
-        Value::Array(a) => Some(a.len()),
-        Value::Str(s) => Some(s.chars().count()),
-        Value::Dict(pairs) => Some(pairs.len()),
-        Value::Bytes(b) => Some(b.len()),
-        _ => None,
-    }
-}
-
-pub(crate) fn assert_contains_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.len() < 2 {
-        return Err(EvalError::new(
-            "`assert_contains` expects 2 arguments (haystack: str, needle: str)",
-            span,
-        ));
-    }
-    let hay = expect_str_arg(args, 0, "assert_contains", span)?;
-    let needle = expect_str_arg(args, 1, "assert_contains", span)?;
-    if hay.contains(needle.as_str()) {
-        Ok(Value::Unit)
-    } else {
-        Err(EvalError::new(
-            format!("Assertion Failed: Expected \"{hay}\" to contain \"{needle}\""),
-            span,
-        ))
-    }
-}
-
-pub(crate) fn assert_starts_with_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.len() < 2 {
-        return Err(EvalError::new(
-            "`assert_starts_with` expects 2 arguments (s: str, prefix: str)",
-            span,
-        ));
-    }
-    let s = expect_str_arg(args, 0, "assert_starts_with", span)?;
-    let prefix = expect_str_arg(args, 1, "assert_starts_with", span)?;
-    if s.starts_with(prefix.as_str()) {
-        Ok(Value::Unit)
-    } else {
-        Err(EvalError::new(
-            format!("Assertion Failed: Expected \"{s}\" to start with \"{prefix}\""),
-            span,
-        ))
-    }
-}
-
-pub(crate) fn assert_ends_with_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.len() < 2 {
-        return Err(EvalError::new(
-            "`assert_ends_with` expects 2 arguments (s: str, suffix: str)",
-            span,
-        ));
-    }
-    let s = expect_str_arg(args, 0, "assert_ends_with", span)?;
-    let suffix = expect_str_arg(args, 1, "assert_ends_with", span)?;
-    if s.ends_with(suffix.as_str()) {
-        Ok(Value::Unit)
-    } else {
-        Err(EvalError::new(
-            format!("Assertion Failed: Expected \"{s}\" to end with \"{suffix}\""),
-            span,
-        ))
-    }
-}
-
-pub(crate) fn assert_len_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.len() < 2 {
-        return Err(EvalError::new(
-            "`assert_len` expects 2 arguments (val, n: int)",
-            span,
-        ));
-    }
-    let n = expect_int_arg(args, 1, "assert_len", span)?;
-    if n < 0 {
-        return Err(EvalError::new("`assert_len` expects n >= 0", span));
-    }
-    match measurable_len(&args[0]) {
-        Some(got) if got as i64 == n => Ok(Value::Unit),
-        Some(got) => Err(EvalError::new(
-            format!("Assertion Failed: Expected length {n}, got {got}"),
-            span,
-        )),
-        None => Err(EvalError::new(
-            format!(
-                "`assert_len` expects array/str/dict/bytes, found {} ({})",
-                args[0],
-                args[0].type_name()
-            ),
             span,
         )),
     }
@@ -599,114 +384,6 @@ pub(crate) fn assert_lt_fn(
             format!("Assertion Failed: Expected {l} < {r}"),
             span,
         ))
-    }
-}
-
-pub(crate) fn assert_is_some_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::new(
-            "`assert_is_some` expects 1 argument (option)",
-            span,
-        ));
-    }
-    match &args[0] {
-        Value::Option(Some(_)) => Ok(Value::Unit),
-        Value::Option(None) => Err(EvalError::new(
-            "Assertion Failed: Expected Some, got none".to_string(),
-            span,
-        )),
-        other => Err(EvalError::new(
-            format!(
-                "`assert_is_some` expects `option`, found `{other}` ({})",
-                other.type_name()
-            ),
-            span,
-        )),
-    }
-}
-
-pub(crate) fn assert_is_none_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::new(
-            "`assert_is_none` expects 1 argument (option)",
-            span,
-        ));
-    }
-    match &args[0] {
-        Value::Option(None) => Ok(Value::Unit),
-        Value::Option(Some(_)) => Err(EvalError::new(
-            format!("Assertion Failed: Expected none, got {}", args[0]),
-            span,
-        )),
-        other => Err(EvalError::new(
-            format!(
-                "`assert_is_none` expects `option`, found `{other}` ({})",
-                other.type_name()
-            ),
-            span,
-        )),
-    }
-}
-
-pub(crate) fn assert_is_ok_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::new(
-            "`assert_is_ok` expects 1 argument (result)",
-            span,
-        ));
-    }
-    match &args[0] {
-        Value::Result(b) if b.is_ok() => Ok(Value::Unit),
-        Value::Result(_) => Err(EvalError::new(
-            format!("Assertion Failed: Expected ok, got {}", args[0]),
-            span,
-        )),
-        other => Err(EvalError::new(
-            format!(
-                "`assert_is_ok` expects `result`, found `{other}` ({})",
-                other.type_name()
-            ),
-            span,
-        )),
-    }
-}
-
-pub(crate) fn assert_is_err_fn(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::new(
-            "`assert_is_err` expects 1 argument (result)",
-            span,
-        ));
-    }
-    match &args[0] {
-        Value::Result(b) if b.is_err() => Ok(Value::Unit),
-        Value::Result(_) => Err(EvalError::new(
-            format!("Assertion Failed: Expected err, got {}", args[0]),
-            span,
-        )),
-        other => Err(EvalError::new(
-            format!(
-                "`assert_is_err` expects `result`, found `{other}` ({})",
-                other.type_name()
-            ),
-            span,
-        )),
     }
 }
 

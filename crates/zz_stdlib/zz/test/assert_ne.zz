@@ -1,0 +1,8 @@
+// Pure-ZZ assert_ne — `test.assert_ne<T: Eq>(left: T, right: T)`.
+// Module: std.test (pure-ZZ half; assert_eq stays a Rust VM-native).
+
+func test.assert_ne<T: Eq>(left: T, right: T) {
+    if left == right {
+        __zz_fail_raw("Assertion Failed: Expected inequality but both were equal\n  Value: {left}")
+    }
+}

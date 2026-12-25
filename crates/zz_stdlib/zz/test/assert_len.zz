@@ -1,0 +1,17 @@
+// Pure-ZZ assert_len — `test.assert_len<T>(val: T, n: int)`.
+// Module: std.test
+//
+// `len` is a bare builtin (generic over any type); the runtime rejects
+// non-measurable values with its own error ("len expects array, tuple,
+// bytes, string, dict, or range, found ...") — that message differs from
+// the old Rust-native wording but is shared by VM and AOT.
+
+func test.assert_len<T>(val: T, n: int) {
+    if n < 0 {
+        __zz_fail_raw("assert_len expects n >= 0")
+    }
+    got := len(val)
+    if got != n {
+        __zz_fail_raw("Assertion Failed: Expected length {n}, got {got}")
+    }
+}

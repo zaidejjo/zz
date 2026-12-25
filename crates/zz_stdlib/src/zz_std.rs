@@ -40,6 +40,14 @@ const IO_MOD_ZZ: &str = include_str!("../zz/io/mod.zz");
 const IO_PRINT_ZZ: &str = include_str!("../zz/io/print.zz");
 const IO_PRINTLN_ZZ: &str = include_str!("../zz/io/println.zz");
 const IO_INPUT_ZZ: &str = include_str!("../zz/io/input.zz");
+const ITERATORS_ENUMERATE_ZZ: &str = include_str!("../zz/iterators/enumerate.zz");
+const ITERATORS_ZIP_ZZ: &str = include_str!("../zz/iterators/zip.zz");
+const ASSERT_ZZ: &str = include_str!("../zz/test/assert.zz");
+const ASSERT_NE_ZZ: &str = include_str!("../zz/test/assert_ne.zz");
+const ASSERT_APPROX_EQ_ZZ: &str = include_str!("../zz/test/assert_approx_eq.zz");
+const ASSERT_CONTAINS_ZZ: &str = include_str!("../zz/test/assert_contains.zz");
+const ASSERT_LEN_ZZ: &str = include_str!("../zz/test/assert_len.zz");
+const ASSERT_IS_ZZ: &str = include_str!("../zz/test/assert_is.zz");
 
 /// All embedded source files, in compilation order.
 ///
@@ -75,6 +83,14 @@ pub const ZZ_SOURCES: &[(&str, &str)] = &[
     ("std:io.print.zz", IO_PRINT_ZZ),
     ("std:io.println.zz", IO_PRINTLN_ZZ),
     ("std:io.input.zz", IO_INPUT_ZZ),
+    ("std:test.assert.zz", ASSERT_ZZ),
+    ("std:test.assert_ne.zz", ASSERT_NE_ZZ),
+    ("std:test.assert_approx_eq.zz", ASSERT_APPROX_EQ_ZZ),
+    ("std:test.assert_contains.zz", ASSERT_CONTAINS_ZZ),
+    ("std:test.assert_len.zz", ASSERT_LEN_ZZ),
+    ("std:test.assert_is.zz", ASSERT_IS_ZZ),
+    ("std:iterators.enumerate.zz", ITERATORS_ENUMERATE_ZZ),
+    ("std:iterators.zip.zz", ITERATORS_ZIP_ZZ),
 ];
 
 /// Compiled pure-ZZ stdlib programs, computed once.
@@ -235,11 +251,19 @@ const PROGRAM_DEPS: &[&[usize]] = &[
     &[],   // 24 io/print.zz (bare `print`; baseline builtin)
     &[],   // 25 io/println.zz (bare `println`; baseline builtin)
     &[],   // 26 io/input.zz (bare `input`; baseline builtin)
+    &[],   // 27 test/assert.zz (bare `assert`; calls `__zz_fail_raw` native only)
+    &[],   // 28 test/assert_ne.zz (calls `==` and `__zz_fail_raw` native only)
+    &[],   // 29 test/assert_approx_eq.zz (float casts + inlined abs; natives only)
+    &[0],  // 30 test/assert_contains.zz (calls str.* in str/mod.zz)
+    &[],   // 31 test/assert_len.zz (calls `len` native only)
+    &[],   // 32 test/assert_is.zz (calls `__zz_fail_raw` native only)
+    &[],   // 33 iterators/enumerate.zz (calls natives only: vec.push)
+    &[],   // 34 iterators.zip.zz (calls natives only: vec.push, len)
 ];
 
 /// Programs defining bare baseline builtins (`print`/`println`/`input`).
 /// These require no import, so every run links them.
-const ALWAYS_LOADED: &[usize] = &[23, 24, 25, 26];
+const ALWAYS_LOADED: &[usize] = &[23, 24, 25, 26, 27, 33, 34];
 
 /// Loader modules each program serves, by `ZZ_SOURCES` index. Used by
 /// [`stdlib_program_closure`] WITHOUT compiling anything — compiling to
@@ -249,33 +273,41 @@ const ALWAYS_LOADED: &[usize] = &[23, 24, 25, 26];
 /// `stdlib_program_ownership_table_exact` asserts every declared dotted
 /// namespace is served and every served name is a real loader module.
 const PROGRAM_MODULES: &[&[&str]] = &[
-    &["str"],          // 0 str/mod.zz
-    &["math"],         // 1 math/scalar.zz
-    &["math"],         // 2 math/int.zz
-    &["math"],         // 3 math/stats.zz
-    &["math"],         // 4 math/linalg.zz
-    &["math"],         // 5 math/rounding.zz
-    &["math"],         // 6 math/log.zz
-    &["math"],         // 7 math/trig.zz
-    &[],               // 8 math/mod.zz (intentionally empty; split files serve "math")
-    &["vec"],          // 9 collections/vec.zz
-    &["json"],         // 10 json/mod.zz
-    &["regexp"],       // 11 regexp/mod.zz
-    &["time"],         // 12 time/mod.zz
-    &["args"],         // 13 args/mod.zz
-    &["colors"],       // 14 colors/mod.zz
-    &["path"],         // 15 path/mod.zz
-    &["http"],         // 16 http/mod.zz
-    &["map"],          // 17 collections/map.zz
-    &["set"],          // 18 collections/set.zz
-    &["dec"],          // 19 dec/mod.zz
-    &["bytes", "str"], // 20 bytes/mod.zz (also defines str builders)
-    &["csv"],          // 21 csv/mod.zz
-    &["property"],     // 22 property/mod.zz
-    &[],               // 23 io/mod.zz (bare builtins: no dotted namespace)
-    &[],               // 24 io/print.zz
-    &[],               // 25 io/println.zz
-    &[],               // 26 io/input.zz
+    &["str"],              // 0 str/mod.zz
+    &["math"],             // 1 math/scalar.zz
+    &["math"],             // 2 math/int.zz
+    &["math"],             // 3 math/stats.zz
+    &["math"],             // 4 math/linalg.zz
+    &["math"],             // 5 math/rounding.zz
+    &["math"],             // 6 math/log.zz
+    &["math"],             // 7 math/trig.zz
+    &[],                   // 8 math/mod.zz (intentionally empty; split files serve "math")
+    &["vec"],              // 9 collections/vec.zz
+    &["json"],             // 10 json/mod.zz
+    &["regexp"],           // 11 regexp/mod.zz
+    &["time"],             // 12 time/mod.zz
+    &["args"],             // 13 args/mod.zz
+    &["colors"],           // 14 colors/mod.zz
+    &["path"],             // 15 path/mod.zz
+    &["http"],             // 16 http/mod.zz
+    &["map"],              // 17 collections/map.zz
+    &["set"],              // 18 collections/set.zz
+    &["dec"],              // 19 dec/mod.zz
+    &["bytes", "str"],     // 20 bytes/mod.zz (also defines str builders)
+    &["csv"],              // 21 csv/mod.zz
+    &["property"],         // 22 property/mod.zz
+    &[],                   // 23 io/mod.zz (bare builtins: no dotted namespace)
+    &[],                   // 24 io/print.zz
+    &[],                   // 25 io/println.zz
+    &[],                   // 26 io/input.zz
+    &[],                   // 27 test/assert.zz (bare `assert`: no dotted namespace)
+    &["test"],             // 28 test/assert_ne.zz
+    &["test"],             // 29 test/assert_approx_eq.zz
+    &["test"],             // 30 test/assert_contains.zz
+    &["test"],             // 31 test/assert_len.zz
+    &["test"],             // 32 test/assert_is.zz
+    &["iterators", "vec"], // 33 iterators/enumerate.zz (serves both namespaces)
+    &["iterators", "vec"], // 34 iterators.zip.zz (serves both namespaces)
 ];
 
 /// Dotted short names one program declares (`ns.name`), test oracle for
@@ -934,22 +966,23 @@ mod tests {
     fn stdlib_program_closure_shape() {
         let only_str = super::stdlib_program_closure(&["str".to_string()]);
         // str helpers live in str/mod.zz (0) and bytes/mod.zz (20); the
-        // always-loaded bare builtins (io, 23..=26) ride along.
+        // always-loaded bare builtins (io 23..=26, assert 27, iterators 33, 34)
+        // ride along.
         assert_eq!(
             only_str,
-            vec![0, 20, 23, 24, 25, 26],
+            vec![0, 20, 23, 24, 25, 26, 27, 33, 34],
             "str closure, got {only_str:?}"
         );
         let none = super::stdlib_program_closure(&["sqlz".to_string()]);
         assert_eq!(
             none,
-            vec![23, 24, 25, 26],
+            vec![23, 24, 25, 26, 27, 33, 34],
             "native-only modules still need the bare builtins"
         );
         let empty = super::stdlib_program_closure(&[]);
         assert_eq!(
             empty,
-            vec![23, 24, 25, 26],
+            vec![23, 24, 25, 26, 27, 33, 34],
             "import-free programs still need the bare builtins"
         );
     }

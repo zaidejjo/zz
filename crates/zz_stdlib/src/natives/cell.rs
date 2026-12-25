@@ -1,11 +1,16 @@
 //! `cell.*` natives (VM side).
 //!
+//! Tier: Rust VM-native (stays here; see `plans/plan.md` Phase 5).
+//!
+//! `cell.new`/`get`/`set`/`drop` cannot be pure-ZZ because they use the
+//! `zz_native_rt::Handle` pool (`alloc`/`payload`/`drop_handle`) which is
+//! not exposed to pure-ZZ user code. Each op takes the pool lock once, so
+//! single ops are atomic across green threads; read-modify-write sequences
+//! are NOT atomic (coordinate with `chan` when that matters).
+//!
 //! Shared-mutable slots: `cell.new(v)` stores a clone in the
 //! `zz_native_rt` pool under tag `"cell"` and returns an opaque handle;
-//! `get` clones back out, `set` replaces, `drop` releases. Each op takes
-//! the pool lock once, so single ops are atomic across green threads;
-//! read-modify-write sequences are NOT atomic (coordinate with `chan`
-//! when that matters).
+//! `get` clones back out, `set` replaces, `drop` releases.
 
 use std::sync::{Arc, Mutex};
 

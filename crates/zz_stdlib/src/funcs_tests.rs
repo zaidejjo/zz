@@ -299,24 +299,27 @@ fn has_all_modules() {
         "std.str.rfind",
         "std.str.ord",
         "std.str.chr",
+        "std.test.assert_eq",
+        "std.test.assert_gt",
+        "std.test.assert_lt",
+        "std.test.assert_snapshot",
+        "std.test.tmp_dir",
+        "std.test.free_port",
+        "std.test.black_box",
+        "std.test.assert_ne",
+        "std.test.assert_approx_eq",
         "std.test.assert_contains",
         "std.test.assert_starts_with",
         "std.test.assert_ends_with",
         "std.test.assert_len",
-        "std.test.assert_gt",
-        "std.test.assert_lt",
         "std.test.assert_is_some",
         "std.test.assert_is_none",
         "std.test.assert_is_ok",
         "std.test.assert_is_err",
-        "std.test.tmp_dir",
-        "std.test.free_port",
-        "std.test.assert_snapshot",
-        "std.test.black_box",
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 677);
+    assert_eq!(funcs.len(), 678);
 }
 
 #[test]

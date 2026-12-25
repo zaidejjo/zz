@@ -142,48 +142,6 @@ pub(crate) fn filter(
     Ok(Value::Array(std::sync::Arc::new(result)))
 }
 
-pub(crate) fn enumerate(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let items = value_to_items(
-        args.first()
-            .ok_or_else(|| EvalError::new("missing first argument for enumerate", span))?,
-        span,
-    )?;
-    let mut result = Vec::with_capacity(items.len());
-    for (i, item) in items.into_iter().enumerate() {
-        result.push(Value::Tuple(std::sync::Arc::new(vec![
-            Value::Int(i as i64),
-            item,
-        ])));
-    }
-    Ok(Value::Array(std::sync::Arc::new(result)))
-}
-
-pub(crate) fn zip(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    span: Span,
-) -> Result<Value, EvalError> {
-    let a = value_to_items(
-        args.first()
-            .ok_or_else(|| EvalError::new("missing first argument for zip", span))?,
-        span,
-    )?;
-    let b = value_to_items(
-        args.get(1)
-            .ok_or_else(|| EvalError::new("missing second argument for zip", span))?,
-        span,
-    )?;
-    let len = a.len().min(b.len());
-    let mut result = Vec::with_capacity(len);
-    for i in 0..len {
-        result.push(Value::Tuple(std::sync::Arc::new(vec![
-            a[i].clone(),
-            b[i].clone(),
-        ])));
-    }
-    Ok(Value::Array(std::sync::Arc::new(result)))
-}
+// NOTE: `enumerate` and `zip` moved to pure-ZZ (zz/iterators/).
+// `map`/`filter` stay as Rust VM natives (closure dispatch not available in pure-ZZ).
+// `range`/`len` stay as Rust VM natives (Range construction / generic type dispatch).

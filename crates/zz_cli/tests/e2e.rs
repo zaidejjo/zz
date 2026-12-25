@@ -2669,7 +2669,7 @@ fn write_package_map_project() -> (PathBuf, PathBuf, PathBuf) {
     let test_file = dir.join("tests/math_test.zz");
     std::fs::write(
         &test_file,
-        "import app.math(add as f)\n\n@test\nfunc test_pkg_add() {\n    assert_eq(f(20, 22), 42)\n    println(\"pkgmap ok\")\n}\n",
+        "import std.test\nimport app.math(add as f)\n\n@test\nfunc test_pkg_add() {\n    test.assert_eq(f(20, 22), 42)\n    println(\"pkgmap ok\")\n}\n",
     )
     .unwrap();
     let run_file = dir.join("tests/run_check.zz");

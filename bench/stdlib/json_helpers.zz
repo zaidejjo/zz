@@ -1,0 +1,28 @@
+// Phase P1 baseline benchmark: std.json helpers validate, path_exists, is_*.
+// Usage: zz run bench/stdlib/json_helpers.zz   (VM)
+//        zz build -p -o /tmp/json_helpers_bench bench/stdlib/json_helpers.zz && /tmp/json_helpers_bench   (AOT)
+
+import std.json
+import std.time
+
+func bench_json_helpers() {
+    j := json.parse_or_null("{\"users\":[{\"id\":1,\"name\":\"alice\"},{\"id\":2,\"name\":\"bob\"}],\"active\":true,\"count\":42}")
+    t0 := time.now_ms()
+    ok := json.validate("{\"users\":[{\"id\":1,\"name\":\"alice\"}]}")
+    pe := json.path_exists(j, "users.0.name")
+    isn := json.is_null(j)
+    isb := json.is_bool(j)
+    isnum := json.is_number(j)
+    iss := json.is_string(j)
+    isa := json.is_array(j)
+    isobj := json.is_object(j)
+    ie := json.is_empty(j)
+    t1 := time.now_ms()
+    println("json_helpers: {t1 - t0}ms ok={ok} pe={pe} isn={isn} isb={isb} isnum={isnum} iss={iss} isa={isa} isobj={isobj} ie={ie}")
+}
+
+func main() {
+    bench_json_helpers()
+    bench_json_helpers()
+    bench_json_helpers()
+}

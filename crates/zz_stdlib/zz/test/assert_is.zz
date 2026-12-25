@@ -1,0 +1,35 @@
+// Pure-ZZ type assertions — `test.assert_is_some`, `test.assert_is_none`,
+// `test.assert_is_ok`, `test.assert_is_err`.
+// Module: std.test
+
+func test.assert_is_some<T>(option: Option<T>) {
+    match option {
+        .some(_) => {
+        }
+        .none => __zz_fail_raw("Assertion Failed: Expected Some, got none")
+    }
+}
+
+func test.assert_is_none<T>(option: Option<T>) {
+    match option {
+        .none => {
+        }
+        .some(_) => __zz_fail_raw("Assertion Failed: Expected none, got {option}")
+    }
+}
+
+func test.assert_is_ok<T, E>(result: Result<T, E>) {
+    match result {
+        .ok(_) => {
+        }
+        .err(_) => __zz_fail_raw("Assertion Failed: Expected ok, got {result}")
+    }
+}
+
+func test.assert_is_err<T, E>(result: Result<T, E>) {
+    match result {
+        .err(_) => {
+        }
+        .ok(_) => __zz_fail_raw("Assertion Failed: Expected err, got {result}")
+    }
+}

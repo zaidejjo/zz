@@ -1,0 +1,13 @@
+// Pure-ZZ assert — `assert(cond: bool)`.
+// Bare builtin, no import required (like print/println/input).
+//
+// Assert bodies signal failures via the internal `__zz_fail_raw` primitive,
+// which raises the message verbatim (`error: <msg>`), matching the old
+// Rust-native assert output. User-facing `fail()` keeps its own
+// `fail: ` prefix; VM and AOT share one body with zero divergence.
+
+func assert(cond: bool) {
+    if !cond {
+        __zz_fail_raw("Assertion failed: expected true")
+    }
+}

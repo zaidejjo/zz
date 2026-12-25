@@ -1562,6 +1562,7 @@ pub const STD_MODULES: &[&str] = &[
     "csv",
     "property",
     "cell",
+    "iterators",
     "unix",
     "tls",
     "tls_listener",

@@ -1,0 +1,39 @@
+// Pure-ZZ zip — array-only iterator.
+// Module: std.iteritors (also served as std.vec for method dispatch).
+//
+// `range`/`len` remain Rust VM natives: `range()` constructs a `Range` value
+// (no range literal as a first-class value in pure-ZZ), and `len` dispatches
+// on the runtime type of a generic `T` (no type matching in pure-ZZ).
+// `map`/`filter` remain Rust VM natives (closure dispatch not available in pure-ZZ).
+//
+// NOTE: `zip` accepts `[T]` arrays only, not `Range` values. Unlike the old
+// Rust-native which used `value_to_items()` and accepted both arrays and
+// ranges, the pure-ZZ signature requires `[T]`. Callers with ranges must
+// collect them to an array first.
+//
+// NOTE: zip avoids calling `math.min` to keep the AOT compilation unit
+// self-contained (no cross-module symbol dependency). The min is inlined.
+
+import std.iterators
+import std.vec
+
+func iterators.zip<T, U>(a: [T], b: [U]) -> [(T, U)] {
+    result := []
+    na := len(a)
+    nb := len(b)
+    n := if na < nb {
+        na
+    } else {
+        nb
+    }
+    i := 0
+    while i < n {
+        result = vec.push(result, (a[i], b[i]))
+        i = i + 1
+    }
+    return result
+}
+
+func vec.zip<T, U>(a: [T], b: [U]) -> [(T, U)] {
+    return iterators.zip(a, b)
+}

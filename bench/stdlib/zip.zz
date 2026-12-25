@@ -1,0 +1,34 @@
+// Phase P1 baseline benchmark: std.iterators.zip over pairs of arrays of various sizes.
+// Usage: zz run bench/stdlib/zip.zz   (VM)
+//        zz build -p -o /tmp/zip_bench bench/stdlib/zip.zz && /tmp/zip_bench   (AOT)
+
+import std.time
+import std.vec
+
+func bench_zip(n: int) {
+    a := []
+    b := []
+    i := 0
+    while i < n {
+        a = vec.push(a, i)
+        b = vec.push(b, i * 3)
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    result := vec.zip(a, b)
+    t1 := time.now_ms()
+    total := 0
+    for pair in result {
+        match pair {
+            (x, y) => total = total + x + y
+        }
+    }
+    println("zip n={n}: {t1 - t0}ms result={total}")
+}
+
+func main() {
+    bench_zip(1000)
+    bench_zip(10000)
+    bench_zip(100000)
+    bench_zip(1000000)
+}

@@ -148,6 +148,13 @@ pub fn build() -> HashMap<String, FuncSig> {
     m.insert("println".into(), sig_t(vec![("v", t.clone())], Type::Unit));
     m.insert("input".into(), sig(vec![("prompt", Type::Str)], Type::Str));
 
+    // Raw error primitive for pure-ZZ assert bodies: raises the message
+    // verbatim (user-facing `fail` adds its own `fail: ` prefix).
+    m.insert(
+        "__zz_fail_raw".into(),
+        sig(vec![("msg", Type::Str)], Type::Unit),
+    );
+
     // Internal IO primitives — `__`-prefixed, NOT part of the public `std`
     // API. Raw, unbuffered byte access to stdout/stdin. The VM's bare
     // `print`/`println`/`input` Rust natives delegate to these; a future
@@ -246,18 +253,17 @@ pub fn build() -> HashMap<String, FuncSig> {
     m.insert(
         "std.vec.enumerate".into(),
         sig_t(
-            vec![("arr", iterable_t.clone())],
+            vec![("arr", Type::Array(Box::new(t.clone())))],
             Type::Array(Box::new(Type::Tuple(vec![Type::Int, t.clone()]))),
         ),
     );
     m.insert("std.vec.zip".into(), {
         let t2 = Type::Named("U".to_string());
-        let iterable_t2 = Type::Union(vec![
-            Type::Array(Box::new(t2.clone())),
-            Type::Range(Box::new(t2.clone())),
-        ]);
         sig_tu(
-            vec![("a", iterable_t.clone()), ("b", iterable_t2)],
+            vec![
+                ("a", Type::Array(Box::new(t.clone()))),
+                ("b", Type::Array(Box::new(t2.clone()))),
+            ],
             Type::Array(Box::new(Type::Tuple(vec![t.clone(), t2.clone()]))),
         )
     });
@@ -3774,13 +3780,19 @@ pub fn build() -> HashMap<String, FuncSig> {
         extern_c_symbol: None,
     };
     m.insert("std.test.assert_ne".into(), assert_ne_sig.clone());
+    // <T: Num, U: Num, V: Num> + runtime float() casts: mixed int|float
+    // per argument, matching the old Rust-native `to_float()` behavior.
     let approx_sig = FuncSig {
-        generics: Vec::new(),
-        bounds: Vec::new(),
+        generics: vec!["T".to_string(), "U".to_string(), "V".to_string()],
+        bounds: vec![
+            ("T".to_string(), vec![TraitBound::Num]),
+            ("U".to_string(), vec![TraitBound::Num]),
+            ("V".to_string(), vec![TraitBound::Num]),
+        ],
         params: vec![
-            ("left".to_string(), Type::Float),
-            ("right".to_string(), Type::Float),
-            ("epsilon".to_string(), Type::Float),
+            ("left".to_string(), Type::Named("T".to_string())),
+            ("right".to_string(), Type::Named("U".to_string())),
+            ("epsilon".to_string(), Type::Named("V".to_string())),
         ],
         has_default: vec![false, false, false],
         ret: Type::Unit,
@@ -3790,7 +3802,11 @@ pub fn build() -> HashMap<String, FuncSig> {
     };
     m.insert("std.test.assert_approx_eq".into(), approx_sig.clone());
     // ── std.test pro assertions (P1) ─────────────────────────────
-    // Top-level builtins available without import.
+    // One testing library: every assertion lives under `std.test.*`
+    // (PR #983 API). assert_eq/assert_gt/assert_lt/assert_snapshot stay
+    // Rust VM-native; assert_ne/assert_approx_eq/assert_contains/
+    // assert_starts_with/assert_ends_with/assert_len/assert_is_* are
+    // pure-ZZ (zz/test/). `assert` and `fail` remain bare builtins.
     let str_pair_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),

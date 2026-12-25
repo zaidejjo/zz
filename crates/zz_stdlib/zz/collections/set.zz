@@ -2,7 +2,18 @@
 // Module: std.set
 //
 // Sets are `[T]` arrays with uniqueness enforced by helpers.
-// O(n) membership; API stable for a future hashed native.
+//
+// Complexity (all O(n·m) for union/intersect/diff, O(n) for has/insert/remove):
+//   - set.has      : O(n)   linear scan
+//   - set.insert   : O(n)   has() scan + O(1) amortized push (self-reassignment reuses buffer)
+//   - set.remove   : O(n)   single pass with self-reassignment push
+//   - set.union    : O(n·m) for each v in b: set.insert does an O(n) has() scan
+//   - set.intersect: O(n·m) for each v in a: set.has(b, v) is an O(m) scan
+//   - set.diff     : O(n·m) for each v in a: set.has(b, v) is an O(m) scan
+//
+// These are intended for small compiler symbol tables (split large tables per
+// module). A future hashed-set native can replace the backing storage without
+// changing callers; the O(n·m) note is deliberately kept on each helper below.
 
 import std.set
 import std.vec
@@ -62,7 +73,9 @@ func set.remove_int(s: [int], x: int) -> [int] {
 func set.union(a: [str], b: [str]) -> [str] {
     out := a
     for v in b {
-        out = set.insert(out, v)
+        if set.has(out, v) == false {
+            out = vec.push(out, v)
+        }
     }
     return out
 }
@@ -70,7 +83,9 @@ func set.union(a: [str], b: [str]) -> [str] {
 func set.union_int(a: [int], b: [int]) -> [int] {
     out := a
     for v in b {
-        out = set.insert_int(out, v)
+        if set.has_int(out, v) == false {
+            out = vec.push(out, v)
+        }
     }
     return out
 }
