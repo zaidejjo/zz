@@ -5160,6 +5160,9 @@ impl Lowerer {
             let arg = &ordered_args[0];
             let emitted = self.emit_expr(arg, names, out);
             let boxed = box_scalar_operand(arg, names, &emitted);
+            // Box struct arguments to zz_value for the native call (structs
+            // are not boxed by box_scalar_operand).
+            let boxed = self.box_struct_operand(arg, boxed, &emitted, names, out);
             let native_name = if is_println {
                 "zz_io_println_one"
             } else {

@@ -1,8 +1,8 @@
 // Pure-ZZ 1-arg body for `println<T>(v: T)`. Bare-name calls with 0 or
 // >=2 args are expanded to `__zz_io_print_args(...)` at the call site
-// (VM, AOT, tree-walker) for variadic behavior. First-class references
-// (`let f := println`) bind to this 1-arg body only — `f("a","b")` is an
-// arity error. Use bare `println(...)` for variadic calls.
+// (VM, AOT, tree-walker) for variadic behavior. `println` is a taken name —
+// using it as a value (e.g. `f := println`) is a compile error (Z0002). Use
+// bare `println(...)` for variadic calls.
 func println<T>(v: T) {
     __zz_io_stdout_write(__zz_io_format(v))
     __zz_io_stdout_write("\n")

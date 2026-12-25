@@ -260,7 +260,6 @@ func b() -> int {
 /// listing "import hygiene" under `Style` (`crates/zz_diag_core/src/level.rs:16`).
 #[test]
 fn unused_import_suppressed_when_style_allow() {
-    use zz_checker::check_program_with_module_ns;
     use zz_diag_core::{LevelSet, LintGroup, LintLevel};
 
     let src = "import std.fs

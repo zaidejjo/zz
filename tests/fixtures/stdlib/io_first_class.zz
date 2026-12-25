@@ -1,4 +1,4 @@
 // features: print, string-literal
-// E2E: first-class print is 1-arg only (known limitation)
+// E2E: `print` is a taken name — using it as a value is a compile error
 f := print
 f("a", "b")

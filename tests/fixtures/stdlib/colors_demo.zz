@@ -16,11 +16,11 @@ println(colors.strip(colors.green("go")) == "go")
 println(colors.strip(colors.blue("sky")) == "sky")
 
 // ── pipeline form: piped value becomes first arg ──
-fail := "TEST FAIL" |> colors.red() |> colors.bold()
-println(fail)
+fail_msg := "TEST FAIL" |> colors.red() |> colors.bold()
+println(fail_msg)
 pass := "TEST PASS" |> colors.green() |> colors.bold()
 println(pass)
-println(colors.strip(fail) == "TEST FAIL")
+println(colors.strip(fail_msg) == "TEST FAIL")
 println(colors.strip(pass) == "TEST PASS")
 
 // ── styles print in color ──

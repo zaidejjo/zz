@@ -173,10 +173,34 @@ fn print_and_println_accept_zero_arguments() {
 
 #[test]
 fn local_print_binding_shadows_variadic_builtin() {
-    let r = check_src("func main() {\n    println := |x: int| x\n    println(2)\n}");
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "println".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![("v".to_string(), Type::Str)],
+            has_default: vec![],
+            ret: Type::Unit,
+        },
+    );
+    let r = check_src_with_funcs(
+        "func main() {\n    println := |x: int| x\n    println(2)\n}",
+        funcs,
+    );
     assert!(
-        !has_errors(&r),
-        "local println binding must keep normal call checking, got: {:?}",
+        has_errors(&r),
+        "local println binding must be rejected at declaration, got: {:?}",
+        r.errors
+    );
+    assert!(
+        r.errors
+            .iter()
+            .any(|e| e.message.contains("`println` is a builtin function")),
+        "expected builtin shadow error, got: {:?}",
         r.errors
     );
 }

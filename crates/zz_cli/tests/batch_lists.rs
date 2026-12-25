@@ -537,7 +537,7 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ),
     (
         "stdlib/io_first_class.zz",
-        "error fixture: first-class print is 1-arg only (known limitation)",
+        "error fixture: `print` is a taken name; using it as a value is an error",
     ),
     (
         "stdlib/io_std_spelling.zz",
