@@ -1740,6 +1740,7 @@ e2e_error_test!(e2e_err_suggest_member_typo, "suggest_member_typo.zz");
 e2e_error_test!(e2e_err_suggest_ambiguous, "suggest_ambiguous.zz");
 e2e_error_test!(e2e_err_suggest_far_away, "suggest_far_away.zz");
 e2e_error_test!(e2e_err_suggest_dotted_module, "suggest_dotted_module.zz");
+e2e_error_test!(e2e_err_std_test_builtin_hint, "std_test_builtin_hint.zz");
 e2e_error_test!(e2e_err_suggest_bare_chr, "suggest_bare_chr.zz");
 e2e_error_test!(e2e_err_suggest_field_typo, "suggest_field_typo.zz");
 e2e_error_test!(
