@@ -1291,6 +1291,24 @@ impl Lowerer {
                                         }
                                     }
                                 }
+                                // `float(X) ?? default` where X is scalar — the
+                                // int mirror: `zz_float_cast` always returns
+                                // `Some` for int/float inputs, so the fallback
+                                // is dead. Widens int to double; identity for
+                                // double.
+                                if (name == "float" || name == "std.float") && args.len() == 1 {
+                                    let t = scalar_operand_type(&args[0], names);
+                                    if matches!(t, Some("int64_t") | Some("double")) {
+                                        if let Some(c) = scalar_operand_c(&args[0], names) {
+                                            let c = if t == Some("int64_t") {
+                                                format!("(double)({c})")
+                                            } else {
+                                                c
+                                            };
+                                            return c;
+                                        }
+                                    }
+                                }
                             }
                         }
                         // Boxed fallback (statements were emitted above).

@@ -40,7 +40,7 @@ func math.mean_f(arr: [float]) -> Result<float, str> {
         return .err("mean: empty list")
     }
     match math.sum(arr) {
-        .some(s) => return .ok(s / float(vec.len(arr)).unwrap_or(0.0))
+        .some(s) => return .ok(s / (float(vec.len(arr)) ?? 0.0))
         .none => return .err("mean: empty list")
     }
 }

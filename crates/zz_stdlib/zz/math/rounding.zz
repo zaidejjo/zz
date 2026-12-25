@@ -14,7 +14,7 @@ func math.floor(v: float) -> int {
     n := int(v)
     match n {
         .some(i) => {
-            f := float(i).unwrap_or(0.0)
+            f := (float(i) ?? 0.0)
             return if v < 0.0 && v - f != 0.0 {
                 i - 1
             } else {
@@ -29,7 +29,7 @@ func math.ceil(v: float) -> int {
     n := int(v)
     match n {
         .some(i) => {
-            f := float(i).unwrap_or(0.0)
+            f := (float(i) ?? 0.0)
             return if v > 0.0 && v - f != 0.0 {
                 i + 1
             } else {
@@ -43,7 +43,7 @@ func math.ceil(v: float) -> int {
 func math.trunc(v: float) -> float {
     n := int(v)
     match n {
-        .some(i) => return float(i).unwrap_or(0.0)
+        .some(i) => return (float(i) ?? 0.0)
         .none => return 0.0
     }
 }
@@ -51,8 +51,8 @@ func math.trunc(v: float) -> float {
 func math.round(v: float) -> float {
     // round(x) = sign(x) * floor(abs(x) + 0.5)
     if v < 0.0 {
-        return -float(math.floor(-v + 0.5)).unwrap_or(0.0)
+        return -(float(math.floor(-v + 0.5)) ?? 0.0)
     } else {
-        return float(math.floor(v + 0.5)).unwrap_or(0.0)
+        return (float(math.floor(v + 0.5)) ?? 0.0)
     }
 }

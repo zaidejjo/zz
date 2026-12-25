@@ -278,6 +278,11 @@ pub(crate) fn conv_int(
         .first()
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument for int", span))?;
+    // Scalar fast path: no C-ABI round trip for int/float args (the
+    // infallible conversions). Strings keep the C twin's parse.
+    if let Some(r) = v.fast_int_cast() {
+        return Ok(r);
+    }
     let mut err: c_int = 0;
     let cv = unsafe { zz_int_cast(value_to_cvalue(&v), &mut err) };
     if err != 0 {
@@ -310,6 +315,11 @@ pub(crate) fn conv_float(
         .first()
         .cloned()
         .ok_or_else(|| EvalError::new("missing argument for float", span))?;
+    // Scalar fast path: no C-ABI round trip for int/float args (the
+    // infallible conversions). Strings keep the C twin's strtod parse.
+    if let Some(r) = v.fast_float_cast() {
+        return Ok(r);
+    }
     let mut err: c_int = 0;
     let cv = unsafe { zz_float_cast(value_to_cvalue(&v), &mut err) };
     if err != 0 {

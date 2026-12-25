@@ -105,7 +105,7 @@ func math.factorial_f(n: int) -> float {
     result := 1.0
     i := 2
     while i <= n {
-        result = result * float(i).unwrap_or(0.0)
+        result = result * (float(i) ?? 0.0)
         i = i + 1
     }
     return result
