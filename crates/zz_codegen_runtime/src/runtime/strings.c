@@ -395,6 +395,32 @@ void zz_str_append_mut_lit(zz_value *a, const char *lit, size_t lit_len) {
     zz_str_ptr(s)[need] = '\0';
 }
 
+// In-place prepend of a C literal to a mutable string: memmove existing
+// content right by lit_len, copy lit to the front. Still O(n) per call
+// (memmove), but avoids the allocation+clone of zz_binop_cat(literal, a).
+void zz_str_prepend_mut_lit(zz_value *a, const char *lit, size_t lit_len) {
+    if (a->tag != ZZ_MUTABLE_STR) return;
+    zz_str *s = a->s;
+    size_t la = s->len;
+    size_t need = la + lit_len;
+    if (s->cap < need) {
+        s = str_grow(s, need);
+        a->s = s;
+    }
+    char *p = zz_str_ptr(s);
+    memmove(p + lit_len, p, la);
+    memcpy(p, lit, lit_len);
+    s->len = need;
+    p[need] = '\0';
+}
+
+// In-place prepend of a zz_value string to a mutable string.
+void zz_str_prepend_mut_str(zz_value *a, zz_value b) {
+    if (a->tag != ZZ_MUTABLE_STR || b.tag != ZZ_STR) return;
+    zz_str_prepend_mut_lit(a, zz_str_ptr(b.s), b.s->len);
+    zz_release(&b);
+}
+
 // Freeze a mutable string to an immutable ZZ_STR. If the mutable string
 // is exclusively owned (refs==1, mutable==1), flip the tag in place.
 // Otherwise (shared — should not happen for well-formed programs), copy.

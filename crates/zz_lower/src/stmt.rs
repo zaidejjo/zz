@@ -2431,7 +2431,39 @@ impl Lowerer {
         if terms.len() < 2 {
             return false;
         }
-        // Leftmost leaf must be the target itself.
+        // Prepend: `s = "lit" + s` — literal on left, target on right.
+        // Uses zz_str_prepend_mut_lit (memmove + copy) instead of
+        // zz_binop_cat(lit, s) which allocates a fresh buffer per iteration
+        // because the interned literal can't mutate in place.
+        if terms.len() >= 2
+            && matches!(terms[0], Expr::Str { .. })
+            && matches!(terms.last(), Some(Expr::Ident { name, .. }) if name == tname)
+        {
+            let mut lit_parts = String::new();
+            for term in &terms[..terms.len() - 1] {
+                if let Expr::Str { value: lit, .. } = term {
+                    lit_parts.push_str(lit);
+                } else {
+                    return false; // non-literal in prepend position
+                }
+            }
+            let lit_c = Self::emit_str_literal_plain(&lit_parts);
+            let lit_text = extract_c_literal(&lit_c).to_string();
+            let lit_len = lit_parts.len();
+            let inline = self.loop_depth.get() >= 1;
+            if inline {
+                Self::emit_ensure_mutable(out, &cid);
+            }
+            out.push_str(&format!(
+                "    zz_str_prepend_mut_lit(&{cid}, {}, {});\n",
+                lit_text, lit_len
+            ));
+            if inline {
+                out.push_str(&format!("    {cid} = zz_str_freeze({cid});\n"));
+            }
+            return true;
+        }
+        // Leftmost leaf must be the target itself (append: `s = s + rhs`)
         match terms[0] {
             Expr::Ident { name, .. } if name == tname => {}
             _ => return false,

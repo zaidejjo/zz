@@ -333,7 +333,7 @@ fn emit_const(v: &ConstValue) -> String {
 }
 
 /// C-escape a string for embedding in a `zz_str_static("...")` literal.
-fn c_escape_str(s: &str) -> String {
+pub(crate) fn c_escape_str(s: &str) -> String {
     let mut o = String::from("\"");
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
