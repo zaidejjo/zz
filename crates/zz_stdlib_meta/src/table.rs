@@ -3761,7 +3761,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_eq".into(), assert_eq_sig.clone());
+    m.insert("std.test.assert_eq".into(), assert_eq_sig.clone());
     let assert_ne_sig = FuncSig {
         generics: vec!["T".to_string()],
         bounds: Vec::new(),
@@ -3775,7 +3775,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_ne".into(), assert_ne_sig.clone());
+    m.insert("std.test.assert_ne".into(), assert_ne_sig.clone());
     let approx_sig = FuncSig {
         generics: Vec::new(),
         bounds: Vec::new(),
@@ -3790,7 +3790,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_approx_eq".into(), approx_sig.clone());
+    m.insert("std.test.assert_approx_eq".into(), approx_sig.clone());
     // ── std.test pro assertions (P1) ─────────────────────────────
     // Top-level builtins available without import.
     let str_pair_sig = FuncSig {
@@ -3834,11 +3834,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_contains".into(), str_pair_sig.clone());
     m.insert("std.test.assert_contains".into(), str_pair_sig.clone());
-    m.insert("assert_starts_with".into(), starts_sig.clone());
     m.insert("std.test.assert_starts_with".into(), starts_sig.clone());
-    m.insert("assert_ends_with".into(), ends_sig.clone());
     m.insert("std.test.assert_ends_with".into(), ends_sig.clone());
     // assert_len accepts any value (array/str/dict/bytes); runtime validates.
     // Generic `T` keeps the checker permissive, mirrors `len`.
@@ -3855,7 +3852,6 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_len".into(), len_sig.clone());
     m.insert("std.test.assert_len".into(), len_sig.clone());
     // Numeric comparisons accept int|float (mixed ok); runtime uses to_float.
     let cmp_sig = FuncSig {
@@ -3871,9 +3867,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_gt".into(), cmp_sig.clone());
     m.insert("std.test.assert_gt".into(), cmp_sig.clone());
-    m.insert("assert_lt".into(), cmp_sig.clone());
     m.insert("std.test.assert_lt".into(), cmp_sig.clone());
     let opt_t = Type::Named("T".to_string());
     let is_some_sig = FuncSig {
@@ -3886,9 +3880,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_is_some".into(), is_some_sig.clone());
     m.insert("std.test.assert_is_some".into(), is_some_sig.clone());
-    m.insert("assert_is_none".into(), is_some_sig.clone());
     m.insert("std.test.assert_is_none".into(), is_some_sig.clone());
     let res_t = Type::Named("T".to_string());
     let res_e = Type::Named("E".to_string());
@@ -3905,9 +3897,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         readonly: false,
         extern_c_symbol: None,
     };
-    m.insert("assert_is_ok".into(), is_ok_sig.clone());
     m.insert("std.test.assert_is_ok".into(), is_ok_sig.clone());
-    m.insert("assert_is_err".into(), is_ok_sig.clone());
     m.insert("std.test.assert_is_err".into(), is_ok_sig.clone());
     // ── std.test pro helpers (P2) ──────────────────────────────
     // `std.test.*` canonical spellings (lockstep with `natives/test_helpers`,
