@@ -261,7 +261,7 @@ const PROGRAM_DEPS: &[&[usize]] = &[
     &[],   // 32 assert_len.zz (calls `len` native only)
     &[],   // 33 assert_is.zz (calls `fail` native only)
     &[],   // 34 iterators/enumerate.zz (calls natives only: vec.push)
-    &[1],  // 35 iterators.zip.zz (calls math.min in math/scalar.zz)
+    &[],   // 35 iterators.zip.zz (calls natives only: vec.push, len)
 ];
 
 /// Programs defining bare baseline builtins (`print`/`println`/`input`).
@@ -971,22 +971,22 @@ mod tests {
         let only_str = super::stdlib_program_closure(&["str".to_string()]);
         // str helpers live in str/mod.zz (0) and bytes/mod.zz (20); the
         // always-loaded bare builtins (io 23..=27, assert 28, iterators 34, 35)
-        // ride along; zip (35) pulls in math/scalar.zz (1) via math.min.
+        // ride along. zip no longer pulls in math/scalar.zz.
         assert_eq!(
             only_str,
-            vec![0, 1, 20, 23, 24, 25, 26, 27, 28, 34, 35],
+            vec![0, 20, 23, 24, 25, 26, 27, 28, 34, 35],
             "str closure, got {only_str:?}"
         );
         let none = super::stdlib_program_closure(&["sqlz".to_string()]);
         assert_eq!(
             none,
-            vec![1, 23, 24, 25, 26, 27, 28, 34, 35],
+            vec![23, 24, 25, 26, 27, 28, 34, 35],
             "native-only modules still need the bare builtins"
         );
         let empty = super::stdlib_program_closure(&[]);
         assert_eq!(
             empty,
-            vec![1, 23, 24, 25, 26, 27, 28, 34, 35],
+            vec![23, 24, 25, 26, 27, 28, 34, 35],
             "import-free programs still need the bare builtins"
         );
     }
