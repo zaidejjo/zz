@@ -1,5 +1,6 @@
 // features: assert, bool-logic, comparison, func-call, if-else, print, string-literal, zz-test
 // E2E: should_panic catches expected failures
+import std.test
 
 func risky(n: int) -> int {
     if n < 0 {
@@ -8,14 +9,14 @@ func risky(n: int) -> int {
     return n
 }
 
-@test(should_panic = true)
+@test(should_panic: true)
 func test_negative_panics() {
     risky(-1)
 }
 
 @test
 func test_positive_works() {
-    assert_eq(risky(5), 5)
+    test.assert_eq(risky(5), 5)
 }
 
 println("test_framework_ok")

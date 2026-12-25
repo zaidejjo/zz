@@ -11,9 +11,9 @@ func main() {
     }
     assert(fs.exists(d))
     f := "{d}/hello.txt"
-    assert_is_ok(fs.write(f, "hi"))
+    test.assert_is_ok(fs.write(f, "hi"))
     assert(fs.exists(f))
-    assert_is_ok(fs.remove_dir_all(d))
+    test.assert_is_ok(fs.remove_dir_all(d))
     assert(!fs.exists(d))
     // bare spellings
     d2 := ""
@@ -22,20 +22,20 @@ func main() {
         .err(_) => fail("temp_dir failed")
     }
     assert(fs.exists(d2))
-    assert_is_ok(fs.remove_dir_all(d2))
+    test.assert_is_ok(fs.remove_dir_all(d2))
     p := 0
     match std.test.free_port() {
         .ok(v) => p = v
         .err(_) => fail("free_port failed")
     }
-    assert_gt(p, 0)
-    assert_lt(p, 65536)
+    test.assert_gt(p, 0)
+    test.assert_lt(p, 65536)
     p2 := 0
     match std.test.free_port() {
         .ok(v) => p2 = v
         .err(_) => fail("free_port failed")
     }
-    assert_gt(p2, 0)
-    assert_lt(p2, 65536)
+    test.assert_gt(p2, 0)
+    test.assert_lt(p2, 65536)
     println("test_helpers_ok")
 }
