@@ -2,19 +2,16 @@
 // Module: std.assert
 //
 // `len` is a bare builtin (generic over any type); the runtime rejects
-// non-measurable values with its own error, mirroring the old Rust path.
-//
-// NOTE: the error message for unmeasurable types now comes from `len`
-// ("len expects array, tuple, bytes, string, dict, or range, found ...")
-// rather than the old Rust-native "`assert_len` expects array/str/dict/bytes,
-// found ...". Code that pattern-matches on the old message will break.
+// non-measurable values with its own error ("len expects array, tuple,
+// bytes, string, dict, or range, found ...") — that message differs from
+// the old Rust-native wording but is shared by VM and AOT.
 
 func assert.assert_len<T>(val: T, n: int) {
     if n < 0 {
-        fail("assert_len expects n >= 0")
+        __zz_fail_raw("assert_len expects n >= 0")
     }
     got := len(val)
     if got != n {
-        fail("Assertion Failed: Expected length {n}, got {got}")
+        __zz_fail_raw("Assertion Failed: Expected length {n}, got {got}")
     }
 }

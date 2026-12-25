@@ -18,6 +18,8 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         // `fail` stays a Rust VM native with a C twin (called from pure-ZZ
         // `assert`, so it must remain resolvable in both engines).
         "fail" => Some("zz_fail"),
+        // Raw error primitive for pure-ZZ assert bodies (no `fail: ` prefix).
+        "__zz_fail_raw" => Some("zz_fail_raw"),
         // `assert_eq`/`assert_gt`/`assert_lt`/`assert_snapshot` stay Rust VM
         // natives (VM-only tier: structural diffing, mixed numeric comparison,
         // file I/O). No C twin — they are not resolvable from AOT.

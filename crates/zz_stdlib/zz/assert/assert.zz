@@ -1,17 +1,13 @@
 // Pure-ZZ assert — `assert(cond: bool)`.
 // Module: std.assert (bare builtin `assert`, no import required).
 //
-// The `fail` builtin is the error primitive and stays a Rust VM native;
-// every other assert function below calls `fail` to surface failures,
-// so VM and AOT share one body with zero divergence.
-//
-// NOTE: error messages are prefixed with "fail: " because assert delegates
-// to `fail()`, which renders as "fail: <msg>". This differs from the old
-// Rust-native assert, which produced "Assertion failed: <msg>" directly.
-// Both VM and AOT share this format.
+// Assert bodies signal failures via the internal `__zz_fail_raw` primitive,
+// which raises the message verbatim (`error: <msg>`), matching the old
+// Rust-native assert output. User-facing `fail()` keeps its own
+// `fail: ` prefix; VM and AOT share one body with zero divergence.
 
 func assert(cond: bool) {
     if !cond {
-        fail("Assertion failed: expected true")
+        __zz_fail_raw("Assertion failed: expected true")
     }
 }

@@ -184,6 +184,15 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: assert::fail_fn,
         },
     );
+    // Internal error primitive for the pure-ZZ assert bodies: raises the
+    // message verbatim (no `fail: ` prefix). C twin: zz_fail_raw.
+    m.insert(
+        "__zz_fail_raw".into(),
+        NativeEntry {
+            arity: 1,
+            f: assert::fail_raw_fn,
+        },
+    );
 
     // Range and iterator builtins
     m.insert(
@@ -2383,7 +2392,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        417,
+        418,
         "natives registry count drifted; update this assertion"
     );
 

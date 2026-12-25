@@ -148,6 +148,12 @@ pub fn build() -> HashMap<String, FuncSig> {
     m.insert("println".into(), sig_t(vec![("v", t.clone())], Type::Unit));
     m.insert("input".into(), sig(vec![("prompt", Type::Str)], Type::Str));
     m.insert("read_line".into(), sig(vec![], Type::Str));
+    // Raw error primitive for pure-ZZ assert bodies: raises the message
+    // verbatim (user-facing `fail` adds its own `fail: ` prefix).
+    m.insert(
+        "__zz_fail_raw".into(),
+        sig(vec![("msg", Type::Str)], Type::Unit),
+    );
 
     // Internal IO primitives — `__`-prefixed, NOT part of the public `std`
     // API. Raw, unbuffered byte access to stdout/stdin. The VM's bare

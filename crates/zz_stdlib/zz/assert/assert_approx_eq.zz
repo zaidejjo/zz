@@ -11,13 +11,13 @@ func assert.assert_approx_eq<T: Num, U: Num, V: Num>(left: T, right: U, epsilon:
     r := float(right)
     e := float(epsilon)
     if e < 0.0 {
-        fail("assert_approx_eq epsilon must be >= 0")
+        __zz_fail_raw("assert_approx_eq epsilon must be >= 0")
     }
     diff := l - r
     if diff < 0.0 {
         diff = -diff
     }
     if diff > e {
-        fail("Assertion Failed: Expected approx equality within epsilon {e}\n- Left:  {l}\n+ Right: {r}\n  Diff: {diff} > epsilon")
+        __zz_fail_raw("Assertion Failed: Expected approx equality within epsilon {e}\n- Left:  {l}\n+ Right: {r}\n  Diff: {diff} > epsilon")
     }
 }

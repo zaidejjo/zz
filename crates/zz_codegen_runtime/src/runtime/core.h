@@ -1488,6 +1488,7 @@ zz_value zz_assert_eq(zz_value a, zz_value b, int *err);
 zz_value zz_assert_ne(zz_value a, zz_value b, int *err);
 zz_value zz_assert_approx_eq(zz_value a, zz_value b, zz_value eps, int *err);
 zz_value zz_fail(zz_value v, int *err);
+zz_value zz_fail_raw(zz_value v, int *err);
 zz_value zz_assert_contains(zz_value hay, zz_value needle, int *err);
 zz_value zz_assert_starts_with(zz_value s, zz_value prefix, int *err);
 zz_value zz_assert_ends_with(zz_value s, zz_value suffix, int *err);

@@ -4,28 +4,32 @@
 
 func assert.assert_is_some<T>(option: Option<T>) {
     match option {
-        .some(_) => {}
-        .none => fail("Assertion Failed: Expected Some, got none")
+        .some(_) => {
+        }
+        .none => __zz_fail_raw("Assertion Failed: Expected Some, got none")
     }
 }
 
 func assert.assert_is_none<T>(option: Option<T>) {
     match option {
-        .none => {}
-        .some(_) => fail("Assertion Failed: Expected none, got {option}")
+        .none => {
+        }
+        .some(_) => __zz_fail_raw("Assertion Failed: Expected none, got {option}")
     }
 }
 
 func assert.assert_is_ok<T, E>(result: Result<T, E>) {
     match result {
-        .ok(_) => {}
-        .err(_) => fail("Assertion Failed: Expected ok, got {result}")
+        .ok(_) => {
+        }
+        .err(_) => __zz_fail_raw("Assertion Failed: Expected ok, got {result}")
     }
 }
 
 func assert.assert_is_err<T, E>(result: Result<T, E>) {
     match result {
-        .err(_) => {}
-        .ok(_) => fail("Assertion Failed: Expected err, got {result}")
+        .err(_) => {
+        }
+        .ok(_) => __zz_fail_raw("Assertion Failed: Expected err, got {result}")
     }
 }

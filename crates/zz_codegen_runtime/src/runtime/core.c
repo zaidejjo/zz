@@ -1092,6 +1092,24 @@ zz_value zz_fail(zz_value v, int *err) {
     exit(1);
 }
 
+// Raw failure for the pure-ZZ assert bodies: message verbatim, no
+// `fail: ` prefix (VM: `EvalError::new(msg)`). Same task/top-level split
+// as zz_fail: inside a task the join sees `.err(<msg>)` raw, top-level
+// prints `error: <msg>` and exits 1.
+zz_value zz_fail_raw(zz_value v, int *err) {
+    (void)err;
+    char *s = zz_value_to_string(&v);
+    if (zz_current_task) {
+        zz_value err_val = zz_variant_err(zz_str_new(s, strlen(s)));
+        free(s);
+        return err_val;
+    }
+    fprintf(stderr, "error: %s\n", s);
+    fflush(stderr);
+    free(s);
+    exit(1);
+}
+
 // ---- std.test pro assertions (P1) --------------------------------------
 // Byte-identical semantics + messages to `natives/assert`. All failures
 // print `error:` prefix + exit 1 (VM raises EvalError rendered the same).

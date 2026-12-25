@@ -7,12 +7,15 @@
 //!   `assert_is_ok`, `assert_is_err`. Bodies live under
 //!   `crates/zz_stdlib/zz/assert/` and are registered in `inventory.rs` PURE_ZZ.
 //! - Rust VM-native (stay here): `fail` (needs the `EvalError` primitive;
-//!   it *is* the error mechanism, so it cannot be implemented in pure-ZZ),
-//!   `assert_eq` (structural diffing via Myers algorithm — no pure-ZZ
-//!   equivalent of `Value` introspection), `assert_snapshot` (file-backed
-//!   golden values with name-traversal validation — simpler and safer in
-//!   Rust), `assert_gt`/`assert_lt` (mixed int|float comparison via
-//!   `to_float`, no cross-type numeric bound expressible in pure-ZZ yet).
+//!   it *is* the error mechanism, so it cannot be implemented in pure-ZZ)
+//!   and `__zz_fail_raw` (same, but raises the message verbatim — the
+//!   pure-ZZ assert bodies call it so their failure output has no
+//!   `fail: ` prefix), `assert_eq` (structural diffing via Myers
+//!   algorithm — no pure-ZZ equivalent of `Value` introspection),
+//!   `assert_snapshot` (file-backed golden values with name-traversal
+//!   validation — simpler and safer in Rust), `assert_gt`/`assert_lt`
+//!   (mixed int|float comparison via `to_float`, no cross-type numeric
+//!   bound expressible in pure-ZZ yet).
 //!
 //! Structural diffing is rendered into the `EvalError` message so both
 //! `zz run` and the `zz test` harness surface a human-readable failure
@@ -290,6 +293,20 @@ pub(crate) fn fail_fn(
         expect_str_arg(args, 0, "fail", span)?
     };
     Err(EvalError::new(format!("fail: {msg}"), span))
+}
+
+/// `__zz_fail_raw(msg)` — raise `msg` verbatim, without the user-facing
+/// `fail: ` prefix. Internal primitive for the pure-ZZ assert bodies so
+/// their failure messages match the old Rust-native assert output
+/// (`error: <msg>`); user-facing `fail()` keeps its prefix. C twin:
+/// `zz_fail_raw` (same task/top-level split as `zz_fail`).
+pub(crate) fn fail_raw_fn(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let msg = expect_str_arg(args, 0, "__zz_fail_raw", span)?;
+    Err(EvalError::new(msg, span))
 }
 
 // ── std.test pro assertions (P1) ────────────────────────────────────

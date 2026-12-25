@@ -5,18 +5,18 @@ import std.str
 
 func assert.assert_contains(haystack: str, needle: str) {
     if str.contains(haystack, needle) == false {
-        fail("Assertion Failed: Expected \"{haystack}\" to contain \"{needle}\"")
+        __zz_fail_raw("Assertion Failed: Expected \"{haystack}\" to contain \"{needle}\"")
     }
 }
 
 func assert.assert_starts_with(s: str, prefix: str) {
     if str.starts_with(s, prefix) == false {
-        fail("Assertion Failed: Expected \"{s}\" to start with \"{prefix}\"")
+        __zz_fail_raw("Assertion Failed: Expected \"{s}\" to start with \"{prefix}\"")
     }
 }
 
 func assert.assert_ends_with(s: str, suffix: str) {
     if str.ends_with(s, suffix) == false {
-        fail("Assertion Failed: Expected \"{s}\" to end with \"{suffix}\"")
+        __zz_fail_raw("Assertion Failed: Expected \"{s}\" to end with \"{suffix}\"")
     }
 }
