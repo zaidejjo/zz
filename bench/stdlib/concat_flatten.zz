@@ -1,0 +1,87 @@
+// Phase P1 baseline benchmark: std.vec.concat, std.vec.flatten, std.vec.fold, std.vec.sum.
+// Usage: zz run bench/stdlib/concat_flatten.zz   (VM)
+//        zz build -p -o /tmp/concat_flatten_bench bench/stdlib/concat_flatten.zz && /tmp/concat_flatten_bench   (AOT)
+
+import std.time
+import std.vec
+
+func bench_concat(n: int) {
+    a := []
+    b := []
+    i := 0
+    while i < n {
+        a = vec.push(a, i)
+        b = vec.push(b, i + 1000)
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    result := vec.concat(a, b)
+    t1 := time.now_ms()
+    total := 0
+    j := 0
+    m := vec.len(result)
+    while j < m {
+        total = total + result[j]
+        j = j + 1
+    }
+    println("concat n={n}: {t1 - t0}ms result={total}")
+}
+
+func bench_flatten(n: int) {
+    arr := [[]]
+    i := 0
+    while i < n {
+        sub := []
+        j := 0
+        while j < 10 {
+            sub = vec.push(sub, i * 10 + j)
+            j = j + 1
+        }
+        arr = vec.push(arr, sub)
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    result := vec.flatten(arr)
+    t1 := time.now_ms()
+    total := 0
+    k := 0
+    m := vec.len(result)
+    while k < m {
+        total = total + result[k]
+        k = k + 1
+    }
+    println("flatten n={n}: {t1 - t0}ms result={total}")
+}
+
+func bench_fold(n: int) {
+    arr := []
+    i := 0
+    while i < n {
+        arr = vec.push(arr, i)
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    result := vec.fold(arr, 0)
+    t1 := time.now_ms()
+    println("fold n={n}: {t1 - t0}ms result={result}")
+}
+
+func bench_sum(n: int) {
+    arr := []
+    i := 0
+    while i < n {
+        arr = vec.push(arr, i)
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    result := vec.sum(arr)
+    t1 := time.now_ms()
+    println("sum n={n}: {t1 - t0}ms result={result}")
+}
+
+func main() {
+    bench_concat(100000)
+    bench_flatten(100000)
+    bench_fold(1000000)
+    bench_sum(1000000)
+}

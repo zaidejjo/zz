@@ -1,0 +1,32 @@
+// Phase P1 baseline benchmark: std.iterators.enumerate over arrays of various sizes.
+// Usage: zz run bench/stdlib/enumerate.zz   (VM)
+//        zz build -p -o /tmp/enumerate_bench bench/stdlib/enumerate.zz && /tmp/enumerate_bench   (AOT)
+
+import std.time
+import std.vec
+
+func bench_enumerate(n: int) {
+    arr := []
+    i := 0
+    while i < n {
+        arr = vec.push(arr, i * 2)
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    result := vec.enumerate(arr)
+    t1 := time.now_ms()
+    total := 0
+    for pair in result {
+        match pair {
+            (idx, val) => total = total + idx + val
+        }
+    }
+    println("enumerate n={n}: {t1 - t0}ms result={total}")
+}
+
+func main() {
+    bench_enumerate(1000)
+    bench_enumerate(10000)
+    bench_enumerate(100000)
+    bench_enumerate(1000000)
+}

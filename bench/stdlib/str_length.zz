@@ -1,0 +1,50 @@
+// Phase P1 baseline benchmark: str.length on ASCII vs non-ASCII/unicode strings.
+// Usage: zz run bench/stdlib/str_length.zz   (VM)
+//        zz build -p -o /tmp/str_length_bench bench/stdlib/str_length.zz && /tmp/str_length_bench   (AOT)
+
+import std.str
+import std.time
+
+func bench_length_ascii(n: int) {
+    s := ""
+    i := 0
+    while i < n {
+        s = s + "a"
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    m := 0
+    j := 0
+    while j < 1000 {
+        m = m + str.length(s)
+        j = j + 1
+    }
+    t1 := time.now_ms()
+    println("length_ascii n={n}: {t1 - t0}ms result={m}")
+}
+
+func bench_length_unicode(n: int) {
+    // non-ASCII: multi-byte UTF-8 chars (emoji / accented)
+    s := ""
+    i := 0
+    while i < n {
+        s = s + "é"
+        i = i + 1
+    }
+    t0 := time.now_ms()
+    m := 0
+    j := 0
+    while j < 1000 {
+        m = m + str.length(s)
+        j = j + 1
+    }
+    t1 := time.now_ms()
+    println("length_unicode n={n}: {t1 - t0}ms result={m}")
+}
+
+func main() {
+    bench_length_ascii(100000)
+    bench_length_unicode(100000)
+    bench_length_ascii(1000000)
+    bench_length_unicode(1000000)
+}

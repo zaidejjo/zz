@@ -13,6 +13,13 @@ import std.vec
 // Performance notes:
 //   - str.repeat uses doubling strategy: O(n log n) instead of O(n^2).
 //   - str.pad_left/right build padding once, concat once: O(k) not O(k^2).
+//
+// str.length cost:
+//   - ASCII-only strings: O(1) byte-length (the runtime stores byte length).
+//   - Non-ASCII / unicode strings: O(n) — `chars().count()` must walk the
+//     UTF-8 bytes to count code points (P1 baseline: unicode 100K chars took
+//     6819 ms vs ASCII 467 ms, ~14x slower). Do not call str.length in hot
+//     loops over non-ASCII input; cache the result if reused.
 
 // ── Repetition ───────────────────────────────────────────────────────────
 
