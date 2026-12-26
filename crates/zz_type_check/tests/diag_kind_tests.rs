@@ -460,6 +460,7 @@ func f() -> int { return 0 }
         levels.set(*group, LintLevel::Warn);
         let config = CheckerConfig {
             warn_dead_suppression: true,
+            needs_span_types: false,
         };
         let (r, _) = check_program_with_module_ns_typed(
             &parsed.program,
@@ -621,6 +622,7 @@ func main() -> int { return 0 }
     levels.set(LintGroup::Unused, LintLevel::Warn);
     let config = CheckerConfig {
         warn_dead_suppression: true,
+        needs_span_types: false,
     };
     let (r, _) = check_program_with_module_ns_typed(
         &parsed.program,
@@ -675,6 +677,7 @@ func main() -> int {
     levels.set(LintGroup::Unused, LintLevel::Warn);
     let config = CheckerConfig {
         warn_dead_suppression: true,
+        needs_span_types: false,
     };
     let (r, _) = check_program_with_module_ns_typed(
         &parsed.program,
@@ -722,6 +725,7 @@ func main() -> int {
     levels.set(LintGroup::Unused, LintLevel::Warn);
     let config = CheckerConfig {
         warn_dead_suppression: true,
+        needs_span_types: false,
     };
     let (r, _) = check_program_with_module_ns_typed(
         &parsed.program,

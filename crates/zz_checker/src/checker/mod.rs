@@ -116,7 +116,10 @@ pub fn check_program_typed(
         "",
         parse_errors,
         LevelSet::default(),
-        CheckerConfig::default(),
+        CheckerConfig {
+            needs_span_types: true,
+            ..Default::default()
+        },
     );
     (out.result, out.span_types)
 }
@@ -241,6 +244,7 @@ fn check_program_impl(
     );
     checker.levels = levels;
     checker.config = config;
+    checker.needs_span_types = config.needs_span_types;
     // Seed parse/lex errors so the checker can suppress spurious follow-on
     // warnings (e.g. unused variable on a declaration whose initializer had
     // a lex error like `f := 3.`).

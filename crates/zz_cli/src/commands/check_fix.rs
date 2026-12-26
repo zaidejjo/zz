@@ -147,6 +147,9 @@ pub(crate) fn check_cmd(rest: &[String]) -> ExitCode {
     let interactive = has_fix && has_interactive && !has_hard;
     let config = CheckerConfig {
         warn_dead_suppression,
+        // `zz check` (VM/frontend) does not consume `span_types`, so skip the
+        // per-expression HashMap insert + clone that populates it.
+        needs_span_types: false,
     };
     if watch_flags.watch {
         if let Err(msg) = crate::watch::check_watch(
