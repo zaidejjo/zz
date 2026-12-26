@@ -291,7 +291,7 @@ pub(crate) fn build_cmd(args: &[String]) -> Result<(), String> {
     // `build_release` probes the build cache first and short-circuits on a
     // hit (no frontend, no `[1/5]`), and otherwise runs the full pipeline
     // through `rel.observer` (`progress`) so all five steps render.
-    let dest = zz_build::build_release(p, mode, &rel).map_err(|e| e.to_string())?;
+    let dest = zz_build::build_release(p, mode, &rel, None).map_err(|e| e.to_string())?;
     let meta = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     // A cache short-circuit never ran the pipeline: close step 5
     // explicitly so the output still names the published binary.
@@ -343,7 +343,7 @@ fn build_full_with_training(
         ..rel.clone()
     };
     crate::ui::step(1, 4, "Instrumented build");
-    let instrumented = zz_build::build_release(p, BuildMode::Pgo, &pgo_rel)?;
+    let instrumented = zz_build::build_release(p, BuildMode::Pgo, &pgo_rel, None)?;
     crate::ui::ok("instrumented build done");
 
     crate::ui::step(2, 4, "Training run");
@@ -403,7 +403,7 @@ fn build_full_with_training(
     }
 
     crate::ui::step(4, 4, "Optimized build (full LTO + PGO)");
-    let dest = match zz_build::build_release(p, BuildMode::FullPgo, &pgo_rel) {
+    let dest = match zz_build::build_release(p, BuildMode::FullPgo, &pgo_rel, None) {
         Ok(dest) => {
             let meta = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
             progress.after_cache_hit(&dest, meta);
@@ -453,7 +453,7 @@ fn build_optimize_max(path: &str, rel: &zz_build::ReleaseOptions) -> Result<(), 
         ..rel.clone()
     };
     crate::ui::step(1, 4, "Instrumented build");
-    let instrumented = zz_build::build_release(p, BuildMode::Pgo, &pgo_rel)?;
+    let instrumented = zz_build::build_release(p, BuildMode::Pgo, &pgo_rel, None)?;
     crate::ui::ok("instrumented build done");
 
     crate::ui::step(2, 4, "Training run");
@@ -520,7 +520,7 @@ fn build_optimize_max(path: &str, rel: &zz_build::ReleaseOptions) -> Result<(), 
     // uses -fprofile-use=<path> instead of -fprofile-use (which looks for
     // default.profdata in clang's CWD).
     env::set_var("ZZ_PGO_PROFILE", &profdata);
-    let dest = match zz_build::build_release(p, BuildMode::OptimizeMax, &pgo_rel) {
+    let dest = match zz_build::build_release(p, BuildMode::OptimizeMax, &pgo_rel, None) {
         Ok(dest) => {
             let meta = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
             progress.after_cache_hit(&dest, meta);
@@ -591,7 +591,7 @@ pub(crate) fn profile_cmd(args: &[String]) -> Result<(), String> {
         ..rel.clone()
     };
     crate::ui::step(1, 4, "Instrumented build");
-    let instrumented = zz_build::build_release(p, BuildMode::Pgo, &pgo_rel)?;
+    let instrumented = zz_build::build_release(p, BuildMode::Pgo, &pgo_rel, None)?;
     crate::ui::ok("instrumented build done");
 
     crate::ui::step(2, 4, "Training run");
@@ -651,7 +651,7 @@ pub(crate) fn profile_cmd(args: &[String]) -> Result<(), String> {
     }
 
     crate::ui::step(4, 4, "Optimized build");
-    let dest = match zz_build::build_release(p, BuildMode::PgoUse, &pgo_rel) {
+    let dest = match zz_build::build_release(p, BuildMode::PgoUse, &pgo_rel, None) {
         Ok(dest) => {
             let meta = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
             progress.after_cache_hit(&dest, meta);

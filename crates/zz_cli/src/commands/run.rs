@@ -490,6 +490,7 @@ fn meta_from_prep(prep: &PreparedRun) -> RunMeta {
         stdlib_modules: prep.stdlib_modules.clone(),
         stdlib_selectives: prep.stdlib_selectives.clone(),
         stdlib_wildcards: prep.stdlib_wildcards.clone(),
+        source_digest: None,
     }
 }
 
@@ -922,6 +923,7 @@ fn run_file(
                     stdlib_modules: prog.stdlib_modules.clone(),
                     stdlib_selectives: prog.stdlib_selectives.clone(),
                     stdlib_wildcards: prog.stdlib_wildcards.clone(),
+                    source_digest: Some(prog.source_digest),
                 };
                 store(&slug, modules, &meta);
             }

@@ -257,6 +257,7 @@ fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
                     p.main_key.clone(),
                     p.user_float,
                 )),
+                None,
             ) {
                 Ok(binary) => {
                     serde_json::json!({"ok": true, "binary": binary.display().to_string()})
@@ -285,6 +286,7 @@ fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
         BuildMode::Static,
         &rel,
         Some((pruned.clone(), reach.clone(), main_key.clone(), user_float)),
+        None,
     ) {
         Ok(binary) => {
             state.projects.insert(

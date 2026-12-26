@@ -70,6 +70,11 @@ pub struct CacheKey {
     /// entries linked against the older archive. Empty when no archive
     /// is found (stable slug).
     pub native_rt_archive_hash: String,
+    /// Frontend-level source-closure fingerprint (`source_digest` of the
+    /// compiled `TypedProgram`). Shared with the VM run cache so a warm VM
+    /// entry keys the AOT build cache identically (Phase 3). `None` when
+    /// the key is computed before the frontend runs (cache probe).
+    pub source_digest: Option<[u8; 32]>,
 }
 
 impl CacheKey {
@@ -135,6 +140,7 @@ impl CacheKey {
             artifact_flags: String::new(),
             native_build_sig: String::new(),
             native_rt_archive_hash: String::new(),
+            source_digest: None,
         })
     }
 
@@ -145,7 +151,7 @@ impl CacheKey {
 
     /// Serialize to a deterministic string for use as a cache directory name.
     ///
-    /// The format is: `<source_hash_16>-<path_8>-<deps_hash_16>-<build_fp>-<target>-<rt_16>-<art_16>-<flags_8>`
+    /// The format is: `<source_hash_16>-<path_8>-<deps_hash_16>-<build_fp>-<target>-<rt_16>-<art_16>-<flags_8>-<native_16>-<rt_archive_16>-<sd>`
     /// where each component is truncated for readability. The `path`
     /// segment hashes the canonical entry path: without it, two files with
     /// identical content (`a.zz` vs `b.zz`) share an entry even though the
@@ -205,9 +211,16 @@ impl CacheKey {
         } else {
             self.native_rt_archive_hash[..16.min(self.native_rt_archive_hash.len())].to_string()
         };
+        let sd_slug = match self.source_digest {
+            Some(d) => {
+                let hex = hash::hash_bytes(&d);
+                format!("sd-{}", &hex[..16.min(hex.len())])
+            }
+            None => "sd-none".to_string(),
+        };
 
         format!(
-            "{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}",
+            "{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}",
             &self.source_hash[..16.min(self.source_hash.len())],
             path_slug,
             deps_slug,
@@ -219,6 +232,7 @@ impl CacheKey {
             flags_slug,
             native_slug,
             rt_archive_slug,
+            sd_slug,
         )
     }
 
