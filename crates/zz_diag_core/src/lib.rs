@@ -161,6 +161,10 @@ pub struct ErrorCatalogEntry {
     pub bad_example: &'static str,
     /// Example of corrected code.
     pub fixed_example: &'static str,
+    /// The user's offending code pattern, shown by `zz explain` under
+    /// "Your code pattern:". `None` means no pattern section (today's
+    /// behavior). Must be valid ZZ syntax; short (≤3 lines).
+    pub example_source: Option<&'static str>,
 }
 
 /// The catalog of all error codes, indexed by code number.
@@ -175,6 +179,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A name was used that has not been declared in scope.",
         bad_example: "println(foo)",
         fixed_example: "foo := 42\nprintln(foo)",
+        example_source: Some("println(foo)"),
     },
     ErrorCatalogEntry {
         code: ErrorCode(2),
@@ -182,6 +187,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An expression was used where a different type was expected.",
         bad_example: "x: str = \"hello\"",
         fixed_example: "x: int = 42",
+        example_source: Some("x: str = 1"),
     },
     ErrorCatalogEntry {
         code: ErrorCode(3),
@@ -189,6 +195,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A type argument does not satisfy a trait bound (`Num`, `Ord`, ...).",
         bad_example: "func f<T: Num>(x: T) { ... }\nf(\"nope\")",
         fixed_example: "f(42)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(4),
@@ -196,6 +203,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A `match` does not cover every possible value of its scrutinee.",
         bad_example: "match opt { .some(v) => v }",
         fixed_example: "match opt { .some(v) => v, .none => 0 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(5),
@@ -203,6 +211,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A match arm can never be reached because a previous arm covers it.",
         bad_example: "match x { _ => 1, .some(v) => v }",
         fixed_example: "match x { .some(v) => v, _ => 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(6),
@@ -210,6 +219,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A non-`unit` function can fall through its body without returning.",
         bad_example: "func f() -> int { if c { 1 } }",
         fixed_example: "func f() -> int { if c { 1 } else { 0 } }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(7),
@@ -217,6 +227,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A local variable may be read on some path before being assigned.",
         bad_example: "x: int\nif c { x = 1 }\nprintln(x)",
         fixed_example: "x: int = 0\nif c { x = 1 }\nprintln(x)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(8),
@@ -224,6 +235,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An array/tuple index is outside the valid range.",
         bad_example: "a: [int] = [1, 2]\nprintln(a[5])",
         fixed_example: "a: [int] = [1, 2]\nprintln(a[0])",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(9),
@@ -231,6 +243,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A division or remainder by a provably-zero divisor.",
         bad_example: "x: int = 1 / 0",
         fixed_example: "x: int = 1 / 2",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(10),
@@ -239,6 +252,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         bad_example: "struct Point { x: int }\np: Point = Point { x: 1 }\nprintln(p.y)",
         fixed_example:
             "struct Point { x: int, y: int }\np: Point = Point { x: 1, y: 2 }\nprintln(p.y)",
+        example_source: Some("struct Point { x: int }\np: Point = Point { x: 1 }\nprintln(p.y)"),
     },
     ErrorCatalogEntry {
         code: ErrorCode(11),
@@ -246,6 +260,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An index or assignment-by-index is used on a type that does not support it (string, bytes, or non-indexable type).",
         bad_example: "s: str = \"hello\"\ns[0] = 'x'",
         fixed_example: "a: [int] = [1, 2]\na[0] = 3",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(12),
@@ -253,6 +268,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A struct initialization or field access references a struct that has not been declared.",
         bad_example: "p: Nope = Nope { x: 1 }",
         fixed_example: "struct Point { x: int }\np: Point = Point { x: 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(13),
@@ -260,6 +276,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A match arm or pattern references a variant that does not exist on the enum.",
         bad_example: "match opt { .nope(v) => v }",
         fixed_example: "match opt { .some(v) => v, .none => 0 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(14),
@@ -267,6 +284,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "`break`, `continue`, `return`, or `defer` is used outside the construct that allows it (loop, function, etc.).",
         bad_example: "func f() { break }",
         fixed_example: "func f() { loop { break } }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(15),
@@ -274,6 +292,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A condition or context requires a `bool` but a different type was found.",
         bad_example: "if 1 { }",
         fixed_example: "if true { }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(16),
@@ -281,6 +300,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An `http.request` field access uses a name that is not a valid request field.",
         bad_example: "r: http.request = ...\nr.mothod",
         fixed_example: "r: http.request = ...\nr.method",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(17),
@@ -288,6 +308,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An assignment targets a variable declared with `const` or `let`.",
         bad_example: "const x: int = 1\nx = 2",
         fixed_example: "var x: int = 1\nx = 2",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(18),
@@ -295,6 +316,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An assignment-by-field targets a value that is not a struct.",
         bad_example: "x: int = 5\nx.y = 3",
         fixed_example: "struct Point { y: int }\np: Point = Point { y: 0 }\np.y = 3",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(19),
@@ -302,6 +324,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A function call uses a named argument that does not match any parameter, or a named argument conflicts with a positional one.",
         bad_example: "func f(x: int) {}\nf(y: 1)",
         fixed_example: "func f(x: int) {}\nf(x: 1)",
+        example_source: Some("func f(x: int) {}\nf(y: 1)"),
     },
     ErrorCatalogEntry {
         code: ErrorCode(20),
@@ -309,6 +332,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A function call references a function or method that has not been declared.",
         bad_example: "dont_exist()",
         fixed_example: "func exist() {}\nexist()",
+        example_source: Some("dont_exist()"),
     },
     ErrorCatalogEntry {
         code: ErrorCode(21),
@@ -316,6 +340,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A function call provides the wrong number of arguments.",
         bad_example: "func f(x: int, y: int) {}\nf(1)",
         fixed_example: "func f(x: int, y: int) {}\nf(1, 2)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(22),
@@ -323,6 +348,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A `.ok`, `.err`, `.some`, or `.none` pattern is used with the wrong number of arguments.",
         bad_example: "match opt { .some => v }",
         fixed_example: "match opt { .some(v) => v }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(23),
@@ -330,6 +356,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An `@link` directive is missing its library name or is otherwise malformed.",
         bad_example: "@link",
         fixed_example: "@link(\"sqlite3\")",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(24),
@@ -337,6 +364,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "The `?` operator is used on a value that is not `Result` or `Option`.",
         bad_example: "x: int = 5\ny: int = x?",
         fixed_example: "r: Result<int, str] = Ok(42)\ny: int = r?",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(25),
@@ -344,6 +372,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A struct, type alias, function, or variable is defined more than once in the same scope.",
         bad_example: "func f() {}\nfunc f() {}",
         fixed_example: "func f() {}",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(26),
@@ -351,6 +380,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A generic parameter or type argument does not satisfy a required trait bound.",
         bad_example: "func f<T: Num>(x: T) {}\nf(\"nope\")",
         fixed_example: "func f<T: Num>(x: T) {}\nf(42)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(27),
@@ -358,6 +388,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An enum variant or struct is initialized with incorrect arguments or fields.",
         bad_example: "struct Point { x: int }\np: Point = Point { y: 1 }",
         fixed_example: "struct Point { x: int }\np: Point = Point { x: 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(28),
@@ -365,6 +396,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "The type of a declaration cannot be inferred from its initializer.",
         bad_example: "x := []",
         fixed_example: "x: [int] = []",
+        example_source: Some("x := []"),
     },
     ErrorCatalogEntry {
         code: ErrorCode(29),
@@ -372,6 +404,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A trait bound uses a deprecated trait that should no longer be used.",
         bad_example: "func f<T: DeprecatedTrait>(x: T) {}\nf(42)",
         fixed_example: "func f<T: NewTrait>(x: T) {}\nf(42)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(30),
@@ -379,6 +412,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A member access on a namespace uses a name that is not a member of that namespace.",
         bad_example: "import std.fs\nfs.remve(\"x\")",
         fixed_example: "import std.fs\nfs.remove(\"x\")",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(31),
@@ -386,6 +420,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A deprecated function or API is used; a successor API is available.",
         bad_example: "legacy_api()",
         fixed_example: "new_api()",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(32),
@@ -393,6 +428,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A field is read from a value whose type has no fields (e.g. an `int`, `str`, or primitive).",
         bad_example: "x: int = 5\nprintln(x.y)",
         fixed_example: "struct Point { y: int }\np: Point = Point { y: 3 }\nprintln(p.y)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(33),
@@ -400,6 +436,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A slice expression is applied to a type that does not support slicing (only arrays, `str`, and `bytes` do).",
         bad_example: "x: int = 5\nprintln(x[0:1])",
         fixed_example: "a: [int] = [1, 2, 3]\nprintln(a[0:2])",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(34),
@@ -407,6 +444,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A `for` loop iterates a value that is not an array, range, or other iterable type.",
         bad_example: "x: int = 5\nfor v in x { println(v) }",
         fixed_example: "a: [int] = [1, 2, 3]\nfor v in a { println(v) }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(35),
@@ -414,6 +452,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A comparison mixes incompatible types (e.g. `int` and `float`); cast one side explicitly.",
         bad_example: "if 1 < 2.0 { }",
         fixed_example: "if float(1).unwrap_or(0.0) < 2.0 { }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(36),
@@ -421,6 +460,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A unary operator (such as `-` or `~`) is applied to a type that does not support it.",
         bad_example: "x: str = \"a\"\ny := -x",
         fixed_example: "x: int = 1\ny := -x",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(37),
@@ -428,6 +468,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A local variable is declared but never read.",
         bad_example: "x := 42\nprintln(1)",
         fixed_example: "x := 42\nprintln(x)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(38),
@@ -435,6 +476,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A module is imported but none of its names are referenced.",
         bad_example: "import std.math\nprintln(1)",
         fixed_example: "println(1)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(39),
@@ -442,6 +484,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A function is declared but never called.",
         bad_example: "func unused() {}\nfunc used() {}\nused()",
         fixed_example: "func used() {}\nused()",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(40),
@@ -449,6 +492,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A statement can never be reached because an earlier statement always exits.",
         bad_example: "func f() { return 1\nprintln(2) }",
         fixed_example: "func f() { return 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(41),
@@ -456,6 +500,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A module-level const is declared but never read.",
         bad_example: "const MAX: int = 100\nprintln(1)",
         fixed_example: "const MAX: int = 100\nprintln(MAX)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(42),
@@ -463,6 +508,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A struct field is declared but never read.",
         bad_example: "struct Point { x: int, y: int }\np: Point = Point { x: 1, y: 2 }\nprintln(p.x)",
         fixed_example: "struct Point { x: int }\np: Point = Point { x: 1 }\nprintln(p.x)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(43),
@@ -470,6 +516,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An enum variant is declared but never constructed or matched.",
         bad_example: "enum E { A, B }\nlet e: E = .A\nmatch e { .A => 1 }",
         fixed_example: "enum E { A }\nlet e: E = .A\nmatch e { .A => 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(44),
@@ -477,6 +524,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A type alias is declared but never referenced in a type position.",
         bad_example: "type Id = int\nlet x: int = 1\nprintln(x)",
         fixed_example: "type Id = int\nlet x: Id = 1\nprintln(x)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(45),
@@ -484,6 +532,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An import references a module that does not exist.",
         bad_example: "import std.nope\nprintln(1)",
         fixed_example: "import std.math\nprintln(math.sin(1))",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(46),
@@ -491,6 +540,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "Two modules import each other, creating a cycle that cannot be resolved.",
         bad_example: "import a\n// module b imports a, a imports b",
         fixed_example: "import a\n// break the cycle: move shared code into a third module",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(47),
@@ -498,6 +548,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A type used where a trait bound is required does not implement that trait.",
         bad_example: "func f<T: Draw>(t: T) { t.draw() }\nf(42)",
         fixed_example: "func f<T: Draw>(t: T) { t.draw() }\nf(some_drawable)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(48),
@@ -505,6 +556,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An import binds a name that conflicts with another binding in scope.",
         bad_example: "import std.math\nimport std.str\nlet sin = 1\nprintln(sin)",
         fixed_example: "import std.math\nprintln(math.sin(1))",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(49),
@@ -512,6 +564,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A reference outlives the value it borrows, or a borrow conflicts with a mutation.",
         bad_example: "let r = &tmp\nlet tmp = 1\nprintln(*r)",
         fixed_example: "let tmp = 1\nlet r = &tmp\nprintln(*r)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(50),
@@ -519,6 +572,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "`state` declarations are only allowed at module level in v1.",
         bad_example: "func f() { state x := 1 }",
         fixed_example: "state x := 1\nfunc f() { x = 2 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(51),
@@ -526,6 +580,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A `state` may not hold a closure or function value, because closures capture by reference through shared heap cells.",
         bad_example: "state f := |x| x + 1",
         fixed_example: "state data := 1\nlet f = |x| x + data",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(52),
@@ -533,6 +588,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A `state` was read before its initializer ran.",
         bad_example: "state x := 1\nfoo(x)",
         fixed_example: "state x := 1\nfoo(x)  // after init, guaranteed",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(53),
@@ -540,6 +596,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A statement touching a `state` may only use literals, operators, and whitelisted pure natives.",
         bad_example: "state n := 0\nn = foo()",
         fixed_example: "atomic { n = foo() }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(54),
@@ -547,6 +604,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "Blocking calls (chan.recv, task.join, sleep, …) are forbidden inside `atomic { }`.",
         bad_example: "atomic { ch.recv() }",
         fixed_example: "let v = ch.recv()\natomic { n = v }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(55),
@@ -554,6 +612,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A `state` was read in one statement and written in a different reachable statement outside `atomic { }`.",
         bad_example: "if n > 0 { n = n - 1 }",
         fixed_example: "atomic { if n > 0 { n = n - 1 } }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(56),
@@ -561,6 +620,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A mutable global accessed from a `task.spawn` closure must be declared `state`.",
         bad_example: "n := 0\ntask.spawn(|_| { n = 1 })",
         fixed_example: "state n := 0\ntask.spawn(|_| { n = 1 })",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(57),
@@ -568,6 +628,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A task yielded or blocked while holding the state lock.",
         bad_example: "atomic { time.sleep_ms(10) }",
         fixed_example: "let _ = time.sleep_ms(10)\natomic { n = 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(58),
@@ -575,6 +636,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "One statement reads two different `state` bindings in separate pure regions (separated by a call), so it can observe two different snapshots.",
         bad_example: "state a := 0\nstate b := 0\nx := pick(a, f(), b)",
         fixed_example: "atomic { x := pick(a, f(), b) }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(59),
@@ -582,6 +644,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A declaration shadows an outer binding of the same name; the outer binding keeps its value.",
         bad_example: "x := 1\nif c { x := 2 }\nprintln(x)",
         fixed_example: "x := 1\nif c { x = 2 }\nprintln(x)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(60),
@@ -589,6 +652,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A value that is not a function is used in a call position.",
         bad_example: "x: int = 5\nx()",
         fixed_example: "func f() {}\nf()",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(61),
@@ -596,6 +660,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An expression statement yields a non-`unit` value that is silently discarded.",
         bad_example: "func f() -> int { 1 }\nf()",
         fixed_example: "func f() -> int { 1 }\n_ := f()",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(62),
@@ -603,6 +668,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A `match` guard uses an expression native (AOT) builds cannot evaluate.",
         bad_example: "match x { _ if foo() => 1 }",
         fixed_example: "match x { _ => { let v = foo(); if v { 1 } else { 0 } } }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(63),
@@ -610,6 +676,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A match arm's pattern is incompatible with the type being matched.",
         bad_example: "match x { .ok(v) => v }  // x is an Option, not a Result",
         fixed_example: "match x { .some(v) => v, .none => 0 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(64),
@@ -617,6 +684,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A bare function value is passed to `print`/`println` instead of calling it.",
         bad_example: "println(fn)",
         fixed_example: "println(fn())",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(65),
@@ -624,6 +692,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "The `?` operator is used outside a function returning `Result`/`Option`, or on a non-`Result`/`Option` value.",
         bad_example: "func f() { let x = Ok(1)? }",
         fixed_example: "func f() -> Result<int, str> { let x = Ok(1)?; x }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(66),
@@ -631,6 +700,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A method is called but its signature takes no arguments.",
         bad_example: "x.method()",
         fixed_example: "x.method",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(67),
@@ -638,6 +708,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A payload-carrying enum variant is used as a bare value instead of being constructed with its argument.",
         bad_example: "Token.IntLit",
         fixed_example: "Token.IntLit(42)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(68),
@@ -645,6 +716,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An enum variant is constructed with the wrong number of arguments.",
         bad_example: "Point { x: 1, y: 2, z: 3 }",
         fixed_example: "Point { x: 1, y: 2 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(69),
@@ -652,6 +724,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A function is declared inside another function; use a closure instead.",
         bad_example: "func outer() { func inner() {} }",
         fixed_example: "func outer() { let inner = |x| x; }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(70),
@@ -659,6 +732,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A method call targets a name that is not a method of the receiver's type.",
         bad_example: "let s: str = \"hi\"\ns.lenth()",
         fixed_example: "let s: str = \"hi\"\ns.length()",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(71),
@@ -666,6 +740,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A declaration's type could not be inferred, but how the variable is used suggests a concrete type.",
         bad_example: "n := []\nn = n + 1",
         fixed_example: "n: int = []\nn = n + 1",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(72),
@@ -673,6 +748,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A type mismatch between primitives can be fixed with an explicit cast.",
         bad_example: "x: int = \"5\"",
         fixed_example: "x: int = int(\"5\")",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(73),
@@ -680,6 +756,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A name is used that is exported by an unimported stdlib module.",
         bad_example: "println(sin(1))",
         fixed_example: "import std.math\nprintln(sin(1))",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(74),
@@ -687,6 +764,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A method call on a typed receiver resolves to a free function instead of a receiver method.",
         bad_example: "let s: str = \"hi\"\ns.to_upper()",
         fixed_example: "let s: str = \"hi\"\nstr.upper(s)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(75),
@@ -694,6 +772,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A method name is provided by multiple trait bounds, so the call is ambiguous.",
         bad_example: "func f<T: A + B>(t: T) { t.draw() }\nf(x)",
         fixed_example: "func f<T: A>(t: T) { t.draw() }\nf(x)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(76),
@@ -701,6 +780,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A function without a `->` return type ends in a non-`unit` expression that is silently discarded.",
         bad_example: "func f() { if cond { 1 } }\nfn main() { f() }",
         fixed_example: "func f() -> int { if cond { 1 } else { 0 } }\nfn main() { f() }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(77),
@@ -708,6 +788,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A generic parameter's trait bound could not be checked at the call site because the argument type was still unresolved; after all bodies are checked, the bound still does not hold.",
         bad_example: "func need<T: Draw>(x: T) -> str { return x.draw() }\nfunc main() { xs := []\n    println(need(xs[0]))\n    xs = [42] }",
         fixed_example: "func need<T: Draw>(x: T) -> str { return x.draw() }\nfunc main() { xs := []\n    println(need(xs[0]))\n    xs = [Circle { r: 1 }]\n    impl Draw for Circle { func draw(self) -> str { return \"circle\" } } }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(78),
@@ -715,6 +796,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "An array or dict literal mixes element types (e.g. `int` and `str`); make all elements the same type or annotate the container and convert the outlier.",
         bad_example: "v := [1, \"a\"]",
         fixed_example: "v: [int] = [1, 2]\n// or\nv: [int | str] = [1, \"a\"]",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(79),
@@ -722,6 +804,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "A struct type is declared but never instantiated.",
         bad_example: "struct Point { x: int, y: int }\nprintln(1)",
         fixed_example: "struct Point { x: int, y: int }\nlet p = Point { x: 1, y: 2 }\nprintln(p.x)",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(80),
@@ -729,6 +812,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "@lint names a lint group that does not exist.",
         bad_example: "@lint(allow = bogus)\nfunc main() -> int { 1 }",
         fixed_example: "@lint(allow = unused)\nfunc main() -> int { 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(81),
@@ -736,6 +820,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "@lint gives a value that is not a valid level for the named action.",
         bad_example: "@lint(allow = bogus)\nfunc main() -> int { 1 }",
         fixed_example: "@lint(allow = unused)\nfunc main() -> int { 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(82),
@@ -743,6 +828,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "@lint repeats the same action key within one decorator.",
         bad_example: "@lint(allow = unused, allow = match)\nfunc main() -> int { 1 }",
         fixed_example: "@lint(allow = unused)\n@lint(deny = match)\nfunc main() -> int { 1 }",
+        example_source: None,
     },
     ErrorCatalogEntry {
         code: ErrorCode(83),
@@ -750,6 +836,7 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         description: "@lint suppresses a group that emits no warning in this scope.",
         bad_example: "@lint(allow = variant)\nfunc main() -> int { 1 }",
         fixed_example: "@lint(allow = unused)\nfunc main() -> int { 1 }",
+        example_source: None,
     },
 ];
 
