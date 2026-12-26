@@ -4512,15 +4512,22 @@ impl TypeCheckOps for Checker {
         self.current_generics = prev_gen;
         self.current_bounds = prev_bounds;
         self.pop_scope();
-        // Dead-mutation lint (#278): value-typed params mutated without
-        // ever being observed. Runs on the AST after the body checks so
-        // it sees the final program even when type errors exist.
-        zz_lints::value_lint::lint_dead_param_mutation(
-            &sig.params,
-            body,
-            &mut self.errors,
-            &self.levels,
-        );
+        // Fast path: a body that is a single `return` statement cannot
+        // contain param mutations or state read-then-write patterns, so the
+        // three post-check body walks are pure overhead. Skip them.
+        let body_is_single_return =
+            body.stmts.len() == 1 && matches!(body.stmts[0], Stmt::Return { .. });
+        if !body_is_single_return {
+            // Dead-mutation lint (#278): value-typed params mutated without
+            // ever being observed. Runs on the AST after the body checks so
+            // it sees the final program even when type errors exist.
+            zz_lints::value_lint::lint_dead_param_mutation(
+                &sig.params,
+                body,
+                &mut self.errors,
+                &self.levels,
+            );
+        }
         // Restore levels only after body-scoped lints (`pop_scope`'s unused
         // warnings and dead-param mutation) have seen the `@lint` overrides.
         if let Some((prev_levels, prev_suppressed)) = prev_lint_state {
@@ -4546,9 +4553,11 @@ impl TypeCheckOps for Checker {
             self.suppressed_lints = prev_suppressed;
         }
         // D4 R1: check-then-act on state variables within this function body.
-        crate::check_stmt::check_r1_in_block(self, body);
-        let z19 = crate::check_stmt::check_z0019_in_block(self, body);
-        self.errors.extend(z19);
+        if !body_is_single_return {
+            crate::check_stmt::check_r1_in_block(self, body);
+            let z19 = crate::check_stmt::check_z0019_in_block(self, body);
+            self.errors.extend(z19);
+        }
         let _ = name;
         // A named function yields a value only through `return`, so its
         // fall-through type is `unit` unless every path diverges (`Never`,
