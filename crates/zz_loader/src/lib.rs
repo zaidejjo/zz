@@ -4716,12 +4716,19 @@ fn hoist_forward_callable_funcs(program: &mut Program, ns: &str) {
         .map(|r| {
             !r.iter().any(|n| {
                 decl_names.contains(n)
-                    || n.rsplit('.')
-                        .next()
-                        .is_some_and(|b| decl_names.iter().any(|d| d == b))
+                    || n.rsplit('.').next().is_some_and(|b| decl_names.contains(b))
             })
         })
         .collect();
+    // Bare names of functions that are NOT hoistable: a call to one blocks
+    // hoisting the caller. Maintained as a HashSet for O(1) lookup instead
+    // of an O(n) funcs scan per call site.
+    let mut non_hoisted_bare: HashSet<String> = HashSet::new();
+    for (j, (_, b)) in funcs.iter().enumerate() {
+        if !hoistable[j] {
+            non_hoisted_bare.insert(b.clone());
+        }
+    }
     loop {
         let mut changed = false;
         for i in 0..funcs.len() {
@@ -4730,13 +4737,11 @@ fn hoist_forward_callable_funcs(program: &mut Program, ns: &str) {
             }
             let calls_blocked = refs[i].iter().any(|n| {
                 let bare = n.rsplit('.').next().unwrap_or(n);
-                funcs
-                    .iter()
-                    .enumerate()
-                    .any(|(j, (_, b))| b == bare && !hoistable[j])
+                non_hoisted_bare.contains(bare)
             });
             if calls_blocked {
                 hoistable[i] = false;
+                non_hoisted_bare.insert(funcs[i].1.clone());
                 changed = true;
             }
         }

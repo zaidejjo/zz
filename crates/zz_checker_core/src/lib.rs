@@ -400,6 +400,10 @@ pub enum Coercion {
 pub struct CheckerConfig {
     /// Emit a warning when `@lint(allow = <group>)` suppresses nothing.
     pub warn_dead_suppression: bool,
+    /// Whether to populate `Checker::span_types` (a per-expression HashMap
+    /// insert + clone). Only the typed/HIR and native codegen paths consume
+    /// it; `zz check` / the VM frontend do not, so it is pure overhead there.
+    pub needs_span_types: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -729,6 +733,10 @@ pub struct Checker {
     /// field/variant targets; `span_types` is kept as a compatibility shim
     /// and will be removed in a future release.
     pub span_types: std::collections::HashMap<SpanKey, Type>,
+    /// Whether `span_types` should be populated while checking. Only the
+    /// typed/HIR and native codegen paths consume it; `zz check` / the VM
+    /// frontend do not, so it is pure overhead there and is skipped.
+    pub needs_span_types: bool,
     /// Per-node resolution table produced during checking.
     pub resolutions: Resolutions,
     /// Native libraries requested via `@link`, in source order, deduped.
@@ -1040,6 +1048,7 @@ impl Checker {
             import_aliases: HashMap::new(),
             module_aliases: HashMap::new(),
             span_types: std::collections::HashMap::new(),
+            needs_span_types: false,
             resolutions: HashMap::new(),
             scope: Vec::new(),
             func_interner: Interner::new(),

@@ -7,9 +7,9 @@
 // self-contained — no cross-module symbol dependency.
 
 func test.assert_approx_eq<T: Num, U: Num, V: Num>(left: T, right: U, epsilon: V) {
-    l := float(left)
-    r := float(right)
-    e := float(epsilon)
+    l := float(left) ?? 0.0
+    r := float(right) ?? 0.0
+    e := float(epsilon) ?? 0.0
     if e < 0.0 {
         __zz_fail_raw("assert_approx_eq epsilon must be >= 0")
     }
