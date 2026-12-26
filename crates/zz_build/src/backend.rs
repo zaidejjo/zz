@@ -236,7 +236,14 @@ pub struct LoadedModule {
 }
 
 /// Content hash of a whole program closure: every module's name + source.
-fn source_digest_of(modules: &[LoadedModule]) -> [u8; 32] {
+///
+/// This is the single shared content fingerprint: the VM run cache and the
+/// AOT build cache both key on source content, and `CompiledProgram`
+/// carries it so a warm VM entry (`RunMeta.source_digest`) prewarms the
+/// next AOT build on the same key (and vice versa). Computable once by the
+/// shared frontend (`compile_frontend_once`) and stored on
+/// [`CompiledProgram.source_digest`].
+pub fn source_digest_of(modules: &[LoadedModule]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     for m in modules {
@@ -932,6 +939,7 @@ impl Backend for NativeBackend {
                 prog.main_key.clone(),
                 prog.user_float,
             )),
+            Some(prog.source_digest),
         )
         .map_err(|e| BuildError::Native(NativeError::Compile(e.to_string())))?;
         Ok(Artifact::Native(built))

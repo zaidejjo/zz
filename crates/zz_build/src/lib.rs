@@ -458,6 +458,7 @@ fn cache_key(
     target: Option<&str>,
     features: &FeatureSelection,
     opt_level: OptLevel,
+    source_digest: Option<[u8; 32]>,
 ) -> Result<String, String> {
     let runtime_mtime = runtime_mtime();
     let build_fingerprint = build_options_fingerprint_with(opts, target);
@@ -474,6 +475,13 @@ fn cache_key(
         target,
         runtime_mtime,
     )?;
+    // `source_digest` is the frontend-level source-closure fingerprint
+    // (Phase 3 shared cache key). `None` for the legacy `zz build` probe
+    // path (pre-frontend, where `sources_hash` carries source content);
+    // `Some` for the prechecked unified path where the digest is already
+    // available. Probe and final keys use the same value so they always
+    // agree.
+    key.source_digest = source_digest;
     let (artifact_hash, artifact_flags) = zz_pm::cache_key::artifact_sig(&opts.plugin_artifacts);
     key.artifact_hash = artifact_hash;
     key.artifact_flags = artifact_flags;
@@ -1584,6 +1592,7 @@ pub fn build_release(
     path: &Path,
     mode: BuildMode,
     rel: &ReleaseOptions,
+    source_digest: Option<[u8; 32]>,
 ) -> Result<PathBuf, String> {
     let obs = rel.observer.sink();
     obs.plan(&STEP_LABELS);
@@ -1715,7 +1724,15 @@ pub fn build_release(
     // neither. `alias_cache_entry` below keeps both names on the same
     // inode whenever they do match, so the next probe hits too.
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(path, &source, &opts, target, &rel.features, opt_level)?;
+    let probe_key = cache_key(
+        path,
+        &source,
+        &opts,
+        target,
+        &rel.features,
+        opt_level,
+        source_digest,
+    )?;
     let probe_entry = cache_path(&probe_key, &kind_slug, target, &embed_slug);
     if !cache_disabled && is_usable_cache_binary(&probe_entry) {
         // `--verbose` still names what was reused: the clang line below is
@@ -1867,7 +1884,15 @@ pub fn build_release(
     let key = if final_fp == probe_fp {
         probe_key
     } else {
-        cache_key(path, &source, &opts, target, &rel.features, opt_level)?
+        cache_key(
+            path,
+            &source,
+            &opts,
+            target,
+            &rel.features,
+            opt_level,
+            source_digest,
+        )?
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
@@ -1994,6 +2019,7 @@ pub fn build_release_prechecked(
     mode: BuildMode,
     rel: &ReleaseOptions,
     prechecked: Option<(TypedProgram, ReachableSet, String, bool)>,
+    source_digest: Option<[u8; 32]>,
 ) -> Result<PathBuf, String> {
     let obs = rel.observer.sink();
     obs.plan(&STEP_LABELS);
@@ -2080,7 +2106,15 @@ pub fn build_release_prechecked(
     let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
     let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(path, &source, &opts, target, &rel.features, opt_level)?;
+    let probe_key = cache_key(
+        path,
+        &source,
+        &opts,
+        target,
+        &rel.features,
+        opt_level,
+        source_digest,
+    )?;
     let probe_entry = cache_path(&probe_key, &kind_slug, target, &embed_slug);
     if !cache_disabled && is_usable_cache_binary(&probe_entry) {
         if rel.verbose {
@@ -2227,7 +2261,15 @@ pub fn build_release_prechecked(
     let key = if final_fp == probe_fp {
         probe_key
     } else {
-        cache_key(path, &source, &opts, target, &rel.features, opt_level)?
+        cache_key(
+            path,
+            &source,
+            &opts,
+            target,
+            &rel.features,
+            opt_level,
+            source_digest,
+        )?
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
@@ -2594,7 +2636,7 @@ pub fn stage_exec_copy(built: &Path) -> Result<(PathBuf, Box<dyn FnOnce()>), Str
 /// Returns the authoritative output binary path.
 #[allow(dead_code)]
 pub fn build_native(path: &Path, mode: BuildMode) -> Result<PathBuf, String> {
-    build_release(path, mode, &ReleaseOptions::default())
+    build_release(path, mode, &ReleaseOptions::default(), None)
 }
 
 /// Transient: compile to a temp path (release opts), return (binary path,

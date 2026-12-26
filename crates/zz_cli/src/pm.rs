@@ -1466,7 +1466,7 @@ fn build_and_install_bin(
         observer: zz_build::ObserverSlot::new(progress.clone()),
         ..zz_build::ReleaseOptions::default()
     };
-    let built = zz_build::build_release(entry, zz_build::BuildMode::Release, &rel)?;
+    let built = zz_build::build_release(entry, zz_build::BuildMode::Release, &rel, None)?;
     let size = std::fs::metadata(&built).map(|m| m.len()).unwrap_or(0);
     progress.after_cache_hit(&built, size);
     crate::ui::ok(&format!("built {}", crate::ui::human_bytes(size)));

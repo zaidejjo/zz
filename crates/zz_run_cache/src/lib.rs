@@ -57,6 +57,10 @@ pub struct RunMeta {
     /// Wildcard imports replayed for bare-name natives on hits.
     #[serde(default)]
     pub stdlib_wildcards: Vec<String>,
+    /// Frontend-level source-closure fingerprint (`CompiledProgram.source_digest`),
+    /// persisted so a warm VM entry carries the shared cache key cross-process.
+    #[serde(default)]
+    pub source_digest: Option<[u8; 32]>,
 }
 
 /// Selective-import float constants (`pi` etc.), bare name → value.
@@ -421,6 +425,7 @@ fn fp_lookup(
         artifact_flags: String::new(),
         native_build_sig: String::new(),
         native_rt_archive_hash: String::new(),
+        source_digest: None,
     };
     let mut key = key;
     if let Some(dir) = embed {
@@ -789,6 +794,26 @@ mod tests {
             // Wipe the entry: clean miss, no panic.
             std::fs::remove_dir_all(run_cache_dir().join(slug)).unwrap();
             assert!(lookup(slug).is_none());
+        });
+    }
+
+    /// `RunMeta.source_digest` persists through store → lookup so a warm VM
+    /// entry carries the shared cache key cross-process.
+    #[test]
+    fn run_meta_source_digest_roundtrips() {
+        with_isolated_home(|_home| {
+            let slug = "source-digest-roundtrip";
+            let digest = [
+                1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+            ];
+            let meta = RunMeta {
+                source_digest: Some(digest),
+                ..Default::default()
+            };
+            store(slug, &[b"ZZC1-module".to_vec()], &meta);
+            let hit = lookup(slug).expect("stored entry must hit");
+            assert_eq!(hit.meta.source_digest, Some(digest));
         });
     }
 

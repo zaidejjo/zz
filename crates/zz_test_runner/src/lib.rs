@@ -2731,7 +2731,7 @@ fn build_aot_harness(
         allow_hooks: config.allow_hooks,
         ..Default::default()
     };
-    let bin = match build_release(&harness_path, mode, &rel) {
+    let bin = match build_release(&harness_path, mode, &rel, None) {
         Ok(b) => b,
         Err(e) => {
             let _ = std::fs::remove_file(&harness_path);
