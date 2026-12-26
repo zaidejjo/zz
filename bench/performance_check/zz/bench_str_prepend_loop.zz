@@ -1,0 +1,21 @@
+// =====================================================================
+// bench_str_prepend_loop.zz
+// Regression benchmark for string self-prepend: `s = "x" + s`.
+// Must stay O(n), not O(n²). Prepending reuses the buffer via memmove
+// + copy-to-front when uniquely owned.
+// =====================================================================
+
+import std.time
+
+func main() {
+    t0 := time.now_ms()
+    s:str = ""
+    for i in 0..50000 {
+        s = "x" + s
+    }
+    t1 := time.now_ms()
+    assert(len(s) == 50000)
+    println("prepend_ms: " + str(t1 - t0))
+    println("prepend_len: " + str(len(s)))
+    println("bench_str_prepend_loop_ok")
+}

@@ -60,6 +60,10 @@ pub enum MoveKind {
     /// home, append `rhs` in place via `Arc::get_mut`, restore. `s = s + s`
     /// is rejected (rhs references `s`).
     StrConcat(String),
+    /// `s = "lit" + s` where `s` does not appear in `"lit"`: take `s` out of
+    /// its home, prepend `lit` in place via memmove (clone otherwise),
+    /// restore. `s = s + s` is rejected (rhs references `s`).
+    StrPrepend(String),
 }
 
 impl MoveKind {
@@ -69,6 +73,7 @@ impl MoveKind {
             MoveKind::VecPush(v) | MoveKind::ThreadCall(v) | MoveKind::VecInsert(v) => v,
             MoveKind::FieldPush { obj, .. } => obj,
             MoveKind::StrConcat(v) => v,
+            MoveKind::StrPrepend(v) => v,
         }
     }
 }
@@ -1306,6 +1311,47 @@ pub fn classify_self_concat(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
     // be guaranteed to run.
     if !has_assignment_to(right, var) && !has_closure_or_spawn(right) && !has_early_exit(right) {
         Some(MoveKind::StrConcat(var.clone()))
+    } else {
+        None
+    }
+}
+
+/// Classify `target = rhs` for string self-prepend take: `s = "lit" + rhs`
+/// where `rhs` is `s` itself (`s = "lit" + s`) and `rhs` does not reference
+/// `s` in the literal position. Returns `MoveKind::StrPrepend(var)` when
+/// eligible. `s = s + s` is rejected because `rhs` references `s`.
+pub fn classify_self_prepend(target: &Expr, rhs: &Expr) -> Option<MoveKind> {
+    let var: &String = match target {
+        Expr::Ident { name, .. } => name,
+        _ => return None,
+    };
+    // Must be `var = lit + var` (var is the right operand of Add).
+    let Expr::Binary {
+        op: BinOp::Add,
+        left,
+        right,
+        ..
+    } = rhs
+    else {
+        return None;
+    };
+    // Left operand must be a string literal (not a variable that could alias
+    // with `var`).
+    let Expr::Str { value: _lit, .. } = left.as_ref() else {
+        return None;
+    };
+    // Right operand must be the target variable itself.
+    if !matches!(right.as_ref(), Expr::Ident { name: n, .. } if n == var) {
+        return None;
+    }
+    // `rhs` (the right side `var`) trivially references `var`, but that's
+    // fine — we're taking `var` out of its home, prepending `lit`, and
+    // storing back. The literal does not reference `var`.
+    // rhs must be pure: no assignments to var, no closures/spawns,
+    // no early exits — the take precedes rhs evaluation, so the store
+    // must be guaranteed to run.
+    if !has_assignment_to(right, var) && !has_closure_or_spawn(right) && !has_early_exit(right) {
+        Some(MoveKind::StrPrepend(var.clone()))
     } else {
         None
     }

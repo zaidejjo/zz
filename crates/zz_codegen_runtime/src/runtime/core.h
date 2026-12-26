@@ -404,10 +404,12 @@ typedef struct {
     size_t refs;
     int interned;
     int mutable;      // non-zero: mutable string, never shared, in-place append
-    size_t cap;     // 0 = SSO, >0 = heap capacity
-        size_t len;     // payload length in bytes
-        size_t charlen; // cached Unicode scalar count (ZZ_STR_CHARLEN_UNKNOWN = unknown)
-        size_t hash;    // cached FNV-1a hash for interned strings (0 = uncached)
+    size_t cap;     // 0 = SSO, >0 = heap capacity (includes front headroom)
+    size_t len;     // payload length in bytes
+    size_t charlen; // cached Unicode scalar count (ZZ_STR_CHARLEN_UNKNOWN = unknown)
+    size_t hash;    // cached FNV-1a hash for interned strings (0 = uncached)
+    size_t front;   // bytes consumed from front headroom (prepend cursor)
+    size_t front_cap; // total front headroom reserved (0 = none)
     union {
         char sso[ZZ_SSO_MAX + 1]; // 24 bytes: inline data + NUL (cap == 0)
         char *heap;                // 8 bytes:  heap pointer  (cap > 0)
@@ -415,13 +417,14 @@ typedef struct {
 } zz_str;
 
 // Get a usable char* pointer for string data in either SSO or heap mode.
-// Always inlined: these sit on every string fast path (concat, compare,
-// print, hash) and must compile down to a single branchless select.
+// For heap strings with front headroom (front_cap > 0), the data starts at
+// heap + front_cap - front, so prepends can write into reserved front space
+// without memmoving existing content. Always inlined.
 static inline __attribute__((always_inline)) char *zz_str_ptr(zz_str *s) {
-    return s->cap == 0 ? s->sso : s->heap;
+    return s->cap == 0 ? s->sso : s->heap + s->front_cap - s->front;
 }
 static inline __attribute__((always_inline)) const char *zz_str_cptr(const zz_str *s) {
-    return s->cap == 0 ? s->sso : s->heap;
+    return s->cap == 0 ? s->sso : s->heap + s->front_cap - s->front;
 }
 
 // A function value: signature + optional captured environment.

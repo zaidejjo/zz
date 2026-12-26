@@ -1471,7 +1471,7 @@ zz_value zz_len(zz_value v, int *err) {
     if (v.tag == ZZ_BYTES) {
         return (zz_value){ZZ_INT, {.i = v.bytes ? (int64_t)v.bytes->len : 0}};
     }
-    if (v.tag == ZZ_STR) {
+    if (v.tag == ZZ_STR || v.tag == ZZ_MUTABLE_STR) {
         return (zz_value){ZZ_INT, {.i = (int64_t)zz_str_char_len(v.s)}};
     }
     if (v.tag == ZZ_FLAT_STR_ARRAY) {

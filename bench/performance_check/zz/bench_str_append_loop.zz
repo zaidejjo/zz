@@ -1,0 +1,20 @@
+// =====================================================================
+// bench_str_append_loop.zz
+// Regression benchmark for string self-append: `s = s + "x"`.
+// Must stay O(n) per append amortized (O(n) total for n appends).
+// =====================================================================
+
+import std.time
+
+func main() {
+    t0 := time.now_ms()
+    s:str = ""
+    for i in 0..500000 {
+        s = s + "x"
+    }
+    t1 := time.now_ms()
+    assert(len(s) == 500000)
+    println("append_ms: " + str(t1 - t0))
+    println("append_len: " + str(len(s)))
+    println("bench_str_append_loop_ok")
+}

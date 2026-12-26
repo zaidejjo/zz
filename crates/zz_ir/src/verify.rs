@@ -33,6 +33,7 @@ fn effect(op: &Op) -> i64 {
         Op::SetFieldIndexTake { .. } => -2,
         Op::StoreIndexTake { .. } => -2,
         Op::StrConcatTake { .. } => -1,
+        Op::StrPrependTake { .. } => -1,
         Op::CompoundIndexTake { .. } => -2,
         Op::GetFieldIndex { .. } => 0,
         Op::LenField { .. } => 1,
@@ -243,6 +244,10 @@ fn verify_func(
                 home_var,
             }
             | Op::StrConcatTake {
+                home_slot,
+                home_var,
+            }
+            | Op::StrPrependTake {
                 home_slot,
                 home_var,
             }
@@ -1286,6 +1291,9 @@ fn infer_func(
                 pop(&mut st, pc)?;
             }
             Op::StrConcatTake { .. } => {
+                pop(&mut st, pc)?;
+            }
+            Op::StrPrependTake { .. } => {
                 pop(&mut st, pc)?;
             }
             Op::GetFieldIndex { .. } => {

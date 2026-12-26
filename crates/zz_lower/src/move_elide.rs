@@ -87,6 +87,7 @@ impl Lowerer {
             // uniquely into the call, so no extra take is needed here —
             // fall through to the generic store.
             MoveKind::StrConcat(_) => false,
+            MoveKind::StrPrepend(_) => false,
         }
     }
 

@@ -1,0 +1,34 @@
+// features: assert, indexing, int-arith, locals, print, string-literal
+// String self-prepend: `s = "lit" + s` must prepend in place when `s` is
+// uniquely owned, preserving value semantics (a shared alias is unaffected).
+// Both VM and AOT must agree.
+
+func main() {
+    // Basic self-prepend build.
+    s:str = ""
+    for i in 0..1000 {
+        s = "x" + s
+    }
+    assert(s.len() == 1000)
+    check:str = ""
+    for i in 0..1000 {
+        check = "x" + check
+    }
+    assert(s == check)
+    // Aliasing: `t := s` then `s = "y" + s` must leave `t` unchanged.
+    s:str = "abc"
+    t := s
+    s = "def" + s
+    assert(s == "defabc")
+    assert(t == "abc")
+    // Self-prepend with multiple literals.
+    s:str = "hello"
+    s = " " + s
+    s = "world" + s
+    assert(s == "world hello")
+    // Empty literal is a no-op.
+    s:str = "abc"
+    s = "" + s
+    assert(s == "abc")
+    println("str_prepend_loop_ok")
+}

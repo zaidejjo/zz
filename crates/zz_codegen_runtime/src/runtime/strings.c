@@ -158,6 +158,9 @@ zz_str *zz_str_header_alloc(void) {
         zz_str *s = zz_str_slab;
         zz_str_slab = *(zz_str **)s->sso;  // next pointer stashed in sso
         zz_str_slab_len--;
+        // Slab-recycled headers may carry stale front/front_cap; reset them.
+        s->front = 0;
+        s->front_cap = 0;
         return s;
     }
     // Slab empty: allocate a block and chain all but the first into the slab.
@@ -174,6 +177,9 @@ zz_str *zz_str_header_alloc(void) {
     }
     zz_str_slab = start + 1;
     zz_str_slab_len = ZZ_STR_BLOCK_SIZE - 1;
+    // First header's sso was not used for chaining; reset its front fields.
+    start->front = 0;
+    start->front_cap = 0;
     return start;
 }
 
@@ -200,6 +206,8 @@ zz_str *str_alloc(size_t need) {
     s->refs = 1;
     s->interned = 0;
     s->mutable = 0;
+    s->front = 0;
+    s->front_cap = 0;
     s->len = need;
     s->charlen = ZZ_STR_CHARLEN_UNKNOWN;
     if (need <= ZZ_SSO_MAX) {
@@ -230,10 +238,13 @@ zz_str *str_grow(zz_str *s, size_t new_len) {
     }
     // 2x growth factor (matches Rust `String`): amortized O(1) appends
     // with minimal reallocs on large builds (5k–12k char strings).
+    // Total capacity must cover data + front headroom.
     size_t nc = s->cap ? s->cap * 2 : 32;
-    if (nc < new_len) nc = new_len;
+    size_t need_total = new_len + s->front_cap;
+    if (nc < need_total) nc = need_total;
     if (s->cap == 0) {
         // SSO → heap promotion: allocate fresh buffer, copy inline data.
+        // Data starts at heap offset 0 (front_cap == 0 for SSO strings).
         ZZ_STAT_INC(heap_buffers);
         char *buf = (char *)malloc(nc + 1);
         if (!buf) {
@@ -246,6 +257,7 @@ zz_str *str_grow(zz_str *s, size_t new_len) {
         s->heap = buf;
     } else {
         // Heap → heap grow: realloc the buffer.
+        // Data offset from heap start (front_cap - front) is preserved.
         ZZ_STAT_INC(heap_buffers);
         char *buf = (char *)realloc(s->heap, nc + 1);
         if (!buf) {
@@ -343,6 +355,8 @@ zz_value zz_str_new_mut(size_t cap) {
     s->refs = 1;
     s->interned = 0;
     s->mutable = 1;
+    s->front = 0;
+    s->front_cap = 0;
     s->len = 0;
     s->charlen = ZZ_STR_CHARLEN_UNKNOWN; // mutable strings never cache
     if (cap == 0 || cap <= ZZ_SSO_MAX) {
@@ -367,7 +381,8 @@ zz_value zz_str_new_mut(size_t cap) {
 // In-place append of a zz_str to a mutable string. Never clones — the
 // mutable string is always exclusively owned (refs==1, mutable==1).
 void zz_str_append_mut_str(zz_value *a, zz_value b) {
-    if (a->tag != ZZ_MUTABLE_STR || b.tag != ZZ_STR) return;
+    if (a->tag != ZZ_MUTABLE_STR ||
+        (b.tag != ZZ_STR && b.tag != ZZ_MUTABLE_STR)) return;
     zz_str *s = a->s;
     size_t la = s->len, lb = b.s->len;
     size_t need = la + lb;
@@ -393,6 +408,13 @@ void zz_str_append_mut_lit(zz_value *a, const char *lit, size_t lit_len) {
     memcpy(zz_str_ptr(s) + la, lit, lit_len);
     s->len = need;
     zz_str_ptr(s)[need] = '\0';
+}
+
+// In-place prepend of a zz_value string to a mutable string.
+void zz_str_prepend_mut_str(zz_value *a, zz_value b) {
+    if (a->tag != ZZ_MUTABLE_STR || b.tag != ZZ_STR) return;
+    zz_str_prepend_mut_lit(a, zz_str_ptr(b.s), b.s->len);
+    zz_release(&b);
 }
 
 // Freeze a mutable string to an immutable ZZ_STR. If the mutable string
@@ -1117,6 +1139,7 @@ static void zz_value_to_strbuf_depth(strbuf *sb, const zz_value *v, int depth) {
         sb_append_str(sb, v->b ? "true" : "false");
         break;
     case ZZ_STR:
+    case ZZ_MUTABLE_STR:
         sb_append(sb, zz_str_ptr(v->s), v->s->len);
         break;
     case ZZ_ARRAY:
@@ -1302,6 +1325,7 @@ static void zz_value_to_display_strbuf_depth(strbuf *sb, const zz_value *v, int 
         sb_append_str(sb, v->b ? "true" : "false");
         break;
     case ZZ_STR:
+    case ZZ_MUTABLE_STR:
         sb_append(sb, zz_str_ptr(v->s), v->s->len);
         break;
     case ZZ_ARRAY:
@@ -1698,6 +1722,79 @@ void zz_str_append_str(zz_value *a, zz_value b) {
     a->s = fresh;
 }
 
+// Variant: prepend `lit` (raw C string) into `*a` in place when `a` is
+// uniquely owned (refs==1) and not interned.
+// Fast path: when front headroom is available (front_cap > front), prepends
+// into reserved front space in O(1) with NO memmove — just a memcpy of the
+// literal and a cursor decrement. This makes hot `s = "lit" + s` loops
+// O(n) total instead of O(n²).
+// When front headroom is exhausted, rebalances: memmoves content to center
+// of buffer and reserves fresh front headroom (amortized O(1)).
+// Falls back to a fresh allocation (clone) when `a` is shared or interned.
+// `lit` is read only, never mutated.
+// Generated for hot `s = "lit" + s` loops.
+void zz_str_prepend_mut_lit(zz_value *a, const char *lit, size_t lit_len) {
+    if (a->tag != ZZ_STR && a->tag != ZZ_MUTABLE_STR) return;
+    zz_str *s = a->s;
+    size_t llen = lit_len;
+    size_t la = s->len;
+    size_t need = la + llen;
+    // Mutable strings are always exclusively owned: in-place prepend, no clone.
+    if (s->mutable || (s->refs == 1 && !s->interned)) {
+        // Fast path: prepend into front headroom (O(1), no memmove).
+        if (s->front + llen <= s->front_cap) {
+            if (s->cap < need) {
+                s = str_grow(s, need);
+                a->s = s;
+                s = a->s;
+            }
+            char *ptr = zz_str_ptr(s) - llen;
+            memcpy(ptr, lit, llen);
+            s->front += llen;
+            s->len = need;
+            s->charlen = ZZ_STR_CHARLEN_UNKNOWN; // bytes changed in place
+            zz_str_ptr(s)[need] = '\0';
+            return;
+        }
+        // Front headroom exhausted or none allocated: reserve front headroom
+        // and rebalance content to center of buffer.
+        size_t front_headroom = s->front_cap > 0 ? s->front_cap : (need / 4 + 32);
+        size_t need_total = need + front_headroom;
+        if (s->cap < need_total) {
+            s = str_grow(s, need_total);
+            a->s = s;
+            s = a->s;
+        }
+        // Move existing content to start after front headroom.
+        char *old_data = zz_str_ptr(s);
+        char *new_data = s->heap + front_headroom;
+        if (la > 0 && old_data != new_data) {
+            memmove(new_data, old_data, la);
+        }
+        // Write lit at the start of front headroom.
+        memcpy(new_data - llen, lit, llen);
+        s->front_cap = front_headroom;
+        s->front = llen;
+        s->len = need;
+        s->charlen = ZZ_STR_CHARLEN_UNKNOWN; // bytes changed in place
+        zz_str_ptr(s)[need] = '\0';
+        return;
+    }
+    // Buffer not reusable: fresh allocation with lit first, then old content.
+    zz_str *fresh = str_alloc(need);
+    memcpy(zz_str_ptr(fresh), lit, llen);
+    memcpy(zz_str_ptr(fresh) + llen, zz_str_ptr(a->s), la);
+    if (a->s->mutable) {
+        if (a->s->cap > 0) free(a->s->heap);
+        zz_str_header_free(a->s);
+    } else if (!a->s->interned && a->s->refs != 0
+        && __atomic_sub_fetch(&a->s->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (a->s->cap > 0) free(a->s->heap);
+        zz_str_header_free(a->s);
+    }
+    a->s = fresh;
+}
+
 // Variant: append a C literal directly without allocating a temporary
 // zz_str. Used by the most common hot pattern `s = s + "x"`.
 void zz_str_append_lit(zz_value *a, const char *lit, size_t lit_len) {
@@ -1738,7 +1835,7 @@ void zz_str_append_lit(zz_value *a, const char *lit, size_t lit_len) {
 // for storage; only this user-visible measure counts chars.
 zz_value zz_str_length(zz_value s, int *err) {
     (void)err;
-    if (s.tag != ZZ_STR) return (zz_value){ZZ_INT, {.i = 0}};
+    if (s.tag != ZZ_STR && s.tag != ZZ_MUTABLE_STR) return (zz_value){ZZ_INT, {.i = 0}};
     return (zz_value){ZZ_INT, {.i = (int64_t)zz_str_char_len(s.s)}};
 }
 

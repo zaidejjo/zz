@@ -56,6 +56,7 @@ zz_value zz_str_cast_arena(zz_value v, int *err, zz_arena *arena); // arena str 
 zz_value zz_str_new_mut(size_t cap);                  // empty mutable string
 void zz_str_append_mut_str(zz_value *a, zz_value b);  // in-place append
 void zz_str_append_mut_lit(zz_value *a, const char *lit, size_t len);
+void zz_str_prepend_mut_str(zz_value *a, zz_value b);
 zz_value zz_str_freeze(zz_value v);   // mutable→immutable, may copy if shared
 // Heal an arena-owned string (refs==0 sentinel) into an independent
 // heap-owned copy (refs==1). All other values pass through unchanged.
@@ -75,6 +76,13 @@ zz_value zz_binop_cat_str(zz_value a, zz_value b);   // str + Display(b)
 // In-place append: reuses *a->s buffer if refs==1 and capacity allows.
 // Returns void; *a is mutated. Generated for hot `s = s + literal` loops.
 void zz_str_append_str(zz_value *a, zz_value b);
+
+// In-place prepend: reuses *a->s buffer if refs==1 and capacity allows.
+// Memmoves existing content right by lit_len, copies lit to front.
+// Returns void; *a is mutated. Generated for hot `s = "lit" + s` loops.
+// `lit` is a raw C string (typically a string literal); it is read only,
+// never mutated.
+void zz_str_prepend_mut_lit(zz_value *a, const char *lit, size_t lit_len);
 
 // ---- UTF-8 character helpers -------------------------------------------
 // `str` is UTF-8; `len` / `str.length` / indexing / slicing all count

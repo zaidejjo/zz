@@ -6,9 +6,9 @@ use zz_frontend::ast::{
     BinOp, Block, Expr, FmtPart, NodeId, Param, Pattern, Program, Stmt, TyKind,
 };
 use zz_frontend::move_elide::{
-    classify_self_assign, classify_self_concat, classify_self_insert, count_refs,
-    has_assignment_to, has_call, has_closure_or_spawn, has_early_exit, is_insert_callee,
-    is_insert_method_on, unqualify_expr, MoveKind,
+    classify_self_assign, classify_self_concat, classify_self_insert, classify_self_prepend,
+    count_refs, has_assignment_to, has_call, has_closure_or_spawn, has_early_exit,
+    is_insert_callee, is_insert_method_on, unqualify_expr, MoveKind,
 };
 use zz_frontend::span::Span;
 
@@ -973,6 +973,7 @@ impl Compiler {
             Op::SetFieldIndexTake { .. } => -2,
             Op::StoreIndexTake { .. } => -2,
             Op::StrConcatTake { .. } => -1,
+            Op::StrPrependTake { .. } => -1,
             Op::CompoundIndexTake { .. } => -2,
             Op::GetFieldIndex { .. } => 0,
             Op::GetFieldSlotIdx { .. } => 0,
@@ -2098,6 +2099,50 @@ impl Compiler {
         }
         self.compile_expr(rhs);
         self.emit(Op::StrConcatTake { home, span });
+        true
+    }
+
+    /// `s = "lit" + s` take: compile `rhs` (the literal), then `StrPrependTake`
+    /// takes `s` from its home, prepends `rhs` in place via `Arc::get_mut`
+    /// when uniquely owned (memmove existing content right, copy rhs to
+    /// front; clone otherwise), restores.
+    /// Stack on entry: []. Stack on exit: [].
+    fn try_emit_str_prepend_take(&mut self, name: &str, value: &Expr, span: Span) -> bool {
+        let Some(MoveKind::StrPrepend(var)) = classify_self_prepend(
+            &Expr::Ident {
+                name: name.to_string(),
+                span: Span::default(),
+                node_id: NodeId::default(),
+            },
+            value,
+        ) else {
+            return false;
+        };
+        assert_eq!(name, var);
+        // String self-prepend take only applies when the `Add` is string-typed
+        // (both operands are `str`). `Int + Int`, `Float + Float`, etc. must
+        // use the generic `+` operator; otherwise `StrPrependTake` would apply
+        // string prepend to non-string operands at runtime.
+        if !matches!(self.type_of(value.span()), Some(zz_checker::Type::Str)) {
+            return false;
+        }
+        let Expr::Binary { left: lhs, .. } = value else {
+            return false;
+        };
+        // Left operand is the string literal to prepend (e.g. "x" in "x" + s).
+        let Expr::Str { value: _lit, .. } = lhs.as_ref() else {
+            return false;
+        };
+        let home = match self.move_home_of(name) {
+            Some(h) => h,
+            None => return false,
+        };
+        // Env homes reject calls in lhs (mirrors try_emit_str_concat_take).
+        if !matches!(home, TakeHome::Slot(_)) && has_call(lhs) {
+            return false;
+        }
+        self.compile_expr(lhs);
+        self.emit(Op::StrPrependTake { home, span });
         true
     }
 
@@ -3897,6 +3942,7 @@ impl Compiler {
                     } else if self.try_emit_move_push_ident(name, *span, value)
                         || self.try_emit_move_insert(name, name, *span, value)
                         || self.try_emit_str_concat_take(name, value, *span)
+                        || self.try_emit_str_prepend_take(name, value, *span)
                     {
                         self.stmt_unit(value_discarded)
                     } else if let Resolved::Slot(dst_slot) = self.resolve(name) {
@@ -3941,7 +3987,9 @@ impl Compiler {
                         // `rhs` in place, restore. Works for both Slot and
                         // Env homes (Slot case handled above; this is the
                         // Env/State fallback).
-                        if self.try_emit_str_concat_take(name, value, *span) {
+                        if self.try_emit_str_concat_take(name, value, *span)
+                            || self.try_emit_str_prepend_take(name, value, *span)
+                        {
                             self.stmt_unit(value_discarded)
                         } else {
                             // Move-take for `x = f(x, ...)`: the flag makes the

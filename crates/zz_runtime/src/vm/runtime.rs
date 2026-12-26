@@ -3490,7 +3490,6 @@ impl Vm {
                     // window is this instruction alone.
                     let rhs = self.stack.pop().unwrap();
                     let Some(mut ov) = Self::take_home(self, interp, home) else {
-                        self.stack.push(rhs);
                         return Err(self.error(
                             format!(
                                 "undefined variable `{}`",
@@ -3511,11 +3510,62 @@ impl Vm {
                     let res = match (&mut ov, &rhs) {
                         (Value::Str(a), Value::Str(b)) => {
                             if let Some(s) = std::sync::Arc::get_mut(a) {
-                                s.push_str(b.as_str());
+                                // insert_str shifts existing content right and
+                                // copies rhs to front, reusing the buffer when
+                                // capacity suffices — O(len) per prepend.
+                                s.insert_str(0, b.as_str());
                                 Ok(())
                             } else {
                                 let mut out = (**a).clone();
                                 out.push_str(b.as_str());
+                                *a = std::sync::Arc::new(out);
+                                Ok(())
+                            }
+                        }
+                        _ => Err(self.error(
+                            format!(
+                                "cannot concatenate `{}` with `{}`",
+                                ov.type_name(),
+                                rhs.type_name()
+                            ),
+                            *span,
+                        )),
+                    };
+                    Self::restore_home(self, interp, home, ov);
+                    res?;
+                }
+                Op::StrPrependTake { home, span } => {
+                    let rhs = self.stack.pop().unwrap();
+                    let Some(mut ov) = Self::take_home(self, interp, home) else {
+                        self.stack.push(rhs);
+                        return Err(self.error(
+                            format!(
+                                "undefined variable `{}`",
+                                match home {
+                                    TakeHome::Slot(_) => String::from("<slot>"),
+                                    TakeHome::Env(n) => n.clone(),
+                                }
+                            ),
+                            *span,
+                        ));
+                    };
+                    // In-place prepend when the taken string is uniquely
+                    // owned (refs==1). `Arc::get_mut` succeeds only when
+                    // `ov` is not shared, preserving value semantics — a
+                    // shared string is cloned below. `s = s + s` is
+                    // rejected at compile time, so aliasing is impossible
+                    // here: `rhs` is a distinct string.
+                    let res = match (&mut ov, &rhs) {
+                        (Value::Str(a), Value::Str(b)) => {
+                            if let Some(s) = std::sync::Arc::get_mut(a) {
+                                // insert_str shifts existing content right and
+                                // copies rhs to front, reusing the buffer when
+                                // capacity suffices — O(len) per prepend.
+                                s.insert_str(0, b.as_str());
+                                Ok(())
+                            } else {
+                                let mut out = (**a).clone();
+                                out.insert_str(0, b.as_str());
                                 *a = std::sync::Arc::new(out);
                                 Ok(())
                             }

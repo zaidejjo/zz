@@ -363,8 +363,16 @@ zz_value zz_binop(int op, zz_value a, zz_value b) {
         }
     }
     // string ops
-    if (a.tag == ZZ_STR && b.tag == ZZ_STR) {
+    if ((a.tag == ZZ_STR || a.tag == ZZ_MUTABLE_STR) &&
+        (b.tag == ZZ_STR || b.tag == ZZ_MUTABLE_STR)) {
         if (op == ZZOP_ADD) {
+            // Mutable left operand: append in place (consume semantics).
+            if (a.tag == ZZ_MUTABLE_STR) {
+                zz_str_append_mut_str(&a, b);
+                zz_release(&b);
+                return a;
+            }
+            return zz_binop_cat(a, b);
             if (a.s->len > SIZE_MAX - b.s->len) {
                 fprintf(stderr, "zz error: string concatenation overflow\n");
                 exit(1);
