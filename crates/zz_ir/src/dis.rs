@@ -143,6 +143,12 @@ fn op_text(module: &Module, op: &Op) -> String {
         } => {
             format!("strconctake {}", home_text(home_slot, home_var, module))
         }
+        Op::StrPrependTake {
+            home_slot,
+            home_var,
+        } => {
+            format!("strprependtake {}", home_text(home_slot, home_var, module))
+        }
         Op::CompoundIndexTake {
             home_slot,
             home_var,

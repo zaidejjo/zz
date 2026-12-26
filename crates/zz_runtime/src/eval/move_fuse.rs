@@ -148,6 +148,7 @@ impl Interp {
             Some(MoveKind::FieldPush { obj, field }) => self.fuse_field_push(&obj, &field, value),
             Some(MoveKind::ThreadCall(var)) => self.fuse_thread_call(&var, value),
             Some(MoveKind::StrConcat(var)) => self.fuse_str_concat(&var, value),
+            Some(MoveKind::StrPrepend(var)) => self.fuse_str_prepend(&var, value),
             None => self.try_pure_store(target, value),
         }
     }
@@ -336,6 +337,71 @@ impl Interp {
             Err(_) => {
                 return Err(EvalError::new(
                     "internal error: fused str concat restore missed its binding".to_string(),
+                    Span::new(0, 0),
+                ));
+            }
+        }
+        Ok(true)
+    }
+
+    /// `s = "lit" + s` take: compile `rhs` (the literal), then `StrPrependTake`
+    /// takes `s` from its home, prepends `rhs` in place via memmove when
+    /// uniquely owned (clone otherwise), restores.
+    /// Stack on entry: []. Stack on exit: [].
+    fn fuse_str_prepend(&mut self, var: &str, value: &Expr) -> Result<bool, EvalError> {
+        let Expr::Binary {
+            left: lhs,
+            right: _rhs,
+            ..
+        } = value
+        else {
+            return Ok(false);
+        };
+        // Left operand must be a string literal.
+        let lhs_val = self.eval(lhs)?.into_value()?;
+        let Value::Str(lhs_str) = &lhs_val else {
+            restore(self, var, lhs_val)?;
+            return Err(EvalError::new(
+                "cannot prepend non-string to string".to_string(),
+                Span::new(0, 0),
+            ));
+        };
+        let mut taken = match self.env.take(var) {
+            Some(v) => v,
+            None => {
+                return Err(EvalError::new(
+                    format!("undefined variable `{var}`"),
+                    Span::new(0, 0),
+                ));
+            }
+        };
+        let res = match &mut taken {
+            Value::Str(a) => {
+                if let Some(s) = std::sync::Arc::get_mut(a) {
+                    // insert_str shifts existing content right and copies lhs to
+                    // front, reusing the buffer when capacity suffices — O(len).
+                    s.insert_str(0, lhs_str.as_str());
+                    Ok(())
+                } else {
+                    let mut out = (**a).clone();
+                    out.insert_str(0, lhs_str.as_str());
+                    *a = std::sync::Arc::new(out);
+                    Ok(())
+                }
+            }
+            other => {
+                restore(self, var, other.clone())?;
+                return Err(EvalError::new(
+                    "cannot prepend to non-string".to_string(),
+                    Span::new(0, 0),
+                ));
+            }
+        };
+        match self.env.try_assign(var, taken) {
+            Ok(()) => res?,
+            Err(_) => {
+                return Err(EvalError::new(
+                    "internal error: fused str prepend restore missed its binding".to_string(),
                     Span::new(0, 0),
                 ));
             }

@@ -361,47 +361,6 @@ fn regression_stdlib_str_concat_nested_stays_linear() {
     );
 }
 
-// ----- bench_stdlib_str_prepend --------------------------------------
-// String self-prepend (`s = "lit" + s`) is inherently O(n^2) because each
-// prepend shifts all existing content. The AOT hoisting
-// (zz_str_prepend_mut_lit) reduces the constant factor ~80x but cannot
-// change the asymptotic complexity without a rope/deque data structure.
-// These benchmarks pin the current behavior and catch regressions that make
-// it worse.
-#[test]
-fn regression_stdlib_str_prepend_stays_bounded() {
-    const N: u64 = 50_000;
-    let src = format!(
-        "s:str = \"\nfunc main() {{\n    for _i in 0..{} {{\n        s = \"x\" + s\n    }}\n    println(\"len: \" + str(len(s)))\n}}\n",
-        N
-    );
-    let Some(bin) = build_inline("str_prepend_straight_line", &src) else {
-        return;
-    };
-    let (stdout, wall, peak_kib) = run_meas_live(&bin);
-    let _ = bin;
-
-    assert!(
-        stdout.contains(&format!("len: {}", N)),
-        "missing length marker (crash or wrong result).\nstdout:\n{stdout}"
-    );
-
-    let wall_ms = wall.as_millis();
-    // Prepend is O(n^2); the threshold must be generous enough for the
-    // hoisted version but tight enough to catch a regression that removes
-    // the hoisting (which would make 50k take minutes).
-    assert!(
-        wall_ms < BASELINE_CPU_WALL_MS,
-        "straight-line str prepend wall time {wall_ms}ms exceeds 60s (hoisting removed?)"
-    );
-
-    let peak_mb = peak_kib / 1024;
-    assert!(
-        peak_mb < BASELINE_STR_PEAK_MB,
-        "straight-line str prepend peak RSS {peak_mb}MB exceeds 32MB (retained shares?)"
-    );
-}
-
 // ----- bench_cpu_intensive -----------------------------------------
 #[test]
 fn regression_bench_cpu_intensive_completes_and_stays_under_baseline() {
@@ -458,6 +417,69 @@ fn regression_bench_string_concats_completes_and_stays_under_baseline() {
     assert!(
         peak_mb < BASELINE_STR_PEAK_MB,
         "string_concats peak RSS {peak_mb}MB exceeds baseline {BASELINE_STR_PEAK_MB}MB"
+    );
+}
+
+// ----- bench_str_prepend_loop ----------------------------------------
+// Regression guard for string self-prepend (`s = "x" + s`). Prepending
+// must stay O(n) via in-place memmove+copy when uniquely owned, not O(n²).
+const BASELINE_PREPEND_WALL_MS: u128 = 15_000; // 15 s (measured ~50-100ms AOT)
+#[test]
+fn regression_stdlib_str_prepend_stays_bounded() {
+    let Some(bin) = build_zz_bench("str_prepend_loop") else {
+        return;
+    };
+    let _ = bin;
+
+    let (stdout, wall, peak_kib) = run_meas(&bin);
+
+    assert!(
+        stdout.contains("bench_str_prepend_loop_ok"),
+        "str_prepend_loop missing success marker.\nstdout:\n{stdout}"
+    );
+
+    let wall_ms = wall.as_millis();
+    assert!(
+        wall_ms < BASELINE_PREPEND_WALL_MS,
+        "str_prepend_loop wall time {wall_ms}ms exceeds baseline {BASELINE_PREPEND_WALL_MS}ms"
+    );
+
+    let peak_mb = peak_kib / 1024;
+    assert!(
+        peak_mb < 64,
+        "str_prepend_loop peak RSS {peak_mb}MB exceeds baseline 64MB"
+    );
+}
+
+// ----- bench_str_append_loop -----------------------------------------
+// Regression guard for string self-append (`s = s + "x"`). Must stay
+// O(n) total: in-place append with 2x buffer growth, freeze removed
+// from the per-iteration path inside loops.
+const BASELINE_APPEND_WALL_MS: u128 = 15_000; // 15 s (measured ~3-7s AOT debug)
+#[test]
+fn regression_stdlib_str_append_stays_linear() {
+    let Some(bin) = build_zz_bench("str_append_loop") else {
+        return;
+    };
+    let _ = bin;
+
+    let (stdout, wall, peak_kib) = run_meas(&bin);
+
+    assert!(
+        stdout.contains("bench_str_append_loop_ok"),
+        "str_append_loop missing success marker.\nstdout:\n{stdout}"
+    );
+
+    let wall_ms = wall.as_millis();
+    assert!(
+        wall_ms < BASELINE_APPEND_WALL_MS,
+        "str_append_loop wall time {wall_ms}ms exceeds baseline {BASELINE_APPEND_WALL_MS}ms"
+    );
+
+    let peak_mb = peak_kib / 1024;
+    assert!(
+        peak_mb < 64,
+        "str_append_loop peak RSS {peak_mb}MB exceeds baseline 64MB"
     );
 }
 

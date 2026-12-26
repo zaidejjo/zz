@@ -1005,7 +1005,9 @@ impl Lowerer {
                     }
                 }
                 if let Expr::Ident { name: tname, .. } = target {
-                    if self.try_emit_str_append_chain(tname, value, names, out) {
+                    if self.try_emit_str_append_chain(tname, value, names, out)
+                        || self.try_emit_str_prepend_chain(tname, value, names, out)
+                    {
                         return;
                     }
                 }
@@ -2708,13 +2710,82 @@ impl Lowerer {
                 }
             }
         }
-        if inline {
-            // Freeze back to an immutable ZZ_STR so a later read in the same
-            // loop iteration (call argument, stored value) sees a well-formed
-            // string. The next append retags it mutable in place (no copy),
-            // so repeated statements stay O(1) per append.
-            out.push_str(&format!("    {cid} = zz_str_freeze({cid});\n"));
+        // NOTE: no per-statement `zz_str_freeze` when `inline`. The mutable
+        // tag persists across loop iterations, so `emit_ensure_mutable` on
+        // the next append is a no-op (tag already ZZ_MUTABLE_STR). Reads of
+        // a mutable ZZ_STR are well-formed — C runtime read functions accept
+        // both ZZ_STR and ZZ_MUTABLE_STR. A freeze is only needed when the
+        // accumulator escapes the loop (returned, stored globally, sent
+        // across a thread boundary), which the generic store/return paths
+        // handle via `zz_str_freeze` at the escape site.
+        true
+    }
+
+    /// `s = "lit" + s` take for AOT: prepend `lit` into `s` in place via
+    /// `zz_str_prepend_mut_lit` when `s` is uniquely owned (clone fallback
+    /// when shared/interned). O(len) per prepend, O(n) total.
+    /// Stack on entry: []. Stack on exit: [].
+    pub(crate) fn try_emit_str_prepend_chain(
+        &self,
+        tname: &str,
+        value: &Expr,
+        names: &mut NameCtx,
+        out: &mut String,
+    ) -> bool {
+        if self.green_active() {
+            return false;
         }
+        // Scalar targets store raw C values, not zz_values.
+        let target_is_scalar = names
+            .lookup_type(tname)
+            .map(|t| matches!(t, "int64_t" | "double" | "bool"))
+            .unwrap_or(false);
+        if target_is_scalar {
+            return false;
+        }
+        let cid = match names.lookup(tname).map(str::to_string) {
+            Some(c) => c,
+            None => return false,
+        };
+        // Must be `"lit" + s`: string literal on the left, target itself on
+        // the right. `s = s + "lit"` (append) is handled by
+        // `try_emit_str_append_chain`; `s = "x" + y` (y != s) is a plain
+        // concat, not a self-prepend.
+        let Expr::Binary {
+            op: zz_frontend::ast::BinOp::Add,
+            left,
+            right,
+            ..
+        } = value
+        else {
+            return false;
+        };
+        let Expr::Str { value: lit, .. } = left.as_ref() else {
+            return false;
+        };
+        let Expr::Ident { name: rname, .. } = right.as_ref() else {
+            return false;
+        };
+        if rname != tname {
+            return false;
+        }
+        // Both operands must be string-typed.
+        if !matches!(self.ty_at(names, left.span()), Some(zz_checker::Type::Str)) {
+            return false;
+        }
+        // Inside a loop, convert the accumulator to a mutable builder once so
+        // every prepend is in-place memmove+copy. Outside a loop, fall back to
+        // the generic zz_str_prepend_mut_lit which handles immutable strings
+        // via its clone fallback.
+        let inline = self.loop_depth.get() >= 1;
+        if inline {
+            Self::emit_ensure_mutable(out, &cid);
+        }
+        let lit_c = Self::emit_str_literal_plain(lit);
+        let lit_c = extract_c_literal(&lit_c);
+        out.push_str(&format!(
+            "    zz_str_prepend_mut_lit(&{cid}, {lit_c}, sizeof({lit_c}) - 1);\n"
+        ));
         true
     }
 

@@ -649,6 +649,13 @@ impl<'a> Lowerer<'a> {
                     home_var,
                 }])
             }
+            VmOp::StrPrependTake { home, .. } => {
+                let (home_slot, home_var) = self.lower_home(home);
+                Ok(vec![Op::StrPrependTake {
+                    home_slot,
+                    home_var,
+                }])
+            }
             VmOp::CompoundIndexTake { home, op, .. } => {
                 let (home_slot, home_var) = self.lower_home(home);
                 Ok(vec![Op::CompoundIndexTake {

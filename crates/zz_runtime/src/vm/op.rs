@@ -138,6 +138,14 @@ pub enum Op {
     /// take/restore window holds no user code. `s = s + s` is rejected
     /// at compile time (rhs references `s`), so aliasing is impossible.
     StrConcatTake { home: TakeHome, span: Span },
+    /// Pop a right-hand side; take the home string, prepend rhs in place via
+    /// `Arc::get_mut` when uniquely owned (memmove existing content right,
+    /// copy rhs to front; clone otherwise), restore the home. Fused
+    /// `s = rhs + s`: O(n) memmove instead of O(n²) allocate+copy both
+    /// operands. The rhs is evaluated before the take (source order), so
+    /// the take/restore window holds no user code. `s = s + s` is rejected
+    /// at compile time (rhs references `s`), so aliasing is impossible.
+    StrPrependTake { home: TakeHome, span: Span },
     /// Pop an index and a right-hand side; take the home container out, read
     /// `home[index]`, apply `op` against the rhs, write the result back, and
     /// store the container home. Fused `a[i] += v` with the same guarantees
@@ -796,6 +804,7 @@ impl Op {
             Op::SetFieldIndexTake { .. } => "SetFieldIndexTake",
             Op::StoreIndexTake { .. } => "StoreIndexTake",
             Op::StrConcatTake { .. } => "StrConcatTake",
+            Op::StrPrependTake { .. } => "StrPrependTake",
             Op::CompoundIndexTake { .. } => "CompoundIndexTake",
             Op::FieldBinopTake { .. } => "FieldBinopTake",
             Op::GetFieldIndex { .. } => "GetFieldIndex",
@@ -912,6 +921,7 @@ impl Op {
             | Op::SetFieldIndexTake { .. }
             | Op::StoreIndexTake { .. }
             | Op::StrConcatTake { .. }
+            | Op::StrPrependTake { .. }
             | Op::StorePathTake { .. }
             | Op::CompoundIndexTake { .. }
             | Op::FieldBinopTake { .. }

@@ -426,6 +426,12 @@ fn encode_op(v: &mut Vec<u8>, op: &Op) {
         } => {
             encode_home(v, home_slot, home_var);
         }
+        Op::StrPrependTake {
+            home_slot,
+            home_var,
+        } => {
+            encode_home(v, home_slot, home_var);
+        }
         Op::CompoundIndexTake {
             home_slot,
             home_var,
@@ -1374,6 +1380,13 @@ fn decode_op(r: &mut Reader) -> Result<Op, IrError> {
         107 => {
             let (home_slot, home_var) = decode_home(r)?;
             Ok(Op::StrConcatTake {
+                home_slot,
+                home_var,
+            })
+        }
+        111 => {
+            let (home_slot, home_var) = decode_home(r)?;
+            Ok(Op::StrPrependTake {
                 home_slot,
                 home_var,
             })
