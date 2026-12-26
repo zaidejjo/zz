@@ -467,7 +467,7 @@ pub(crate) fn check_or_fix_path(
 
         let file_start = std::time::Instant::now();
         zz_loader::validate_feature_selection(path, features)?;
-        let loaded =
+        let mut loaded =
             zz_loader::load_program_check_with_config(path, features, levels.clone(), config)?;
         let file_ms = file_start.elapsed().as_secs_f64() * 1000.0;
         if show_stats {
@@ -503,7 +503,6 @@ pub(crate) fn check_or_fix_path(
             0
         };
         total_warnings += file_warnings as u32;
-        let mut loaded = loaded;
         if !do_fix {
             for e in &mut loaded.errors {
                 let owner = e.name.clone();

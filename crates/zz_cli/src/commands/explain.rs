@@ -42,6 +42,13 @@ fn explain_command(args: &[String]) -> ExitCode {
             for line in entry.bad_example.lines() {
                 println!("  {line}");
             }
+            if let Some(source) = entry.example_source {
+                println!();
+                println!("Your code pattern:");
+                for line in source.lines() {
+                    println!("  {line}");
+                }
+            }
             println!();
             println!("Fixed:");
             for line in entry.fixed_example.lines() {

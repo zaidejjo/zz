@@ -1,7 +1,7 @@
 //! Scope management and variable lookup.
 
 use zz_checker_core::{Checker, DefinedBinding};
-use zz_diag_core::{DiagKind, FixIt, LintGroup, LintLevel, Severity};
+use zz_diag_core::{DiagKind, FixIt, LintGroup, LintLevel, SecondaryLabel, Severity};
 use zz_span_ast::span::Span;
 use zz_structs::StructOps;
 use zz_suggest::{common_prefix_len_ci, suggest_all, suggest_dotted, suggest_ranked, suggest_top3};
@@ -271,6 +271,10 @@ impl ScopeOps for Checker {
                 }
                 .into_raw();
                 diag.span = Some(binding.span);
+                diag = diag.with_secondary(SecondaryLabel {
+                    span: binding.span,
+                    message: "defined here".to_string(),
+                });
                 if self.levels.level_for(LintGroup::Unused) == LintLevel::Deny {
                     diag = diag.with_severity(Severity::Error);
                 }
