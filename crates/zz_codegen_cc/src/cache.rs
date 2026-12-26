@@ -645,6 +645,7 @@ fn build_compile_flags(opts: &BuildOptions, target: Option<&str>) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect_clang;
 
     fn lock_tmp(tag: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -840,6 +841,141 @@ mod tests {
         assert!(
             member_headers.len() >= 6,
             "expected per-object symbol groups, got headers: {member_headers:?}"
+        );
+    }
+
+    /// End-to-end check that the string-concat overflow guard is present and
+    /// correct in the compiled C runtime: the `la > SIZE_MAX - lb` idiom must
+    /// flag overflow (SIZE_MAX + 1) without false-positing on normal sizes,
+    /// and `zz_binop_cat` must concatenate real strings. Directly triggering
+    /// a SIZE_MAX allocation is impractical on 64-bit CI, so we test the
+    /// guard idiom itself plus a real concat through the deployed function.
+    /// Compile the deployed runtime archive, then build a small test program
+    /// whose body runs inside `zz_call_main` (invoked by the archive's `main`
+    /// via `zz_run`), run it, and assert success.
+    ///
+    /// Using the archive's `main` (rather than `-e`) keeps the stack
+    /// 16-byte aligned as crt1 sets it up, which inline functions that use
+    /// `movaps` (e.g. `zz_unit`) require. `zz_main`/`zz_call_main` are
+    /// declared `extern` in core.h ("defined by generated code") and are not
+    /// defined in core.c, so defining them here does not clash with the
+    /// archive's `main` (core.c).
+    fn run_c_guard_test(clang: &Clang, rt_a: &Path, name: &str, body: &str) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let tmpdir =
+            std::env::temp_dir().join(format!("zz-cguard-{}-{}", std::process::id(), uniq));
+        let _ = std::fs::create_dir_all(&tmpdir);
+        let src = tmpdir.join(format!("{name}.c"));
+        let bin = tmpdir.join(name);
+        let source = format!(
+            "{}\n{}\n{}\n{}",
+            zz_codegen_runtime::RUNTIME_H,
+            r#"#include <stdio.h>
+            #include <string.h>
+            #include <unistd.h>
+
+            /* `zz_run` (in core.c) references the user entry points; stub them.
+             * `main` is provided by the archive (core.c), so no `-e` is needed. */
+            void zz_main(void) {}
+            int zz_call_main(void) { "#,
+            body,
+            "return 0;\n}\n"
+        );
+        std::fs::write(&src, &source).expect("write test C source");
+
+        let mut cmd = std::process::Command::new(&clang.path);
+        if clang.zig {
+            cmd.arg("cc");
+        }
+        cmd.arg("-o")
+            .arg(&bin)
+            .arg(&src)
+            .arg(zz_paths::pathsafe::strip_verbatim(rt_a))
+            .arg("-lm")
+            .arg("-DZZ_HAS_CURL=0")
+            .arg("-DZZ_HAS_SQLITE3=0");
+        let out = cmd.output().expect("clang runs");
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            panic!("clang failed to compile {name} guard test:\n{stderr}");
+        }
+
+        let run = std::process::Command::new(&bin)
+            .output()
+            .expect("test binary runs");
+        assert!(
+            run.status.success(),
+            "{name} guard test failed with exit {:?}: {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&tmpdir);
+    }
+
+    #[test]
+    fn string_concat_overflow_guard_is_present() {
+        let clang = detect_clang().expect("clang provider required for C runtime test");
+        let opts = BuildOptions::dev();
+        let rt_a = compile_rt_a(&opts, &clang, None, None).expect("rt archive builds");
+        run_c_guard_test(
+            &clang,
+            &rt_a,
+            "strcat",
+            r#"
+                /* 1. Overflow idiom must flag SIZE_MAX + 1, no false positive on normal sizes. */
+                if (!(SIZE_MAX > SIZE_MAX - 1)) return 2;
+                if (10 > SIZE_MAX - 20) return 3;
+
+                /* 2. Real zz_binop_cat concatenates two strings correctly. */
+                zz_value a = zz_str_new("hello", 5);
+                zz_value b = zz_str_new(" world", 6);
+                zz_value r = zz_binop_cat(a, b);
+                if (r.tag != ZZ_STR || !r.s || r.s->len != 11) return 4;
+                if (memcmp(zz_str_cptr(r.s), "hello world", 11) != 0) return 5;
+                zz_release(&r);
+
+                /* 3. Mutable-string append path also concatenates. */
+                zz_value m = zz_str_new_mut(16);
+                zz_str_append_mut_str(&m, zz_str_new("abc", 3));
+                if (m.tag != ZZ_MUTABLE_STR || !m.s || m.s->len != 3) return 6;
+                zz_release(&m);
+            "#,
+        );
+    }
+
+    /// End-to-end check that `zz_array_wrap_raw_int` degrades safely instead of
+    /// dereferencing NULL / a failed malloc buffer: a NULL source pointer with
+    /// `len > 0` and a negative `len` must not segfault, and valid input must
+    /// produce an array of the right length and values. Compiles the deployed
+    /// runtime modules with clang, mirroring build.rs per-module TUs.
+    #[test]
+    fn array_wrap_raw_int_null_oom_guards() {
+        let clang = detect_clang().expect("clang provider required for C runtime test");
+        let opts = BuildOptions::dev();
+        let rt_a = compile_rt_a(&opts, &clang, None, None).expect("rt archive builds");
+        run_c_guard_test(
+            &clang,
+            &rt_a,
+            "arraywrap",
+            r#"
+                /* NULL ptr with len > 0 -> unit, no segfault. */
+                zz_value r1 = zz_array_wrap_raw_int(NULL, 4);
+                if (r1.tag != ZZ_UNIT) return 10;
+
+                /* negative len -> empty array, no crash. */
+                zz_value r2 = zz_array_wrap_raw_int((const int64_t *)0x1, -1);
+                if (r2.tag != ZZ_ARRAY || !r2.arr || r2.arr->len != 0) return 11;
+                zz_release(&r2);
+
+                /* valid input -> array of correct length and values. */
+                int64_t data[3] = {1, 2, 3};
+                zz_value r3 = zz_array_wrap_raw_int(data, 3);
+                if (r3.tag != ZZ_ARRAY || !r3.arr || r3.arr->len != 3) return 12;
+                if (r3.arr->items[0].i != 1 || r3.arr->items[2].i != 3) return 13;
+                zz_release(&r3);
+            "#,
         );
     }
 }

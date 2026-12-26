@@ -258,8 +258,15 @@ zz_value zz_array_new_sized(size_t cap) {
 // when a flat (unboxed) array local is passed to a function expecting a
 // boxed zz_value argument.
 zz_value zz_array_wrap_raw_int(const int64_t *ptr, int64_t len) {
+    if (len < 0) return zz_array_new();
     zz_value v = zz_array_new_sized((size_t)len);
     if (len > 0) {
+        // Guard against a NULL source buffer or a failed items-buffer
+        // malloc so we never dereference NULL (ptr[i] / items[i]).
+        if (!ptr || !v.arr || !v.arr->items) {
+            if (v.arr) zz_release_array(v.arr);
+            return zz_unit();
+        }
         v.arr->len = (size_t)len;
         for (int64_t i = 0; i < len; i++) {
             v.arr->items[i] = zz_int(ptr[i]);

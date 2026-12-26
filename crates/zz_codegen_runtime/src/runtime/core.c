@@ -373,17 +373,6 @@ zz_value zz_binop(int op, zz_value a, zz_value b) {
                 return a;
             }
             return zz_binop_cat(a, b);
-            if (a.s->len > SIZE_MAX - b.s->len) {
-                fprintf(stderr, "zz error: string concatenation overflow\n");
-                exit(1);
-            }
-            zz_str *out = str_alloc(a.s->len + b.s->len);
-            memcpy(zz_str_ptr(out), zz_str_cptr(a.s), a.s->len);
-            memcpy(zz_str_ptr(out) + a.s->len, zz_str_cptr(b.s), b.s->len);
-            zz_value v;
-            v.tag = ZZ_STR;
-            v.s = out;
-            return v;
         }
         int cmp = memcmp(zz_str_cptr(a.s), zz_str_cptr(b.s),
                          a.s->len < b.s->len ? a.s->len : b.s->len);

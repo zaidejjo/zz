@@ -385,6 +385,10 @@ void zz_str_append_mut_str(zz_value *a, zz_value b) {
         (b.tag != ZZ_STR && b.tag != ZZ_MUTABLE_STR)) return;
     zz_str *s = a->s;
     size_t la = s->len, lb = b.s->len;
+    if (la > SIZE_MAX - lb) {
+        fprintf(stderr, "zz error: string concatenation overflow\n");
+        exit(1);
+    }
     size_t need = la + lb;
     if (s->cap < need) {
         s = str_grow(s, need);
@@ -1535,6 +1539,10 @@ zz_value zz_binop_cat(zz_value a, zz_value b) {
     }
     if (a.tag == ZZ_STR && b.tag == ZZ_STR) {
         size_t la = a.s->len, lb = b.s->len;
+        if (la > SIZE_MAX - lb) {
+            fprintf(stderr, "zz error: string concatenation overflow\n");
+            exit(1);
+        }
         size_t need = la + lb;
         zz_str *out;
         // Aliasing (a.s == b.s, e.g. `s = s + s`) means both operands are
@@ -1593,6 +1601,10 @@ zz_value zz_binop_cat(zz_value a, zz_value b) {
 zz_value zz_binop_cat_arena(zz_value a, zz_value b, zz_arena *arena) {
     if (a.tag == ZZ_STR && b.tag == ZZ_STR && arena) {
         size_t la = a.s->len, lb = b.s->len;
+        if (la > SIZE_MAX - lb) {
+            fprintf(stderr, "zz error: string concatenation overflow\n");
+            exit(1);
+        }
         size_t need = la + lb;
         // Copy the payload bytes first: `a` may live in this same arena
         // block, and the header alloc below can overflow-adopt that block.
@@ -1638,6 +1650,10 @@ zz_value zz_str_cat3_arena(zz_value a, zz_value b, zz_value c, zz_arena *arena) 
         return zz_unit();
     }
     size_t la = a.s->len, lb = b.s->len, lc = c.s->len;
+    if (la > SIZE_MAX - lb || (size_t)(la + lb) > SIZE_MAX - lc) {
+        fprintf(stderr, "zz error: string concatenation overflow\n");
+        exit(1);
+    }
     size_t need = la + lb + lc;
     const char *pa = zz_str_cptr(a.s);
     const char *pb = zz_str_cptr(b.s);
