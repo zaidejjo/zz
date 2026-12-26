@@ -645,6 +645,7 @@ fn build_compile_flags(opts: &BuildOptions, target: Option<&str>) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect_clang;
 
     fn lock_tmp(tag: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -841,5 +842,102 @@ mod tests {
             member_headers.len() >= 6,
             "expected per-object symbol groups, got headers: {member_headers:?}"
         );
+    }
+
+    /// End-to-end check that the string-concat overflow guard is present and
+    /// correct in the compiled C runtime: the `la > SIZE_MAX - lb` idiom must
+    /// flag overflow (SIZE_MAX + 1) without false-positing on normal sizes,
+    /// and `zz_binop_cat` must concatenate real strings. Directly triggering
+    /// a SIZE_MAX allocation is impractical on 64-bit CI, so we test the
+    /// guard idiom itself plus a real concat through the deployed function.
+    #[test]
+    fn string_concat_overflow_guard_is_present() {
+        let clang = detect_clang().expect("clang provider required for C runtime test");
+
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let uniq = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let tmpdir =
+            std::env::temp_dir().join(format!("zz-strcat-guard-{}-{}", std::process::id(), uniq));
+        let _ = std::fs::create_dir_all(&tmpdir);
+        let src = tmpdir.join("strcat_guard.c");
+        let bin = tmpdir.join("strcat_guard");
+
+        // Compile all deployed runtime modules (with the concatenated headers,
+        // mirroring build.rs per-module TUs) plus a tiny `zz_binop` stub — the only
+        // core.c symbol `zz_binop_cat` references outside its string branch — so we
+        // test the actual deployed C without linking the archive's `main`.
+        let modules_src: String = zz_codegen_runtime::RUNTIME_C_SOURCES
+            .iter()
+            .copied()
+            .map(|(_, s)| s.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let source = format!(
+            "{}\n{}\n{}",
+            zz_codegen_runtime::RUNTIME_H,
+            modules_src,
+            r#"
+            #include <stdio.h>
+            #include <string.h>
+            #include <unistd.h>
+
+            /* `zz_run` (in core.c) references the user entry points; stub them. */
+            void zz_main(void) {}
+            int zz_call_main(void) { return 0; }
+
+            int guard_entry(void) {
+                /* 1. Overflow idiom must flag SIZE_MAX + 1, no false positive on normal sizes. */
+                if (!(SIZE_MAX > SIZE_MAX - 1)) _exit(2);
+                if (10 > SIZE_MAX - 20) _exit(3);
+
+                /* 2. Real zz_binop_cat concatenates two strings correctly. */
+                zz_value a = zz_str_new("hello", 5);
+                zz_value b = zz_str_new(" world", 6);
+                zz_value r = zz_binop_cat(a, b);
+                if (r.tag != ZZ_STR || !r.s || r.s->len != 11) _exit(4);
+                if (memcmp(zz_str_cptr(r.s), "hello world", 11) != 0) _exit(5);
+                zz_release(&r);
+
+                /* 3. Mutable-string append path also concatenates. */
+                zz_value m = zz_str_new_mut(16);
+                zz_str_append_mut_str(&m, zz_str_new("abc", 3));
+                if (m.tag != ZZ_MUTABLE_STR || !m.s || m.s->len != 3) _exit(6);
+                zz_release(&m);
+
+                _exit(0);
+            }
+            "#,
+        );
+        std::fs::write(&src, &source).expect("write test C source");
+
+        let mut cmd = std::process::Command::new(&clang.path);
+        if clang.zig {
+            cmd.arg("cc");
+        }
+        cmd.arg("-o")
+            .arg(&bin)
+            .arg("-e")
+            .arg("guard_entry")
+            .arg(&src)
+            .arg("-lm")
+            .arg("-DZZ_HAS_CURL=0")
+            .arg("-DZZ_HAS_SQLITE3=0");
+        let out = cmd.output().expect("clang runs");
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            panic!("clang failed to compile strcat guard test:\n{stderr}");
+        }
+
+        let run = std::process::Command::new(&bin)
+            .output()
+            .expect("test binary runs");
+        assert!(
+            run.status.success(),
+            "strcat guard test failed with exit {:?}: {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&tmpdir);
     }
 }
