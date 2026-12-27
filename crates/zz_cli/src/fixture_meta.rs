@@ -100,6 +100,7 @@ pub const VOCABULARY: &[&str] = &[
     "std-sys",
     "std-task",
     "std-term",
+    "std-testing-property",
     "std-time",
     "std-unix",
     "std-uuid",

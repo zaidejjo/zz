@@ -1,4 +1,4 @@
-// features: arrays, imports, print, std-vec, string-literal, vec-join
+// features: arrays, imports, print, std-vec, string-literal
 // E2E: std.vec.join on [Str] and [Int]; std.str.join is deprecated
 import std.vec
 

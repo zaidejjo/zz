@@ -1,4 +1,4 @@
-// features: floats, imports, print, std-math, result
+// features: float-arith, imports, print, std-math, option-result
 // E2E: std.math.mean_f works; std.math.mean is deprecated in favor of mean_f
 import std.math
 
