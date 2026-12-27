@@ -2650,9 +2650,13 @@ fn release_vm_bin() -> PathBuf {
     .clone()
 }
 
-/// True when native legs must be skipped (Windows CI: no AOT backend).
+/// True when native legs are opted out of (`ZZ_SKIP_NATIVE=1`).
+///
+/// This is an explicit opt-out, not a host-based skip: Windows runs native
+/// builds in CI now, so `quad_skip_native` is false on Windows unless the
+/// flag is set.
 fn quad_skip_native() -> bool {
-    cfg!(windows) || std::env::var("ZZ_SKIP_NATIVE").is_ok()
+    std::env::var("ZZ_SKIP_NATIVE").is_ok()
 }
 
 /// One matrix leg outcome: (exit, stdout, stderr).
