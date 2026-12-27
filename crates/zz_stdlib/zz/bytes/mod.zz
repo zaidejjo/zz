@@ -26,7 +26,7 @@ func str.finish(b: [str]) -> str {
 func str.builder_len(b: [str]) -> int {
     n := 0
     for p in b {
-        n = n + str.length(p)
+        n = n + len(p)
     }
     return n
 }

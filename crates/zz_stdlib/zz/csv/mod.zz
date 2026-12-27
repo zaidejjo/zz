@@ -41,7 +41,7 @@ func csv.parse_delim(src: str, delimiter: str) -> [[str]] {
     field := ""
     in_q := false
     i := 0
-    n := str.length(src)
+    n := len(src)
     while i < n {
         c := src[i]
         if c == "\"" {
@@ -222,10 +222,6 @@ func csv.records(rows: [[str]]) -> [[str]] {
         i = i + 1
     }
     return out
-}
-
-func csv.len(rows: [[str]]) -> int {
-    return vec.len(rows)
 }
 
 func csv.get_cell(rows: [[str]], r: int, c: int, default: str) -> str {

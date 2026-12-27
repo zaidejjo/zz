@@ -43,7 +43,6 @@ mod tests {
         // Spot-check the three shapes the table must always carry:
         // bare builtin, canonical `std.*`, and a generic signature.
         assert!(rows.contains_key("print"));
-        assert!(rows.contains_key("std.str.length"));
         assert_eq!(rows["std.vec.push"].generics, vec!["T"]);
     }
 
@@ -390,7 +389,6 @@ mod tests {
             "len",
             "range",
             // std.str
-            "std.str.length",
             "std.str.contains",
             "std.str.find",
             "std.str.rfind",

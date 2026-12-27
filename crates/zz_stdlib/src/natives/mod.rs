@@ -322,13 +322,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
 
     // std.str
     m.insert(
-        "std.str.length".into(),
-        NativeEntry {
-            arity: 1,
-            f: str_mod::str_length,
-        },
-    );
-    m.insert(
         "std.str.split".into(),
         NativeEntry {
             arity: 2,

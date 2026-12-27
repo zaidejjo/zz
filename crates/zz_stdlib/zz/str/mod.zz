@@ -13,13 +13,6 @@ import std.vec
 // Performance notes:
 //   - str.repeat uses doubling strategy: O(n log n) instead of O(n^2).
 //   - str.pad_left/right build padding once, concat once: O(k) not O(k^2).
-//
-// str.length cost:
-//   - ASCII-only strings: O(1) byte-length (the runtime stores byte length).
-//   - Non-ASCII / unicode strings: O(n) — `chars().count()` must walk the
-//     UTF-8 bytes to count code points (P1 baseline: unicode 100K chars took
-//     6819 ms vs ASCII 467 ms, ~14x slower). Do not call str.length in hot
-//     loops over non-ASCII input; cache the result if reused.
 
 // ── Repetition ───────────────────────────────────────────────────────────
 
@@ -45,7 +38,7 @@ func str.repeat(s: str, n: int) -> str {
 // ── Queries ──────────────────────────────────────────────────────────────────
 
 func str.is_empty(s: str) -> bool {
-    return str.length(s) == 0
+    return len(s) == 0
 }
 
 // ── Transform ────────────────────────────────────────────────────────────────
@@ -61,12 +54,12 @@ func str.reverse(s: str) -> str {
     return result
 }
 
-func str.pad_left(s: str, len: int, pad: str) -> str {
-    slen := str.length(s)
-    if slen >= len {
+func str.pad_left(s: str, width: int, pad: str) -> str {
+    slen := len(s)
+    if slen >= width {
         return s
     }
-    needed := len - slen
+    needed := width - slen
     // Build full padding string once, then slice — O(needed) not O(needed^2).
     // Since we cannot slice strings by char index in pure ZZ, build iteratively
     // but amortize by doubling the padding buffer.
@@ -83,12 +76,12 @@ func str.pad_left(s: str, len: int, pad: str) -> str {
     return padding + s
 }
 
-func str.pad_right(s: str, len: int, pad: str) -> str {
-    slen := str.length(s)
-    if slen >= len {
+func str.pad_right(s: str, width: int, pad: str) -> str {
+    slen := len(s)
+    if slen >= width {
         return s
     }
-    needed := len - slen
+    needed := width - slen
     padding := ""
     buf := pad
     remaining := needed

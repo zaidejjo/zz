@@ -11,7 +11,6 @@ fn has_all_modules() {
     assert!(funcs.contains_key("println"));
     assert!(funcs.contains_key("print"));
     assert!(funcs.contains_key("input"));
-    assert!(funcs.contains_key("std.str.length"));
     assert!(funcs.contains_key("std.vec.push"));
     assert!(funcs.contains_key("std.json.parse"));
     assert!(funcs.contains_key("std.json.stringify"));
@@ -319,7 +318,7 @@ fn has_all_modules() {
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 678);
+    assert_eq!(funcs.len(), 674);
 }
 
 #[test]

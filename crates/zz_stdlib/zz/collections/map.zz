@@ -77,10 +77,6 @@ func map.values_str(d: {str: str}) -> [str] {
     return out
 }
 
-func map.len(d: {str: int}) -> int {
-    return len(d)
-}
-
 func map.is_empty(d: {str: int}) -> bool {
     return len(d) == 0
 }

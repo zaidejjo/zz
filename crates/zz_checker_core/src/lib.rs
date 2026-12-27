@@ -1658,7 +1658,6 @@ pub fn state_safe_natives() -> HashSet<String> {
     s.insert("chr".into());
 
     // std.str — pure string queries.
-    s.insert("std.str.length".into());
     s.insert("std.str.contains".into());
     s.insert("std.str.find".into());
     s.insert("std.str.rfind".into());

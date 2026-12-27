@@ -74,7 +74,7 @@ fn build_meta() -> HashMap<String, StdMeta> {
         meta(
             Some("str"),
             Some("returns the byte length of a string"),
-            None,
+            Some("len"),
             None,
         ),
     );
@@ -250,6 +250,39 @@ fn build_meta() -> HashMap<String, StdMeta> {
             Some("str"),
             Some("classifies each byte of a string"),
             None,
+            None,
+        ),
+    );
+
+    // ---- std.map ----
+    m.insert(
+        "std.map.len".to_string(),
+        meta(
+            Some("map"),
+            Some("returns the number of entries in a dictionary"),
+            Some("len"),
+            None,
+        ),
+    );
+
+    // ---- std.set ----
+    m.insert(
+        "std.set.len".to_string(),
+        meta(
+            Some("set"),
+            Some("returns the number of elements in a set"),
+            Some("len"),
+            None,
+        ),
+    );
+
+    // ---- std.csv ----
+    m.insert(
+        "std.csv.len".to_string(),
+        meta(
+            Some("csv"),
+            Some("returns the number of rows in a CSV table"),
+            Some("len"),
             None,
         ),
     );

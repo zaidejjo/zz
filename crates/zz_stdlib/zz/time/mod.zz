@@ -176,7 +176,7 @@ func time.parse_rfc3339(s: str) -> {str: int} {
     mi := int(tp[1]) ?? 0
     secpart := tp[2]
     if str.ends_with(secpart, "Z") {
-        secpart = secpart[:str.length(secpart) - 1]
+        secpart = secpart[:len(secpart) - 1]
     }
     se := int(secpart) ?? 0
     if time.date_valid(y, mo, d) == false {

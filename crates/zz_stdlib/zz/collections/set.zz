@@ -120,10 +120,6 @@ func set.diff(a: [str], b: [str]) -> [str] {
     return out
 }
 
-func set.len(s: [str]) -> int {
-    return vec.len(s)
-}
-
 func set.is_empty(s: [str]) -> bool {
     return vec.len(s) == 0
 }

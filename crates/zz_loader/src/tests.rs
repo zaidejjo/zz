@@ -588,7 +588,6 @@ fn stdlib_import_needs_no_file() {
     let result = load_program(&dir.join("main.zz")).unwrap();
     assert!(no_errors(&result), "errors: {:?}", result.errors);
     assert_eq!(result.programs.len(), 1);
-    assert!(result.funcs.contains_key("std.str.length"));
     // Namespace copies are no longer registered at import time;
     // `str.length` resolves via canonical fallback when `std.str` is imported.
 }

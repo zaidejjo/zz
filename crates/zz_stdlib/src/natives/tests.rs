@@ -10,18 +10,6 @@ fn call(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
 }
 
 #[test]
-fn str_length_counts_chars() {
-    assert_eq!(
-        call(
-            "std.str.length",
-            vec![Value::Str("héllo".to_string().into())]
-        )
-        .unwrap(),
-        Value::Int(5)
-    );
-}
-
-#[test]
 fn str_split_splits() {
     assert_eq!(
         call(
@@ -119,12 +107,6 @@ fn vec_pop_empty_errors() {
     )
     .unwrap_err();
     assert!(err.message.contains("empty array"), "{}", err.message);
-}
-
-#[test]
-fn wrong_type_errors() {
-    let err = call("std.str.length", vec![Value::Int(5)]).unwrap_err();
-    assert!(err.message.contains("expects a string"), "{}", err.message);
 }
 
 /// `input()` is covered by hermetic stdin integration tests in
