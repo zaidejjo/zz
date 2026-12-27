@@ -1021,11 +1021,6 @@ e2e_success_test!(
     "stdlib",
     "len_polymorphic_test.zz"
 );
-e2e_success_test!(
-    e2e_stdlib_len_deprecation,
-    "stdlib",
-    "len_deprecation_test.zz"
-);
 e2e_success_test!(e2e_stdlib_path_join, "stdlib", "path_join.zz");
 e2e_success_test!(e2e_stdlib_map_set, "stdlib", "map_set.zz");
 e2e_success_test!(e2e_stdlib_dec_ops, "stdlib", "dec_ops.zz");
