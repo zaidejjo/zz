@@ -2741,6 +2741,114 @@ fn std_math_pow_call_is_not_deprecated() {
 }
 
 #[test]
+fn std_bytes_len_is_deprecated_with_fixit() {
+    // `std.bytes.len` was removed in favor of the builtin `len`. Calling it
+    // must produce a deprecation diagnostic with a safe fix-it replacing the
+    // callee (`std.bytes.len`) with `len`, keeping the arguments.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.bytes.builder".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![],
+            has_default: vec![],
+            ret: Type::Array(Box::new(Type::Int)),
+        },
+    );
+    let parsed = zz_frontend::parse(
+        "import std.bytes\nfunc main() { b := bytes.builder(); println(std.bytes.len(b)) }",
+    );
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        &[],
+    );
+    let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        messages.iter().any(|m| m.contains("is deprecated")),
+        "expected deprecation diagnostic, got: {messages:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("use `len` instead")),
+        "expected note `use len instead`, got: {notes:?}"
+    );
+    let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
+    assert!(
+        fixits.iter().any(|f| f.replacement == "len(b)"),
+        "expected fix-it replacing call with `len(b)`, got: {fixits:?}"
+    );
+}
+
+#[test]
+fn std_str_length_deprecated_without_import() {
+    // `str.length` is deprecated (replaced by `len`) even when `std.str` is
+    // not imported. The checker must report Z0031 with the successor fix-it
+    // directly, not "add import std.str" followed by a second deprecation.
+    let mut funcs = HashMap::new();
+    funcs.insert(
+        "std.str.length".to_string(),
+        FuncSig {
+            is_extern: false,
+            readonly: false,
+            extern_c_symbol: None,
+            generics: vec![],
+            bounds: Vec::new(),
+            params: vec![("s".to_string(), Type::Str)],
+            has_default: vec![false],
+            ret: Type::Int,
+        },
+    );
+    let parsed = zz_frontend::parse("func main() { name := \"hello\"; str.length(name) }");
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let r = check_program(
+        &parsed.program,
+        HashMap::new(),
+        funcs,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        &[],
+    );
+    let messages: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
+    let notes: Vec<String> = r.errors.iter().flat_map(|e| e.notes.clone()).collect();
+    assert!(
+        messages.iter().any(|m| m.contains("is deprecated")),
+        "expected deprecation diagnostic without import, got: {messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|m| m.contains("add `import std.str`")),
+        "should not suggest adding import for deprecated API, got: {messages:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("use `len` instead")),
+        "expected note `use len instead`, got: {notes:?}"
+    );
+    let fixits: Vec<_> = r.errors.iter().flat_map(|e| e.fixits.clone()).collect();
+    assert!(
+        fixits.iter().any(|f| f.replacement == "len(name)"),
+        "expected fix-it replacing call with `len(name)`, got: {fixits:?}"
+    );
+}
+
+#[test]
 fn typo_suggestion_user_defined_function() {
     // User-defined function `calculate_total` should be suggested when
     // calling `calc_total()` with matching arg types.
