@@ -318,6 +318,20 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
             f: iterators::filter,
         },
     );
+    m.insert(
+        "std.vec.enumerate".into(),
+        NativeEntry {
+            arity: 1,
+            f: iterators::enumerate,
+        },
+    );
+    m.insert(
+        "std.vec.zip".into(),
+        NativeEntry {
+            arity: 2,
+            f: iterators::zip,
+        },
+    );
 
     // std.str
     m.insert(
@@ -2351,7 +2365,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        413,
+        415,
         "natives registry count drifted; update this assertion"
     );
 

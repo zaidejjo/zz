@@ -9,7 +9,6 @@ import std.fs(read as rts)
 import std.fs as f
 import std.math(sin)
 import std.process(pid)
-import std.str(length)
 
 func main() {
     println(sin(0.0))
@@ -22,7 +21,7 @@ func main() {
     } 
     println(rts(p))
     println(f.exists(p))
-    println(length("hello"))
+    println(len("hello"))
     match f.remove(p){
         .ok(_) => ,
         .err(e) => println("ERROR: {e}")
