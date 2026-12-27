@@ -1113,6 +1113,7 @@ e2e_success_test!(
 );
 e2e_success_test!(e2e_stdlib_str_find_test, "stdlib", "str_find_test.zz");
 e2e_success_test!(e2e_stdlib_str_bytes_test, "stdlib", "str_bytes_test.zz");
+e2e_success_test!(e2e_stdlib_bytes_len, "stdlib", "bytes_len_test.zz");
 e2e_success_test!(e2e_stdlib_str_ord_chr_test, "stdlib", "str_ord_chr_test.zz");
 e2e_success_test!(
     e2e_stdlib_str_classify_test,
@@ -1596,6 +1597,7 @@ e2e_success_test!(e2e_stdlib_sqlz_sqlite, "stdlib", "sqlz_sqlite.zz");
 e2e_success_test!(e2e_stdlib_link_gates_test, "stdlib", "link_gates_test.zz");
 e2e_success_test!(e2e_stdlib_sqlz_transaction, "stdlib", "sqlz_transaction.zz");
 e2e_success_test!(e2e_stdlib_colors_demo, "stdlib", "colors_demo.zz");
+e2e_success_test!(e2e_stdlib_colors_dedup, "stdlib", "colors_dedup_test.zz");
 e2e_success_test!(e2e_stdlib_colors_styles, "stdlib", "colors_styles.zz");
 e2e_success_test!(
     e2e_stdlib_nested_assign_test,
@@ -1790,6 +1792,10 @@ e2e_error_test!(
 e2e_error_test!(
     e2e_err_suggest_unimported_member,
     "suggest_unimported_member.zz"
+);
+e2e_error_test!(
+    e2e_err_colors_bare_without_import,
+    "colors_bare_without_import.zz"
 );
 e2e_error_test!(e2e_err_suggest_type_typo, "suggest_type_typo.zz");
 e2e_error_test!(

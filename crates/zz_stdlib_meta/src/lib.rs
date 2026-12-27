@@ -92,7 +92,6 @@ mod tests {
         "result.unwrap",
         "result.unwrap_or",
         "std.bytes.finish",
-        "std.bytes.len",
         "std.bytes.to_ints",
         "std.bytes.to_str",
         "std.cell.drop",

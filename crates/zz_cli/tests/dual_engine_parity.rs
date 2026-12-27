@@ -1703,6 +1703,7 @@ parity_strict!(
 );
 parity_strict!(parity_stdlib_str_find_test, "stdlib", "str_find_test.zz");
 parity_strict!(parity_stdlib_str_bytes_test, "stdlib", "str_bytes_test.zz");
+parity_strict!(parity_stdlib_bytes_len, "stdlib", "bytes_len_test.zz");
 parity_strict!(
     parity_stdlib_str_ord_chr_test,
     "stdlib",
@@ -2114,6 +2115,7 @@ parity_strict!(parity_stdlib_map_set, "stdlib", "map_set.zz");
 parity_strict!(parity_stdlib_dec_ops, "stdlib", "dec_ops.zz");
 parity_strict!(parity_stdlib_csv_test, "stdlib", "csv_test.zz");
 parity_strict!(parity_stdlib_colors_demo, "stdlib", "colors_demo.zz");
+parity_strict!(parity_stdlib_colors_dedup, "stdlib", "colors_dedup_test.zz");
 parity_strict!(parity_stdlib_regexp_test, "stdlib", "regexp_test.zz");
 parity_strict!(parity_stdlib_builders, "stdlib", "builders.zz");
 parity_strict!(

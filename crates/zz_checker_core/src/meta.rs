@@ -263,6 +263,17 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
 
+    // ---- std.bytes ----
+    m.insert(
+        "std.bytes.len".to_string(),
+        meta(
+            Some("bytes"),
+            Some("returns the number of bytes in a byte buffer"),
+            Some("len"),
+            None,
+        ),
+    );
+
     // ---- std.map ----
     m.insert(
         "std.map.len".to_string(),

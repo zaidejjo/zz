@@ -1,0 +1,17 @@
+first module that broke: <path> <path>
+
+error: Z0001: undefined variable `colors`
+
+--> <path>
+|
+4 | colors.red("hi")
+| ^^^^^^^^^^
+
+error: Z0001: undefined variable `colors.red`
+
+--> <path>
+|
+4 | colors.red("hi")
+| ^^^^^^^^^^
+= add `import std.colors` at the top of the file to use `colors.red`
+zz: 1 file(s) failed type-check

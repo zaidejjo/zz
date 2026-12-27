@@ -4853,7 +4853,7 @@ pub(crate) fn scalar_operand_c(e: &Expr, names: &NameCtx) -> Option<String> {
                     zz_frontend::ast::BinOp::Ne => "!=",
                     _ => return None,
                 };
-                return Some(format!("(({l}) {c_op} ({r}))"));
+                return Some(format!("({l} {c_op} {r})"));
             }
             debug_assert!(t == "int64_t" || t == "double");
             let l = scalar_operand_c(left, names)?;
