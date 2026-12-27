@@ -2,7 +2,8 @@
 //!
 //! - `~/.zz/bin` is the canonical tool directory (compiler + everything
 //!   `zz install --path` builds). `zz setup` creates it and wires it into
-//!   bash/zsh/fish (PowerShell script staged for future use).
+//!   bash/zsh/fish on Unix, and the PowerShell profile + per-user PATH on
+//!   Windows.
 //! - `zz completion <shell>` prints the completion script for one shell.
 //! - [`auto_heal`] runs on every `zz` invocation: it silently creates a
 //!   missing bin dir and nudges interactive users toward `zz setup` when
@@ -232,6 +233,49 @@ fn fish_line_for(bin: &Path) -> String {
     }
 }
 
+/// PowerShell profile line: prepend the tool bin dir to `$env:PATH` for the
+/// session, then dot-source the staged completion. Single-quoted strings
+/// keep backslashes literal on Windows paths.
+#[cfg(windows)]
+fn powershell_line_for(bin: &Path) -> String {
+    let completions = home_dir().join(".zz").join("completions").join("zz.ps1");
+    format!(
+        "$env:PATH = '{};' + $env:PATH\n. '{}'",
+        bin.display(),
+        completions.display()
+    )
+}
+
+/// Persist the tool bin dir to the per-user PATH (HKCU\\Environment\\Path)
+/// so `zz` is available outside PowerShell too. Best-effort: a failure is
+/// reported but does not fail setup, since the PowerShell profile above
+/// already covers every new PowerShell session.
+#[cfg(windows)]
+fn persist_windows_user_path(bin: &Path) -> Result<(), String> {
+    // Double single quotes so a path containing `'` breaks out of neither
+    // the PowerShell single-quoted string nor the registry value.
+    let safe = bin.display().to_string().replace('\'', "''");
+    let ps = format!(
+        "$p = [Environment]::GetEnvironmentVariable('Path', 'User');\
+         $entries = if ($p) {{ $p -split ';' }} else {{ @() }};\
+         if (-not $entries.Contains('{safe}')) {{\
+           [Environment]::SetEnvironmentVariable('Path', '{safe};' + $p, 'User')\
+         }}",
+        safe = safe
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("cannot run powershell to persist PATH: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot persist per-user PATH: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
 /// Render a managed marker block for `lines`.
 fn render_block(lines: &[&str]) -> String {
     let mut out = String::new();
@@ -361,7 +405,7 @@ fn rc_targets(bin: &Path) -> Vec<(&'static str, PathBuf, Vec<String>, Option<&'s
     let home = home_dir();
     let export = export_line_for(bin);
     let fish_line = fish_line_for(bin);
-    vec![
+    let targets: Vec<_> = vec![
         (
             "bash",
             home.join(".bashrc"),
@@ -383,7 +427,21 @@ fn rc_targets(bin: &Path) -> Vec<(&'static str, PathBuf, Vec<String>, Option<&'s
             vec![fish_line],
             None,
         ),
-    ]
+    ];
+    #[cfg(windows)]
+    let win: Vec<_> = vec![(
+        "powershell",
+        home.join("Documents")
+            .join("PowerShell")
+            .join("Microsoft.PowerShell_profile.ps1"),
+        vec![powershell_line_for(bin)],
+        None,
+    )];
+    #[cfg(not(windows))]
+    let win: Vec<_> = vec![];
+    let mut out = targets;
+    out.extend(win);
+    out
 }
 
 /// Stage all completion scripts under `~/.zz/completions/` and link them
@@ -478,6 +536,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Err(e) => ui::warn(&format!("{label}: skipped ({e})")),
         }
     }
+    // Persist the bin dir to the per-user PATH (HKCU\\Environment\\Path)
+    // so non-PowerShell processes see `zz` too. Best-effort: the profile
+    // above already covers every new PowerShell session.
+    #[cfg(windows)]
+    {
+        if let Err(e) = persist_windows_user_path(&bin) {
+            ui::warn(&format!("persistent PATH skipped ({e})"));
+        }
+    }
     if !bin_on_path(&bin) {
         ui::warn("~/.zz/bin is not on PATH in this session — restart your shell.");
     } else if !touched {
@@ -485,7 +552,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     // 3/3 completions.
-    ui::step(3, 3, "Shell completions (bash, zsh, fish)");
+    ui::step(3, 3, "Shell completions (bash, zsh, fish, powershell)");
     for (label, changed) in install_completions()? {
         if changed {
             ui::ok(&format!("wrote {label}"));
@@ -522,6 +589,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match shell {
         "fish" => println!("  reload with: source ~/.config/fish/config.fish"),
         "zsh" => println!("  reload with: exec zsh -l   (or: source ~/.zshrc)"),
+        #[cfg(windows)]
+        "powershell" => println!("  reload with: restart PowerShell"),
         _ => println!("  reload with: exec $SHELL -l   (or: source ~/.bashrc)"),
     }
     Ok(())
@@ -560,7 +629,7 @@ fn expected_completion(shell: &str) -> Option<&'static str> {
 pub fn status() -> SetupStatus {
     let home = home_dir();
     let bin = zz_pm::paths::bin_dir();
-    let targets: &[(&str, PathBuf, PathBuf)] = &[
+    let targets: Vec<_> = vec![
         (
             "bash",
             home.join(".bashrc"),
@@ -580,7 +649,19 @@ pub fn status() -> SetupStatus {
                 .join("zz.fish"),
         ),
     ];
-    let shells = targets
+    #[cfg(windows)]
+    let win: Vec<_> = vec![(
+        "powershell",
+        home.join("Documents")
+            .join("PowerShell")
+            .join("Microsoft.PowerShell_profile.ps1"),
+        home.join(".zz").join("completions").join("zz.ps1"),
+    )];
+    #[cfg(not(windows))]
+    let win: Vec<_> = vec![];
+    let mut out = targets;
+    out.extend(win);
+    let shells = out
         .iter()
         .map(|(shell, rc, completion_file)| {
             let rc_wired = std::fs::read_to_string(rc)
