@@ -136,3 +136,32 @@ func vec.last_index_of(arr: [int], target: int) -> int {
     }
     return result
 }
+
+// ── Iterators (folded from std.iterators) ────────────────────────────────
+
+func vec.enumerate<T>(arr: [T]) -> [(int, T)] {
+    result := []
+    i := 0
+    for x in arr {
+        result = vec.push(result, (i, x))
+        i = i + 1
+    }
+    return result
+}
+
+func vec.zip<T, U>(a: [T], b: [U]) -> [(T, U)] {
+    result := []
+    na := len(a)
+    nb := len(b)
+    n := if na < nb {
+        na
+    } else {
+        nb
+    }
+    i := 0
+    while i < n {
+        result = vec.push(result, (a[i], b[i]))
+        i = i + 1
+    }
+    return result
+}

@@ -244,13 +244,9 @@ pub const PURE_ZZ: &[&str] = &[
     "test.assert_is_ok",
     "std.test.assert_is_err",
     "test.assert_is_err",
-    // iterator helpers (pure-ZZ, compiled from zz/iterators/*.zz)
-    "std.iterators.enumerate",
-    "iterators.enumerate",
+    // iterator helpers (pure-ZZ, compiled from zz/collections/vec.zz)
     "std.vec.enumerate",
     "vec.enumerate",
-    "std.iterators.zip",
-    "iterators.zip",
     "std.vec.zip",
     "vec.zip",
     // map helpers (pure-ZZ, zz/collections/map.zz)
@@ -268,8 +264,6 @@ pub const PURE_ZZ: &[&str] = &[
     "map.values",
     "std.map.values_str",
     "map.values_str",
-    "std.map.len",
-    "map.len",
     "std.map.is_empty",
     "map.is_empty",
     "std.map.merge",
@@ -301,8 +295,6 @@ pub const PURE_ZZ: &[&str] = &[
     "set.intersect_int",
     "std.set.diff",
     "set.diff",
-    "std.set.len",
-    "set.len",
     "std.set.is_empty",
     "set.is_empty",
     // dec helpers (pure-ZZ, zz/dec/mod.zz)
@@ -376,8 +368,6 @@ pub const PURE_ZZ: &[&str] = &[
     "csv.header",
     "std.csv.records",
     "csv.records",
-    "std.csv.len",
-    "csv.len",
     "std.csv.get_cell",
     "csv.get_cell",
     "std.csv.validate",
