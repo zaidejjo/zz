@@ -1,0 +1,31 @@
+// features: arrays, assert, comparison, dicts, func-call, imports, locals, print, ranges, string-literal, tuples, std-bytes
+// E2E: builtin len is polymorphic over array, str, dict, bytes, range, tuple.
+import std.bytes
+
+func main() {
+    // len on array
+    assert(len([1, 2, 3]) == 3)
+    assert(len([]) == 0)
+
+    // len on str
+    assert(len("hello") == 5)
+    assert(len("") == 0)
+
+    // len on dict
+    assert(len({"a": 1, "b": 2}) == 2)
+    assert(len({}) == 0)
+
+    // len on bytes
+    let b := bytes.finish([72, 105, 33])?
+    assert(len(b) == 3)
+
+    // len on range
+    assert(len(0..3) == 3)
+    assert(len(0..0) == 0)
+
+    // len on tuple
+    assert(len((1, 2)) == 2)
+    assert(len((1, 2, 3)) == 3)
+
+    println("len_polymorphic_ok")
+}

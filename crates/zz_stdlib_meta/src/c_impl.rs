@@ -69,6 +69,7 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.vec.sort_key" => Some("zz_vec_sort_key"),
         "std.vec.reverse" => Some("zz_vec_reverse"),
         // str — canonical `std.str.*` spellings only.
+        "std.str.length" => Some("zz_str_length"),
         "std.str.to_lower" => Some("zz_str_lower"),
         "std.str.to_upper" => Some("zz_str_upper"),
         "std.str.replace" => Some("zz_str_replace"),

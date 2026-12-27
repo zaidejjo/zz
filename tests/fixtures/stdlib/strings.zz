@@ -3,7 +3,7 @@
 import std.str
 
 // length
-println(str.length("hello"))
+println(len("hello"))
 
 // split
 parts := str.split("a,b,c", ",")

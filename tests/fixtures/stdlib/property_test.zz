@@ -23,7 +23,7 @@ func main() {
     assert(v <= 9)
     test.assert_eq(property.pick(1, 1, 1), 0)
     test.assert_eq(property.pick(1, 1, 0), 0)
-    test.assert_eq(str.length(property.alpha_str(3, 4, 6)), 6)
+    test.assert_eq(len(property.alpha_str(3, 4, 6)), 6)
     test.assert_eq(property.alpha_str(3, 4, 0), "")
     // shrinking terminates at minimal values
     test.assert_eq(property.shrink_int(0), [])

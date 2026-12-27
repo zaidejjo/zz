@@ -389,6 +389,7 @@ mod tests {
             "len",
             "range",
             // std.str
+            "std.str.length",
             "std.str.contains",
             "std.str.find",
             "std.str.rfind",

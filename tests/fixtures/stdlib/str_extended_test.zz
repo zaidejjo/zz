@@ -54,6 +54,6 @@ parts := str.split("a,b,c", ",")
 split_third := parts[2]
 println("split third: {split_third}")
 
-// str.length works on strings
-println("length of 'hello': {str.length("hello")}")
+// len works on strings
+println("length of 'hello': {len("hello")}")
 println("str_extended_test_ok")

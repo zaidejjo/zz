@@ -224,6 +224,10 @@ func csv.records(rows: [[str]]) -> [[str]] {
     return out
 }
 
+func csv.len(rows: [[str]]) -> int {
+    return vec.len(rows)
+}
+
 func csv.get_cell(rows: [[str]], r: int, c: int, default: str) -> str {
     if r < 0 {
         return default

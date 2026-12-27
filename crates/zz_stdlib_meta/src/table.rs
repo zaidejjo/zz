@@ -269,6 +269,11 @@ pub fn build() -> HashMap<String, FuncSig> {
     });
 
     // std.str
+    m.insert("std.str.length".into(), {
+        let mut s = sig(vec![("s", Type::Str)], Type::Int);
+        s.readonly = true;
+        s
+    });
     m.insert(
         "std.str.split".into(),
         sig(
@@ -3113,6 +3118,7 @@ pub fn build() -> HashMap<String, FuncSig> {
             ("keys_str", vec![("d", dict_ss.clone())], arr_str.clone()),
             ("values", vec![("d", dict_si.clone())], arr_int.clone()),
             ("values_str", vec![("d", dict_ss.clone())], arr_str.clone()),
+            ("len", vec![("d", dict_si.clone())], Type::Int),
             ("is_empty", vec![("d", dict_si.clone())], Type::Bool),
             (
                 "merge",
@@ -3195,6 +3201,7 @@ pub fn build() -> HashMap<String, FuncSig> {
                 vec![("a", arr_str.clone()), ("b", arr_str.clone())],
                 arr_str.clone(),
             ),
+            ("len", vec![("s", arr_str.clone())], Type::Int),
             ("is_empty", vec![("s", arr_str.clone())], Type::Bool),
         ] {
             let s = sig(params, ret);
@@ -3320,6 +3327,7 @@ pub fn build() -> HashMap<String, FuncSig> {
             ),
             ("header", vec![("rows", rows_t.clone())], arr_str.clone()),
             ("records", vec![("rows", rows_t.clone())], rows_t.clone()),
+            ("len", vec![("rows", rows_t.clone())], Type::Int),
             (
                 "get_cell",
                 vec![

@@ -13,7 +13,7 @@ func main() {
     println("set.union(s1, s2): {set.union(s1, s2)}")
     println("set.intersect(s1, s2): {set.intersect(s1, s2)}")
     println("set.diff(s1, s2): {set.diff(s1, s2)}")
-    println("set.len(s1): {set.len(s1)}")
+    println("set.len(s1): {len(s1)}")
     println("set.is_empty(s1): {set.is_empty(s1)}")
     println("set.is_empty([]): {set.is_empty([])}")
     i1 := [1, 2, 3]
