@@ -117,21 +117,22 @@ func main() {
 const EXPECTED: &str = "add: 42\nsw: 1\nsw2: 0\nscale: 42\nctoy-ok\n";
 
 const PLUGIN_TEST: &str = r#"import ctoy
+import std.test
 
 @test
 func test_ctoy_add() {
-    assert_eq(ctoy.add(40, 2), 42)
+    test.assert_eq(ctoy.add(40, 2), 42)
 }
 
 @test
 func test_ctoy_starts_with() {
-    assert_eq(ctoy.starts_with("hello world", "hello"), 1)
-    assert_eq(ctoy.starts_with("hello world", "world"), 0)
+    test.assert_eq(ctoy.starts_with("hello world", "hello"), 1)
+    test.assert_eq(ctoy.starts_with("hello world", "world"), 0)
 }
 
 @test
 func test_ctoy_scale() {
-    assert_eq(ctoy.scale(21, 2.0), 42)
+    test.assert_eq(ctoy.scale(21, 2.0), 42)
 }
 "#;
 
