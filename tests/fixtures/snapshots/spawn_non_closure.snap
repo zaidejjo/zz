@@ -20,4 +20,9 @@ warning: Z0037: unused variable `h` is never read, consider prefixing with `_h`
 6 | h := task.spawn(42)
 | ^ help: rename to ``_h``
 
+--> <path>
+
+6 | h := task.spawn(42)
+| - defined here
+
 zz: 1 file(s) failed type-check

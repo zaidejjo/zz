@@ -14,6 +14,11 @@ warning: Z0037: unused variable `p` is never read, consider prefixing with `_p`
 5 | p := Point{x: 1}
 | ^ help: rename to ``_p``
 
+--> <path>
+
+5 | p := Point{x: 1}
+| - defined here
+
 
 warning: Z0042: unused struct field `missing_field.Point.x`
 

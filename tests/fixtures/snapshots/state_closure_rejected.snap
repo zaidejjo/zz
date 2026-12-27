@@ -15,4 +15,9 @@ warning: Z0037: unused variable `bad` is never read, consider prefixing with `_b
 3 | state bad := |x: int| x + 1
 | ^^^ help: rename to ``_bad``
 
+--> <path>
+
+3 | state bad := |x: int| x + 1
+| --- defined here
+
 zz: 1 file(s) failed type-check

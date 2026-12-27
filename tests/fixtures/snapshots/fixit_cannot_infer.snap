@@ -23,4 +23,9 @@ warning: Z0037: unused variable `f` is never read, consider prefixing with `_f`
 4 | f := |x| x
 | ^ help: rename to ``_f``
 
+--> <path>
+
+4 | f := |x| x
+| - defined here
+
 zz: 1 file(s) failed type-check

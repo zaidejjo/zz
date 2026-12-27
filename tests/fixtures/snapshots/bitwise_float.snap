@@ -16,4 +16,9 @@ warning: Z0037: unused variable `x` is never read, consider prefixing with `_x`
 3 | x := 1.5 & 2
 | ^ help: rename to ``_x``
 
+--> <path>
+
+3 | x := 1.5 & 2
+| - defined here
+
 zz: 1 file(s) failed type-check

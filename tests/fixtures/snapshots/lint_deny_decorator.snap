@@ -7,4 +7,9 @@ error: Z0037: unused variable `x` is never read, consider prefixing with `_x`
 4 | x := 1
 | ^ help: rename to ``_x``
 
+--> <path>
+
+4 | x := 1
+| - defined here
+
 zz: 1 file(s) failed type-check
