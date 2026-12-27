@@ -105,9 +105,9 @@ def gen_program(seed):
         lines.append(f"        _ => {{ {fresh('q')} := {gen_int(0, pints, rng)} }},")
         lines.append("    }")
     if want_bool:
-        lines.append(f"    ({gen_int(2, pints, rng)} > 0)")
+        lines.append(f"    return ({gen_int(2, pints, rng)} > 0)")
     else:
-        lines.append(f"    {gen_int(2, pints, rng)}")
+        lines.append(f"    return {gen_int(2, pints, rng)}")
     lines.append("}")
     if ints and rng.random() < 0.5:
         v = rng.choice(ints)
