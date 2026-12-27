@@ -9316,7 +9316,7 @@ impl Lowerer {
                     let escaped = Self::c_escape(s);
                     let len = s.len();
                     out.push_str(&format!(
-                        "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
+                        "    zz_str {s_var} = {{ ZZ_STR_STACK_MAGIC, 0, 0, 0, {len}, ZZ_STR_CHARLEN_UNKNOWN, 0, 0, 0, {{.sso = \"{escaped}\"}} }};\n    zz_value {v_var} = {{ZZ_STR, {{.s = &{s_var}}}}};\n"
                     ));
                     out.push_str("    ZZ_STAT_INC(stack_promotions);\n");
                     return v_var;
