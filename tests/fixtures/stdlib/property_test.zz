@@ -1,36 +1,36 @@
 // features: func-call, imports, comparison, int-arith, bool-logic, locals, print, string-literal, arrays, option-result
-// E2E: std.property generators are deterministic + in range, shrinking
+// E2E: std.testing.property generators are deterministic + in range, shrinking
 // terminates, and passing properties check quietly on both engines.
-import std.property
 import std.str
 import std.test
+import std.testing
 
 func is_small(x: int) -> bool {
     return x < 100
 }
 
 func gen_small(seed: int, i: int) -> int {
-    return property.int_in(seed, i, 0, 10)
+    return testing.property.int_in(seed, i, 0, 10)
 }
 
 func main() {
     // determinism: same seed + index reproduces the value
-    test.assert_eq(property.int_in(42, 7, 0, 100), property.int_in(42, 7, 0, 100))
-    test.assert_eq(property.alpha_str(9, 3, 5), property.alpha_str(9, 3, 5))
+    test.assert_eq(testing.property.int_in(42, 7, 0, 100), testing.property.int_in(42, 7, 0, 100))
+    test.assert_eq(testing.property.alpha_str(9, 3, 5), testing.property.alpha_str(9, 3, 5))
     // ranges respected
-    v := property.int_in(1, 2, 5, 9)
+    v := testing.property.int_in(1, 2, 5, 9)
     assert(v >= 5)
     assert(v <= 9)
-    test.assert_eq(property.pick(1, 1, 1), 0)
-    test.assert_eq(property.pick(1, 1, 0), 0)
-    test.assert_eq(len(property.alpha_str(3, 4, 6)), 6)
-    test.assert_eq(property.alpha_str(3, 4, 0), "")
+    test.assert_eq(testing.property.pick(1, 1, 1), 0)
+    test.assert_eq(testing.property.pick(1, 1, 0), 0)
+    test.assert_eq(len(testing.property.alpha_str(3, 4, 6)), 6)
+    test.assert_eq(testing.property.alpha_str(3, 4, 0), "")
     // shrinking terminates at minimal values
-    test.assert_eq(property.shrink_int(0), [])
-    test.assert_eq(property.shrink_str(""), [])
-    test.assert_eq(property.shrink_value(is_small, property.shrink_int, 5), 5)
+    test.assert_eq(testing.property.shrink_int(0), [])
+    test.assert_eq(testing.property.shrink_str(""), [])
+    test.assert_eq(testing.property.shrink_value(is_small, testing.property.shrink_int, 5), 5)
     // passing properties stay quiet
-    property.for_all_int(0, 10, is_small, 200, 7)
-    property.check(gen_small, property.shrink_int, is_small, 200, 7)
+    testing.property.for_all_int(0, 10, is_small, 200, 7)
+    testing.property.check(gen_small, testing.property.shrink_int, is_small, 200, 7)
     println("property_ok")
 }

@@ -3070,9 +3070,7 @@ pub fn build() -> HashMap<String, FuncSig> {
     // std.map — pure-ZZ dict helpers (zz/collections/map.zz).
     {
         let dict_si = Type::Dict(Box::new(Type::Str), Box::new(Type::Int));
-        let dict_ss = Type::Dict(Box::new(Type::Str), Box::new(Type::Str));
         let arr_str = Type::Array(Box::new(Type::Str));
-        let arr_int = Type::Array(Box::new(Type::Int));
         for (name, params, ret) in [
             (
                 "has",
@@ -3088,30 +3086,14 @@ pub fn build() -> HashMap<String, FuncSig> {
                 ],
                 Type::Int,
             ),
-            (
-                "get_str",
-                vec![
-                    ("d", dict_ss.clone()),
-                    ("key", Type::Str),
-                    ("default", Type::Str),
-                ],
-                Type::Str,
-            ),
             ("keys", vec![("d", dict_si.clone())], arr_str.clone()),
-            ("keys_str", vec![("d", dict_ss.clone())], arr_str.clone()),
-            ("values", vec![("d", dict_si.clone())], arr_int.clone()),
-            ("values_str", vec![("d", dict_ss.clone())], arr_str.clone()),
+            ("values", vec![("d", dict_si.clone())], arr_str.clone()),
             ("len", vec![("d", dict_si.clone())], Type::Int),
             ("is_empty", vec![("d", dict_si.clone())], Type::Bool),
             (
                 "merge",
                 vec![("a", dict_si.clone()), ("b", dict_si.clone())],
                 dict_si.clone(),
-            ),
-            (
-                "merge_str",
-                vec![("a", dict_ss.clone()), ("b", dict_ss.clone())],
-                dict_ss.clone(),
             ),
             (
                 "remove",
@@ -3127,16 +3109,10 @@ pub fn build() -> HashMap<String, FuncSig> {
     // std.set — pure-ZZ set helpers on arrays (zz/collections/set.zz).
     {
         let arr_str = Type::Array(Box::new(Type::Str));
-        let arr_int = Type::Array(Box::new(Type::Int));
         for (name, params, ret) in [
             (
                 "has",
                 vec![("s", arr_str.clone()), ("x", Type::Str)],
-                Type::Bool,
-            ),
-            (
-                "has_int",
-                vec![("s", arr_int.clone()), ("x", Type::Int)],
                 Type::Bool,
             ),
             (
@@ -3145,19 +3121,9 @@ pub fn build() -> HashMap<String, FuncSig> {
                 arr_str.clone(),
             ),
             (
-                "insert_int",
-                vec![("s", arr_int.clone()), ("x", Type::Int)],
-                arr_int.clone(),
-            ),
-            (
                 "remove",
                 vec![("s", arr_str.clone()), ("x", Type::Str)],
                 arr_str.clone(),
-            ),
-            (
-                "remove_int",
-                vec![("s", arr_int.clone()), ("x", Type::Int)],
-                arr_int.clone(),
             ),
             (
                 "union",
@@ -3165,19 +3131,9 @@ pub fn build() -> HashMap<String, FuncSig> {
                 arr_str.clone(),
             ),
             (
-                "union_int",
-                vec![("a", arr_int.clone()), ("b", arr_int.clone())],
-                arr_int.clone(),
-            ),
-            (
                 "intersect",
                 vec![("a", arr_str.clone()), ("b", arr_str.clone())],
                 arr_str.clone(),
-            ),
-            (
-                "intersect_int",
-                vec![("a", arr_int.clone()), ("b", arr_int.clone())],
-                arr_int.clone(),
             ),
             (
                 "diff",
@@ -3329,9 +3285,8 @@ pub fn build() -> HashMap<String, FuncSig> {
         }
     }
 
-    // std.property — pure-ZZ property testing (zz/property/mod.zz). Both
-    // spellings registered. Higher-order signatures use `Type::Func` so
-    // named functions and `|x| ...` closures both check as arguments.
+    // std.testing.property — pure-ZZ property testing (zz/test/property/mod.zz).
+    // Relocated from `std.property` (deprecated, use `std.testing.property` instead).
     {
         let t = Type::Named("T".to_string());
         let arr_t = Type::Array(Box::new(t.clone()));
@@ -3427,7 +3382,7 @@ pub fn build() -> HashMap<String, FuncSig> {
                 ),
             ),
         ] {
-            m.insert(format!("std.property.{name}"), s.clone());
+            m.insert(format!("std.testing.property.{name}"), s.clone());
         }
     }
 

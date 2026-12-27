@@ -1,13 +1,15 @@
 // Pure-ZZ property testing: seeded generators + shrinking.
-// Module: std.property
+// Module: std.testing.property
 //
 // Values derive from (seed, index) pairs through a Park-Miller LCG, so
 // every run with the same seed produces the same cases. Falsifying cases
 // shrink toward minimal ones before the failure aborts with the seed for
 // replay. No engine support needed: plain loops calling plain functions.
+//
+// `std.property` is deprecated; use `std.testing.property` instead.
 
-import std.property
 import std.str
+import std.testing.property
 import std.vec
 
 // LCG state range is [1, 2147483646] (2^31 - 1 prime modulus);
@@ -15,34 +17,34 @@ import std.vec
 
 // Normalize any int into [1, 2147483646] (the LCG state range).
 
-func property.norm_state(s: int) -> int {
+func testing.property.norm_state(s: int) -> int {
     m := 2147483646
     return ((s % m) + m) % m + 1
 }
 
 // One LCG step: state in [1, 2147483646].
 
-func property.step(state: int) -> int {
-    s := property.norm_state(state)
+func testing.property.step(state: int) -> int {
+    s := testing.property.norm_state(state)
     return s * 48271 % 2147483647
 }
 
 // Independent substream for case index i: mix the seed with a hashed
 // stride, then step once. Wrapping is deterministic.
 
-func property.stream(seed: int, i: int) -> int {
-    return property.step(seed + i * 2654435761)
+func testing.property.stream(seed: int, i: int) -> int {
+    return testing.property.step(seed + i * 2654435761)
 }
 
 // Canonical seed shape (nonzero LCG state).
 
-func property.seed(n: int) -> int {
-    return property.norm_state(n)
+func testing.property.seed(n: int) -> int {
+    return testing.property.norm_state(n)
 }
 
 // Uniform int in [lo, hi]. Reversed bounds are swapped (total function).
 
-func property.int_in(seed: int, i: int, lo: int, hi: int) -> int {
+func testing.property.int_in(seed: int, i: int, lo: int, hi: int) -> int {
     a := lo
     b := hi
     if b < a {
@@ -50,36 +52,36 @@ func property.int_in(seed: int, i: int, lo: int, hi: int) -> int {
         b = lo
     }
     span := b - a + 1
-    return a + property.stream(seed, i) % span
+    return a + testing.property.stream(seed, i) % span
 }
 
 // Uniform int in [0, n). n <= 0 yields 0 (total function).
 
-func property.pick(seed: int, i: int, n: int) -> int {
+func testing.property.pick(seed: int, i: int, n: int) -> int {
     if n <= 0 {
         return 0
     }
-    return property.int_in(seed, i, 0, n - 1)
+    return testing.property.int_in(seed, i, 0, n - 1)
 }
 
-func property.boolean(seed: int, i: int) -> bool {
-    return property.pick(seed, i, 2) == 1
+func testing.property.boolean(seed: int, i: int) -> bool {
+    return testing.property.pick(seed, i, 2) == 1
 }
 
 // Lowercase letter from a 26-letter alphabet.
 
-func property.alpha_char(seed: int, i: int) -> str {
+func testing.property.alpha_char(seed: int, i: int) -> str {
     alphabet := "abcdefghijklmnopqrstuvwxyz"
-    return alphabet[property.pick(seed, i, 26)]
+    return alphabet[testing.property.pick(seed, i, 26)]
 }
 
 // Lowercase string of exactly len chars (len <= 0 yields "").
 
-func property.alpha_str(seed: int, i: int, len: int) -> str {
+func testing.property.alpha_str(seed: int, i: int, len: int) -> str {
     out := ""
     j := 0
     while j < len {
-        out = out + property.alpha_char(seed, i * 64 + j)
+        out = out + testing.property.alpha_char(seed, i * 64 + j)
         j = j + 1
     }
     return out
@@ -87,7 +89,7 @@ func property.alpha_str(seed: int, i: int, len: int) -> str {
 
 // Simpler candidates toward zero (deduped, never containing v itself).
 
-func property.shrink_int(v: int) -> [int] {
+func testing.property.shrink_int(v: int) -> [int] {
     out:[int] = []
     if v == 0 {
         return out
@@ -119,7 +121,7 @@ func property.shrink_int(v: int) -> [int] {
 
 // Shorter prefixes, halving (never containing s itself).
 
-func property.shrink_str(s: str) -> [str] {
+func testing.property.shrink_str(s: str) -> [str] {
     out:[str] = []
     n := len(s)
     if n == 0 {
@@ -139,7 +141,7 @@ func property.shrink_str(s: str) -> [str] {
 // Minimize a falsifying value: first falsifying candidate wins each round,
 // bounded so hostile shrinkers terminate.
 
-func property.shrink_value<T>(prop: func(T) -> bool, shrink: func(T) -> [T], v: T) -> T {
+func testing.property.shrink_value<T>(prop: func(T) -> bool, shrink: func(T) -> [T], v: T) -> T {
     cur := v
     n := 0
     while n < 100 {
@@ -165,12 +167,12 @@ func property.shrink_value<T>(prop: func(T) -> bool, shrink: func(T) -> [T], v: 
 // Assert prop holds for iters generated cases; on falsification shrink to
 // a minimal case and fail with the replay seed.
 
-func property.check<T>(gen: func(int, int) -> T, shrink: func(T) -> [T], prop: func(T) -> bool, iters: int, seed: int) {
+func testing.property.check<T>(gen: func(int, int) -> T, shrink: func(T) -> [T], prop: func(T) -> bool, iters: int, seed: int) {
     i := 0
     while i < iters {
         v := gen(seed, i)
         if !prop(v) {
-            m := property.shrink_value(prop, shrink, v)
+            m := testing.property.shrink_value(prop, shrink, v)
             fail("property falsified (seed {seed}): {m}")
         }
         i = i + 1
@@ -179,12 +181,12 @@ func property.check<T>(gen: func(int, int) -> T, shrink: func(T) -> [T], prop: f
 
 // Convenience: ints in [lo, hi] without wiring gen/shrink by hand.
 
-func property.for_all_int(lo: int, hi: int, prop: func(int) -> bool, iters: int, seed: int) {
+func testing.property.for_all_int(lo: int, hi: int, prop: func(int) -> bool, iters: int, seed: int) {
     i := 0
     while i < iters {
-        v := property.int_in(seed, i, lo, hi)
+        v := testing.property.int_in(seed, i, lo, hi)
         if !prop(v) {
-            m := property.shrink_value(prop, property.shrink_int, v)
+            m := testing.property.shrink_value(prop, testing.property.shrink_int, v)
             fail("property falsified (seed {seed}): {m}")
         }
         i = i + 1

@@ -1148,6 +1148,219 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
 
+    // ── Deprecated: type-specific map/set variants (removed) ──────────────
+    // `map.get_str`/`keys_str`/`values_str`/`merge_str` → generic `map.get_or`/`keys`/`values`/`merge`
+    // `set.*_int` → generic `set.*` (str element type).
+    m.insert(
+        "std.map.get_str".to_string(),
+        meta(
+            Some("map"),
+            Some("deprecated; use map.get_or instead"),
+            Some("map.get_or"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.map.keys_str".to_string(),
+        meta(
+            Some("map"),
+            Some("deprecated; use map.keys instead"),
+            Some("map.keys"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.map.values_str".to_string(),
+        meta(
+            Some("map"),
+            Some("deprecated; use map.values instead"),
+            Some("map.values"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.map.merge_str".to_string(),
+        meta(
+            Some("map"),
+            Some("deprecated; use map.merge instead"),
+            Some("map.merge"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.set.has_int".to_string(),
+        meta(
+            Some("set"),
+            Some("deprecated; use set.has instead"),
+            Some("set.has"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.set.insert_int".to_string(),
+        meta(
+            Some("set"),
+            Some("deprecated; use set.insert instead"),
+            Some("set.insert"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.set.remove_int".to_string(),
+        meta(
+            Some("set"),
+            Some("deprecated; use set.remove instead"),
+            Some("set.remove"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.set.union_int".to_string(),
+        meta(
+            Some("set"),
+            Some("deprecated; use set.union instead"),
+            Some("set.union"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.set.intersect_int".to_string(),
+        meta(
+            Some("set"),
+            Some("deprecated; use set.intersect instead"),
+            Some("set.intersect"),
+            None,
+        ),
+    );
+
+    // ── Deprecated: std.property → std.testing.property ───────────────────
+    m.insert(
+        "std.property.seed".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.seed"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.norm_state".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.norm_state"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.step".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.step"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.stream".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.stream"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.int_in".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.int_in"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.pick".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.pick"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.boolean".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.boolean"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.alpha_char".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.alpha_char"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.alpha_str".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.alpha_str"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.shrink_int".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.shrink_int"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.shrink_str".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.shrink_str"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.shrink_value".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.shrink_value"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.check".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.check"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.property.for_all_int".to_string(),
+        meta(
+            Some("property"),
+            Some("deprecated; use std.testing.property instead"),
+            Some("std.testing.property.for_all_int"),
+            None,
+        ),
+    );
+
     m
 }
 

@@ -273,10 +273,10 @@ fn has_all_modules() {
         "std.csv.parse",
         "std.csv.stringify",
         "std.csv.to_json",
-        "std.property.seed",
-        "std.property.int_in",
-        "std.property.check",
-        "std.property.for_all_int",
+        "std.testing.property.seed",
+        "std.testing.property.int_in",
+        "std.testing.property.check",
+        "std.testing.property.for_all_int",
         "std.time.parse_rfc3339",
         "std.time.format_rfc3339",
         "std.time.add_days",
@@ -317,7 +317,7 @@ fn has_all_modules() {
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 676);
+    assert_eq!(funcs.len(), 667);
 }
 
 #[test]

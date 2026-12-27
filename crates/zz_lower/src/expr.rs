@@ -67,7 +67,7 @@ pub(crate) fn is_stdlib_cname(cname: &str) -> bool {
     // so specialized lowering of these would emit undefined symbols.
     const STDLIB_MODULES: &[&str] = &[
         "math", "str", "path", "vec", "json", "regexp", "time", "args", "colors", "http", "map",
-        "set", "dec", "bytes", "csv", "property", "cell", "env", "fs", "encoding", "net", "sqlz",
+        "set", "dec", "bytes", "csv", "testing", "cell", "env", "fs", "encoding", "net", "sqlz",
         "chan", "task", "option", "result", "dict", "test",
     ];
     let seg = cname.strip_prefix("std.").unwrap_or(cname);

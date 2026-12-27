@@ -1,0 +1,29 @@
+// features: arrays, bool-logic, comparison, dicts, imports, print, std-map, string-literal
+// E2E: std.map generic ops work on {str: int} dicts; _str variants removed.
+import std.map
+
+func main() {
+    m:{str: int} = {}
+    m["a"] = 1
+    m["b"] = 2
+    m["c"] = 3
+    println("map.has(m, b): {map.has(m, "b")}")
+    println("map.has(m, z): {map.has(m, "z")}")
+    println("map.get_or(m, b, 0): {map.get_or(m, "b", 0)}")
+    println("map.get_or(m, z, 42): {map.get_or(m, "z", 42)}")
+    println("map.keys(m): {map.keys(m)}")
+    println("map.values(m): {map.values(m)}")
+    println("map.len(m): {map.len(m)}")
+    println("map.is_empty(m): {map.is_empty(m)}")
+    println("map.is_empty({}): {map.is_empty({})}")
+    m2:{str: int} = {}
+    m2["b"] = 20
+    m2["d"] = 40
+    merged := map.merge(m, m2)
+    println("map.merge(m, m2): {merged}")
+    println("map.get_or(merged, d, 0): {map.get_or(merged, "d", 0)}")
+    removed := map.remove(m, "b")
+    println("map.remove(m, b): {removed}")
+    println("map.len(removed): {map.len(removed)}")
+    println("map_generic_ok")
+}

@@ -1,0 +1,35 @@
+// features: func-call, imports, comparison, int-arith, bool-logic, locals, print, string-literal, arrays, option-result
+// E2E: std.testing.property works (relocated from std.property).
+import std.str
+import std.test
+import std.testing
+
+func is_small(x: int) -> bool {
+    return x < 100
+}
+
+func gen_small(seed: int, i: int) -> int {
+    return testing.property.int_in(seed, i, 0, 10)
+}
+
+func main() {
+    // determinism: same seed + index reproduces the value
+    test.assert_eq(testing.property.int_in(42, 7, 0, 100), testing.property.int_in(42, 7, 0, 100))
+    test.assert_eq(testing.property.alpha_str(9, 3, 5), testing.property.alpha_str(9, 3, 5))
+    // ranges respected
+    v := testing.property.int_in(1, 2, 5, 9)
+    assert(v >= 5)
+    assert(v <= 9)
+    test.assert_eq(testing.property.pick(1, 1, 1), 0)
+    test.assert_eq(testing.property.pick(1, 1, 0), 0)
+    test.assert_eq(str.length(testing.property.alpha_str(3, 4, 6)), 6)
+    test.assert_eq(testing.property.alpha_str(3, 4, 0), "")
+    // shrinking terminates at minimal values
+    test.assert_eq(testing.property.shrink_int(0), [])
+    test.assert_eq(testing.property.shrink_str(""), [])
+    test.assert_eq(testing.property.shrink_value(is_small, testing.property.shrink_int, 5), 5)
+    // passing properties stay quiet
+    testing.property.for_all_int(0, 10, is_small, 200, 7)
+    testing.property.check(gen_small, testing.property.shrink_int, is_small, 200, 7)
+    println("property_relocated_ok")
+}
