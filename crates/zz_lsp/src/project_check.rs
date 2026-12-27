@@ -184,7 +184,14 @@ fn check_one(
     let entry_resolutions = checked.resolutions.clone();
     let mut raw = parse_errors;
     raw.extend(crate::import_seed::unknown_import_diags(&program));
-    raw.extend(checked.errors);
+    raw.extend(checked.errors.clone());
+    raw.extend(crate::diagnostics::r2_diagnostics(
+        source,
+        &program,
+        &checked,
+        &span_types,
+        &raw,
+    ));
     let entry_diags = raw.clone();
     let diags: Vec<Diagnostic> = raw
         .iter()
