@@ -5,10 +5,18 @@ use std::sync::Arc;
 
 use tower_lsp::lsp_types::{Diagnostic, Url};
 use tower_lsp::Client;
-use zz_checker::check_program_typed;
+use zz_checker::{check_program_with_module_ns_typed, CheckerConfig, LevelSet};
 
 use crate::convert::{severity_to_lsp, span_to_range};
 use crate::state::{GlobalState, TypedCacheEntry};
+
+/// Module namespace used for checker import hygiene: the file stem, like
+/// the loader; ownerless buffers have no namespace.
+pub fn module_ns_for_path(path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 
 /// Re-check a single file and publish diagnostics to the editor.
 ///
@@ -47,6 +55,7 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
     // still applies. Computed before the fast path so the typed-cache
     // lookup below can use it.
     let doc_path = uri.to_file_path().ok();
+    let module_ns = module_ns_for_path(doc_path.as_deref());
     // Incremental fast path: identical text over an identical seed —
     // republish the last result instead of re-running the checker
     // (save-without-changes, duplicate notifications, untouched
@@ -95,7 +104,7 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
         }
 
         let program = program?;
-        let (checked, span_types) = check_program_typed(
+        let (checked, span_types) = check_program_with_module_ns_typed(
             &program,
             init_bindings,
             init_funcs,
@@ -104,7 +113,13 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
             init_enums,
             HashMap::new(),
             HashMap::new(),
+            &module_ns,
             &[],
+            LevelSet::default(),
+            CheckerConfig {
+                needs_span_types: true,
+                ..Default::default()
+            },
         );
         Some((checked, span_types))
     })

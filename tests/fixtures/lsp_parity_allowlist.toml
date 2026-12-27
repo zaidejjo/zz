@@ -8,19 +8,6 @@
 file = "parse_error.zz"
 reason = "intentional recovery difference: the server checks partial programs so editors see diagnostics mid-typing (unused-variable warning fires), while batch `zz check` stops after parse errors"
 
-# Genuine analysis gaps between `zz check` and the LSP recheck path (#264).
-# The LSP (`recheck_and_publish` / `lsp_side`) runs `check_program*` with an
-# empty module namespace, so `lint_std_imports` is skipped and missing-std-import
-# diagnostics (`requires import std.X`) are not emitted; `zz check` passes the
-# file stem as module_ns and emits them.
-[[allow]]
-file = "fixit_add_import.zz"
-reason = "analysis gap: LSP check path uses empty module_ns so `lint_std_imports` is skipped; `zz check` passes the file stem and emits `std.str.len requires import std.str`"
-
-[[allow]]
-file = "std_math_sin_no_import.zz"
-reason = "analysis gap: LSP check path uses empty module_ns so `lint_std_imports` is skipped; `zz check` passes the file stem and emits `std.math.sin requires import std.math`"
-
 # The LSP recheck path does not run `callgraph::check_r2_globals_vs_tasks`, so
 # 'global X is reachable from a task; declare it state' diagnostics are not
 # emitted; `zz check` runs the callgraph R2 check (run.rs / check_fix.rs).

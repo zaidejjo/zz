@@ -27,7 +27,7 @@ use std::time::Duration;
 use std::sync::LazyLock;
 use tokio::sync::broadcast;
 use tower_lsp::lsp_types::*;
-use zz_checker::check_program_typed;
+use zz_checker::{check_program_with_module_ns_typed, CheckerConfig, LevelSet};
 
 use crate::diagnostics::convert_diagnostic;
 use crate::state::{GlobalState, TypedCacheEntry};
@@ -162,7 +162,8 @@ fn check_one(
     let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&program, Some(path));
     let hash = crate::state::content_hash(source);
     let seed = state.seed_version();
-    let (checked, span_types) = check_program_typed(
+    let module_ns = crate::diagnostics::module_ns_for_path(Some(path));
+    let (checked, span_types) = check_program_with_module_ns_typed(
         &program,
         ib,
         ifunc,
@@ -171,7 +172,13 @@ fn check_one(
         ie,
         HashMap::new(),
         HashMap::new(),
+        &module_ns,
         &[],
+        LevelSet::default(),
+        CheckerConfig {
+            needs_span_types: true,
+            ..Default::default()
+        },
     );
     let interface_hash = crate::state::interface_hash_from_check_result(&checked);
     let entry_resolutions = checked.resolutions.clone();

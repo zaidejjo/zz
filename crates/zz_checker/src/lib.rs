@@ -14,6 +14,7 @@ pub use checker::{
     CheckerConfig, ConvertImpl, EnumSig, FuncSig, Resolution, Resolutions, SpanKey, StdMeta,
     StructSig, TraitSig, SELF_TYPE_PARAM, STD_MODULES, TOP_SCOPE,
 };
+pub use zz_diag_core::LevelSet;
 pub use zz_infer::subst as subst_type;
 pub use zz_types::Type;
 pub use zz_unify::{Unifier, UnifyError};
