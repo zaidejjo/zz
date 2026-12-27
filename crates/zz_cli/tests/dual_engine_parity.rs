@@ -443,9 +443,6 @@ fn native_skip_reason(file: &Path) -> Option<&'static str> {
         "state_multiread_atomicity" => {
             Some("concurrency + atomicity test: green-thread scheduling under parallel test load can cause intermittent native timing differences; covered by e2e + strict parity registrations")
         }
-        "step3b_4d_lock_leak" => {
-            Some("uses std.debug.state_*_depth natives (Rust-only, no C twin); AOT variant step3b_4d_lock_leak_aot.zz covers native")
-        }
         "step3b_4a_task_b_elapsed" => {
             Some("concurrency timing test: elapsed-ms output differs between VM and native engines; lock-safety assertion is inside the fixture itself")
         }

@@ -909,26 +909,6 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
 
-    // ---- std.debug ----
-    m.insert(
-        "std.debug.state_batch_depth".to_string(),
-        meta(
-            Some("debug"),
-            Some("returns the current state batch depth"),
-            None,
-            None,
-        ),
-    );
-    m.insert(
-        "std.debug.state_lock_depth".to_string(),
-        meta(
-            Some("debug"),
-            Some("returns the current state lock depth"),
-            None,
-            None,
-        ),
-    );
-
     // ---- std.env ----
     m.insert(
         "std.env.exe_path".to_string(),
