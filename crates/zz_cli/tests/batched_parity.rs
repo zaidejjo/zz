@@ -122,6 +122,10 @@ fn batch_inventory_complete() {
             std::fs::read_to_string(fixtures.join(cat).join(file)).expect("read eligible fixture");
         let actual = src.lines().any(|l| l.starts_with("func main"));
         assert_eq!(*has_main, actual, "stale has_main flag for {cat}/{file}");
+        assert!(
+            zz_cli::fixture_meta::parse_platform(&src).is_none(),
+            "{cat}/{file} is `// platform:` tagged and must be EXCLUDED, not batch-eligible"
+        );
     }
 }
 
