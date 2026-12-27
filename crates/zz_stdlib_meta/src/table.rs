@@ -853,10 +853,7 @@ pub fn build() -> HashMap<String, FuncSig> {
 
     // vec.* methods (for method dispatch: [1,2].push(3))
     // bytes.* methods (for method dispatch: `b.len()` on byte buffers).
-    m.insert(
-        "std.bytes.len".into(),
-        sig(vec![("v", Type::Bytes)], Type::Int),
-    );
+    // NOTE: `std.bytes.len` was removed — builtin `len(b)` covers bytes.
     m.insert(
         "std.bytes.to_str".into(),
         sig(

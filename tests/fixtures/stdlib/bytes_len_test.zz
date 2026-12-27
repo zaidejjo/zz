@@ -1,0 +1,13 @@
+// E2E: builtin `len` works on bytes (replaces removed `std.bytes.len`).
+import std.bytes
+
+func main() {
+    b := bytes.builder()
+    bytes.push_byte(b, 72)
+    bytes.push_byte(b, 101)
+    bytes.push_byte(b, 108)
+    bytes.push_byte(b, 108)
+    bytes.push_byte(b, 111)
+    println(len(b))
+    println("bytes_len_ok")
+}
