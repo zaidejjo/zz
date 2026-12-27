@@ -58,7 +58,7 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "str" => Some("zz_str_cast"),
         // vec methods — canonical `std.vec.*` spellings only.
         "std.vec.len" => Some("zz_vec_len"),
-        "std.bytes.len" => Some("zz_len"),
+        // NOTE: `std.bytes.len` removed — builtin `len(b)` covers bytes.
         "std.vec.push" => Some("zz_vec_push"),
         "std.vec.pop" => Some("zz_vec_pop"),
         "std.vec.remove" => Some("zz_vec_remove"),
