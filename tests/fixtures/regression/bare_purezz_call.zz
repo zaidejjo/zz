@@ -7,8 +7,8 @@
 // reachable stdlib program and silently succeeded (#503).
 //
 // The reference scan in the loader now records those namespaces, so all
-// engines agree. Bare *natives* (`str.length`) stay legal everywhere and
-// must not drag a module in.
+// engines agree. `len` is the canonical builtin for length; `str.length`,
+// `map.len`, `set.len` and `csv.len` were removed (use `len` instead).
 import std.math
 import std.str
 
@@ -21,6 +21,6 @@ func main() {
         .some(v) => println(v)
         .none => println("none")
     }
-    println(str.length("abc"))
+    println(len("abc"))
     println("bare_purezz_call_ok")
 }

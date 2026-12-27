@@ -244,13 +244,9 @@ pub const PURE_ZZ: &[&str] = &[
     "test.assert_is_ok",
     "std.test.assert_is_err",
     "test.assert_is_err",
-    // iterator helpers (pure-ZZ, compiled from zz/iterators/*.zz)
-    "std.iterators.enumerate",
-    "iterators.enumerate",
+    // iterator helpers (pure-ZZ, compiled from zz/collections/vec.zz)
     "std.vec.enumerate",
     "vec.enumerate",
-    "std.iterators.zip",
-    "iterators.zip",
     "std.vec.zip",
     "vec.zip",
     // map helpers (pure-ZZ, zz/collections/map.zz)

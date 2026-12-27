@@ -41,7 +41,7 @@ func csv.parse_delim(src: str, delimiter: str) -> [[str]] {
     field := ""
     in_q := false
     i := 0
-    n := str.length(src)
+    n := len(src)
     while i < n {
         c := src[i]
         if c == "\"" {

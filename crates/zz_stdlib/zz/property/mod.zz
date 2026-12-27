@@ -121,7 +121,7 @@ func property.shrink_int(v: int) -> [int] {
 
 func property.shrink_str(s: str) -> [str] {
     out:[str] = []
-    n := str.length(s)
+    n := len(s)
     if n == 0 {
         return out
     }

@@ -40,8 +40,6 @@ const IO_MOD_ZZ: &str = include_str!("../zz/io/mod.zz");
 const IO_PRINT_ZZ: &str = include_str!("../zz/io/print.zz");
 const IO_PRINTLN_ZZ: &str = include_str!("../zz/io/println.zz");
 const IO_INPUT_ZZ: &str = include_str!("../zz/io/input.zz");
-const ITERATORS_ENUMERATE_ZZ: &str = include_str!("../zz/iterators/enumerate.zz");
-const ITERATORS_ZIP_ZZ: &str = include_str!("../zz/iterators/zip.zz");
 const ASSERT_ZZ: &str = include_str!("../zz/test/assert.zz");
 const ASSERT_NE_ZZ: &str = include_str!("../zz/test/assert_ne.zz");
 const ASSERT_APPROX_EQ_ZZ: &str = include_str!("../zz/test/assert_approx_eq.zz");
@@ -89,8 +87,6 @@ pub const ZZ_SOURCES: &[(&str, &str)] = &[
     ("std:test.assert_contains.zz", ASSERT_CONTAINS_ZZ),
     ("std:test.assert_len.zz", ASSERT_LEN_ZZ),
     ("std:test.assert_is.zz", ASSERT_IS_ZZ),
-    ("std:iterators.enumerate.zz", ITERATORS_ENUMERATE_ZZ),
-    ("std:iterators.zip.zz", ITERATORS_ZIP_ZZ),
 ];
 
 /// Compiled pure-ZZ stdlib programs, computed once.

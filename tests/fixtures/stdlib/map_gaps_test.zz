@@ -12,7 +12,7 @@ func main() {
     println("map.get_or(m, b, 0): {map.get_or(m, "b", 0)}")
     println("map.get_or(m, z, 42): {map.get_or(m, "z", 42)}")
     println("map.keys(m): {map.keys(m)}")
-    println("map.len(m): {map.len(m)}")
+    println("map.len(m): {len(m)}")
     println("map.is_empty(m): {map.is_empty(m)}")
     println("map.is_empty({}): {map.is_empty({})}")
     ms:{str: str} = {}
@@ -31,6 +31,6 @@ func main() {
     println("map.get_or(merged, d, 0): {map.get_or(merged, "d", 0)}")
     removed := map.remove(m, "b")
     println("map.remove(m, b): {removed}")
-    println("map.len(removed): {map.len(removed)}")
+    println("map.len(removed): {len(removed)}")
     println("map_gaps_ok")
 }
