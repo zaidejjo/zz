@@ -1,0 +1,30 @@
+// features: arrays, assert, comparison, dicts, func-call, imports, locals, print, string-literal, std-map, std-set, std-csv, std-str
+// E2E: deprecated std.str.length / std.map.len / std.set.len / std.csv.len
+// spellings trigger deprecation fix-its pointing to builtin len.
+import std.map
+import std.set
+import std.csv
+import std.str
+
+func main() {
+    // std.str.length -> len (deprecated spelling still works)
+    let s_len = std.str.length("hello")
+    assert(s_len == 5)
+
+    // std.map.len -> len
+    let d := {"a": 1, "b": 2}
+    let m_len = std.map.len(d)
+    assert(m_len == 2)
+
+    // std.set.len -> len
+    let st := set.insert(["a"], "b")
+    let st_len = std.set.len(st)
+    assert(st_len == 2)
+
+    // std.csv.len -> len
+    let rows := csv.parse("a,b,c\n1,2,3\n")
+    let c_len = std.csv.len(rows)
+    assert(c_len == 2)
+
+    println("len_deprecation_ok")
+}
