@@ -292,7 +292,6 @@ mod tests {
         "std.str.ends_with_at",
         "std.str.find",
         "std.str.find_in",
-        "std.str.join",
         "std.str.length",
         "std.str.ord",
         "std.str.replace",

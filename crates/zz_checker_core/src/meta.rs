@@ -209,6 +209,15 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
     m.insert(
+        "std.str.join".to_string(),
+        meta(
+            Some("str"),
+            Some("joins an array of strings with a separator"),
+            Some("std.vec.join"),
+            None,
+        ),
+    );
+    m.insert(
         "std.str.reverse".to_string(),
         meta(
             Some("str"),
@@ -476,6 +485,15 @@ fn build_meta() -> HashMap<String, StdMeta> {
     m.insert(
         "std.math.max".to_string(),
         meta(Some("math"), Some("larger of two numbers"), None, None),
+    );
+    m.insert(
+        "std.math.mean".to_string(),
+        meta(
+            Some("math"),
+            Some("arithmetic mean of a float array"),
+            Some("std.math.mean_f"),
+            None,
+        ),
     );
     m.insert(
         "std.math.random".to_string(),

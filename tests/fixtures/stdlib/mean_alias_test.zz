@@ -1,0 +1,10 @@
+// features: floats, imports, print, std-math, result
+// E2E: std.math.mean_f works; std.math.mean is deprecated in favor of mean_f
+import std.math
+
+match math.mean_f([1.0, 2.0, 3.0, 4.0, 5.0]) {
+    .ok(v) => println("mean_f([1..5]): {v}")
+    .err(e) => println("mean err: {e}")
+}
+
+println("mean_ok")

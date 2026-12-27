@@ -1,6 +1,6 @@
 use std::ffi::c_int;
 
-use crate::natives::{arg, expect_array, expect_int, expect_str};
+use crate::natives::{expect_array, expect_int, expect_str};
 use zz_native_rt::cabi::{
     array_push_str, cvalue_bytes, cvalue_str, cvalue_to_flat_str_vec, cvalue_to_int_vec,
     cvalue_to_string, CValue,
@@ -91,7 +91,6 @@ extern "C" {
     fn zz_str_endswith(s: CValue, suffix: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth
     /// in `zz_codegen_runtime/src/runtime/strings.c`).
-    fn zz_str_join(items: CValue, sep: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth
     /// in `zz_codegen_runtime/src/runtime/strings.c`).
     fn zz_str_trim_start(s: CValue, err: *mut c_int) -> CValue;
@@ -843,43 +842,6 @@ pub(crate) fn str_ends_with(
         return Err(EvalError::new("std.str.ends_with: failed", _span));
     }
     Ok(Value::Bool(cv.as_bool().unwrap_or(false)))
-}
-
-/// `std.str.join(items, sep) -> str`.
-///
-/// Canonical C implementation (`zz_str_join` in strings.c).
-pub(crate) fn str_join(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    _span: Span,
-) -> Result<Value, EvalError> {
-    let items = match arg(args, 0, "std.str.join")?.clone() {
-        Value::Array(arr) => arr,
-        other => {
-            return Err(EvalError::new(
-                format!("`str.join` expects an array, found `{other}`"),
-                _span,
-            ));
-        }
-    };
-    let sep = expect_str(args, 1, "std.str.join")?;
-    let mut err: c_int = 0;
-    // Build a flat array of the string items for the C twin.
-    let arr_cv = unsafe { zz_array_new() };
-    for v in &*items {
-        match v {
-            Value::Str(s) => array_push_str(arr_cv, s),
-            other => array_push_str(arr_cv, &other.to_display_string()),
-        }
-    }
-    let cv = unsafe { zz_str_join(arr_cv, cvalue_str(sep.as_bytes()), &mut err) };
-    if err != 0 {
-        return Err(EvalError::new("std.str.join: failed", _span));
-    }
-    match cvalue_to_string(cv) {
-        Some(s) => Ok(Value::Str(s.into())),
-        None => Ok(Value::Str(String::new().into())),
-    }
 }
 
 /// `std.str.trim_start(s) -> str`.

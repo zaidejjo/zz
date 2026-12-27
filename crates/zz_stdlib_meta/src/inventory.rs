@@ -67,8 +67,7 @@ pub const PURE_ZZ: &[&str] = &[
     "std.math.max_arr",
     "std.math.mean_f",
     "std.math.median_f",
-    // PNSA: mean/median delegate to _f variants (pure-Zz).
-    "std.math.mean",
+    // PNSA: median delegates to _f variant (pure-Zz); mean removed.
     "std.math.median",
     // PNSA: pure-ZZ scalar math (handles int, float via Num + Ord).
     "std.math.abs",

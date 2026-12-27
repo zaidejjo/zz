@@ -485,7 +485,6 @@ mod tests {
             has(stats, "math.median_f"),
             "math.median_f should be defined"
         );
-        assert!(has(stats, "math.mean"), "math.mean should be defined");
         assert!(has(stats, "math.median"), "math.median should be defined");
 
         // linalg.zz (index 4)

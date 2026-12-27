@@ -1,0 +1,11 @@
+// features: arrays, imports, print, std-vec, string-literal, vec-join
+// E2E: std.vec.join on [Str] and [Int]; std.str.join is deprecated
+import std.vec
+
+// std.vec.join on an array of strings
+println(vec.join(["foo", "bar", "baz"], ", "))
+
+// std.vec.join on an array of ints (displays each via to_display_string)
+println(vec.join([1, 2, 3], "-"))
+
+println("join_ok")
