@@ -14,4 +14,9 @@ warning: Z0037: unused variable `v` is never read, consider prefixing with `_v`
 3 | v := [1, "a"]
 | ^ help: rename to ``_v``
 
+--> <path>
+
+3 | v := [1, "a"]
+| - defined here
+
 zz: 1 file(s) failed type-check

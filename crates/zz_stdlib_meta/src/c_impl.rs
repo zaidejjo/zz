@@ -47,6 +47,8 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.str.chr" => Some("zz_chr"),
         "std.vec.map" => Some("zz_iter_map"),
         "std.vec.filter" => Some("zz_iter_filter"),
+        "std.vec.enumerate" => Some("zz_iter_enumerate"),
+        "std.vec.zip" => Some("zz_iter_zip"),
         "clone" => Some("zz_clone_deep"),
         "range" => Some("zz_range3"),
         "typeof" => Some("zz_typeof"),

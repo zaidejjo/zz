@@ -7,4 +7,9 @@ warning: Z0037: unused variable `x` is never read, consider prefixing with `_x`
 3 | x := 1 << -1
 | ^ help: rename to ``_x``
 
+--> <path>
+
+3 | x := 1 << -1
+| - defined here
+
 help: run `zz check --fix <path> to automatically apply safe fixes

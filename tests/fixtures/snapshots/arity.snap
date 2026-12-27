@@ -15,4 +15,9 @@ warning: Z0037: unused variable `x` is never read, consider prefixing with `_x`
 7 | x := add(1)
 | ^ help: rename to ``_x``
 
+--> <path>
+
+7 | x := add(1)
+| - defined here
+
 zz: 1 file(s) failed type-check

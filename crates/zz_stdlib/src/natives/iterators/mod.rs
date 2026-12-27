@@ -142,6 +142,54 @@ pub(crate) fn filter(
     Ok(Value::Array(std::sync::Arc::new(result)))
 }
 
-// NOTE: `enumerate` and `zip` moved to pure-ZZ (zz/iterators/).
-// `map`/`filter` stay as Rust VM natives (closure dispatch not available in pure-ZZ).
-// `range`/`len` stay as Rust VM natives (Range construction / generic type dispatch).
+// NOTE: `enumerate` and `zip` were planned as pure-ZZ (zz/iterators/)
+// modules but those files were never added to `ZZ_SOURCES`, so they do
+// not exist. They are implemented here as Rust VM natives (the VM only
+// loads Rust natives, not pure-ZZ programs) and have C twins
+// (`zz_iter_enumerate` / `zz_iter_zip`) for AOT. `map`/`filter` stay as
+// Rust VM natives (closure dispatch not available in pure-ZZ). `range`/
+// `len` stay as Rust VM natives (Range construction / generic type dispatch).
+
+pub(crate) fn enumerate(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let items = value_to_items(
+        args.first()
+            .ok_or_else(|| EvalError::new("missing first argument for enumerate", span))?,
+        span,
+    )?;
+    let mut result = Vec::with_capacity(items.len());
+    for (i, item) in items.into_iter().enumerate() {
+        result.push(Value::Tuple(std::sync::Arc::new(vec![
+            Value::Int(i as i64),
+            item,
+        ])));
+    }
+    Ok(Value::Array(std::sync::Arc::new(result)))
+}
+
+pub(crate) fn zip(
+    _interp: &mut Interp,
+    args: &mut Vec<Value>,
+    span: Span,
+) -> Result<Value, EvalError> {
+    let a = args
+        .first()
+        .ok_or_else(|| EvalError::new("missing first argument for zip", span))?;
+    let b = args
+        .get(1)
+        .ok_or_else(|| EvalError::new("missing second argument for zip", span))?;
+    let ar = value_to_items(a, span)?;
+    let br = value_to_items(b, span)?;
+    let n = ar.len().min(br.len());
+    let mut result = Vec::with_capacity(n);
+    for i in 0..n {
+        result.push(Value::Tuple(std::sync::Arc::new(vec![
+            ar[i].clone(),
+            br[i].clone(),
+        ])));
+    }
+    Ok(Value::Array(std::sync::Arc::new(result)))
+}

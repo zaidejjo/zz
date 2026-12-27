@@ -319,6 +319,7 @@ mod tests {
         "std.time.now_ms",
         "std.time.sleep_ms",
         "std.vec.contains",
+        "std.vec.enumerate",
         "std.vec.filter",
         "std.vec.insert",
         "std.vec.join",
@@ -332,6 +333,7 @@ mod tests {
         "std.vec.sort_by",
         "std.vec.sort_by_desc",
         "std.vec.sort_key",
+        "std.vec.zip",
         "str",
         "typeof",
     ];

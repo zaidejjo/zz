@@ -16,4 +16,9 @@ warning: Z0037: unused variable `v` is never read, consider prefixing with `_v`
 6 | .some(.some(v)) => println("nested")
 | ^ help: rename to ``_v``
 
+--> <path>
+
+6 | .some(.some(v)) => println("nested")
+| - defined here
+
 zz: 1 file(s) failed type-check

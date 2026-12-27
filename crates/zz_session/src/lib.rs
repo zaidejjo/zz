@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn stdlib_callable_in_snippet() {
         let mut s = Session::new("<test>");
-        let out = s.eval("import std.str\nstr.length(\"abc\")");
+        let out = s.eval("len(\"abc\")");
         assert!(out.errors.is_none(), "errors: {:?}", out.errors);
         assert_eq!(out.output, "3");
     }

@@ -525,7 +525,7 @@ fn full_program_runs_with_imports() {
     let dir = temp_project(&[
         (
             "main.zz",
-            "import std.str\nimport math.utils\nn := utils.double(6)\nstr.length(\"abc\")",
+            "import math.utils\nn := utils.double(6)\nlen(\"abc\")",
         ),
         (
             "math/utils.zz",
@@ -2181,7 +2181,7 @@ fn stdlib_import_kinds_recorded_for_scoped_runs() {
     let dir = temp_project(&[
         (
             "main.zz",
-            "import std.math\nimport std.str(length)\nimport dep.help\nfunc main() {\n    println(math.abs(0 - 1))\n    println(length(\"hey\"))\n    println(help.run())\n}\n",
+            "import std.math\nimport std.str(repeat)\nimport dep.help\nfunc main() {\n    println(math.abs(0 - 1))\n    println(repeat(\"hey\", 1))\n    println(help.run())\n}\n",
         ),
         (
             "dep/help.zz",
@@ -2193,7 +2193,7 @@ fn stdlib_import_kinds_recorded_for_scoped_runs() {
     assert_eq!(result.stdlib_modules, vec!["map", "math", "str", "vec"]);
     assert_eq!(
         result.stdlib_selectives,
-        vec![("str".to_string(), vec![("length".to_string(), None)])]
+        vec![("str".to_string(), vec![("repeat".to_string(), None)])]
     );
     assert_eq!(result.stdlib_wildcards, vec!["map".to_string()]);
     // Aliased full import keeps its (module, alias) pair for mirrors.
@@ -2214,7 +2214,7 @@ fn stdlib_import_kinds_recorded_for_scoped_runs() {
     // Under strict import gating, bare `ns.func` requires `import std.ns`.
     let dir = temp_project(&[(
         "bare.zz",
-        "import std.str\nimport std.math\nimport std.vec\nfunc main() {\n    println(str.repeat(\"ab\", 2))\n    println(math.min(1, 2))\n    println(vec.push([1], 2))\n    println(str.length(\"abc\"))\n    println(\"bare_ok\")\n}\n",
+        "import std.str\nimport std.math\nimport std.vec\nfunc main() {\n    println(str.repeat(\"ab\", 2))\n    println(math.min(1, 2))\n    println(vec.push([1], 2))\n    println(len(\"abc\"))\n    println(\"bare_ok\")\n}\n",
     )]);
     let result = load_program(&dir.join("bare.zz")).unwrap();
     assert!(no_errors(&result), "errors: {:?}", result.errors);
@@ -2226,7 +2226,7 @@ fn stdlib_import_kinds_recorded_for_scoped_runs() {
     // the modules are still recorded from the explicit imports.
     let dir = temp_project(&[(
         "native.zz",
-        "import std.str\nimport std.vec\nfunc main() {\n    println(str.length(\"abc\"))\n    println(vec.push([1], 2))\n}\n",
+        "import std.str\nimport std.vec\nfunc main() {\n    println(len(\"abc\"))\n    println(vec.push([1], 2))\n}\n",
     )]);
     let result = load_program(&dir.join("native.zz")).unwrap();
     assert!(no_errors(&result), "errors: {:?}", result.errors);

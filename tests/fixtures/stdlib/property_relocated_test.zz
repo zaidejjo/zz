@@ -1,6 +1,5 @@
 // features: func-call, imports, comparison, int-arith, bool-logic, locals, print, string-literal, arrays, option-result
 // E2E: std.testing.property works (relocated from std.property).
-import std.str
 import std.test
 import std.testing
 
@@ -22,7 +21,7 @@ func main() {
     assert(v <= 9)
     test.assert_eq(testing.property.pick(1, 1, 1), 0)
     test.assert_eq(testing.property.pick(1, 1, 0), 0)
-    test.assert_eq(str.length(testing.property.alpha_str(3, 4, 6)), 6)
+    test.assert_eq(len(testing.property.alpha_str(3, 4, 6)), 6)
     test.assert_eq(testing.property.alpha_str(3, 4, 0), "")
     // shrinking terminates at minimal values
     test.assert_eq(testing.property.shrink_int(0), [])

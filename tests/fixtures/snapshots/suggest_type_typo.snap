@@ -14,4 +14,9 @@ warning: Z0037: unused variable `x` is never read, consider prefixing with `_x`
 3 | x:strng = "hello"
 | ^ help: rename to ``_x``
 
+--> <path>
+
+3 | x:strng = "hello"
+| - defined here
+
 zz: 1 file(s) failed type-check

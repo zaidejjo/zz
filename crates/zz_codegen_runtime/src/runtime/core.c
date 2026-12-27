@@ -13835,7 +13835,10 @@ static zz_value http_client_perform(const char *method, const char *url, size_t 
         curl_easy_cleanup(curl);
         if (body_buf.data) free(body_buf.data);
         zz_release(&headers_dict);
-        *err = 1;
+        // A refused/unreachable host is a recoverable `.err` result (caught
+        // by `.err()`/`match`), not a fatal arg violation — leave `*err` clear
+        // so `zz_call_native*` does not abort and the error value propagates.
+        *err = 0;
         return zz_variant_err(zz_str_static(errbuf));
     }
 

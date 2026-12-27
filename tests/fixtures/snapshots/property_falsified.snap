@@ -1,0 +1,30 @@
+first module that broke: <path> <path>
+
+error: unknown standard library module `std.property`
+hint: available modules are: str, vec, json, http, fs, path, env, math, time, encoding, net, chan, task, regexp, crypto, log, sys, args, process, pty, signal, uuid, sqlz, sqlz.postgres, sqlz.mysql, colors, term, test, debug, map, set, dec, bytes, csv, testing, testing.property, cell, iterators, unix, tls, tls_listener, unix_listener
+
+--> <path>
+|
+1 | <path> features: comparison, error-case, func-call, imports, int-arith
+| ^
+error: Z0001: undefined variable `property.for_all_int`
+
+--> <path>
+|
+10 | property.for_all_int(0, 100, too_big, 200, 11)
+| ^^^^^^^^^^^^^^^^^^^^ help: replace variable ``print``
+
+= did you mean `print`?
+
+warning: Z0038: unused import `property`
+
+--> <path>
+|
+3 | import std.property
+| ^^^^^^^^^^^^^^^^^^^
+= remove this import or use it in the program
+
+warning: unused private function `property_falsified.too_big`, consider prefixing with `_property_falsified.too_big` or removing it
+
+= function is never called or referenced
+zz: 1 file(s) failed type-check
