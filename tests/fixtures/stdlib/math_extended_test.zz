@@ -121,8 +121,8 @@ match math.dot_product([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) {
 println("magnitude([3,4]): {math.magnitude([3.0, 4.0])}")
 
 // ── Statistics ──
-match math.mean([1.0, 2.0, 3.0, 4.0, 5.0]) {
-    .ok(v) => println("mean([1..5]): {v}")
+match math.mean_f([1.0, 2.0, 3.0, 4.0, 5.0]) {
+    .ok(v) => println("mean_f([1..5]): {v}")
     .err(e) => println("mean err: {e}")
 }
 match math.median([1.0, 3.0, 5.0]) {

@@ -452,13 +452,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         },
     );
     m.insert(
-        "std.str.join".into(),
-        NativeEntry {
-            arity: 2,
-            f: str_mod::str_join,
-        },
-    );
-    m.insert(
         "std.str.trim_start".into(),
         NativeEntry {
             arity: 1,
@@ -2374,7 +2367,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        416,
+        415,
         "natives registry count drifted; update this assertion"
     );
 

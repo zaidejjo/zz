@@ -86,7 +86,6 @@ fn has_all_modules() {
     assert!(funcs.contains_key("std.math.dot_product"));
     assert!(funcs.contains_key("std.math.magnitude"));
     assert!(funcs.contains_key("std.math.matrix_mul"));
-    assert!(funcs.contains_key("std.math.mean"));
     assert!(funcs.contains_key("std.math.median"));
     assert!(funcs.contains_key("std.math.rand_range"));
     assert!(funcs.contains_key("std.time.now_ms"));
@@ -193,7 +192,6 @@ fn has_all_modules() {
         "std.str.replace",
         "std.str.starts_with",
         "std.str.ends_with",
-        "std.str.join",
         "std.str.trim_start",
         "std.str.trim_end",
     ] {
@@ -319,7 +317,7 @@ fn has_all_modules() {
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 678);
+    assert_eq!(funcs.len(), 676);
 }
 
 #[test]

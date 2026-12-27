@@ -1,19 +1,20 @@
-// features: arrays, imports, indexing, locals, print, std-str, string-literal, string-ops
+// features: arrays, imports, indexing, locals, print, std-str, std-vec, string-literal, string-ops
 // tests/fixtures/stdlib/str_extended_test.zz — extended str E2E test
 import std.str
+import std.vec
 
 // ── join ──
 words := ["hello", "world", "zz"]
-joined := str.join(words, " ")
+joined := vec.join(words, " ")
 println("join: {joined}")
 
-csv := str.join(["a", "b", "c"], ",")
+csv := vec.join(["a", "b", "c"], ",")
 println("csv: {csv}")
 
-single := str.join(["only"], "-")
+single := vec.join(["only"], "-")
 println("single: {single}")
 
-empty := str.join([], "+")
+empty := vec.join([], "+")
 println("empty: {empty}")
 
 // ── trim_start ──

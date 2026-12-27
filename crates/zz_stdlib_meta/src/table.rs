@@ -424,16 +424,6 @@ pub fn build() -> HashMap<String, FuncSig> {
         sig(vec![("s", Type::Str), ("suffix", Type::Str)], Type::Bool),
     );
     m.insert(
-        "std.str.join".into(),
-        sig(
-            vec![
-                ("items", Type::Array(Box::new(Type::Str))),
-                ("sep", Type::Str),
-            ],
-            Type::Str,
-        ),
-    );
-    m.insert(
         "std.str.trim_start".into(),
         sig(vec![("s", Type::Str)], Type::Str),
     );
@@ -2875,13 +2865,6 @@ pub fn build() -> HashMap<String, FuncSig> {
     );
 
     // ── std.math statistics & random ──
-    m.insert(
-        "std.math.mean".into(),
-        sig(
-            vec![("list", float_arr.clone())],
-            Type::Result(Box::new(Type::Float), Box::new(Type::Str)),
-        ),
-    );
     m.insert(
         "std.math.median".into(),
         sig(
