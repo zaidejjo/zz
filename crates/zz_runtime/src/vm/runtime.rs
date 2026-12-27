@@ -3510,10 +3510,10 @@ impl Vm {
                     let res = match (&mut ov, &rhs) {
                         (Value::Str(a), Value::Str(b)) => {
                             if let Some(s) = std::sync::Arc::get_mut(a) {
-                                // insert_str shifts existing content right and
-                                // copies rhs to front, reusing the buffer when
-                                // capacity suffices — O(len) per prepend.
-                                s.insert_str(0, b.as_str());
+                                // push_str appends rhs to the end, reusing
+                                // the buffer when capacity suffices — O(len)
+                                // per append when uniquely owned.
+                                s.push_str(b.as_str());
                                 Ok(())
                             } else {
                                 let mut out = (**a).clone();
