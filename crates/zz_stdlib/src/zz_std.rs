@@ -35,7 +35,7 @@ const SET_ZZ: &str = include_str!("../zz/collections/set.zz");
 const DEC_MOD_ZZ: &str = include_str!("../zz/dec/mod.zz");
 const BYTES_MOD_ZZ: &str = include_str!("../zz/bytes/mod.zz");
 const CSV_MOD_ZZ: &str = include_str!("../zz/csv/mod.zz");
-const PROPERTY_MOD_ZZ: &str = include_str!("../zz/property/mod.zz");
+const TEST_PROPERTY_MOD_ZZ: &str = include_str!("../zz/testing/property/mod.zz");
 const IO_MOD_ZZ: &str = include_str!("../zz/io/mod.zz");
 const IO_PRINT_ZZ: &str = include_str!("../zz/io/print.zz");
 const IO_PRINTLN_ZZ: &str = include_str!("../zz/io/println.zz");
@@ -76,7 +76,7 @@ pub const ZZ_SOURCES: &[(&str, &str)] = &[
     ("std:dec.mod.zz", DEC_MOD_ZZ),
     ("std:bytes.mod.zz", BYTES_MOD_ZZ),
     ("std:csv.mod.zz", CSV_MOD_ZZ),
-    ("std:property.mod.zz", PROPERTY_MOD_ZZ),
+    ("std:testing.property.mod.zz", TEST_PROPERTY_MOD_ZZ),
     ("std:io.mod.zz", IO_MOD_ZZ),
     ("std:io.print.zz", IO_PRINT_ZZ),
     ("std:io.println.zz", IO_PRINTLN_ZZ),
@@ -291,7 +291,7 @@ const PROGRAM_MODULES: &[&[&str]] = &[
     &["dec"],              // 19 dec/mod.zz
     &["bytes", "str"],     // 20 bytes/mod.zz (also defines str builders)
     &["csv"],              // 21 csv/mod.zz
-    &["property"],         // 22 property/mod.zz
+    &["testing"],          // 22 test/property/mod.zz (std.testing.property)
     &[],                   // 23 io/mod.zz (bare builtins: no dotted namespace)
     &[],                   // 24 io/print.zz
     &[],                   // 25 io/println.zz
@@ -370,7 +370,7 @@ mod tests {
         let programs = zz_stdlib_programs();
         // Should have compiled sixteen modules (str, math, collections/vec,
         // json, regexp, time, args, colors, path, http, map, set, dec,
-        // bytes, csv, property). TOML lives as an external package (~/Projects/toml),
+        // bytes, csv, testing.property). TOML lives as an external package (~/Projects/toml),
         // not in the stdlib.
         assert_eq!(
             programs.len(),
@@ -791,19 +791,19 @@ mod tests {
                 "{name} should be defined"
             );
         }
-        // property (property/mod.zz, index 22)
+        // testing.property (test/property/mod.zz, index 22)
         let prop_prog = programs[22]
             .as_ref()
-            .expect("property module should compile");
+            .expect("testing.property module should compile");
         for name in [
-            "property.seed",
-            "property.int_in",
-            "property.pick",
-            "property.boolean",
-            "property.alpha_str",
-            "property.shrink_int",
-            "property.check",
-            "property.for_all_int",
+            "testing.property.seed",
+            "testing.property.int_in",
+            "testing.property.pick",
+            "testing.property.boolean",
+            "testing.property.alpha_str",
+            "testing.property.shrink_int",
+            "testing.property.check",
+            "testing.property.for_all_int",
         ] {
             assert!(
                 prop_prog.funcs.contains_key(name),

@@ -34,15 +34,6 @@ func map.get_or(d: {str: int}, key: str, default: int) -> int {
     return default
 }
 
-func map.get_str(d: {str: str}, key: str, default: str) -> str {
-    for k, v in d {
-        if k == key {
-            return v
-        }
-    }
-    return default
-}
-
 // ── Projections ──────────────────────────────────────────────────────────
 
 func map.keys(d: {str: int}) -> [str] {
@@ -53,24 +44,8 @@ func map.keys(d: {str: int}) -> [str] {
     return out
 }
 
-func map.keys_str(d: {str: str}) -> [str] {
-    out:[str] = []
-    for k, v in d {
-        out = vec.push(out, k)
-    }
-    return out
-}
-
 func map.values(d: {str: int}) -> [int] {
     out:[int] = []
-    for k, v in d {
-        out = vec.push(out, v)
-    }
-    return out
-}
-
-func map.values_str(d: {str: str}) -> [str] {
-    out:[str] = []
     for k, v in d {
         out = vec.push(out, v)
     }
@@ -88,14 +63,6 @@ func map.is_empty(d: {str: int}) -> bool {
 // ── Transforms ───────────────────────────────────────────────────────────
 
 func map.merge(a: {str: int}, b: {str: int}) -> {str: int} {
-    out := a
-    for k, v in b {
-        out[k] = v
-    }
-    return out
-}
-
-func map.merge_str(a: {str: str}, b: {str: str}) -> {str: str} {
     out := a
     for k, v in b {
         out[k] = v

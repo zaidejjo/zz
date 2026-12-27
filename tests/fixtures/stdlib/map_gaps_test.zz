@@ -1,5 +1,5 @@
-// features: arrays, bool-logic, comparison, dicts, imports, print, std-map, std-set, string-literal
-// E2E: std.map pure-ZZ gap helpers (has/get_or/get_str/keys/keys_str/values/values_str/len/is_empty/merge/merge_str/remove + map.* aliases).
+// features: arrays, bool-logic, comparison, dicts, imports, print, std-map, string-literal
+// E2E: std.map pure-ZZ gap helpers (has/get_or/keys/values/len/is_empty/merge/remove + map.* aliases).
 import std.map
 
 func main() {
@@ -15,13 +15,6 @@ func main() {
     println("map.len(m): {len(m)}")
     println("map.is_empty(m): {map.is_empty(m)}")
     println("map.is_empty({}): {map.is_empty({})}")
-    ms:{str: str} = {}
-    ms["x"] = "X"
-    ms["y"] = "Y"
-    println("map.get_str(ms, x, ?): {map.get_str(ms, "x", "?")}")
-    println("map.get_str(ms, z, ?): {map.get_str(ms, "z", "?")}")
-    println("map.keys_str(ms): {map.keys_str(ms)}")
-    println("map.values_str(ms): {map.values_str(ms)}")
     println("map.values(m): {map.values(m)}")
     m2:{str: int} = {}
     m2["b"] = 20
