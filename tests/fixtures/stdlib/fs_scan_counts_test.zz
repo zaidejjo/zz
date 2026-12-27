@@ -57,11 +57,9 @@ match fs.scan_counts(base + "_missing.zz", ["//"], "/*", "*/", false, false) {
 }
 
 // Invalid UTF-8 is .err invalid_input (strict like read_to_string).
-// Octal escapes: POSIX-mandated, so dash and bash printf agree byte
-// for byte (`\xff` hex is a bashism dash prints literally).
+// Hex escapes write the same bytes portably, no shell needed.
 raw_path := base + "_raw.bin"
-sh_body := "printf '\\377\\376\\n' > {raw_path}"
-match process.run("sh", ["-c", sh_body]) {
+match fs.write(raw_path, "\xff\xfe\n") {
     .ok(_) => println("printf_ok")
     .err(_) => println("printf_bad")
 }
@@ -114,34 +112,6 @@ match fs.scan_counts(nul_path, [], "", "", false, false) {
         nul_inv := str.contains(e, "invalid_input")
         println("nulpath_err_ok: {nul_inv}")
     }
-}
-
-// FIFOs/pipes report size 0 but stream content: grow-to-EOF reads them
-// fully on both engines (regular read_to_string parity, one crossing).
-// The writer is SPAWNED, never run(): spawn returns immediately with
-// no EOF/exit wait, so no shell background semantics (`&`, pipe
-// release, parent exit — which wedge `run()` under some shells) can
-// hang the test. The scan opens the reader and the blocked foreground
-// writer proceeds; a failed spawn skips the scan instead of blocking
-// on a fifo no writer will ever open.
-fifo_path := base + "_pipe"
-match process.run("sh", ["-c", "mkfifo {fifo_path}"]) {
-    .ok(_) => println("fifo_ok")
-    .err(_) => println("fifo_bad")
-}
-match process.spawn("sh", ["-c", "printf 'a\\nb\\n' > {fifo_path}"]) {
-    .ok(_) => {
-        println("writer_ok")
-        match fs.scan_counts(fifo_path, [], "", "", false, false) {
-            .ok(r) => println("fifo={r[0]},{r[1]},{r[2]},{r[3]},{r[4]}")
-            .err(e) => println("fifo_err: {e}")
-        }
-    }
-    .err(_) => println("fifo_skip")
-}
-match fs.remove(fifo_path) {
-    .ok(_) => println("fifo_clean")
-    .err(e) => println("fifo_clean_err: {e}")
 }
 
 println("fs_scan_counts_ok")

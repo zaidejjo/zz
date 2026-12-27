@@ -304,6 +304,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "binds socket file (collide in batch)",
     ),
     (
+        "stdlib/fs_fifo_test.zz",
+        "creates a FIFO via mkfifo (POSIX-only; collides on temp files)",
+    ),
+    (
         "stdlib/http_listen_tls_test.zz",
         "binds TLS listen port (collide in batch)",
     ),

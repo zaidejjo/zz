@@ -1,0 +1,44 @@
+// features: imports, locals, match, option-result, print, std-env, std-fs, std-process, std-str, string-literal
+// E2E: fs.scan_counts on a FIFO/pipe — size 0 but streams content, grow-to-EOF read.
+// FIFOs are POSIX-only: Windows returns `unix:unsupported` for unix sockets and has no mkfifo,
+// so this fixture is Unix-only by construction.
+// platform: unix
+import std.env
+import std.fs
+import std.process
+import std.str
+
+func main() {
+    tok := env.get("ZZ_SWEEP_TOKEN") ?? "0"
+    base := "{env.tmp_dir()}/zz_fs_fifo_{process.pid()}_{tok}"
+    fifo_path := base + "_pipe"
+    match process.run("sh", ["-c", "mkfifo {fifo_path}"]) {
+        .ok(_) => println("fifo_ok")
+        .err(_) => {
+            println("fifo_bad")
+            println("fs_fifo_test_ok")
+            return
+        }
+    }
+    // The writer is SPAWNED, never run(): spawn returns immediately with
+    // no EOF/exit wait, so no shell background semantics (`&`, pipe
+    // release, parent exit — which wedge `run()` under some shells) can
+    // hang the test. The scan opens the reader and the blocked foreground
+    // writer proceeds; a failed spawn skips the scan instead of blocking
+    // on a fifo no writer will ever open.
+    match process.spawn("sh", ["-c", "printf 'a\\nb\\n' > {fifo_path}"]) {
+        .ok(_) => {
+            println("writer_ok")
+            match fs.scan_counts(fifo_path, [], "", "", false, false) {
+                .ok(r) => println("fifo={r[0]},{r[1]},{r[2]},{r[3]},{r[4]}")
+                .err(e) => println("fifo_err: {e}")
+            }
+        }
+        .err(_) => println("fifo_skip")
+    }
+    match fs.remove(fifo_path) {
+        .ok(_) => println("fifo_clean")
+        .err(e) => println("fifo_clean_err: {e}")
+    }
+    println("fs_fifo_test_ok")
+}
