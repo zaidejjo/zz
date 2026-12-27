@@ -1223,7 +1223,7 @@ impl Lowerer {
                                 let is_and = matches!(op, zz_frontend::ast::BinOp::And);
                                 let cop = if is_and { "&&" } else { "||" };
                                 if r_stmts.is_empty() {
-                                    return format!("(bool)(({lc}) {cop} ({rc}))");
+                                    return format!("(bool)({lc} {cop} {rc})");
                                 }
                                 let tmp = names.fresh("_bool");
                                 out.push_str(&format!("    bool {tmp};\n"));
