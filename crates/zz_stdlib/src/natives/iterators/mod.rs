@@ -142,6 +142,8 @@ pub(crate) fn filter(
     Ok(Value::Array(std::sync::Arc::new(result)))
 }
 
-// NOTE: `enumerate` and `zip` moved to pure-ZZ (zz/iterators/).
-// `map`/`filter` stay as Rust VM natives (closure dispatch not available in pure-ZZ).
-// `range`/`len` stay as Rust VM natives (Range construction / generic type dispatch).
+// NOTE: `enumerate` and `zip` were planned as pure-ZZ (zz/iterators/)
+// modules but those files were never added to `ZZ_SOURCES`, so they do
+// not exist. `map`/`filter` stay as Rust VM natives (closure dispatch not
+// available in pure-ZZ). `range`/`len` stay as Rust VM natives (Range
+// construction / generic type dispatch).
