@@ -17,7 +17,7 @@ use std::time::Duration;
 
 fn require_pg() -> bool {
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend opted out (ZZ_SKIP_NATIVE=1)");
         return false;
     }
     for bin in ["initdb", "pg_ctl", "psql"] {

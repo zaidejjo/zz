@@ -49,7 +49,7 @@ fn write_clamp_project(root: &Path) {
 #[test]
 fn cross_module_inline_vm_and_aot_agree() {
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend opted out (ZZ_SKIP_NATIVE=1)");
         return;
     }
     let dir = std::env::temp_dir().join(format!("zz_cross_module_inline_{}", std::process::id()));
@@ -74,7 +74,7 @@ fn cross_module_inline_vm_and_aot_agree() {
 #[test]
 fn cross_module_inline_multi_stmt_vm_and_aot_agree() {
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend opted out (ZZ_SKIP_NATIVE=1)");
         return;
     }
     let dir = std::env::temp_dir().join(format!(

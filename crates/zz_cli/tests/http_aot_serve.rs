@@ -6,8 +6,8 @@
 //! custom statuses, no-route 500s, malformed 400s, oversize 413s, a
 //! 5 MiB segmented POST, and concurrent connections.
 //!
-//! Linux-only (the AOT server is fork+epoll) and skipped with
-//! `ZZ_SKIP_NATIVE=1`, same as the other native suites.
+//! Supported on Linux/macOS/Windows and skipped with `ZZ_SKIP_NATIVE=1`,
+//! same as the other native suites.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

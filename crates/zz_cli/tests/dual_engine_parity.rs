@@ -2792,7 +2792,7 @@ fn run_quad(file: &Path, token: &str) -> QuadLegs {
     // QUAD_SEM so total CPU never exceeds ZZ_QUAD_JOBS.
     if quad_skip_native() || vm_only() {
         eprintln!(
-            "SKIP native legs for {} (fast/Windows mode)",
+            "SKIP native legs for {} (ZZ_SKIP_NATIVE / ZZ_PARITY_VM_ONLY)",
             file.display()
         );
     }

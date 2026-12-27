@@ -76,7 +76,7 @@ fn harness_main_module_import_passes_both_engines() {
     );
     // Native leg is the #401 regression (skipped without a backend).
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend opted out (ZZ_SKIP_NATIVE=1)");
         std::fs::remove_dir_all(&dir).ok();
         return;
     }

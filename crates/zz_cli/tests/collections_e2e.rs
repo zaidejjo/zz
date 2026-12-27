@@ -85,7 +85,7 @@ fn fixture_checks_and_runs_in_vm() {
 #[test]
 fn fixture_runs_identically_in_aot() {
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend opted out (ZZ_SKIP_NATIVE=1)");
         return;
     }
     let root = fixture_root();
