@@ -2144,6 +2144,11 @@ parity_strict!(parity_stdlib_encoding_test, "stdlib", "encoding_test.zz");
 parity_strict!(parity_stdlib_filesystem, "stdlib", "filesystem.zz");
 parity_strict!(parity_stdlib_fs_test, "stdlib", "fs_test.zz");
 parity_strict!(
+    parity_stdlib_fs_move_replace_test,
+    "stdlib",
+    "fs_move_replace_test.zz"
+);
+parity_strict!(
     parity_stdlib_fs_comprehensive,
     "stdlib",
     "fs_comprehensive.zz"
@@ -2444,6 +2449,11 @@ parity_strict!(
     "range_display_test.zz"
 );
 parity_strict!(parity_stdlib_input_chained, "stdlib", "input_chained.zz");
+parity_strict!(
+    parity_stdlib_input_lines_test,
+    "stdlib",
+    "input_lines_test.zz"
+);
 parity_strict!(
     parity_stdlib_http_request_response,
     "stdlib",

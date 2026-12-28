@@ -1074,6 +1074,11 @@ e2e_success_test!(e2e_stdlib_envmod, "stdlib", "envmod.zz");
 e2e_success_test!(e2e_stdlib_time_ops, "stdlib", "time_ops.zz");
 e2e_success_test!(e2e_stdlib_fs_test, "stdlib", "fs_test.zz");
 e2e_success_test!(
+    e2e_stdlib_fs_move_replace_test,
+    "stdlib",
+    "fs_move_replace_test.zz"
+);
+e2e_success_test!(
     e2e_stdlib_fs_scan_counts_test,
     "stdlib",
     "fs_scan_counts_test.zz"
@@ -1397,6 +1402,7 @@ e2e_success_test!(
     "range_display_test.zz"
 );
 e2e_success_test!(e2e_stdlib_input_chained, "stdlib", "input_chained.zz");
+e2e_success_test!(e2e_stdlib_input_lines_test, "stdlib", "input_lines_test.zz");
 e2e_success_test!(e2e_stdlib_http_client_test, "stdlib", "http_client_test.zz");
 e2e_success_test!(e2e_stdlib_http_server_test, "stdlib", "http_server_test.zz");
 e2e_success_test!(

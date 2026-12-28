@@ -1,0 +1,37 @@
+// features: elvis, imports, locals, match, option-result, print, std-env, std-fs, std-process, string-literal
+// E2E: std.fs.move replaces an existing destination (POSIX rename, Windows
+// MoveFileEx) and reports a missing source as a catchable .err.
+import std.env
+import std.fs
+import std.process
+
+func main() {
+    tok := env.get("ZZ_SWEEP_TOKEN") ?? "0"
+    base := "{env.tmp_dir()}/zz_fs_move_{process.pid()}_{tok}"
+    src := "{base}_src.txt"
+    dst := "{base}_dst.txt"
+    match fs.write(src, "new") {
+        .ok(_) => println("write_src_ok")
+        .err(_) => println("write_src_err")
+    }
+    match fs.write(dst, "old") {
+        .ok(_) => println("write_dst_ok")
+        .err(_) => println("write_dst_err")
+    }
+    match fs.move(src, dst) {
+        .ok(_) => println("move_replace_ok")
+        .err(_) => println("move_replace_err")
+    }
+    match fs.read(dst) {
+        .ok(s) => println("dst=[{s}]")
+        .err(_) => println("read_dst_err")
+    }
+    println(fs.exists(src))
+    match fs.move("{base}_missing.txt", dst) {
+        .ok(_) => println("unexpected_move_ok")
+        .err(_) => println("move_missing_err")
+    }
+    _u1 := fs.remove(src)
+    _u2 := fs.remove(dst)
+    println("fs_move_replace_ok")
+}

@@ -57,11 +57,11 @@ match fs.scan_counts(base + "_missing.zz", ["//"], "/*", "*/", false, false) {
 }
 
 // Invalid UTF-8 is .err invalid_input (strict like read_to_string).
-// Hex escapes write the same bytes portably, no shell needed.
+// Copy the checked-in invalid-UTF-8 sample (portable, no shell needed).
 raw_path := base + "_raw.bin"
-match fs.write(raw_path, "\xff\xfe\n") {
-    .ok(_) => println("printf_ok")
-    .err(_) => println("printf_bad")
+match fs.copy("tests/fixtures/stdlib/data/invalid_utf8.bin", raw_path) {
+    .ok(_) => println("raw_write_ok")
+    .err(_) => println("raw_write_bad")
 }
 match fs.scan_counts(raw_path, ["//"], "/*", "*/", false, false) {
     .ok(_) => println("raw_bad")

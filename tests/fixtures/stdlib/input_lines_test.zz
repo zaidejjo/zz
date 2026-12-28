@@ -1,0 +1,17 @@
+// features: fstrings, func-call, locals, print, stdin, string-literal
+// E2E: input() consumes exactly one line per call. A chunked read that
+// swallows several lines must keep the remainder for the next call and
+// return the final unterminated line.
+func main() {
+    a := input("")
+    b := input("")
+    c := input("")
+    d := input("")
+    e := input("")
+    println("a=[{a}]")
+    println("b=[{b}]")
+    println("c=[{c}]")
+    println("d=[{d}]")
+    println("e=[{e}]")
+    println("input_lines_ok")
+}

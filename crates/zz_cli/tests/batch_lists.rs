@@ -278,7 +278,10 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
 pub const EXCLUDED: &[(&str, &str)] = &[
     ("stdlib/envmod.zz", "reads env/argv (shared in batch)"),
     ("stdlib/env_test.zz", "reads env/argv (shared in batch)"),
-    ("stdlib/env_full.zz", "reads env/argv (shared in batch)"),
+    (
+        "stdlib/env_full.zz",
+        "reads env + scratch marker in tmp_dir (shared in batch)",
+    ),
     ("stdlib/fs_comprehensive.zz", "spawn/timing-sensitive"),
     ("stdlib/net_tcp_test.zz", "binds ports (collide in batch)"),
     ("stdlib/net_dns_test.zz", "binds ports (collide in batch)"),
@@ -317,6 +320,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ),
     ("stdlib/input_chained.zz", "needs .stdin (shared in batch)"),
     (
+        "stdlib/input_lines_test.zz",
+        "needs .stdin (shared in batch)",
+    ),
+    (
         "stdlib/http_request_response.zz",
         "binds ports (collide in batch)",
     ),
@@ -329,6 +336,7 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     // processes would collide on (and pollute from) one scratch dir.
     ("stdlib/filesystem.zz", "sweep-token scratch fs"),
     ("stdlib/fs_test.zz", "sweep-token scratch fs"),
+    ("stdlib/fs_move_replace_test.zz", "sweep-token scratch fs"),
     // Needs the helpers/ support dir sibling (batch sandbox is flat).
     ("stdlib/generic_selective.zz", "needs helpers/ support dir"),
     ("stdlib/result_print.zz", "sweep-token scratch fs"),

@@ -105,9 +105,9 @@ bin := base + "_bin.dat"
 write_ok(bin, "ab\x00cd\nef\n")
 check(bin, false)
 raw := base + "_raw.bin"
-match fs.write(raw, "\xff\xfe\n") {
+match fs.copy("tests/fixtures/stdlib/data/invalid_utf8.bin", raw) {
     .ok(_) => noop()
-    .err(_) => println("printf_bad")
+    .err(_) => println("raw_write_bad")
 }
 check(raw, false)
 

@@ -1,9 +1,11 @@
-// features: bool-logic, comparison, for-loop, func-call, if-else, imports, locals, match, option-result, print, std-env, string-literal
+// features: bool-logic, comparison, for-loop, func-call, if-else, imports, locals, match, option-result, print, std-env, std-fs, std-process, string-literal
 // E2E: std.env — cross-platform environment, directories, OS identity.
 // Same output on VM and AOT (only deterministic projections are printed:
 // booleans, markers, and relative facts — never raw absolute paths or
 // full environment dumps).
 import std.env
+import std.fs
+import std.process
 
 func main() {
     // get/set/remove/unset roundtrip on a unique marker.
@@ -58,29 +60,40 @@ func main() {
         .some(u) => println(len(u) > 0)
         .none => println("user_none")
     }
-    // set_cwd roundtrip (restored immediately).
+    // set_cwd roundtrip (restored immediately). Prove the directory change
+    // with a relative marker file in tmp_dir instead of comparing
+    // env.cwd() to env.tmp_dir(): macOS resolves /tmp -> /private/tmp in
+    // getcwd, so the literal comparison is false there even when chdir
+    // worked.
     match env.cwd() {
         .ok(before) => {
-            match env.set_cwd(env.tmp_dir()) {
+            tmp := env.tmp_dir()
+            marker := "zz_env_cwd_{process.pid()}.marker"
+            marker_path := "{tmp}/{marker}"
+            match fs.write(marker_path, "cwd") {
                 .ok(_) => {
-                    match env.cwd() {
-                        .ok(after) => println(after == env.tmp_dir())
-                        .err(e) => println("cwd2_err")
-                    }
-                    _u1 := env.set_cwd(before)
-                    match env.cwd() {
-                        .ok(restored) => println(restored == before)
-                        .err(e) => println("cwd3_err")
+                    match env.set_cwd(tmp) {
+                        .ok(_) => {
+                            println(fs.exists(marker))
+                            _u1 := env.set_cwd(before)
+                            match env.cwd() {
+                                .ok(restored) => println(restored == before)
+                                .err(_) => println("cwd3_err")
+                            }
+                            println(fs.exists(marker))
+                        }
+                        .err(_) => println("set_cwd_err")
                     }
                 }
-                .err(e) => println("set_cwd_err: {e}")
+                .err(_) => println("marker_write_err")
             }
+            _u2 := fs.remove(marker_path)
             match env.set_cwd("/zz-definitely-missing-dir-xyz") {
                 .ok(_) => println("unexpected_cwd_ok")
-                .err(e) => println("cwd_missing_ok")
+                .err(_) => println("cwd_missing_ok")
             }
         }
-        .err(e) => println("cwd_err")
+        .err(_) => println("cwd_err")
     }
     println("env_full_ok")
 }

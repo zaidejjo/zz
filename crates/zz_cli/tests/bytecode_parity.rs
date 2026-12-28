@@ -138,8 +138,7 @@ fn check_fixture(cat: &str, file: &str) -> Result<(), String> {
 #[test]
 fn bytecode_parity_all() {
     assert!(!ELIGIBLE.is_empty());
-    let eligible: Vec<(&str, &str, bool)> = ELIGIBLE.iter().copied().collect();
-    assert!(!eligible.is_empty());
+    let eligible: Vec<(&str, &str, bool)> = ELIGIBLE.to_vec();
     let n_workers: usize = std::env::var("ZZ_BYTECODE_JOBS")
         .ok()
         .and_then(|v| v.parse().ok())

@@ -47,6 +47,7 @@
 // it harmlessly.
 #include <winsock2.h>
 #include <windows.h>
+#include <fcntl.h> // _O_BINARY / _setmode
 #include <io.h>   // _isatty/_fileno (UCRT declares these outside <unistd.h>)
 #include <stdlib.h>
 #include <stdatomic.h>

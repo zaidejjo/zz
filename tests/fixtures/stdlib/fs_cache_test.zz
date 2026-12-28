@@ -89,9 +89,10 @@ func main() {
         .err(e) => println("gen_err: {e}")
     }
     // Invalid UTF-8 is a stable read error (negative-cached after the first
-    // probe); reading it again must stay an error, not panic.
+    // probe); reading it again must stay an error, not panic. Copy a
+    // checked-in invalid sample: `\xff` in a ZZ string is U+00FF (valid UTF-8).
     raw := base + "/raw.bin"
-    match fs.write(raw, "\xff\xfe\n") {
+    match fs.copy("tests/fixtures/stdlib/data/invalid_utf8.bin", raw) {
         .ok(_) => println("raw_ok")
         .err(_) => println("raw_bad")
     }

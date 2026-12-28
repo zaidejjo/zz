@@ -518,19 +518,6 @@ fn mentions_decorator(d: &Decorator, name: &str) -> bool {
         || d.named.iter().any(|(_, v)| mentions_ident(v, name))
 }
 
-/// Temporarily sets [`Lowerer::native_call_args`] while lowering the
-/// arguments of a native call, then resets it on drop (covers every
-/// early-return path out of `emit_call`). Natives borrow their arguments,
-/// so Ident arguments are passed bare instead of `zz_clone`d.
-struct NativeCallArgsGuard<'a> {
-    cell: &'a std::cell::Cell<bool>,
-}
-impl<'a> Drop for NativeCallArgsGuard<'a> {
-    fn drop(&mut self) {
-        self.cell.set(false);
-    }
-}
-
 /// Temporarily sets [`Lowerer::adopt_arg`] while lowering arguments of a
 /// `zz_vec_append` native call, then resets on drop. When set, f-string
 /// builders passed as arguments skip freeze+clone+release — the array
@@ -669,6 +656,10 @@ impl Lowerer {
         // Consume the borrow hint here so only the expression it was set
         // for observes it; nested expressions always see `false`.
         let fmt_borrow = self.fmt_borrow.replace(false);
+        // Same one-shot rule for native call arguments: a compound argument
+        // lowers its operands as owned values because consuming helpers
+        // (`zz_binop`, f-string builders) release or mutate their inputs.
+        let native_arg = self.native_call_args.replace(false);
         match e {
             Expr::Int { value, .. } => format!("zz_int({value})"),
             Expr::Float { value, .. } => {
@@ -799,7 +790,7 @@ impl Lowerer {
                 // fields (`zz_object_set_field`) — instead want the bare
                 // builder: they clone internally, so an extra retain would
                 // leak. `fmt_borrow` marks those retaining positions.
-                if adopt || fmt_borrow || self.native_call_args.get() {
+                if adopt || fmt_borrow || native_arg {
                     fvar
                 } else {
                     format!("zz_clone({fvar})")
@@ -837,7 +828,7 @@ impl Lowerer {
                                     // the bare local instead of zz_clone — a
                                     // clone would bump the refcount with nothing
                                     // to drop it, leaking the share.
-                                    if self.native_call_args.get() {
+                                    if native_arg {
                                         cid.to_string()
                                     } else {
                                         format!("zz_clone({cid})")
@@ -1095,7 +1086,7 @@ impl Lowerer {
                             // take paths miss their refs==1 fast path, and
                             // every op copies the whole array (O(n²) time
                             // and memory until the process dies).
-                            _ if self.native_call_args.get() => cid.to_string(),
+                            _ if native_arg => cid.to_string(),
                             _ => format!("zz_clone({cid})"),
                         }
                     } else {
@@ -1126,7 +1117,10 @@ impl Lowerer {
                     super::math_const_c_literal(&joined).unwrap_or_else(|| "zz_unit()".to_string())
                 }
             }
-            Expr::Paren { expr, .. } => self.emit_expr(expr, names, out),
+            Expr::Paren { expr, .. } => {
+                self.native_call_args.set(native_arg);
+                self.emit_expr(expr, names, out)
+            }
             Expr::Is { .. } => {
                 // Flow-sensitive `is` narrowing is a checker concern; the
                 // native/C backend does not yet lower runtime `is` tests.
@@ -5564,15 +5558,12 @@ impl Lowerer {
         // them), so pass Ident arguments bare instead of zz_clone — a clone
         // would bump the refcount with nothing to drop it, leaking the share.
         // Module globals are Paths and take the same rule (see the Path arm
-        // of emit_expr_inner).
+        // of emit_expr_inner). The hint is one-shot and set per argument so
+        // compound arguments lower their operands as owned values.
         let std_name = format!("std.{cname}");
         let is_native_call = self.reachable_natives.contains(&cname)
             || self.reachable_natives.contains(&std_name)
             || native_supported(&cname);
-        self.native_call_args.set(is_native_call);
-        let _guard = NativeCallArgsGuard {
-            cell: &self.native_call_args,
-        };
         // `zz_vec_append` adopts a `ZZ_MUTABLE_STR` builder without cloning,
         // so f-string builders passed as arguments can skip freeze+clone+release.
         // In void context, `zz_vec_push` is routed to `zz_vec_append` (line ~4526),
@@ -5610,6 +5601,7 @@ impl Lowerer {
                     continue;
                 }
             }
+            self.native_call_args.set(is_native_call);
             let emitted = self.emit_expr(a, names, out);
             // Variable-mode enum construction: `emitted` is a flat
             // tagged-union (`zz_enum_<mangled>`). Box it into a `zz_value`
@@ -11182,6 +11174,38 @@ mod tests {
         assert!(
             !main_body.contains("zz_binop("),
             "unexpected zz_binop in main body:\n{main_body}"
+        );
+    }
+
+    #[test]
+    fn native_call_direct_arg_is_borrowed() {
+        let c = lower_src(
+            "import std.fs\nfunc probe(base: str) {\n    _ := fs.mkdir_all(base)\n    ()\n}\n\
+             func main() { probe(\"/tmp/x\") }",
+        );
+        let call = c
+            .lines()
+            .find(|l| l.contains("zz_call_native1(zz_fs_mkdir_all"))
+            .expect("missing mkdir_all native call");
+        assert!(
+            !call.contains("zz_clone("),
+            "bare native arg should borrow, not clone:\n{call}"
+        );
+    }
+
+    #[test]
+    fn native_call_compound_arg_clones_operands() {
+        let c = lower_src(
+            "import std.fs\nfunc probe(base: str) {\n    _ := fs.mkdir_all(base + \"/sub\")\n    ()\n}\n\
+             func main() { probe(\"/tmp/x\") }",
+        );
+        let call = c
+            .lines()
+            .find(|l| l.contains("zz_call_native1(zz_fs_mkdir_all"))
+            .expect("missing mkdir_all native call");
+        assert!(
+            call.contains("zz_clone("),
+            "compound native arg must own its operand:\n{call}"
         );
     }
 
