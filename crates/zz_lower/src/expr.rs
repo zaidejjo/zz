@@ -2316,12 +2316,24 @@ impl Lowerer {
                             // Check if arr's length equals the loop bound.
                             // `array_len_exprs` tracks arrays created by
                             // `[x for _ in 0..limit]` list comprehensions.
+                            // Only arrays may skip the bounds check via
+                            // `zz_array_get_raw`: a `str` bounded by `len(t)`
+                            // must go through `zz_index_get` (→ `zz_str_get`),
+                            // otherwise `t[i]` reads `.arr` on a str `zz_value`.
                             if let Some(arr_name) = match obj.as_ref() {
                                 Expr::Ident { name, .. } => Some(name.clone()),
                                 _ => None,
                             } {
-                                if let Some(len_expr) = names.array_len_exprs.get(&arr_name) {
-                                    bound == len_expr
+                                let is_array = matches!(
+                                    names.checker_types.get(&arr_name),
+                                    Some(zz_checker::Type::Array(_))
+                                );
+                                if is_array {
+                                    if let Some(len_expr) = names.array_len_exprs.get(&arr_name) {
+                                        bound == len_expr
+                                    } else {
+                                        false
+                                    }
                                 } else {
                                     false
                                 }
