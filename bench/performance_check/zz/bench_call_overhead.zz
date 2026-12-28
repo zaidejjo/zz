@@ -1,0 +1,29 @@
+// Phase 1 baseline: function call overhead in a tight loop.
+//
+// Exercises F1 (boxed zz_value calling convention): every call to `add`
+// boxes both args, bumps refcounts, and boxes the return. The loop-carried
+// dependency on `sum` defeats clang constant-folding so the calls actually
+// execute at runtime. With 10M calls this is the dominant cost — AOT should
+// beat the VM here; after Phase 3 (mixed calling convention) the gap widens.
+//
+// NOTE: `add(sum % 100, i)` keeps the loop data-dependent so neither engine
+// can fold it to a closed form.
+
+import std.time
+
+func add(a: int, b: int) -> int {
+    return a + b
+}
+
+func main() {
+    sum := 0
+    n := 10000000
+    t0 := time.now_ms()
+    for i in 0..n {
+        sum = sum + add(sum % 100, i)
+    }
+    t1 := time.now_ms()
+    println("sum: " + str(sum))
+    println("call_overhead_ms: " + str(t1 - t0))
+    println("bench_call_overhead_ok")
+}
