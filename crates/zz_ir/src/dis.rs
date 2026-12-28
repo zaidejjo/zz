@@ -60,6 +60,7 @@ fn op_text(module: &Module, op: &Op) -> String {
         Op::Swap => "swap".to_string(),
         Op::PopN(n) => format!("popn {n}"),
         Op::Truthy => "truthy".to_string(),
+        Op::IsType { ty } => format!("istype {ty}"),
         Op::LoadVar(id) => format!("load {}", str_text(module, *id)),
         Op::LoadPath(parts) => {
             let p: Vec<String> = parts.iter().map(|x| str_text(module, *x)).collect();

@@ -7,7 +7,12 @@ use zz_frontend::ast::{BinOp, Block, Expr};
 use zz_frontend::span::Span;
 
 use super::chunk::Chunk;
-use super::op::{Op, TakeHome};
+use super::op::{
+    Op, TakeHome, IS_ARRAY, IS_BOOL, IS_BYTES, IS_CHAN, IS_DB, IS_DICT, IS_FLAT_ARRAY, IS_FLOAT,
+    IS_FUNC, IS_HTTP_REQUEST, IS_HTTP_SERVER, IS_INT, IS_JSON, IS_NATIVE, IS_OBJECT, IS_OPAQUE,
+    IS_OPTION, IS_RANGE, IS_RESPONSE, IS_RESULT, IS_STR, IS_TASK_JOIN, IS_TCP_LISTENER,
+    IS_TCP_STREAM, IS_TUPLE, IS_UNIT, IS_WEAK,
+};
 use crate::env::{Bound, Env, EnvLink};
 use crate::eval::{EvalError, Interp};
 use crate::runtime::ops::{
@@ -1069,6 +1074,40 @@ impl Vm {
                 Op::Truthy => {
                     let v = self.stack.pop().unwrap();
                     self.stack.push(Value::Bool(v.is_truthy()));
+                }
+                Op::IsType { ty } => {
+                    let v = self.stack.pop().unwrap();
+                    let matched = match *ty {
+                        IS_INT => matches!(v, Value::Int(_)),
+                        IS_FLOAT => matches!(v, Value::Float(_)),
+                        IS_BOOL => matches!(v, Value::Bool(_)),
+                        IS_STR => matches!(v, Value::Str(_)),
+                        IS_UNIT => matches!(v, Value::Unit),
+                        IS_ARRAY => matches!(v, Value::Array(_)),
+                        IS_DICT => matches!(v, Value::Dict(_)),
+                        IS_FUNC => matches!(v, Value::Func(_)),
+                        IS_OPTION => matches!(v, Value::Option(_)),
+                        IS_RESULT => matches!(v, Value::Result(_)),
+                        IS_RANGE => matches!(v, Value::Range(_)),
+                        IS_BYTES => matches!(v, Value::Bytes(_)),
+                        IS_JSON => matches!(v, Value::Json(_)),
+                        IS_OBJECT => matches!(v, Value::Object(_)),
+                        IS_TUPLE => matches!(v, Value::Tuple(_)),
+                        IS_CHAN => matches!(v, Value::Chan(_)),
+                        IS_TASK_JOIN => matches!(v, Value::TaskJoin(_)),
+                        IS_WEAK => matches!(v, Value::Weak(_)),
+                        IS_NATIVE => matches!(v, Value::Native(_)),
+                        IS_TCP_STREAM => matches!(v, Value::TcpStream(_)),
+                        IS_TCP_LISTENER => matches!(v, Value::TcpListener(_)),
+                        IS_DB => matches!(v, Value::Db(_)),
+                        IS_HTTP_SERVER => matches!(v, Value::HttpServer(_)),
+                        IS_HTTP_REQUEST => matches!(v, Value::HttpRequest(_)),
+                        IS_RESPONSE => matches!(v, Value::Response(_)),
+                        IS_FLAT_ARRAY => matches!(v, Value::FlatArray(_)),
+                        IS_OPAQUE => matches!(v, Value::Opaque(_)),
+                        _ => false,
+                    };
+                    self.stack.push(Value::Bool(matched));
                 }
                 Op::LoadVar(name, span) => {
                     let v = Self::load_var(interp, name, *span)?;

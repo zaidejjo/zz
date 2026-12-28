@@ -6,6 +6,37 @@ use zz_frontend::span::Span;
 
 use super::chunk::Chunk;
 
+/// `Op::IsType` type-test discriminants: one per `Value` variant / `TyKind`.
+/// Must stay in sync with `is_ty_discriminant` in `compiler.rs` and the
+/// tag checks in `runtime.rs` and `expr.rs` (AOT lowerer).
+pub(crate) const IS_INT: u16 = 0;
+pub(crate) const IS_FLOAT: u16 = 1;
+pub(crate) const IS_BOOL: u16 = 2;
+pub(crate) const IS_STR: u16 = 3;
+pub(crate) const IS_UNIT: u16 = 4;
+pub(crate) const IS_ARRAY: u16 = 5;
+pub(crate) const IS_DICT: u16 = 6;
+pub(crate) const IS_FUNC: u16 = 7;
+pub(crate) const IS_OPTION: u16 = 8;
+pub(crate) const IS_RESULT: u16 = 9;
+pub(crate) const IS_RANGE: u16 = 10;
+pub(crate) const IS_BYTES: u16 = 11;
+pub(crate) const IS_JSON: u16 = 12;
+pub(crate) const IS_OBJECT: u16 = 13;
+pub(crate) const IS_TUPLE: u16 = 14;
+pub(crate) const IS_CHAN: u16 = 15;
+pub(crate) const IS_TASK_JOIN: u16 = 16;
+pub(crate) const IS_WEAK: u16 = 17;
+pub(crate) const IS_NATIVE: u16 = 18;
+pub(crate) const IS_TCP_STREAM: u16 = 19;
+pub(crate) const IS_TCP_LISTENER: u16 = 20;
+pub(crate) const IS_DB: u16 = 21;
+pub(crate) const IS_HTTP_SERVER: u16 = 22;
+pub(crate) const IS_HTTP_REQUEST: u16 = 23;
+pub(crate) const IS_RESPONSE: u16 = 24;
+pub(crate) const IS_FLAT_ARRAY: u16 = 25;
+pub(crate) const IS_OPAQUE: u16 = 26;
+
 /// A move-take home shared by the fused push/take ops: a frame slot or an
 /// env binding name.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +62,9 @@ pub enum Op {
     Swap,
     /// Replace the top of the stack with `Bool(v.is_truthy())`.
     Truthy,
+    /// Pop a value, push `Bool(tag_matches(v, ty))` — runtime type test for
+    /// `if x is T`. `ty` is an `IsType` discriminant (the `IS_*` constants).
+    IsType { ty: u16 },
 
     // ---- variables ----
     /// Push the value bound to `name` (env, then funcs, then natives).
@@ -786,6 +820,7 @@ impl Op {
             Op::Rot3 => "Rot3",
             Op::Swap => "Swap",
             Op::Truthy => "Truthy",
+            Op::IsType { .. } => "IsType",
             Op::LoadVar(..) => "LoadVar",
             Op::LoadPath(..) => "LoadPath",
             Op::DefineVar(..) => "DefineVar",
@@ -963,6 +998,7 @@ impl Op {
             | Op::PopN { .. }
             | Op::Swap
             | Op::Truthy
+            | Op::IsType { .. }
             | Op::LoadSlot(..)
             | Op::StoreSlot(..)
             | Op::LoadVar(..)
