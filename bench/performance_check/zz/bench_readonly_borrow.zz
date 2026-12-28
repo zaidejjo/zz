@@ -1,0 +1,38 @@
+// Phase 1 baseline: read-only borrow for refcounted call arguments.
+//
+// Exercises Option 1 of boxed-values optimization: when a function takes a
+// refcounted param (str/array/dict/object) that escape analysis proves is
+// read-only, the caller can skip the `zz_clone`+`zz_release` refcount traffic
+// per call. The current readonly-borrow path (emit_call lines 6760-6783)
+// only strips `zz_clone(barecid)` when the arg is already a bare identifier
+// — this benchmark measures whether the optimization is effective for
+// string args passed through a readonly param.
+//
+// `process(s: str) -> str` just returns `s`. Its `str` param is readonly
+// (never stored, returned, or forwarded). Each call currently clones `s`
+// (bump refcount) and the callee releases it. After the borrow extension,
+// the clone is skipped.
+//
+// NOTE: `process(str(i % 100))` creates a fresh string each iteration and
+// passes it to `process`, so the clone traffic is real and neither engine
+// can fold the loop away. `s` stays bounded (always a short string).
+
+import std.str
+import std.time
+
+func process(s: str) -> str {
+    return s
+}
+
+func main() {
+    s := ""
+    n := 10000000
+    t0 := time.now_ms()
+    for i in 0..n {
+        s = process(str(i % 100))
+    }
+    println("last: " + s)
+    t1 := time.now_ms()
+    println("readonly_borrow_ms: " + str(t1 - t0))
+    println("bench_readonly_borrow_ok")
+}
