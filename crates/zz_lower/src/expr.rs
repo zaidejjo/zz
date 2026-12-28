@@ -6238,12 +6238,14 @@ impl Lowerer {
                         .strip_prefix("zz_clone(")
                         .and_then(|s| s.strip_suffix(')'))
                     {
-                        if !inner.is_empty()
-                            && inner
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && !inner.starts_with("zz_")
-                        {
+                        // Escape-analysis borrow: when the callee param is
+                        // proven read-only, strip the defensive clone and
+                        // pass the live expression directly. `zz_clone(x)`
+                        // only bumps the refcount; for readonly params the
+                        // callee never retains, so the bump is unnecessary.
+                        // Safe for any inner expression — the clone adds
+                        // refcount traffic only, no evaluation-order change.
+                        if !inner.is_empty() {
                             *item = inner.to_string();
                         }
                     }
@@ -6936,11 +6938,11 @@ impl Lowerer {
                 return format!("{cf}(NULL, 0)");
             }
             // Escape-analysis borrow (#383): arguments to proven read-only
-            // parameters pass the live local instead of a retained share.
+            // parameters pass the live expression instead of a retained
+            // share. `zz_clone(x)` only bumps the refcount; for readonly
+            // params the callee never retains, so the bump is unnecessary.
             // Same shape guard as the read-only-native fast path above:
-            // only exact `zz_clone(barecid)` locals (which outlive the
-            // synchronous call); complex temporaries keep owned form.
-            // Skipped under green (suspend/resume) and for method calls,
+            // skipped under green (suspend/resume) and for method calls,
             // and requires 1:1 arg alignment as a structural backstop.
             // Non-DB params have no cleanup attribute (caller-managed), so
             // borrowing is safe — the callee never releases them.
@@ -6957,12 +6959,14 @@ impl Lowerer {
                         .strip_prefix("zz_clone(")
                         .and_then(|s| s.strip_suffix(')'))
                     {
-                        if !inner.is_empty()
-                            && inner
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && !inner.starts_with("zz_")
-                        {
+                        // Escape-analysis borrow: when the callee param is
+                        // proven read-only, strip the defensive clone and
+                        // pass the live expression directly. `zz_clone(x)`
+                        // only bumps the refcount; for readonly params the
+                        // callee never retains, so the bump is unnecessary.
+                        // Safe for any inner expression — the clone adds
+                        // refcount traffic only, no evaluation-order change.
+                        if !inner.is_empty() {
                             *item = inner.to_string();
                         }
                     }
