@@ -1,3 +1,4 @@
+// features: comparison, func-call, imports, print, std-colors
 // E2E: `std.colors.*` works with import; bare `colors.*` requires import.
 import std.colors
 

@@ -23,6 +23,7 @@ fn effect(op: &Op) -> i64 {
         Op::Swap => 0,
         Op::PopN(n) => -(*n as i64),
         Op::Truthy => 0,
+        Op::IsType { .. } => 0,
         Op::LoadVar(_) | Op::LoadPath(_) | Op::LoadSlot(_) => 1,
         Op::TakeVar(_) => 1,
         Op::DefineVar(_) => 0,
@@ -1254,6 +1255,10 @@ fn infer_func(
                 st.push(top);
             }
             Op::Truthy => {
+                pop(&mut st, pc)?;
+                st.push(prims.bool.map(|i| TV::of_id(module, i)).unwrap_or(TV::U));
+            }
+            Op::IsType { .. } => {
                 pop(&mut st, pc)?;
                 st.push(prims.bool.map(|i| TV::of_id(module, i)).unwrap_or(TV::U));
             }

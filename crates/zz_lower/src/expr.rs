@@ -1127,10 +1127,141 @@ impl Lowerer {
                 }
             }
             Expr::Paren { expr, .. } => self.emit_expr(expr, names, out),
-            Expr::Is { .. } => {
-                // Flow-sensitive `is` narrowing is a checker concern; the
-                // native/C backend does not yet lower runtime `is` tests.
-                unimplemented!("`expr is T` is not yet lowered to C")
+            Expr::Is { expr, ty, .. } => {
+                // Runtime type test: evaluate `expr` to a zz_value, then
+                // replace it with `Bool(tag matches ty)`. Uses a temp so the
+                // operand is evaluated exactly once (may have side effects).
+                let c = self.emit_expr(expr, names, out);
+                let boxed = crate::context::box_scalar_operand(expr, names, &c);
+                let tmp = names.fresh("_istv");
+                match &ty.kind {
+                    zz_frontend::ast::TyKind::Int => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_INT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Float => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_FLOAT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Bool => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_BOOL);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Str => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_STR);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Unit => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_UNIT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Array(_) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_ARRAY);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Dict(_, _) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_DICT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Func(_, _) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_FUNC);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Option(_) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_OPTION_SOME || {tmp}.tag == ZZ_OPTION_NONE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Result(_, _) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_RESULT_OK || {tmp}.tag == ZZ_RESULT_ERR);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Range" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_RANGE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Bytes" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_BYTES);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Json" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_JSON);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Tuple(_) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_TUPLE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Object" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_OBJECT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Chan" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_CHAN);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "TaskJoin" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_TASK_JOIN);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Weak" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_WEAK);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Native" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_NATIVE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "TcpStream" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_TCP_STREAM);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "TcpListener" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_TCP_LISTENER);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Db" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_DB);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "HttpServer" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_HTTP_SERVER);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "HttpRequest" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_HTTP_REQUEST);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Response" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_RESPONSE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "FlatArray" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_FLAT_ARRAY);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Opaque" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_OPAQUE);\n"));
+                    }
+                    // Void / Ptr / Union / unknown Named: no runtime tag — always false.
+                    _ => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool(0);\n"));
+                    }
+                }
+                tmp
             }
             Expr::Unary { op, expr, .. } => {
                 // Constant folding: evaluate a literal (or const-propagated)
@@ -3720,7 +3851,8 @@ impl Lowerer {
 
     /// Map an embedded-C math native impl name to its libm twin + arg count.
     /// Only natives whose C twin is a pure `double → double` (or `double,double → double`)
-    /// libm function are eligible; `clamp` and `pow` are handled separately below.
+    /// libm function are eligible; `pow` stays pure-ZZ (Taylor body lowered by AOT)
+    /// to avoid ~1 ulp libm-vs-Taylor divergence; `clamp` is emitted as a ternary.
     const MATH_NATIVE_LIBM: &[(&str, &str, usize)] = &[
         ("zz_math_sin", "sin", 1),
         ("zz_math_cos", "cos", 1),
@@ -3732,7 +3864,6 @@ impl Lowerer {
         ("zz_math_log10", "log10", 1),
         ("zz_math_exp", "exp", 1),
         ("zz_math_sqrt", "sqrt", 1),
-        ("zz_math_pow", "pow", 2),
     ];
 
     /// Try to emit a math native call as raw C on unboxed `double`s, bypassing

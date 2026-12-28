@@ -7,10 +7,10 @@ Total entries: 664
 
 | tier | entries |
 |---|---:|
-| CRuntime | 265 |
+| CRuntime | 264 |
 | Const | 6 |
 | FfiStaticlib | 154 |
-| PureZz | 238 |
+| PureZz | 239 |
 | VmOnly | 1 |
 
 | tier | name | implementation |
@@ -382,7 +382,7 @@ Total entries: 664
 | PureZz | `std.math.median_f` | `zz/math/mod.zz` |
 | PureZz | `std.math.min` | `zz/math/mod.zz` |
 | PureZz | `std.math.min_arr` | `zz/math/mod.zz` |
-| CRuntime | `std.math.pow` | `zz_math_pow` |
+| PureZz | `std.math.pow` | `zz/math/mod.zz` |
 | PureZz | `std.math.product` | `zz/math/mod.zz` |
 | PureZz | `std.math.rand_range` | `zz/math/mod.zz` |
 | PureZz | `std.math.random` | `zz/math/mod.zz` |
