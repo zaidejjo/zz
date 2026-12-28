@@ -972,7 +972,7 @@ func main() {
 
     // A bare name with no program-defined canonical maps to nothing.
     assert!(
-        cg.defined_by_suffix.get("nosuch").is_none(),
+        !cg.defined_by_suffix.contains_key("nosuch"),
         "nosuch must not be indexed"
     );
 }
