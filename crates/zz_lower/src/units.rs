@@ -1274,6 +1274,101 @@ mod tests {
         );
     }
 
+    /// Mixed-signature specialization: `mixed_fn(a: int, s: str) -> int`
+    /// has a scalar return and one scalar + one refcounted param. It must
+    /// be in `specialized` with mask `[true, false]`, and its `_u` entry
+    /// point must take `(int64_t, zz_value)`.
+    #[test]
+    fn mixed_signature_specialization() {
+        let units = lower_merged(
+            "func mixed_fn(a: int, s: str) -> int {
+                return a + len(s)
+            }
+
+            func main() {
+                println(mixed_fn(1, \"hi\"))
+            }",
+        );
+        // Rebuild the lowerer to inspect `specialized` and `scalar_fn_list`.
+        let parsed = zz_frontend::parse(
+            "func mixed_fn(a: int, s: str) -> int { return a + len(s) }
+             func main() { println(mixed_fn(1, \"hi\")) }",
+        );
+        assert!(parsed.errors.is_empty());
+        let mut funcs = zz_stdlib::stdlib_funcs();
+        let stdlib: Vec<zz_hir::TypedProgram> = zz_stdlib::zz_stdlib_programs()
+            .iter()
+            .filter_map(|p| p.as_ref().ok().cloned())
+            .collect();
+        for program in &stdlib {
+            for (name, sig) in &program.funcs {
+                funcs.entry(name.clone()).or_insert_with(|| sig.clone());
+            }
+        }
+        let user = zz_hir::build_program(
+            &parsed.program,
+            HashMap::new(),
+            funcs,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        assert!(
+            !user
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == zz_frontend::diag::Severity::Error),
+            "type errors: {:?}",
+            user.diagnostics
+        );
+        let mut programs = stdlib;
+        programs.push(user.program);
+        let merged = zz_hir::merge_typed_programs(programs);
+        let (pruned, reach) = zz_hir::dce(&merged, "main");
+        let lowerer = Lowerer::new(
+            reach.funcs.clone(),
+            reach.natives.clone(),
+            "main".to_string(),
+            pruned,
+        );
+        assert!(
+            lowerer.specialized.contains("mixed_fn"),
+            "mixed_fn must be specialized, got {:?}",
+            lowerer.specialized
+        );
+        let entry = lowerer
+            .scalar_fn_list
+            .iter()
+            .find(|(name, _, _, _)| name == "mixed_fn")
+            .expect("mixed_fn must be in scalar_fn_list");
+        assert_eq!(entry.1, "int64_t", "return type must be int64_t");
+        assert_eq!(entry.2, 2, "arity must be 2");
+        assert_eq!(
+            entry.3,
+            vec![true, false],
+            "scalar mask must be [true, false] (int raw, str boxed), got {:?}",
+            entry.3
+        );
+        // Generated C must declare the _u variant with mixed signature:
+        // scalar param raw (int64_t), refcounted param boxed (zz_value).
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        let mangled = mangle("mixed_fn");
+        let u_decl = format!("zz_fn_{mangled}_u(int64_t");
+        assert!(
+            code.contains(&u_decl),
+            "mixed_fn_u must declare int64_t first param:\n{code}"
+        );
+        // Boxed entry point must pass the refcounted arg through as zz_value
+        // (args[1] directly), not unbox it.
+        assert!(
+            code.contains(&format!("zz_fn_{mangled}_u((args[0]).i, args[1])")),
+            "boxed entry must pass refcounted arg as zz_value:\n{code}"
+        );
+    }
+
     /// Void (statement) context `arr.remove(i)` / `arr.pop()` on a boxed
     /// array: the receiver is borrowed (no clone), the C twin mutates in
     /// place at refs == 1, and the write-back assigns the same handle.

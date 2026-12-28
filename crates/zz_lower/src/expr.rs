@@ -6716,10 +6716,10 @@ impl Lowerer {
                 // fall through to the regular path defensively).
             }
             // Unboxed fast path: scalar-specialized callee, receiver-free,
-            // all args raw-provable. Emits `(ctype)cf_u(raw, ...)` with a
-            // cast marker so downstream classifiers (binary folds, return
-            // unboxing, tail temps) treat the result as a raw scalar.
-            // Anything else keeps the boxed convention below.
+            // scalar args raw-provable (refcounted params pass as zz_value).
+            // Emits `(ctype)cf_u(raw, ...)` with a cast marker so downstream
+            // classifiers treat the result as a raw scalar. Anything else
+            // keeps the boxed convention below.
             // Skip stdlib functions — their scalar variants (_u) are not
             // available in user programs and would be undefined symbols.
             let is_stdlib = is_stdlib_cname(&cname_for_native);
@@ -6732,18 +6732,34 @@ impl Lowerer {
                         .map(|sig| sig.params.len())
                         .unwrap_or(usize::MAX);
                     if ordered_args.len() == arity {
+                        // Per-param scalar mask: true = param is scalar (raw),
+                        // false = param is refcounted (pass as zz_value).
+                        let mask = names
+                            .scalar_fn_sigs
+                            .get(&cname_for_native)
+                            .map(|(_, _, _, m)| m.as_slice())
+                            .unwrap_or(&[]);
                         let mut raws: Vec<String> = Vec::with_capacity(ordered_args.len());
-                        let mut all_raw = true;
-                        for (a, emitted) in ordered_args.iter().zip(arg_items.iter()) {
-                            match crate::context::raw_scalar_text(a, emitted, names) {
-                                Some((raw, _)) => raws.push(raw),
-                                None => {
-                                    all_raw = false;
-                                    break;
+                        let mut all_ok = true;
+                        for (i, (a, emitted)) in
+                            ordered_args.iter().zip(arg_items.iter()).enumerate()
+                        {
+                            let is_scalar_param = mask.get(i).copied().unwrap_or(false);
+                            if is_scalar_param {
+                                // Scalar param: arg must be raw-provable.
+                                match crate::context::raw_scalar_text(a, emitted, names) {
+                                    Some((raw, _)) => raws.push(raw),
+                                    None => {
+                                        all_ok = false;
+                                        break;
+                                    }
                                 }
+                            } else {
+                                // Refcounted param: pass the boxed zz_value through.
+                                raws.push(emitted.clone());
                             }
                         }
-                        if all_raw {
+                        if all_ok {
                             let args_s = raws.join(", ");
                             let call = if raws.is_empty() {
                                 format!("{cf}_u()")
@@ -6880,9 +6896,15 @@ impl Lowerer {
                                 self.monomorphizations_needed
                                     .borrow_mut()
                                     .insert((cname_for_key.clone(), concrete_tys));
-                                names
-                                    .scalar_fn_sigs
-                                    .insert(cname_for_key, (ret_c, ordered_args.len(), true));
+                                names.scalar_fn_sigs.insert(
+                                    cname_for_key,
+                                    (
+                                        ret_c,
+                                        ordered_args.len(),
+                                        true,
+                                        vec![true; ordered_args.len()],
+                                    ),
+                                );
                                 let mcf = mono_name;
                                 let call = if raws.is_empty() {
                                     format!("{mcf}()")

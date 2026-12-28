@@ -393,7 +393,14 @@ impl Lowerer {
         let unboxes: Vec<String> = ptypes
             .iter()
             .enumerate()
-            .map(|(i, t)| format!("(args[{i}]).{}", Self::scalar_field(t)))
+            .map(|(i, t)| {
+                if *t == "zz_value" {
+                    // Refcounted param: pass the boxed zz_value through directly.
+                    format!("args[{i}]")
+                } else {
+                    format!("(args[{i}]).{}", Self::scalar_field(t))
+                }
+            })
             .collect();
         let call = if unboxes.is_empty() {
             format!("{cname}_u()")
