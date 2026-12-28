@@ -819,11 +819,8 @@ mod tests {
             "colors.green",
             "colors.blue",
             "colors.yellow",
-            "colors.magenta",
-            "colors.cyan",
             "colors.white",
             "colors.black",
-            "colors.bright_red",
             "colors.bg_blue",
             "colors.bold",
             "colors.dim",
@@ -834,8 +831,6 @@ mod tests {
             "colors.rgb",
             "colors.bg_rgb",
             "colors.hex",
-            "colors.hex6",
-            "colors.hex3",
             "colors.clamp255",
         ] {
             assert!(

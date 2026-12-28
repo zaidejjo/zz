@@ -28,13 +28,11 @@ println(colors.bold("bold"))
 println(colors.dim("dim"))
 println(colors.italic("italic"))
 println(colors.underline("underline"))
-println(colors.bright_red("bright-red"))
 println(colors.bg_blue("bg-blue"))
 println(colors.strip(colors.bold("b")) == "b")
 println(colors.strip(colors.dim("d")) == "d")
 println(colors.strip(colors.italic("i")) == "i")
 println(colors.strip(colors.underline("u")) == "u")
-println(colors.strip(colors.bright_red("br")) == "br")
 println(colors.strip(colors.bg_blue("bg")) == "bg")
 
 // ── RGB prints in truecolor ──

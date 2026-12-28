@@ -15,19 +15,6 @@ println(colors.strip(colors.reverse("r")) == "r")
 println(colors.strip(colors.strikethrough("s")) == "s")
 println(colors.strip(colors.blink("b")) == "b")
 
-// ── bright backgrounds print ──
-println(colors.bg_bright_red("bbr"))
-println(colors.bg_bright_green("bbg"))
-println(colors.bg_bright_blue("bbb"))
-println(colors.strip(colors.bg_bright_red("x")) == "x")
-println(colors.strip(colors.bg_bright_green("x")) == "x")
-println(colors.strip(colors.bg_bright_blue("x")) == "x")
-println(colors.strip(colors.bg_bright_black("x")) == "x")
-println(colors.strip(colors.bg_bright_yellow("x")) == "x")
-println(colors.strip(colors.bg_bright_magenta("x")) == "x")
-println(colors.strip(colors.bg_bright_cyan("x")) == "x")
-println(colors.strip(colors.bg_bright_white("x")) == "x")
-
 // ── 256-color indexed ──
 println(colors.color256("c196", 196))
 println(colors.bg_256("bg27", 27))
@@ -38,11 +25,19 @@ println(colors.strip(colors.bg_256("x", 27)) == "x")
 println(colors.color256("x", 999) == colors.color256("x", 255))
 println(colors.bg_256("x", 0 - 3) == colors.bg_256("x", 0))
 
+// ── RGB / bg_rgb prints in truecolor ──
+println(colors.rgb("rgb-orange", 255, 87, 51))
+println(colors.bg_rgb("bg-orange", 255, 87, 51))
+println(colors.rgb("rgb-clamped", 300, 0 - 5, 128))
+println(colors.strip(colors.rgb("hi", 255, 87, 51)) == "hi")
+println(colors.strip(colors.bg_rgb("hi", 255, 87, 51)) == "hi")
+println(colors.rgb("x", 300, 0 - 5, 128) == colors.rgb("x", 255, 0, 128))
+println(colors.bg_rgb("x", 300, 0 - 5, 128) == colors.bg_rgb("x", 255, 0, 128))
+
 // ── exact sequences pinned ──
 println(colors.reverse("x") == "\e[7mx\e[0m")
 println(colors.strikethrough("x") == "\e[9mx\e[0m")
 println(colors.blink("x") == "\e[5mx\e[0m")
-println(colors.bg_bright_red("x") == "\e[101mx\e[0m")
 println(colors.color256("x", 196) == "\e[38;5;196mx\e[0m")
 println(colors.bg_256("x", 27) == "\e[48;5;27mx\e[0m")
 

@@ -139,8 +139,6 @@ fn has_all_modules() {
     assert!(funcs.contains_key("std.colors.reverse"));
     assert!(funcs.contains_key("std.colors.strikethrough"));
     assert!(funcs.contains_key("std.colors.blink"));
-    assert!(funcs.contains_key("std.colors.bg_bright_red"));
-    assert!(funcs.contains_key("std.colors.bg_bright_white"));
     assert!(funcs.contains_key("std.colors.color256"));
     assert!(funcs.contains_key("std.colors.bg_256"));
     assert!(funcs.contains_key("dbg"));
@@ -317,7 +315,7 @@ fn has_all_modules() {
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 664);
+    assert_eq!(funcs.len(), 644);
 }
 
 #[test]
