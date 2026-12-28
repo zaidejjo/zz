@@ -5149,7 +5149,15 @@ impl Lowerer {
         if is_one_arg_print_call {
             let is_println = cname == "println";
             let arg = &ordered_args[0];
+            // Save and clear void_context while emitting the argument — its
+            // return value is consumed by println/print, so an argument like
+            // vec.push must lower to the copy-on-write zz_vec_push (not the
+            // in-place zz_vec_append). Restore so println's own
+            // statement/expression decision below is unchanged.
+            let saved_void = *self.void_context.borrow();
+            *self.void_context.borrow_mut() = false;
             let emitted = self.emit_expr(arg, names, out);
+            *self.void_context.borrow_mut() = saved_void;
             let boxed = box_scalar_operand(arg, names, &emitted);
             // Box struct arguments to zz_value for the native call (structs
             // are not boxed by box_scalar_operand).
