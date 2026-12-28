@@ -1399,6 +1399,18 @@ static void zz_value_to_display_strbuf_depth(strbuf *sb, const zz_value *v, int 
     case ZZ_TASK_JOIN:
         sb_append_str(sb, "<task.join>");
         break;
+    case ZZ_FLAT_STR_ARRAY: {
+        sb_append_str(sb, "[");
+        if (v->flat_str) {
+            zz_flat_str_array *f = v->flat_str;
+            for (size_t i = 0; i < f->len; i++) {
+                if (i > 0) sb_append_str(sb, ", ");
+                sb_append(sb, f->pairs[i].ptr, f->pairs[i].len);
+            }
+        }
+        sb_append_str(sb, "]");
+        break;
+    }
     case ZZ_TUPLE:
         sb_append_str(sb, "(");
         if (v->payload) {
