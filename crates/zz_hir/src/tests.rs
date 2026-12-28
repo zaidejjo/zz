@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use zz_arena::Symbol;
 use zz_checker::{FuncSig, Type};
 
-use crate::callgraph::{build_callgraph, dce, reachable};
+use crate::callgraph::{build_callgraph, dce, reachable, CallGraph};
 use crate::walk::walk_exprs;
 use crate::{build_source, is_dynamic, is_int, Program, Span, SpanKey, TypedProgram, TOP_SCOPE};
 
@@ -927,4 +927,52 @@ fn tp_with_types(
 fn typed_program_is_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<TypedProgram>();
+}
+
+// ---------------- F4 regression: suffix index is O(1) and correct ----------------
+
+#[test]
+fn defined_by_suffix_maps_bare_name_to_canonical_targets() {
+    // Multiple program-defined functions share the last segment `join`.
+    let src = r#"
+func path.join(a: str, b: str) -> str { return a + b }
+func fs.join(a: str, b: str) -> str { return a + "/" + b }
+func other.join(a: str, b: str) -> str { return a + "|" + b }
+func main() {
+    println(path.join("x", "y"))
+}
+"#;
+    let res = build_with_stdlib(src);
+    assert!(!has_errors(&res.diagnostics), "{:?}", res.diagnostics);
+    let tp = &res.program;
+    let cg: CallGraph = build_callgraph(tp);
+
+    let hits = cg
+        .defined_by_suffix
+        .get("join")
+        .expect("suffix index should contain `join`");
+    // All three canonical spellings must be indexed under the bare `join`.
+    assert!(
+        hits.contains(&"path.join".to_string()),
+        "missing path.join: {hits:?}"
+    );
+    assert!(
+        hits.contains(&"fs.join".to_string()),
+        "missing fs.join: {hits:?}"
+    );
+    assert!(
+        hits.contains(&"other.join".to_string()),
+        "missing other.join: {hits:?}"
+    );
+    assert_eq!(
+        hits.len(),
+        3,
+        "expected exactly 3 join targets, got {hits:?}"
+    );
+
+    // A bare name with no program-defined canonical maps to nothing.
+    assert!(
+        cg.defined_by_suffix.get("nosuch").is_none(),
+        "nosuch must not be indexed"
+    );
 }
