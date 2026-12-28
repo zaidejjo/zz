@@ -1773,6 +1773,37 @@ mod tests {
         );
     }
 
+    /// `for i in 0..len(arr)` records `arr`'s length as the loop end, so
+    /// `arr[i]` elides the `zz_flat_index` bounds check (the C compiler can
+    /// prove `i < len(arr)` from the loop condition).
+    #[test]
+    fn for_loop_len_bound_elides_flat_index_check() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                for i in 0..len(arr) { total = total + arr[i] }
+                println(total)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        // arr is flat (int64_t *)
+        assert!(
+            code.contains("int64_t * "),
+            "expected a flat int buffer:\n{code}"
+        );
+        // The second loop's `arr[i]` must not emit zz_flat_index (bounds check
+        // eliminated because i < len(arr) is the loop condition).
+        assert!(
+            !code.contains("zz_flat_index(") && !code.contains("zz_flat_index_nn("),
+            "arr[i] inside `for i in 0..len(arr)` must elide bounds check:\n{code}"
+        );
+    }
+
     /// A module-level `arr: [int] = []` used only through the flat-array
     /// operations lowers to a contiguous pointer plus length/capacity
     /// counters (not a boxed `zz_value`).
