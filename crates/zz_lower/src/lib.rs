@@ -1293,7 +1293,7 @@ pub(crate) fn native_arity(name: &str) -> Option<usize> {
 }
 
 /// Function names defined by the embedded pure-ZZ stdlib (`math.random_seed`,
-/// `colors.hex3`, …), keyed like `tp.funcs` (`name.join(".")`). These match the
+/// `colors.hex`, …), keyed like `tp.funcs` (`name.join(".")`). These match the
 /// short-name declarations in `zz_stdlib.h`, which the AOT lowerer relies on
 /// instead of re-declaring them `static` (a second `static` declaration of the
 /// same short name would conflict with `zz_stdlib.h`'s non-static one).

@@ -1,6 +1,6 @@
 # Colors — `std.colors`
 
-ANSI styling: foregrounds (30–37, 90–97), backgrounds (40–47, 100–107), text styles (bold/dim/italic/underline/blink/reverse/strikethrough), truecolor (`rgb`/`bg_rgb`), 256-color (`color256`/`bg_256`), hex (`#RRGGBB`), and numeric helpers. Every wrapper takes text first and appends a trailing reset so styles never bleed. Pipeline-friendly — composes with `|>`.
+ANSI styling: foregrounds (30–37), backgrounds (40–47), text styles (bold/dim/italic/underline/blink/reverse/strikethrough), truecolor (`rgb`/`bg_rgb`), 256-color (`color256`/`bg_256`), hex (`#RRGGBB`), and numeric helpers. Every wrapper takes text first and appends a trailing reset so styles never bleed. Pipeline-friendly — composes with `|>`.
 
 ```zz
 import std.colors
@@ -30,23 +30,11 @@ println(colors.bg_rgb("ok", 0, 128, 0))                 // truecolor bg
 |----------|-----------|-------------|
 | `colors.black` … `colors.white` | `colors.<name>(s: str) -> str` | Foreground SGR 30–37 |
 
-### Bright foreground (90–97)
-
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `colors.bright_black` … `colors.bright_white` | `colors.<name>(s: str) -> str` | Foreground SGR 90–97 |
-
 ### Background (40–47)
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `colors.bg_black` … `colors.bg_white` | `colors.<name>(s: str) -> str` | Background SGR 40–47 |
-
-### Bright background (100–107)
-
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `colors.bg_bright_black` … `colors.bg_bright_white` | `colors.<name>(s: str) -> str` | Background SGR 100–107 |
 
 ### Text styles
 
@@ -81,8 +69,6 @@ println(colors.bg_rgb("ok", 0, 128, 0))                 // truecolor bg
 | Function | Signature | Description | Example |
 |----------|-----------|-------------|---------|
 | `colors.hex` | `colors.hex(s: str, code: str) -> str` | `#FF5733` / `FF5733` / `#F53`; malformed passes through | `colors.hex("hi","#FF5733")` |
-| `colors.hex6` | helper over digit arrays | Six-digit form | |
-| `colors.hex3` | helper over digit arrays | Three-digit form | |
 
 ### Numeric helpers
 
