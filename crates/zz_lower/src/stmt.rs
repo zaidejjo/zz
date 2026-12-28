@@ -3127,6 +3127,24 @@ impl Lowerer {
                 };
                 if !green && !loop_var_written {
                     for_loop_bound = Some(ev_unboxed.clone());
+                    // Record array length for bounds-check elimination:
+                    // `for i in 0..len(arr)` means `arr[i]` is provably in
+                    // bounds because `i < len(arr)`. Record the loop end as
+                    // the static bound so `zz_flat_index` can be elided.
+                    if let Expr::Call { callee, args, .. } = &end_expr {
+                        if let Expr::Ident {
+                            name: callee_name, ..
+                        } = callee.as_ref()
+                        {
+                            if callee_name == "len" && args.len() == 1 {
+                                if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                    names
+                                        .array_len_exprs
+                                        .insert(arr_name.clone(), ev_unboxed.clone());
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // For start, similar logic: scalar-typed starts are already
@@ -3430,6 +3448,24 @@ impl Lowerer {
                      {sp}"
                     );
                     out.push_str(&s);
+                    // Record array length for bounds-check elimination:
+                    // `for i in 0..len(arr)` means `arr[i]` is provably in
+                    // bounds because `i < len(arr)` (the loop condition).
+                    if let Expr::Call { callee, args, .. } = &end_expr {
+                        if let Expr::Ident {
+                            name: callee_name, ..
+                        } = callee.as_ref()
+                        {
+                            if callee_name == "len" && args.len() == 1 {
+                                if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                    names
+                                        .array_len_exprs
+                                        .insert(arr_name.clone(), format!("({ev_boxed}).i"));
+                                    names.set_loop_bound(v.clone(), format!("({ev_boxed}).i"));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             // Loop body is never a function tail.
