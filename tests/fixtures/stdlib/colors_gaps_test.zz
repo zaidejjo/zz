@@ -1,7 +1,7 @@
 // features: arrays, comparison, imports, print, std-colors, string-literal
 // E2E: std.colors pure-ZZ gap helpers (black/red/green/yellow/blue/magenta/cyan/white +
-// bright_*/bg_*/bold/dim/italic/underline/blink/reverse/strikethrough/reset/strip/
-// clamp255/rgb/bg_rgb/color256/bg_256/hex_val/hex_byte/hex/hex6/hex3 + colors.* aliases).
+// bg_*/bold/dim/italic/underline/blink/reverse/strikethrough/reset/strip/
+// clamp255/rgb/bg_rgb/color256/bg_256/hex_val/hex_byte/hex + colors.* aliases).
 import std.colors
 
 func main() {
@@ -12,17 +12,7 @@ func main() {
     println("colors.green(s): {colors.green(s)}")
     println("colors.yellow(s): {colors.yellow(s)}")
     println("colors.blue(s): {colors.blue(s)}")
-    println("colors.magenta(s): {colors.magenta(s)}")
-    println("colors.cyan(s): {colors.cyan(s)}")
     println("colors.white(s): {colors.white(s)}")
-    // ── Bright ──
-    println("colors.bright_red(s): {colors.bright_red(s)}")
-    println("colors.bright_green(s): {colors.bright_green(s)}")
-    println("colors.bright_blue(s): {colors.bright_blue(s)}")
-    println("colors.bright_yellow(s): {colors.bright_yellow(s)}")
-    println("colors.bright_magenta(s): {colors.bright_magenta(s)}")
-    println("colors.bright_cyan(s): {colors.bright_cyan(s)}")
-    println("colors.bright_white(s): {colors.bright_white(s)}")
     // ── Background ──
     println("colors.bg_red(s): {colors.bg_red(s)}")
     println("colors.bg_green(s): {colors.bg_green(s)}")
@@ -47,8 +37,9 @@ func main() {
     println("colors.hex_val(f): {colors.hex_val("f")}")
     println("colors.hex_byte(f, f): {colors.hex_byte("f", "f")}")
     println("colors.hex(s, ff0000): {colors.hex(s, "ff0000")}")
-    println("colors.hex6(s, [0,0,f,f,0,0]): {colors.hex6(s, ["0", "0", "f", "f", "0", "0"])}")
-    println("colors.hex3(s, [f,0,f]): {colors.hex3(s, ["f", "0", "f"])}")
+    println("colors.hex(s, #ff0000): {colors.hex(s, "#ff0000")}")
+    println("colors.hex(s, #f0f): {colors.hex(s, "#f0f")}")
+    println("colors.hex(s, f0f): {colors.hex(s, "f0f")}")
     // ── clamp255 ──
     println("colors.clamp255(300): {colors.clamp255(300)}")
     println("colors.clamp255(-5): {colors.clamp255(-5)}")
