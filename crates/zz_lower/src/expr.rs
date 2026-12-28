@@ -3720,7 +3720,8 @@ impl Lowerer {
 
     /// Map an embedded-C math native impl name to its libm twin + arg count.
     /// Only natives whose C twin is a pure `double → double` (or `double,double → double`)
-    /// libm function are eligible; `clamp` and `pow` are handled separately below.
+    /// libm function are eligible; `pow` stays pure-ZZ (Taylor body lowered by AOT)
+    /// to avoid ~1 ulp libm-vs-Taylor divergence; `clamp` is emitted as a ternary.
     const MATH_NATIVE_LIBM: &[(&str, &str, usize)] = &[
         ("zz_math_sin", "sin", 1),
         ("zz_math_cos", "cos", 1),
@@ -3732,7 +3733,6 @@ impl Lowerer {
         ("zz_math_log10", "log10", 1),
         ("zz_math_exp", "exp", 1),
         ("zz_math_sqrt", "sqrt", 1),
-        ("zz_math_pow", "pow", 2),
     ];
 
     /// Try to emit a math native call as raw C on unboxed `double`s, bypassing

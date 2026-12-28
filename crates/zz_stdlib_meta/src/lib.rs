@@ -241,7 +241,6 @@ mod tests {
         "std.math.floor",
         "std.math.log",
         "std.math.log10",
-        "std.math.pow",
         "std.math.sin",
         "std.math.sqrt",
         "std.math.tan",
