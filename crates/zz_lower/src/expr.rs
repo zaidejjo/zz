@@ -7122,8 +7122,8 @@ impl Lowerer {
         }
         // Find the function body (find_body matches dotted names).
         let (params, body) = self.find_body(&name)?;
-        // ≤ 3 params, arity must match.
-        if params.len() > 3 || params.len() != args.len() {
+        // ≤ MAX_INLINE_PARAMS params, arity must match.
+        if params.len() > super::context::MAX_INLINE_PARAMS || params.len() != args.len() {
             return None;
         }
         let stmts = &body.stmts;

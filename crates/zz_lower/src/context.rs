@@ -14,6 +14,9 @@ use zz_frontend::ast::{Expr, ImportItem, Pattern, Stmt};
 
 use zz_codegen_types::{demangle, mangle};
 
+/// Max params for cross-function inlining at the codegen level.
+pub(crate) const MAX_INLINE_PARAMS: usize = 8;
+
 /// Extract the creation counter from a C identifier for scope tracking.
 /// Plain locals are `vN`; owner-cell derefs are `(*_cellN)`; green frame
 /// cells are `(*_gcellN)` (same counter discipline — the `_gcellN`
