@@ -310,6 +310,318 @@ impl ClangProvider {
             _ => None,
         }
     }
+
+    /// User-facing provider name for diagnostics (`--cc clang` / `--cc zig`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ClangProvider::Any => "any",
+            ClangProvider::Clang => "clang",
+            ClangProvider::Zig => "zig",
+        }
+    }
+}
+
+/// Platform family for a `--target` triple (or the host when `None`).
+///
+/// Every linker-facing decision goes through this instead of `cfg!(...)`
+/// so cross builds (`zz build --target ...`) emit the *target's* flags,
+/// never the host's. `cfg!` remains the fallback only when no triple is
+/// given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TargetOs {
+    Linux,
+    Macos,
+    Windows,
+    Other,
+}
+
+/// Classify a target triple (or the host when `None`) into a platform family.
+pub fn target_os(target: Option<&str>) -> TargetOs {
+    match target {
+        Some(t) => {
+            let t = t.to_ascii_lowercase();
+            if t.contains("windows") {
+                TargetOs::Windows
+            } else if t.contains("darwin") || t.contains("macos") || t.contains("apple") {
+                TargetOs::Macos
+            } else if t.contains("linux") {
+                TargetOs::Linux
+            } else {
+                TargetOs::Other
+            }
+        }
+        None => {
+            if cfg!(windows) {
+                TargetOs::Windows
+            } else if cfg!(target_os = "macos") {
+                TargetOs::Macos
+            } else if cfg!(target_os = "linux") {
+                TargetOs::Linux
+            } else {
+                TargetOs::Other
+            }
+        }
+    }
+}
+
+/// Windows C ABI / toolchain flavor.
+///
+/// The provider determines the ABI: system Clang targets MSVC (matching the
+/// MSVC SDK it links), while Zig targets GNU/MinGW (Zig bundles the MinGW
+/// libc and headers; it cannot supply MSVC libc without an installed SDK).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WindowsAbi {
+    Msvc,
+    Gnu,
+}
+
+impl WindowsAbi {
+    /// ABI encoded in a Windows target triple (`*-windows-msvc`,
+    /// `*-windows-gnu`, `*-windows-gnullvm`). `None` for non-Windows triples
+    /// or a Windows triple without an explicit ABI suffix.
+    pub fn parse_triple(triple: &str) -> Option<Self> {
+        let t = triple.to_ascii_lowercase();
+        if !t.contains("windows") && !t.contains("win32") {
+            return None;
+        }
+        if t.contains("msvc") {
+            Some(WindowsAbi::Msvc)
+        } else if t.contains("gnu") {
+            Some(WindowsAbi::Gnu)
+        } else {
+            None
+        }
+    }
+
+    /// Shipped runtime archive filename in `lib/`.
+    ///
+    /// Both Windows archives coexist in one release zip, hence distinct
+    /// names: MSVC keeps cargo's `zz_native_rt.lib`, GNU gets
+    /// `libzz_native_rt_gnu.a` (cargo would otherwise name it
+    /// `libzz_native_rt.a`).
+    pub fn runtime_archive(self) -> &'static str {
+        match self {
+            WindowsAbi::Msvc => "zz_native_rt.lib",
+            WindowsAbi::Gnu => "libzz_native_rt_gnu.a",
+        }
+    }
+
+    /// Cargo/rustc staticlib output filename for this ABI.
+    pub fn cargo_archive(self) -> &'static str {
+        match self {
+            WindowsAbi::Msvc => "zz_native_rt.lib",
+            WindowsAbi::Gnu => "libzz_native_rt.a",
+        }
+    }
+
+    /// Subdirectory under shipped `lib/` holding the Rust std rlibs for
+    /// this ABI (the two ABIs' rlib sets cannot be mixed at link time).
+    pub fn rust_rlib_dir(self) -> &'static str {
+        match self {
+            WindowsAbi::Msvc => "rust-msvc",
+            WindowsAbi::Gnu => "rust-gnu",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowsAbi::Msvc => "MSVC",
+            WindowsAbi::Gnu => "GNU",
+        }
+    }
+}
+
+/// Provider + target resolved into one concrete triple/ABI/archive mapping.
+///
+/// This is the single place provider detection, `--target`, Windows ABI,
+/// shipped runtime archive naming, and driver target flags are reconciled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetSpec {
+    /// Concrete provider (`Clang` or `Zig`; never `Any`).
+    pub provider: ClangProvider,
+    /// Effective triple used for cache keys and platform decisions.
+    pub triple: String,
+    pub os: TargetOs,
+    pub windows_abi: Option<WindowsAbi>,
+    /// Target argument passed to the compiler driver. `None` keeps the
+    /// driver's native host target.
+    pub compiler_target: Option<String>,
+}
+
+impl TargetSpec {
+    /// Runtime archive filename this target links.
+    pub fn runtime_archive(&self) -> &'static str {
+        match (self.os, self.windows_abi) {
+            (TargetOs::Windows, Some(abi)) => abi.runtime_archive(),
+            (TargetOs::Windows, None) => WindowsAbi::Msvc.runtime_archive(),
+            _ => "libzz_native_rt.a",
+        }
+    }
+
+    /// Rust std rlib subdirectory when shipped per-ABI (Windows only).
+    pub fn shipped_rlib_subdir(&self) -> Option<&'static str> {
+        self.windows_abi.map(WindowsAbi::rust_rlib_dir)
+    }
+
+    /// Rust-style target triple accepted by `rustc --target` and rustup.
+    /// Zig's normalized spelling (`x86_64-windows-gnu`, `aarch64-macos`)
+    /// is not a rustc target name, so cross/zig builds map back here when
+    /// probing rustc's target libdir.
+    pub fn rust_triple(&self) -> String {
+        let arch = arch_of_triple(&self.triple);
+        match (self.os, self.windows_abi) {
+            (TargetOs::Windows, Some(abi)) => {
+                format!("{arch}-pc-windows-{}", abi.label().to_ascii_lowercase())
+            }
+            (TargetOs::Windows, None) => format!("{arch}-pc-windows-msvc"),
+            (TargetOs::Macos, _) => format!("{arch}-apple-darwin"),
+            (TargetOs::Linux, _) => {
+                let env = if self.triple.to_ascii_lowercase().contains("musl") {
+                    "musl"
+                } else {
+                    "gnu"
+                };
+                format!("{arch}-unknown-linux-{env}")
+            }
+            (TargetOs::Other, _) => self.triple.clone(),
+        }
+    }
+}
+
+fn strip_verbatim_prefix(triple: &str) -> &str {
+    triple.trim()
+}
+
+fn arch_of_triple(triple: &str) -> String {
+    let arch = strip_verbatim_prefix(triple)
+        .split('-')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match arch.as_str() {
+        "amd64" => "x86_64".to_string(),
+        "arm64" => "aarch64".to_string(),
+        "x86" | "i386" | "i586" | "i686" => "i686".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn canonical_windows_triple(arch: &str, abi: WindowsAbi, provider: ClangProvider) -> String {
+    match abi {
+        WindowsAbi::Msvc => format!("{arch}-pc-windows-msvc"),
+        WindowsAbi::Gnu if provider == ClangProvider::Zig => format!("{arch}-windows-gnu"),
+        WindowsAbi::Gnu => format!("{arch}-pc-windows-gnu"),
+    }
+}
+
+/// Normalize a Rust-style target triple into the spelling `zig cc -target`
+/// accepts (Zig rejects vendor components like `pc`/`unknown` and
+/// `apple-darwin`).
+fn normalize_zig_triple(triple: &str) -> String {
+    let t = triple.trim().to_ascii_lowercase();
+    let arch = arch_of_triple(&t);
+    match target_os(Some(&t)) {
+        TargetOs::Windows => {
+            let abi = WindowsAbi::parse_triple(&t).unwrap_or(WindowsAbi::Gnu);
+            canonical_windows_triple(&arch, abi, ClangProvider::Zig)
+        }
+        TargetOs::Linux if !t.contains("android") => {
+            let env = if t.contains("musl") { "musl" } else { "gnu" };
+            format!("{arch}-linux-{env}")
+        }
+        TargetOs::Macos => format!("{arch}-macos"),
+        _ => t,
+    }
+}
+
+impl WindowsAbi {
+    /// ABI a provider must use on Windows.
+    pub fn for_provider(provider: ClangProvider) -> Option<Self> {
+        match provider {
+            ClangProvider::Clang => Some(WindowsAbi::Msvc),
+            ClangProvider::Zig => Some(WindowsAbi::Gnu),
+            ClangProvider::Any => None,
+        }
+    }
+}
+
+/// Resolve provider + requested target into the single concrete target spec.
+///
+/// `provider` must be resolved (`Clang` or `Zig`). On Windows the provider
+/// fixes the ABI: Clang must target MSVC, Zig must target GNU. A conflicting
+/// explicit `--target` is rejected with [`BuildError::AbiMismatch`] instead
+/// of silently linking the wrong archive.
+pub fn resolve_target(
+    provider: ClangProvider,
+    requested: Option<&str>,
+    host_triple: &str,
+) -> Result<TargetSpec, BuildError> {
+    let provider = match provider {
+        ClangProvider::Any => ClangProvider::Clang,
+        p => p,
+    };
+    if let Some(t) = requested {
+        let t = t.trim();
+        let os = target_os(Some(t));
+        if os == TargetOs::Windows {
+            let expected = WindowsAbi::for_provider(provider).unwrap_or(WindowsAbi::Msvc);
+            let found = WindowsAbi::parse_triple(t).unwrap_or(expected);
+            if found != expected {
+                return Err(BuildError::AbiMismatch {
+                    provider,
+                    target: t.to_string(),
+                    expected,
+                    found,
+                });
+            }
+            let triple = canonical_windows_triple(&arch_of_triple(t), found, provider);
+            return Ok(TargetSpec {
+                provider,
+                triple: triple.clone(),
+                os,
+                windows_abi: Some(found),
+                compiler_target: Some(triple),
+            });
+        }
+        let triple = if provider == ClangProvider::Zig {
+            normalize_zig_triple(t)
+        } else {
+            t.to_string()
+        };
+        return Ok(TargetSpec {
+            provider,
+            triple: triple.clone(),
+            os,
+            windows_abi: None,
+            compiler_target: Some(triple),
+        });
+    }
+    let host_os = target_os(Some(host_triple));
+    if host_os == TargetOs::Windows {
+        let abi = WindowsAbi::for_provider(provider).unwrap_or(WindowsAbi::Msvc);
+        let triple = canonical_windows_triple(&arch_of_triple(host_triple), abi, provider);
+        // Clang on Windows targets MSVC natively; Zig must be told the GNU
+        // target explicitly so it never guesses MSVC.
+        let compiler_target = if provider == ClangProvider::Zig {
+            Some(triple.clone())
+        } else {
+            None
+        };
+        return Ok(TargetSpec {
+            provider,
+            triple,
+            os: TargetOs::Windows,
+            windows_abi: Some(abi),
+            compiler_target,
+        });
+    }
+    Ok(TargetSpec {
+        provider,
+        triple: host_triple.to_string(),
+        os: host_os,
+        windows_abi: None,
+        compiler_target: None,
+    })
 }
 
 /// A detected Clang provider.
@@ -351,6 +663,16 @@ impl Clang {
 pub enum BuildError {
     /// No Clang provider found on PATH.
     NoClang,
+    /// A forced provider (`--cc clang` / `--cc zig`) is unavailable.
+    ProviderUnavailable { provider: ClangProvider },
+    /// The provider cannot emit the requested Windows ABI (Zig is GNU-only,
+    /// system Clang is MSVC-only).
+    AbiMismatch {
+        provider: ClangProvider,
+        target: String,
+        expected: WindowsAbi,
+        found: WindowsAbi,
+    },
     /// `--pgo` was combined with a foreign `--target`.
     PgoCross,
     /// `--pgo` was requested with `zig cc` as the C provider, which does not
@@ -389,6 +711,38 @@ impl std::fmt::Display for BuildError {
                 "no clang found (tried clang, clang-23, clang-22, zig); \
                  install clang 18+ or zig for -p builds"
             ),
+            BuildError::ProviderUnavailable { provider } => match provider {
+                ClangProvider::Zig => write!(
+                    f,
+                    "`--cc zig` requested but no usable zig was found \
+                     (tried managed toolchain, bundled dist/zig, PATH zig)\n\
+                     hint: run `zz toolchain install`, extract a release zip with \
+                     bundled zig, or drop `--cc zig` to use system clang"
+                ),
+                _ => write!(
+                    f,
+                    "`--cc clang` requested but no system clang was found \
+                     (tried clang, clang-23, clang-22 on PATH)\n\
+                     hint: install clang 18+ (on Windows: LLVM/Clang with the MSVC \
+                     build tools), or use `--cc zig` for the bundled Zig path"
+                ),
+            },
+            BuildError::AbiMismatch {
+                provider,
+                target,
+                expected,
+                found,
+            } => write!(
+                f,
+                "provider `{}` cannot emit Windows target `{target}`: `{}` uses the \
+                 {} ABI, but that target selects the {} ABI\n\
+                 hint: drop `--target` to use the provider's Windows default, or switch \
+                 provider (`--cc clang` = MSVC ABI, `--cc zig` = GNU ABI)",
+                provider.name(),
+                provider.name(),
+                expected.label(),
+                found.label()
+            ),
             BuildError::PgoCross => write!(f, "Error: --pgo requires a native build target"),
             BuildError::PgoRequiresClang => write!(
                 f,
@@ -403,14 +757,6 @@ impl std::fmt::Display for BuildError {
             ),
             BuildError::CompileFailed { stderr } => {
                 write!(f, "C compile failed:\n{stderr}")?;
-                if stderr.contains("pthread.h") {
-                    write!(
-                        f,
-                        "\nhint: the AOT C runtime is POSIX-thread based, so native \
-                         builds are not supported on Windows yet; `zz run`, `zz check` \
-                         and `zz test` run on the VM there"
-                    )?;
-                }
                 Ok(())
             }
             BuildError::RuntimeArchive { reason } => write!(
@@ -807,5 +1153,123 @@ mod tests {
         assert!(!mangled.starts_with("__"));
         let mangled = mangle("_Foo");
         assert!(!mangled.starts_with("_F"));
+    }
+
+    #[test]
+    fn windows_abi_archive_and_libdir_conventions() {
+        assert_eq!(WindowsAbi::Msvc.runtime_archive(), "zz_native_rt.lib");
+        assert_eq!(WindowsAbi::Gnu.runtime_archive(), "libzz_native_rt_gnu.a");
+        assert_eq!(WindowsAbi::Msvc.cargo_archive(), "zz_native_rt.lib");
+        assert_eq!(WindowsAbi::Gnu.cargo_archive(), "libzz_native_rt.a");
+        assert_eq!(WindowsAbi::Msvc.rust_rlib_dir(), "rust-msvc");
+        assert_eq!(WindowsAbi::Gnu.rust_rlib_dir(), "rust-gnu");
+        assert_eq!(
+            WindowsAbi::parse_triple("x86_64-pc-windows-msvc"),
+            Some(WindowsAbi::Msvc)
+        );
+        assert_eq!(
+            WindowsAbi::parse_triple("aarch64-pc-windows-msvc"),
+            Some(WindowsAbi::Msvc)
+        );
+        assert_eq!(
+            WindowsAbi::parse_triple("x86_64-pc-windows-gnu"),
+            Some(WindowsAbi::Gnu)
+        );
+        assert_eq!(
+            WindowsAbi::parse_triple("x86_64-windows-gnu"),
+            Some(WindowsAbi::Gnu)
+        );
+        assert_eq!(WindowsAbi::parse_triple("x86_64-unknown-linux-gnu"), None);
+    }
+
+    #[test]
+    fn resolve_target_windows_provider_defaults() {
+        let host = "x86_64-pc-windows-msvc";
+        let clang = resolve_target(ClangProvider::Clang, None, host).unwrap();
+        assert_eq!(clang.triple, "x86_64-pc-windows-msvc");
+        assert_eq!(clang.windows_abi, Some(WindowsAbi::Msvc));
+        assert_eq!(clang.runtime_archive(), "zz_native_rt.lib");
+        assert_eq!(clang.compiler_target, None);
+        assert_eq!(clang.rust_triple(), "x86_64-pc-windows-msvc");
+
+        let zig = resolve_target(ClangProvider::Zig, None, host).unwrap();
+        assert_eq!(zig.triple, "x86_64-windows-gnu");
+        assert_eq!(zig.windows_abi, Some(WindowsAbi::Gnu));
+        assert_eq!(zig.runtime_archive(), "libzz_native_rt_gnu.a");
+        assert_eq!(zig.compiler_target.as_deref(), Some("x86_64-windows-gnu"));
+        assert_eq!(zig.rust_triple(), "x86_64-pc-windows-gnu");
+    }
+
+    #[test]
+    fn resolve_target_rejects_provider_abi_mismatch() {
+        let host = "x86_64-pc-windows-msvc";
+        let err =
+            resolve_target(ClangProvider::Zig, Some("x86_64-pc-windows-msvc"), host).unwrap_err();
+        assert!(matches!(err, BuildError::AbiMismatch { .. }));
+        let msg = err.to_string();
+        assert!(msg.contains("GNU"), "{msg}");
+        assert!(msg.contains("MSVC"), "{msg}");
+        assert!(msg.contains("--cc clang"), "{msg}");
+
+        let err =
+            resolve_target(ClangProvider::Clang, Some("x86_64-windows-gnu"), host).unwrap_err();
+        assert!(matches!(err, BuildError::AbiMismatch { .. }));
+
+        // Matching explicit targets are canonicalized per provider.
+        let zig = resolve_target(
+            ClangProvider::Zig,
+            Some("x86_64-pc-windows-gnu"),
+            "x86_64-unknown-linux-gnu",
+        )
+        .unwrap();
+        assert_eq!(zig.triple, "x86_64-windows-gnu");
+        assert_eq!(zig.compiler_target.as_deref(), Some("x86_64-windows-gnu"));
+        let clang = resolve_target(
+            ClangProvider::Clang,
+            Some("aarch64-windows-msvc"),
+            "x86_64-unknown-linux-gnu",
+        )
+        .unwrap();
+        assert_eq!(clang.triple, "aarch64-pc-windows-msvc");
+    }
+
+    #[test]
+    fn zig_target_normalization_strips_vendor_and_darwin() {
+        let z = |t: &str| {
+            resolve_target(ClangProvider::Zig, Some(t), "x86_64-unknown-linux-gnu").unwrap()
+        };
+        assert_eq!(z("aarch64-unknown-linux-gnu").triple, "aarch64-linux-gnu");
+        assert_eq!(z("x86_64-unknown-linux-musl").triple, "x86_64-linux-musl");
+        assert_eq!(z("aarch64-apple-darwin").triple, "aarch64-macos");
+        assert_eq!(z("x86_64-apple-darwin").triple, "x86_64-macos");
+        assert_eq!(
+            z("aarch64-apple-darwin").rust_triple(),
+            "aarch64-apple-darwin"
+        );
+        // Clang keeps the raw triple.
+        let c = resolve_target(
+            ClangProvider::Clang,
+            Some("aarch64-apple-darwin"),
+            "x86_64-unknown-linux-gnu",
+        )
+        .unwrap();
+        assert_eq!(c.triple, "aarch64-apple-darwin");
+        assert_eq!(c.compiler_target.as_deref(), Some("aarch64-apple-darwin"));
+    }
+
+    #[test]
+    fn provider_unavailable_message_is_actionable() {
+        let zig = BuildError::ProviderUnavailable {
+            provider: ClangProvider::Zig,
+        }
+        .to_string();
+        assert!(zig.contains("--cc zig"), "{zig}");
+        assert!(zig.contains("zz toolchain install"), "{zig}");
+        let clang = BuildError::ProviderUnavailable {
+            provider: ClangProvider::Clang,
+        }
+        .to_string();
+        assert!(clang.contains("--cc clang"), "{clang}");
+        assert!(clang.contains("--cc zig"), "{clang}");
     }
 }
