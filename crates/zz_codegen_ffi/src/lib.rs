@@ -319,9 +319,13 @@ fn is_http_client_native(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "http.get",
         "http.post",
+        "http.put",
+        "http.delete",
         "http.fetch",
         "std.http.get",
         "std.http.post",
+        "std.http.put",
+        "std.http.delete",
         "std.http.fetch",
     ];
     PREFIXES.iter().any(|p| name.starts_with(p))
