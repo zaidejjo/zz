@@ -4530,7 +4530,20 @@ pub(crate) fn box_scalar_operand(e: &Expr, names: &NameCtx, emitted: &str) -> St
 /// cast markers, then C-identifier scope scans. Split out of
 /// `box_scalar_operand` so the classified arms above stay a pure
 /// `raw_scalar_text` decision.
-pub(crate) fn raw_fallback_box(_e: &Expr, names: &NameCtx, emitted: &str) -> String {
+pub(crate) fn raw_fallback_box(e: &Expr, names: &NameCtx, emitted: &str) -> String {
+    // Box a bare string `Ident` (e.g. a local passed as `v0`) so that
+    // `zz_binop_cat`/native callees don't `zz_release` the live local's
+    // buffer and leave it dangling when the local is reused afterward
+    // (e.g. `fs.mkdir_all(base + "/sub")` followed by `base + "/sub"`).
+    // A `zz_clone(...)` temp (already boxed outside native call args) is
+    // left as-is to avoid double cloning.
+    if !emitted.starts_with("zz_clone(") {
+        if let Expr::Ident { name, .. } = e {
+            if names.checker_types.get(name) == Some(&zz_checker::Type::Str) {
+                return format!("zz_clone({emitted})");
+            }
+        }
+    }
     // Not a recognized scalar shape directly, but the emitted
     // expression may still be a raw C scalar (e.g., a nested
     // binary op lowered to `(int64_t)(a * b)`).
