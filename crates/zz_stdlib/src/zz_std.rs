@@ -302,6 +302,19 @@ const PROGRAM_MODULES: &[&[&str]] = &[
     &["test"],         // 32 test/assert_is.zz
 ];
 
+/// Look up the public structs defined by a stdlib module's compiled pure-ZZ
+/// program, e.g. `stdlib_module_pub_structs("time")` → `DateTime`.
+///
+/// Returns `None` for native-only modules (like `sqlz`) that have no
+/// compiled `.zz` source, or for modules that define no public structs.
+pub fn stdlib_module_pub_structs(module: &str) -> Option<HashMap<String, StructSig>> {
+    let idx = PROGRAM_MODULES
+        .iter()
+        .position(|names| names.contains(&module))?;
+    let program = zz_stdlib_program_at(idx).as_ref().ok()?;
+    Some(program.pub_structs.clone())
+}
+
 /// Dotted short names one program declares (`ns.name`), test oracle for
 /// the cross-call audit and the serves-table check.
 #[cfg(test)]

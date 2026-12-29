@@ -30,8 +30,8 @@ use zz_frontend::span::Span;
 use zz_pm::manifest::FeatureSelection;
 use zz_runtime::NativeEntry;
 use zz_stdlib::{
-    register_selective_namespace, register_wildcard_namespace, stdlib_funcs, stdlib_natives,
-    STDLIB_MODULES,
+    register_selective_namespace, register_wildcard_namespace, stdlib_funcs,
+    stdlib_module_pub_structs, stdlib_natives, STDLIB_MODULES,
 };
 
 pub mod cache;
@@ -1683,26 +1683,18 @@ impl Loader {
                         // No symbol copy: just claim the namespace.
                     }
                     self.register_std_ns(&ns, &module, path, &source);
-                    // Register the `DateTime` struct from the embedded
-                    // `time/mod.zz` so `import std.time` makes
-                    // `DateTime{...}` and field access available. Full
-                    // stdlib imports don't load the .zz source as a dep,
-                    // so the struct must be seeded like funcs/natives.
-                    if module == "time" {
-                        self.structs.insert(
-                            "DateTime".to_string(),
-                            StructSig {
-                                generics: Vec::new(),
-                                fields: vec![
-                                    ("year".to_string(), Type::Int),
-                                    ("month".to_string(), Type::Int),
-                                    ("day".to_string(), Type::Int),
-                                    ("hour".to_string(), Type::Int),
-                                    ("min".to_string(), Type::Int),
-                                    ("sec".to_string(), Type::Int),
-                                ],
-                            },
-                        );
+                    // Seed public structs from the embedded stdlib module so
+                    // `import std.X` exposes `X`'s public struct types
+                    // (e.g. `DateTime{...}` from `import std.time`),
+                    // matching Go/Rust semantics where importing a module
+                    // brings its public types. Full stdlib imports don't
+                    // load the .zz source as a dep, so structs must be
+                    // seeded like funcs/natives. Native-only modules (e.g.
+                    // `sqlz`) have no compiled program and contribute nothing.
+                    if let Some(pub_structs) = stdlib_module_pub_structs(&module) {
+                        for (name, sig) in pub_structs {
+                            self.structs.insert(name, sig);
+                        }
                     }
                     self.stdlib_aliases.push((module.clone(), ns.clone()));
                     self.stdlib_modules.insert(module.clone());

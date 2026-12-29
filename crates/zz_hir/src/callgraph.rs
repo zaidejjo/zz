@@ -1005,6 +1005,7 @@ pub fn prune_program(tp: &TypedProgram, reach: &ReachableSet) -> TypedProgram {
         bindings: tp.bindings.clone(),
         funcs: tp.funcs.clone(),
         structs: tp.structs.clone(),
+        pub_structs: tp.pub_structs.clone(),
         enums: tp.enums.clone(),
         // Trait tables are tiny (names + signatures) and codegen reads them
         // through the pruned program, so they pass through unchanged.
