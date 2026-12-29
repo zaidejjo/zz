@@ -3038,7 +3038,6 @@ pub fn build() -> HashMap<String, FuncSig> {
             ),
             ("civil_from_days", vec![("z", Type::Int)], dict_si.clone()),
             ("parse_rfc3339", vec![("s", Type::Str)], dict_si.clone()),
-            ("pad2", vec![("n", Type::Int)], Type::Str),
             ("format_rfc3339", vec![("d", dict_si.clone())], Type::Str),
             ("to_epoch_days", vec![("d", dict_si.clone())], Type::Int),
             ("from_epoch_days", vec![("z", Type::Int)], dict_si.clone()),

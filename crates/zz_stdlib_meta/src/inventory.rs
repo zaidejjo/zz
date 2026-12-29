@@ -208,8 +208,6 @@ pub const PURE_ZZ: &[&str] = &[
     "time.civil_from_days",
     "std.time.parse_rfc3339",
     "time.parse_rfc3339",
-    "std.time.pad2",
-    "time.pad2",
     "std.time.format_rfc3339",
     "time.format_rfc3339",
     "std.time.to_epoch_days",

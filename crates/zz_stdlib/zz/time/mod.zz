@@ -198,7 +198,7 @@ func time.parse_rfc3339(s: str) -> {str: int} {
     return time.make_date(y, mo, d, h, mi, se)
 }
 
-func time.pad2(n: int) -> str {
+func time.__pad2(n: int) -> str {
     if n < 10 {
         return "0" + str(n)
     }
@@ -206,7 +206,7 @@ func time.pad2(n: int) -> str {
 }
 
 func time.format_rfc3339(d: {str: int}) -> str {
-    return str(d["year"]) + "-" + time.pad2(d["month"]) + "-" + time.pad2(d["day"]) + "T" + time.pad2(d["hour"]) + ":" + time.pad2(d["min"]) + ":" + time.pad2(d["sec"]) + "Z"
+    return str(d["year"]) + "-" + time.__pad2(d["month"]) + "-" + time.__pad2(d["day"]) + "T" + time.__pad2(d["hour"]) + ":" + time.__pad2(d["min"]) + ":" + time.__pad2(d["sec"]) + "Z"
 }
 
 func time.to_epoch_days(d: {str: int}) -> int {
