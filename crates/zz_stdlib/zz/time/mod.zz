@@ -6,9 +6,15 @@
 // zz_native_rt/src/time_ext.rs (AOT FFI). Everything below is pure
 // composition over those primitives.
 
-import std.str
 import std.time
-import std.vec
+
+// Pure-ZZ time helpers — durations as integer microseconds.
+// Module: std.time
+//
+// The clocks themselves (now_nanos, now_micros, monotonic_nanos,
+// sleep) stay as native Rust in src/natives/time/mod.rs (VM) and
+// zz_native_rt/src/time_ext.rs (AOT FFI). Everything below is pure
+// composition over those primitives.
 
 pub struct DateTime {
     year: int,
@@ -71,7 +77,7 @@ func time.from_unix_secs(s: int) -> DateTime {
     days := s / 86400
     rem := s % 86400
     date := time.__civil_from_days(days)
-    return DateTime{year: date["year"], month: date["month"], day: date["day"], hour: rem / 3600, min: (rem % 3600) / 60, sec: rem % 60}
+    return DateTime{year: date.year, month: date.month, day: date.day, hour: rem / 3600, min: (rem % 3600) / 60, sec: rem % 60}
 }
 
 func time.to_unix_secs(d: DateTime) -> int {
@@ -86,33 +92,31 @@ func time.add_secs(d: DateTime, n: int) -> DateTime {
     return time.from_unix_secs(time.to_unix_secs(d) + n)
 }
 
-func DateTime.to_map(d: DateTime) -> {str: int} {
-    out:{str: int} = {}
-    out["year"] = d.year
-    out["month"] = d.month
-    out["day"] = d.day
-    out["hour"] = d.hour
-    out["min"] = d.min
-    out["sec"] = d.sec
-    return out
-}
-
-func DateTime.format_rfc3339(d: DateTime) -> str {
-    return str(d.year) + "-" + time.__pad2(d.month) + "-" + time.__pad2(d.day) + "T" + time.__pad2(d.hour) + ":" + time.__pad2(d.min) + ":" + time.__pad2(d.sec) + "Z"
-}
-
-func DateTime.add_days(d: DateTime, n: int) -> DateTime {
-    base := time.__days_from_civil(d.year, d.month, d.day) + n
-    r := time.__civil_from_days(base)
-    return DateTime{year: r["year"], month: r["month"], day: r["day"], hour: d.hour, min: d.min, sec: d.sec}
-}
-
-func DateTime.diff_days(a: DateTime, b: DateTime) -> int {
-    return time.__days_from_civil(a.year, a.month, a.day) - time.__days_from_civil(b.year, b.month, b.day)
-}
-
-func DateTime.to_epoch_days(d: DateTime) -> int {
-    return time.__days_from_civil(d.year, d.month, d.day)
+impl DateTime {
+    func to_map(self) -> {str: int} {
+        out:{str: int} = {}
+        out["year"] = self.year
+        out["month"] = self.month
+        out["day"] = self.day
+        out["hour"] = self.hour
+        out["min"] = self.min
+        out["sec"] = self.sec
+        return out
+    }
+    func format_rfc3339(self) -> str {
+        return str(self.year) + "-" + time.__pad2(self.month) + "-" + time.__pad2(self.day) + "T" + time.__pad2(self.hour) + ":" + time.__pad2(self.min) + ":" + time.__pad2(self.sec) + "Z"
+    }
+    func add_days(self, n: int) -> DateTime {
+        base := time.__days_from_civil(self.year, self.month, self.day) + n
+        r := time.__civil_from_days(base)
+        return DateTime{year: r.year, month: r.month, day: r.day, hour: self.hour, min: self.min, sec: self.sec}
+    }
+    func diff_days(self, b: DateTime) -> int {
+        return time.__days_from_civil(self.year, self.month, self.day) - time.__days_from_civil(b.year, b.month, b.day)
+    }
+    func to_epoch_days(self) -> int {
+        return time.__days_from_civil(self.year, self.month, self.day)
+    }
 }
 
 // ── Calendar dates (proleptic Gregorian, pure ZZ) ────────────────────────
@@ -120,21 +124,6 @@ func DateTime.to_epoch_days(d: DateTime) -> int {
 // struct definition leaks into user programs. Epoch math uses
 // Howard Hinnant's days_from_civil so leaps are exact. Parse/format
 // are UTC RFC3339 (`...Z`) only.
-
-func time.make_date(y: int, mo: int, d: int, h: int, mi: int, se: int) -> {str: int} {
-    out:{str: int} = {}
-    out["year"] = y
-    out["month"] = mo
-    out["day"] = d
-    out["hour"] = h
-    out["min"] = mi
-    out["sec"] = se
-    return out
-}
-
-func time.epoch_fallback() -> {str: int} {
-    return time.make_date(1970, 1, 1, 0, 0, 0)
-}
 
 func time.is_leap(y: int) -> bool {
     if y % 4 != 0 {
@@ -198,7 +187,7 @@ func time.__days_from_civil(y: int, m: int, d: int) -> int {
     return era * 146097 + doe - 719468
 }
 
-func time.__civil_from_days(z: int) -> {str: int} {
+func time.__civil_from_days(z: int) -> DateTime {
     zz := z + 719468
     era := zz / 146097
     if zz < 0 {
@@ -217,37 +206,7 @@ func time.__civil_from_days(z: int) -> {str: int} {
     } else {
         m = mp + 3
     }
-    return time.make_date(y, m, d, 0, 0, 0)
-}
-
-func time.parse_rfc3339(s: str) -> {str: int} {
-    t := str.trim(s)
-    parts := str.split(t, "T")
-    if vec.len(parts) != 2 {
-        return time.epoch_fallback()
-    }
-    dp := str.split(parts[0], "-")
-    tp := str.split(parts[1], ":")
-    if vec.len(dp) != 3 {
-        return time.epoch_fallback()
-    }
-    if vec.len(tp) < 3 {
-        return time.epoch_fallback()
-    }
-    y := int(dp[0]) ?? 1970
-    mo := int(dp[1]) ?? 1
-    d := int(dp[2]) ?? 1
-    h := int(tp[0]) ?? 0
-    mi := int(tp[1]) ?? 0
-    secpart := tp[2]
-    if str.ends_with(secpart, "Z") {
-        secpart = secpart[:len(secpart) - 1]
-    }
-    se := int(secpart) ?? 0
-    if time.date_valid(y, mo, d) == false {
-        return time.epoch_fallback()
-    }
-    return time.make_date(y, mo, d, h, mi, se)
+    return DateTime{year: y, month: m, day: d, hour: 0, min: 0, sec: 0}
 }
 
 func time.__pad2(n: int) -> str {
@@ -257,24 +216,8 @@ func time.__pad2(n: int) -> str {
     return str(n)
 }
 
-func time.format_rfc3339(d: {str: int}) -> str {
-    return str(d["year"]) + "-" + time.__pad2(d["month"]) + "-" + time.__pad2(d["day"]) + "T" + time.__pad2(d["hour"]) + ":" + time.__pad2(d["min"]) + ":" + time.__pad2(d["sec"]) + "Z"
-}
-
-func time.to_epoch_days(d: {str: int}) -> int {
-    return time.__days_from_civil(d["year"], d["month"], d["day"])
-}
-
-func time.from_epoch_days(z: int) -> {str: int} {
-    return time.__civil_from_days(z)
-}
-
-func time.add_days(d: {str: int}, n: int) -> {str: int} {
-    base := time.__days_from_civil(d["year"], d["month"], d["day"]) + n
-    r := time.__civil_from_days(base)
-    return time.make_date(r["year"], r["month"], r["day"], d["hour"], d["min"], d["sec"])
-}
-
-func time.diff_days(a: {str: int}, b: {str: int}) -> int {
-    return time.__days_from_civil(a["year"], a["month"], a["day"]) - time.__days_from_civil(b["year"], b["month"], b["day"])
-}
+// ── Calendar dates (proleptic Gregorian, pure ZZ) ────────────────────────
+// Dates are `{str: int}` dicts `{year,month,day,hour,min,sec}` so no
+// struct definition leaks into user programs. Epoch math uses
+// Howard Hinnant's days_from_civil so leaps are exact. Parse/format
+// are UTC RFC3339 (`...Z`) only.

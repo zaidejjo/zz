@@ -275,9 +275,6 @@ fn has_all_modules() {
         "std.testing.property.int_in",
         "std.testing.property.check",
         "std.testing.property.for_all_int",
-        "std.time.parse_rfc3339",
-        "std.time.format_rfc3339",
-        "std.time.add_days",
         "std.str.starts_with_at",
         "std.str.ends_with_at",
         "std.str.trim_span",
@@ -315,7 +312,7 @@ fn has_all_modules() {
     ] {
         assert!(funcs.contains_key(name), "missing {name}");
     }
-    assert_eq!(funcs.len(), 644);
+    assert_eq!(funcs.len(), 643);
 }
 
 #[test]

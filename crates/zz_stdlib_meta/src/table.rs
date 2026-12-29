@@ -3056,24 +3056,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         "time.to_nanos".into(),
         sig(vec![("d", Type::Int)], Type::Int),
     );
-    // Pure-ZZ calendar dates (zz/time date section): dict-based Date
-    // `{year,month,day,hour,min,sec}` so no struct export needed.
+    // Pure-ZZ calendar dates (zz/time date section): int-based helpers.
     {
-        let dict_si = Type::Dict(Box::new(Type::Str), Box::new(Type::Int));
         for (name, params, ret) in [
-            (
-                "make_date",
-                vec![
-                    ("y", Type::Int),
-                    ("mo", Type::Int),
-                    ("d", Type::Int),
-                    ("h", Type::Int),
-                    ("mi", Type::Int),
-                    ("se", Type::Int),
-                ],
-                dict_si.clone(),
-            ),
-            ("epoch_fallback", vec![], dict_si.clone()),
             ("is_leap", vec![("y", Type::Int)], Type::Bool),
             (
                 "days_in_month",
@@ -3084,20 +3069,6 @@ pub fn build() -> HashMap<String, FuncSig> {
                 "date_valid",
                 vec![("y", Type::Int), ("m", Type::Int), ("d", Type::Int)],
                 Type::Bool,
-            ),
-            ("parse_rfc3339", vec![("s", Type::Str)], dict_si.clone()),
-            ("format_rfc3339", vec![("d", dict_si.clone())], Type::Str),
-            ("to_epoch_days", vec![("d", dict_si.clone())], Type::Int),
-            ("from_epoch_days", vec![("z", Type::Int)], dict_si.clone()),
-            (
-                "add_days",
-                vec![("d", dict_si.clone()), ("n", Type::Int)],
-                dict_si.clone(),
-            ),
-            (
-                "diff_days",
-                vec![("a", dict_si.clone()), ("b", dict_si.clone())],
-                Type::Int,
             ),
         ] {
             let s = sig(params, ret);
