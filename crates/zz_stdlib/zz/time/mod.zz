@@ -97,6 +97,24 @@ func DateTime.to_map(d: DateTime) -> {str: int} {
     return out
 }
 
+func DateTime.format_rfc3339(d: DateTime) -> str {
+    return str(d.year) + "-" + time.__pad2(d.month) + "-" + time.__pad2(d.day) + "T" + time.__pad2(d.hour) + ":" + time.__pad2(d.min) + ":" + time.__pad2(d.sec) + "Z"
+}
+
+func DateTime.add_days(d: DateTime, n: int) -> DateTime {
+    base := time.__days_from_civil(d.year, d.month, d.day) + n
+    r := time.__civil_from_days(base)
+    return DateTime{year: r["year"], month: r["month"], day: r["day"], hour: d.hour, min: d.min, sec: d.sec}
+}
+
+func DateTime.diff_days(a: DateTime, b: DateTime) -> int {
+    return time.__days_from_civil(a.year, a.month, a.day) - time.__days_from_civil(b.year, b.month, b.day)
+}
+
+func DateTime.to_epoch_days(d: DateTime) -> int {
+    return time.__days_from_civil(d.year, d.month, d.day)
+}
+
 // ── Calendar dates (proleptic Gregorian, pure ZZ) ────────────────────────
 // Dates are `{str: int}` dicts `{year,month,day,hour,min,sec}` so no
 // struct definition leaks into user programs. Epoch math uses

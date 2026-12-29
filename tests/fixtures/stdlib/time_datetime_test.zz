@@ -30,4 +30,10 @@ func main() {
     println(m["month"])
     println(m["sec"])
     println("datetime_to_map_ok")
+    println(d.format_rfc3339())
+    d5 := d.add_days(1)
+    println(d5.day)
+    println(d.diff_days(d5))
+    println(d.to_epoch_days())
+    println("datetime_methods_ok")
 }

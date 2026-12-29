@@ -3004,6 +3004,29 @@ pub fn build() -> HashMap<String, FuncSig> {
             Type::Dict(Box::new(Type::Str), Box::new(Type::Int)),
         ),
     );
+    let datetime = datetime.clone();
+    m.insert(
+        "DateTime.format_rfc3339".into(),
+        sig(vec![("d", datetime.clone())], Type::Str),
+    );
+    m.insert(
+        "DateTime.add_days".into(),
+        sig(
+            vec![("d", datetime.clone()), ("n", Type::Int)],
+            datetime.clone(),
+        ),
+    );
+    m.insert(
+        "DateTime.diff_days".into(),
+        sig(
+            vec![("a", datetime.clone()), ("b", datetime.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "DateTime.to_epoch_days".into(),
+        sig(vec![("d", datetime.clone())], Type::Int),
+    );
 
     // Bare `time.*` aliases (like `vec.*`): back direct calls, method
     // dispatch, and references from pure-ZZ helpers (`Duration.sleep`).

@@ -813,6 +813,37 @@ fn build_meta() -> HashMap<String, StdMeta> {
             None,
         ),
     );
+    m.insert(
+        "DateTime.format_rfc3339".to_string(),
+        meta(
+            Some("time"),
+            Some("formats a DateTime as RFC3339"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "DateTime.add_days".to_string(),
+        meta(Some("time"), Some("adds days to a DateTime"), None, None),
+    );
+    m.insert(
+        "DateTime.diff_days".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the difference in days between two DateTimes"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "DateTime.to_epoch_days".to_string(),
+        meta(
+            Some("time"),
+            Some("converts a DateTime to epoch days"),
+            None,
+            None,
+        ),
+    );
 
     // ---- std.sys ----
     m.insert(
