@@ -2992,7 +2992,17 @@ pub fn build() -> HashMap<String, FuncSig> {
     );
     m.insert(
         "std.time.add_secs".into(),
-        sig(vec![("d", datetime.clone()), ("n", Type::Int)], datetime),
+        sig(
+            vec![("d", datetime.clone()), ("n", Type::Int)],
+            datetime.clone(),
+        ),
+    );
+    m.insert(
+        "DateTime.to_map".into(),
+        sig(
+            vec![("d", datetime.clone())],
+            Type::Dict(Box::new(Type::Str), Box::new(Type::Int)),
+        ),
     );
 
     // Bare `time.*` aliases (like `vec.*`): back direct calls, method

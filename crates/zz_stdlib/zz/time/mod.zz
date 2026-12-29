@@ -86,6 +86,17 @@ func time.add_secs(d: DateTime, n: int) -> DateTime {
     return time.from_unix_secs(time.to_unix_secs(d) + n)
 }
 
+func DateTime.to_map(d: DateTime) -> {str: int} {
+    out:{str: int} = {}
+    out["year"] = d.year
+    out["month"] = d.month
+    out["day"] = d.day
+    out["hour"] = d.hour
+    out["min"] = d.min
+    out["sec"] = d.sec
+    return out
+}
+
 // ── Calendar dates (proleptic Gregorian, pure ZZ) ────────────────────────
 // Dates are `{str: int}` dicts `{year,month,day,hour,min,sec}` so no
 // struct definition leaks into user programs. Epoch math uses

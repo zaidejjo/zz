@@ -25,4 +25,9 @@ func main() {
     println(time.diff_secs(d1, d2))
     println(time.add_secs(d1, 86400).day)
     println("datetime_epoch_ok")
+    m := d.to_map()
+    println(m["year"])
+    println(m["month"])
+    println(m["sec"])
+    println("datetime_to_map_ok")
 }

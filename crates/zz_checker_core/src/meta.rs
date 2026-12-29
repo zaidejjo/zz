@@ -804,6 +804,15 @@ fn build_meta() -> HashMap<String, StdMeta> {
         "std.time.add_secs".to_string(),
         meta(Some("time"), Some("adds seconds to a DateTime"), None, None),
     );
+    m.insert(
+        "DateTime.to_map".to_string(),
+        meta(
+            Some("time"),
+            Some("converts a DateTime to a {str: int} dict"),
+            None,
+            None,
+        ),
+    );
 
     // ---- std.sys ----
     m.insert(

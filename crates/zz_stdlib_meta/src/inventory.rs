@@ -201,6 +201,7 @@ pub const PURE_ZZ: &[&str] = &[
     "std.time.to_unix_secs",
     "std.time.diff_secs",
     "std.time.add_secs",
+    "DateTime.to_map",
     // Calendar dates (pure-ZZ, zz/time date section, dict-based)
     "std.time.make_date",
     "time.make_date",
