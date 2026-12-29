@@ -63,6 +63,29 @@ func time.now_secs() -> int {
     return time.now_nanos() / 1000000000
 }
 
+func time.now_utc() -> DateTime {
+    return time.from_unix_secs(time.now_nanos() / 1000000000)
+}
+
+func time.from_unix_secs(s: int) -> DateTime {
+    days := s / 86400
+    rem := s % 86400
+    date := time.__civil_from_days(days)
+    return DateTime{year: date["year"], month: date["month"], day: date["day"], hour: rem / 3600, min: (rem % 3600) / 60, sec: rem % 60}
+}
+
+func time.to_unix_secs(d: DateTime) -> int {
+    return time.__days_from_civil(d.year, d.month, d.day) * 86400 + d.hour * 3600 + d.min * 60 + d.sec
+}
+
+func time.diff_secs(a: DateTime, b: DateTime) -> int {
+    return time.to_unix_secs(a) - time.to_unix_secs(b)
+}
+
+func time.add_secs(d: DateTime, n: int) -> DateTime {
+    return time.from_unix_secs(time.to_unix_secs(d) + n)
+}
+
 // ── Calendar dates (proleptic Gregorian, pure ZZ) ────────────────────────
 // Dates are `{str: int}` dicts `{year,month,day,hour,min,sec}` so no
 // struct definition leaks into user programs. Epoch math uses

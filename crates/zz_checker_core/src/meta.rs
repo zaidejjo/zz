@@ -764,6 +764,46 @@ fn build_meta() -> HashMap<String, StdMeta> {
             None,
         ),
     );
+    m.insert(
+        "std.time.now_utc".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the current UTC time as a DateTime"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.from_unix_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a DateTime from unix seconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.to_unix_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("converts a DateTime to unix seconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.diff_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the difference in seconds between two DateTimes"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.add_secs".to_string(),
+        meta(Some("time"), Some("adds seconds to a DateTime"), None, None),
+    );
 
     // ---- std.sys ----
     m.insert(

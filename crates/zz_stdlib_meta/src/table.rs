@@ -2973,6 +2973,27 @@ pub fn build() -> HashMap<String, FuncSig> {
         "std.time.sleep".into(),
         sig(vec![("d", Type::Int)], Type::Unit),
     );
+    let datetime = Type::Struct("DateTime".to_string(), vec![]);
+    m.insert("std.time.now_utc".into(), sig(vec![], datetime.clone()));
+    m.insert(
+        "std.time.from_unix_secs".into(),
+        sig(vec![("s", Type::Int)], datetime.clone()),
+    );
+    m.insert(
+        "std.time.to_unix_secs".into(),
+        sig(vec![("d", datetime.clone())], Type::Int),
+    );
+    m.insert(
+        "std.time.diff_secs".into(),
+        sig(
+            vec![("a", datetime.clone()), ("b", datetime.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "std.time.add_secs".into(),
+        sig(vec![("d", datetime.clone()), ("n", Type::Int)], datetime),
+    );
 
     // Bare `time.*` aliases (like `vec.*`): back direct calls, method
     // dispatch, and references from pure-ZZ helpers (`Duration.sleep`).
