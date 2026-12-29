@@ -7,8 +7,8 @@ t := time.now_millis()
 println(typeof(t))
 println(t > 0)
 
-// sleep_ms doesn't crash
-time.sleep_ms(10)
+// sleep doesn't crash
+time.sleep(time.millis(10))
 
 t2 := time.now_millis()
 println(t2 >= t)

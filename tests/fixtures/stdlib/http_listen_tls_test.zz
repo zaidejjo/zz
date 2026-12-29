@@ -27,7 +27,7 @@ func main() -> () {
     })
 
     // Give the server time to start, then exit (killing the server task).
-    time.sleep_ms(500)
+    time.sleep(time.millis(500))
     println("http_listen_tls_test_ok")
     std.process.exit(0)
 }

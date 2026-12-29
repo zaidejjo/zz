@@ -11,7 +11,7 @@ state s := 0
 state hits := 0
 
 func slow(st: int) -> int {
-    std.time.sleep_ms(200)
+    std.time.sleep(time.millis(200))
     return st
 }
 

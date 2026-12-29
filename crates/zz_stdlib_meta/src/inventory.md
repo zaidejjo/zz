@@ -7,10 +7,10 @@ Total entries: 644
 
 | tier | entries |
 |---|---:|
-| CRuntime | 264 |
+| CRuntime | 263 |
 | Const | 6 |
 | FfiStaticlib | 154 |
-| PureZz | 219 |
+| PureZz | 220 |
 | VmOnly | 1 |
 
 | tier | name | implementation |
@@ -581,12 +581,13 @@ Total entries: 644
 | PureZz | `std.time.make_date` | `zz/time/mod.zz` |
 | FfiStaticlib | `std.time.monotonic_nanos` | `zz_time_monotonic_nanos` |
 | FfiStaticlib | `std.time.now_micros` | `zz_time_now_micros` |
+| PureZz | `std.time.now_millis` | `zz/time/mod.zz` |
 | CRuntime | `std.time.now_ms` | `zz_time_now_ms` |
 | FfiStaticlib | `std.time.now_nanos` | `zz_time_now_nanos` |
+| PureZz | `std.time.now_secs` | `zz/time/mod.zz` |
 | PureZz | `std.time.pad2` | `zz/time/mod.zz` |
 | PureZz | `std.time.parse_rfc3339` | `zz/time/mod.zz` |
-| FfiStaticlib | `std.time.sleep_micros` | `zz_time_sleep_micros` |
-| CRuntime | `std.time.sleep_ms` | `zz_time_sleep_ms` |
+| FfiStaticlib | `std.time.sleep` | `zz_time_sleep_micros` |
 | PureZz | `std.time.to_epoch_days` | `zz/time/mod.zz` |
 | FfiStaticlib | `std.tls.close` | `zz_tls_close` |
 | FfiStaticlib | `std.tls.connect` | `zz_tls_connect` |
@@ -653,7 +654,6 @@ Total entries: 644
 | PureZz | `time.micros` | `zz/time/mod.zz` |
 | PureZz | `time.millis` | `zz/time/mod.zz` |
 | PureZz | `time.secs` | `zz/time/mod.zz` |
-| PureZz | `time.sleep` | `zz/time/mod.zz` |
 | PureZz | `time.to_micros` | `zz/time/mod.zz` |
 | PureZz | `time.to_millis` | `zz/time/mod.zz` |
 | PureZz | `time.to_nanos` | `zz/time/mod.zz` |

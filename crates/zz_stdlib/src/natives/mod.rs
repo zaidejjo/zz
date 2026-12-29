@@ -1476,10 +1476,10 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         },
     );
     m.insert(
-        "std.time.sleep_ms".into(),
+        "std.time.sleep".into(),
         NativeEntry {
             arity: 1,
-            f: time::time_sleep_ms,
+            f: time::time_sleep,
         },
     );
     m.insert(
@@ -1501,13 +1501,6 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         NativeEntry {
             arity: 0,
             f: time::time_monotonic_nanos,
-        },
-    );
-    m.insert(
-        "std.time.sleep_micros".into(),
-        NativeEntry {
-            arity: 1,
-            f: time::time_sleep_micros,
         },
     );
     // Bare `time.*` aliases (mirror the `std.time.*` natives).
@@ -2358,7 +2351,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
     // table without the other will fail CI here rather than at runtime.
     assert_eq!(
         m.len(),
-        414,
+        413,
         "natives registry count drifted; update this assertion"
     );
 

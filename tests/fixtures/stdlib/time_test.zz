@@ -1,12 +1,12 @@
 // features: comparison, imports, locals, nondeterministic, print, std-time, string-literal
-// E2E: std.time — now_ms, sleep_ms
+// E2E: std.time — now_millis, sleep
 import std.time
 
 t := time.now_millis()
 println(typeof(t))
 println(t > 0)
 
-time.sleep_ms(10)
+time.sleep(time.millis(10))
 
 t2 := time.now_millis()
 println(t2 >= t)

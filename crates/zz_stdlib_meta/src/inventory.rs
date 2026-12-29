@@ -189,7 +189,6 @@ pub const PURE_ZZ: &[&str] = &[
     "time.to_millis",
     "time.to_secs",
     "time.to_nanos",
-    "time.sleep",
     "std.time.now_millis",
     "std.time.now_secs",
     // Calendar dates (pure-ZZ, zz/time date section, dict-based)

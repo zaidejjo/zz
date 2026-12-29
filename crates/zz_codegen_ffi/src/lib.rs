@@ -98,7 +98,7 @@ fn is_http_stdlib(name: &str) -> bool {
 }
 
 /// True when `name` is a `time` stdlib function reachable as a function value
-/// (`time.sleep`, `std.time.sleep_micros`, ...). The precompiled
+/// (`time.sleep`, ...). The precompiled
 /// `std_time.mod.zz.clean.o` inside `libzz_stdlib.a` transitively references
 /// the native_rt-only symbol `zz_time_sleep_micros`, so any program reaching a
 /// `time` stdlib function must link `libzz_native_rt.a`.

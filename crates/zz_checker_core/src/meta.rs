@@ -764,15 +764,6 @@ fn build_meta() -> HashMap<String, StdMeta> {
             None,
         ),
     );
-    m.insert(
-        "std.time.sleep_ms".to_string(),
-        meta(
-            Some("time"),
-            Some("sleeps for a number of milliseconds"),
-            None,
-            None,
-        ),
-    );
 
     // ---- std.sys ----
     m.insert(

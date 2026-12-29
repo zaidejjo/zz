@@ -47,7 +47,7 @@ pub(super) fn run(src: &str) -> Result<Value, String> {
     // functions fail with "undefined variable" because the Rust native body
     // has been removed. `math` is now split across several programs
     // (scalar/int/stats/linalg/rounding/log/trig), so load the whole closure.
-    for idx in super::stdlib_program_closure(&["math".to_string()]) {
+    for idx in super::stdlib_program_closure(&["math".to_string(), "time".to_string()]) {
         match zz_stdlib_program_at(idx) {
             Ok(zz_prog) => {
                 if let Err(e) = interp.run_typed_with_resolutions(

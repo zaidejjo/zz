@@ -2966,16 +2966,12 @@ pub fn build() -> HashMap<String, FuncSig> {
     m.insert("std.time.now_ms".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_millis".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_secs".into(), sig(vec![], Type::Int));
-    m.insert(
-        "std.time.sleep_ms".into(),
-        sig(vec![("ms", Type::Int)], Type::Unit),
-    );
     m.insert("std.time.now_nanos".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_micros".into(), sig(vec![], Type::Int));
     m.insert("std.time.monotonic_nanos".into(), sig(vec![], Type::Int));
     m.insert(
-        "std.time.sleep_micros".into(),
-        sig(vec![("micros", Type::Int)], Type::Unit),
+        "std.time.sleep".into(),
+        sig(vec![("d", Type::Int)], Type::Unit),
     );
 
     // Bare `time.*` aliases (like `vec.*`): back direct calls, method
@@ -3006,7 +3002,6 @@ pub fn build() -> HashMap<String, FuncSig> {
         "time.to_nanos".into(),
         sig(vec![("d", Type::Int)], Type::Int),
     );
-    m.insert("time.sleep".into(), sig(vec![("d", Type::Int)], Type::Unit));
     // Pure-ZZ calendar dates (zz/time date section): dict-based Date
     // `{year,month,day,hour,min,sec}` so no struct export needed.
     {

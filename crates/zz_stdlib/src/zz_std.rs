@@ -647,7 +647,6 @@ mod tests {
             "time.to_millis",
             "time.to_secs",
             "time.to_nanos",
-            "time.sleep",
         ] {
             assert!(
                 time_prog.funcs.contains_key(name),
