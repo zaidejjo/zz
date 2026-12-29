@@ -208,6 +208,19 @@ fn run_zz_with_input_env(
     } else {
         None
     };
+    // Give each native leg an isolated ZZ_HOME so its clang builds never
+    // race on the shared runtime archive (`libzz_rt.a`) or per-unit object
+    // cache under `~/.zz/cache`. `ZZ_BUILD_CACHE=0` does not cover
+    // `libzz_rt.a` (see cache.rs), so cache keys alone cannot prevent
+    // cross-leg ENOENT / duplicate-definition link errors. Each leg's
+    // cache lives under `<native_tmp>/cache/` and is reaped with
+    // `native_tmp` after the leg — safe because no two legs share a
+    // `native_tmp`. VM legs are unchanged (no clang compile, no cache race).
+    // `cmd.env` (process env) is deliberate: spawned children do not inherit
+    // thread-local `zz_paths::env_scope` overrides.
+    if let Some(ref dir) = native_tmp {
+        cmd.env("ZZ_HOME", dir);
+    }
     if let Some(t) = token {
         cmd.env("ZZ_SWEEP_TOKEN", t);
         // Sweep fast paths (test-only, never production):
