@@ -713,14 +713,28 @@ fn classify_expr(e: &Expr, tp: &TypedProgram, ctx: &FuncCtx<'_>) -> AllocClass {
         Expr::Paren { expr, .. } => classify_expr(expr, tp, ctx),
         Expr::Unary { expr, .. } => classify_expr(expr, tp, ctx),
 
-        // Binary: inherit from children. A non-scalar binary (string
-        // concatenation) outlives the longer-lived operand, so propagate
-        // NonEscapingOuter — a concat feeding an outer binding must not be
-        // placed in a resettable loop arena.
-        Expr::Binary { left, right, .. } => {
+        // Binary: inherit from children. String concatenation copies operand
+        // bytes into a fresh result, so the result never retains an operand:
+        // an Escaping operand (e.g. the result of `str(i)`) does not make the
+        // concat itself Escaping — the concat's lifetime is decided by where
+        // it is stored (Decl/Assign store context). NonEscapingOuter operands
+        // still force the result to the function arena to avoid dangling at a
+        // loop reset. Non-string binaries (e.g. array concat, which may
+        // reference operand elements) keep the conservative propagation.
+        Expr::Binary {
+            op, left, right, ..
+        } => {
             let l = classify_expr(left, tp, ctx);
             let r = classify_expr(right, tp, ctx);
-            if l == AllocClass::Escaping || r == AllocClass::Escaping {
+            let is_str_concat = matches!(op, zz_frontend::ast::BinOp::Add)
+                && (is_str_type(left, tp, ctx) || is_str_type(right, tp, ctx));
+            if is_str_concat {
+                if l == AllocClass::NonEscapingOuter || r == AllocClass::NonEscapingOuter {
+                    AllocClass::NonEscapingOuter
+                } else {
+                    AllocClass::NonEscaping
+                }
+            } else if l == AllocClass::Escaping || r == AllocClass::Escaping {
                 AllocClass::Escaping
             } else if l == AllocClass::NonEscapingOuter || r == AllocClass::NonEscapingOuter {
                 AllocClass::NonEscapingOuter
@@ -897,6 +911,15 @@ fn is_scalar_type(ty: &Type) -> bool {
     matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Unit)
 }
 
+/// Check if an expression has type `str`, using the recorded span types.
+/// Returns false when the type isn't recorded (conservative: the caller then
+/// keeps the default escape propagation).
+fn is_str_type(e: &Expr, tp: &TypedProgram, ctx: &FuncCtx<'_>) -> bool {
+    tp.type_at(ctx.func_name, e.span())
+        .map(|ty| matches!(ty, Type::Str))
+        .unwrap_or(false)
+}
+
 /// Check if an expression is known to allocate heap memory.
 fn is_allocating_expr(e: &Expr) -> bool {
     matches!(
@@ -922,10 +945,13 @@ mod tests {
             "parse errors: {:?}",
             parsed.errors
         );
-        // Seed a minimal stdlib for println only.
+        // Seed a minimal stdlib for println plus the `str`/`len` conversions
+        // used by the escape-classification tests.
         let mut funcs = HashMap::new();
         let unit = Type::Unit;
         let t_any = Type::Named("T".to_string());
+        let t_str = Type::Str;
+        let t_int = Type::Int;
         funcs.insert(
             "println".into(),
             crate::FuncSig {
@@ -934,9 +960,35 @@ mod tests {
                 extern_c_symbol: None,
                 generics: vec!["T".into()],
                 bounds: Vec::new(),
-                params: vec![("v".into(), t_any)],
+                params: vec![("v".into(), t_any.clone())],
                 has_default: vec![false],
                 ret: unit,
+            },
+        );
+        funcs.insert(
+            "str".into(),
+            crate::FuncSig {
+                is_extern: false,
+                readonly: false,
+                extern_c_symbol: None,
+                generics: Vec::new(),
+                bounds: Vec::new(),
+                params: vec![("v".into(), t_any.clone())],
+                has_default: vec![false],
+                ret: t_str,
+            },
+        );
+        funcs.insert(
+            "len".into(),
+            crate::FuncSig {
+                is_extern: false,
+                readonly: false,
+                extern_c_symbol: None,
+                generics: vec!["T".into()],
+                bounds: Vec::new(),
+                params: vec![("v".into(), t_any)],
+                has_default: vec![false],
+                ret: t_int,
             },
         );
         let res = crate::build_program(
@@ -1244,6 +1296,61 @@ func main() {
             concat_class,
             Some(AllocClass::NonEscaping),
             "loop-local string concat should be NonEscaping, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn escape_classifies_string_concat_as_non_escaping() {
+        // `str(i)` is a Call, conservatively Escaping on its own, but the
+        // concat copies operand bytes into a fresh result, so a loop-local
+        // binding stores it on the loop arena (NonEscaping).
+        let src = r#"
+func main() {
+    for i in 0..3 {
+        s := "item-" + str(i)
+        _ = len(s)
+    }
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let concat_at = src.find("\"item-\" + str(i)").expect("concat") as u32;
+        let concat_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == concat_at).then_some(*cls));
+        assert_eq!(
+            concat_class,
+            Some(AllocClass::NonEscaping),
+            "loop-local string concat with a str(i) operand should be NonEscaping, classes: {:?}",
+            result.classes
+        );
+    }
+
+    #[test]
+    fn escape_classifies_array_literal_as_non_escaping() {
+        // A scalar array literal stored in a loop-local binding is
+        // NonEscaping: each iteration's array dies with the iteration.
+        let src = r#"
+func main() {
+    for i in 0..3 {
+        a := [i, i + 1]
+        _ = len(a)
+    }
+}
+"#;
+        let tp = build_tp(src);
+        let result = analyze(&tp);
+        let arr_at = src.find("[i, i + 1]").expect("array literal") as u32;
+        let arr_class = result
+            .classes
+            .iter()
+            .find_map(|(span, cls)| (span.start == arr_at).then_some(*cls));
+        assert_eq!(
+            arr_class,
+            Some(AllocClass::NonEscaping),
+            "loop-local array literal should be NonEscaping, classes: {:?}",
             result.classes
         );
     }

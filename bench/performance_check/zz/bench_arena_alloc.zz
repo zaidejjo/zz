@@ -1,0 +1,15 @@
+import std.str
+import std.time
+
+func main() {
+    n := 100000
+    t0 := time.now_ms()
+    for i in 0..n {
+        s := "item-" + str(i)
+        _ = len(s)
+    }
+    println("done")
+    t1 := time.now_ms()
+    println("arena_alloc_ms: " + str(t1 - t0))
+    println("bench_arena_alloc_ok")
+}
