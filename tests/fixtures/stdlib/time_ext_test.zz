@@ -33,7 +33,7 @@ println("slept: {dt >= 20000000}")
 println("sane: {dt < 20000000000}")
 
 // ── zero sleep is a no-op ──
-time.sleep_micros(0)
+time.sleep(0)
 println("zero_ok")
 
 println("time_ok")

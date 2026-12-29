@@ -241,7 +241,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.encoding.hex_decode" => Some("zz_encoding_hex_decode"),
         // time
         "std.time.now_ms" => Some("zz_time_now_ms"),
-        "std.time.sleep_ms" => Some("zz_time_sleep_ms"),
         // net tcp
         // net tcp — canonical spellings only.
         "std.net.tcp_connect" => Some("zz_tcp_connect"),

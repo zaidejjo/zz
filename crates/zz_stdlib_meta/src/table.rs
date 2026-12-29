@@ -2964,16 +2964,68 @@ pub fn build() -> HashMap<String, FuncSig> {
 
     // std.time
     m.insert("std.time.now_ms".into(), sig(vec![], Type::Int));
-    m.insert(
-        "std.time.sleep_ms".into(),
-        sig(vec![("ms", Type::Int)], Type::Unit),
-    );
+    m.insert("std.time.now_millis".into(), sig(vec![], Type::Int));
+    m.insert("std.time.now_secs".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_nanos".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_micros".into(), sig(vec![], Type::Int));
     m.insert("std.time.monotonic_nanos".into(), sig(vec![], Type::Int));
     m.insert(
-        "std.time.sleep_micros".into(),
-        sig(vec![("micros", Type::Int)], Type::Unit),
+        "std.time.sleep".into(),
+        sig(vec![("d", Type::Int)], Type::Unit),
+    );
+    let datetime = Type::Struct("DateTime".to_string(), vec![]);
+    m.insert("std.time.now_utc".into(), sig(vec![], datetime.clone()));
+    m.insert(
+        "std.time.from_unix_secs".into(),
+        sig(vec![("s", Type::Int)], datetime.clone()),
+    );
+    m.insert(
+        "std.time.to_unix_secs".into(),
+        sig(vec![("d", datetime.clone())], Type::Int),
+    );
+    m.insert(
+        "std.time.diff_secs".into(),
+        sig(
+            vec![("a", datetime.clone()), ("b", datetime.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "std.time.add_secs".into(),
+        sig(
+            vec![("d", datetime.clone()), ("n", Type::Int)],
+            datetime.clone(),
+        ),
+    );
+    m.insert(
+        "DateTime.to_map".into(),
+        sig(
+            vec![("d", datetime.clone())],
+            Type::Dict(Box::new(Type::Str), Box::new(Type::Int)),
+        ),
+    );
+    let datetime = datetime.clone();
+    m.insert(
+        "DateTime.format_rfc3339".into(),
+        sig(vec![("d", datetime.clone())], Type::Str),
+    );
+    m.insert(
+        "DateTime.add_days".into(),
+        sig(
+            vec![("d", datetime.clone()), ("n", Type::Int)],
+            datetime.clone(),
+        ),
+    );
+    m.insert(
+        "DateTime.diff_days".into(),
+        sig(
+            vec![("a", datetime.clone()), ("b", datetime.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "DateTime.to_epoch_days".into(),
+        sig(vec![("d", datetime.clone())], Type::Int),
     );
 
     // Bare `time.*` aliases (like `vec.*`): back direct calls, method
@@ -3004,25 +3056,9 @@ pub fn build() -> HashMap<String, FuncSig> {
         "time.to_nanos".into(),
         sig(vec![("d", Type::Int)], Type::Int),
     );
-    m.insert("time.sleep".into(), sig(vec![("d", Type::Int)], Type::Unit));
-    // Pure-ZZ calendar dates (zz/time date section): dict-based Date
-    // `{year,month,day,hour,min,sec}` so no struct export needed.
+    // Pure-ZZ calendar dates (zz/time date section): int-based helpers.
     {
-        let dict_si = Type::Dict(Box::new(Type::Str), Box::new(Type::Int));
         for (name, params, ret) in [
-            (
-                "make_date",
-                vec![
-                    ("y", Type::Int),
-                    ("mo", Type::Int),
-                    ("d", Type::Int),
-                    ("h", Type::Int),
-                    ("mi", Type::Int),
-                    ("se", Type::Int),
-                ],
-                dict_si.clone(),
-            ),
-            ("epoch_fallback", vec![], dict_si.clone()),
             ("is_leap", vec![("y", Type::Int)], Type::Bool),
             (
                 "days_in_month",
@@ -3033,27 +3069,6 @@ pub fn build() -> HashMap<String, FuncSig> {
                 "date_valid",
                 vec![("y", Type::Int), ("m", Type::Int), ("d", Type::Int)],
                 Type::Bool,
-            ),
-            (
-                "days_from_civil",
-                vec![("y", Type::Int), ("m", Type::Int), ("d", Type::Int)],
-                Type::Int,
-            ),
-            ("civil_from_days", vec![("z", Type::Int)], dict_si.clone()),
-            ("parse_rfc3339", vec![("s", Type::Str)], dict_si.clone()),
-            ("pad2", vec![("n", Type::Int)], Type::Str),
-            ("format_rfc3339", vec![("d", dict_si.clone())], Type::Str),
-            ("to_epoch_days", vec![("d", dict_si.clone())], Type::Int),
-            ("from_epoch_days", vec![("z", Type::Int)], dict_si.clone()),
-            (
-                "add_days",
-                vec![("d", dict_si.clone()), ("n", Type::Int)],
-                dict_si.clone(),
-            ),
-            (
-                "diff_days",
-                vec![("a", dict_si.clone()), ("b", dict_si.clone())],
-                Type::Int,
             ),
         ] {
             let s = sig(params, ret);

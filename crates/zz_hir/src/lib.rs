@@ -73,6 +73,10 @@ pub struct TypedProgram {
     pub funcs: HashMap<String, FuncSig>,
     /// Top-level struct signatures.
     pub structs: HashMap<String, StructSig>,
+    /// Only `pub` structs (for cross-module export), seeded into importers by
+    /// the loader so `import std.X` exposes `X`'s public struct types, matching
+    /// Go/Rust semantics where importing a module brings its public types.
+    pub pub_structs: HashMap<String, StructSig>,
     /// Top-level user enum signatures (for VM construction detection).
     pub enums: HashMap<String, EnumSig>,
     /// Top-level user trait declarations.
@@ -262,6 +266,7 @@ pub fn build_program(
     let bindings = checked.bindings;
     let funcs = checked.funcs;
     let structs = checked.structs;
+    let pub_structs = checked.pub_structs;
     let enums = checked.enums;
     let traits = checked.traits.clone();
     let trait_impls = checked.trait_impls.clone();
@@ -274,6 +279,7 @@ pub fn build_program(
             bindings,
             funcs,
             structs,
+            pub_structs,
             enums,
             traits,
             trait_impls,
@@ -401,6 +407,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
     let mut bindings: HashMap<String, Type> = HashMap::new();
     let mut funcs: HashMap<String, FuncSig> = HashMap::new();
     let mut structs: HashMap<String, StructSig> = HashMap::new();
+    let mut pub_structs: HashMap<String, StructSig> = HashMap::new();
     let mut enums: HashMap<String, EnumSig> = HashMap::new();
     let mut traits: HashMap<String, TraitSig> = HashMap::new();
     let mut trait_impls: HashMap<String, Vec<String>> = HashMap::new();
@@ -483,6 +490,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
         bindings.extend(tp.bindings);
         funcs.extend(tp.funcs);
         structs.extend(tp.structs);
+        pub_structs.extend(tp.pub_structs);
         enums.extend(tp.enums);
         traits.extend(tp.traits);
         for (tname, types) in &tp.trait_impls {
@@ -507,6 +515,7 @@ pub fn merge_typed_programs(programs: Vec<TypedProgram>) -> TypedProgram {
         bindings,
         funcs,
         structs,
+        pub_structs,
         enums,
         traits,
         trait_impls,

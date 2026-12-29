@@ -31,7 +31,7 @@ func main() -> Result<int, str> {
         match stream {
             .ok(_) => break
             .err(_) => {
-                time.sleep_ms(100)
+                time.sleep(time.millis(100))
                 stream = net.tls_connect_insecure(addr, "localhost", 5000)
                 tries = tries + 1
             }

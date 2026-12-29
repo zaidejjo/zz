@@ -1507,6 +1507,7 @@ mod link_need_tests {
             bindings: bindings_map,
             funcs: funcs_map,
             structs: Default::default(),
+            pub_structs: Default::default(),
             enums: Default::default(),
             traits: Default::default(),
             trait_impls: Default::default(),

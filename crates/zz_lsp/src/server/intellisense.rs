@@ -279,6 +279,7 @@ fn expression_type_at(
         bindings: HashMap::new(),
         funcs: HashMap::new(),
         structs: HashMap::new(),
+        pub_structs: HashMap::new(),
         enums: HashMap::new(),
         traits: HashMap::new(),
         trait_impls: HashMap::new(),

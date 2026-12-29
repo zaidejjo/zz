@@ -731,7 +731,7 @@ impl DiagKind {
                 custom_message: None,
             },
             DiagKind::YieldBlockWhileAtomicDepth {
-                name: "sleep_ms".into(),
+                name: "sleep".into(),
                 span: Span::new(0, 3),
                 custom_message: None,
             },

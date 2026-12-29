@@ -123,6 +123,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("stdlib", "mini_matrix_return_test.zz", true),
     ("stdlib", "path_join.zz", true),
     ("stdlib", "time_date.zz", true),
+    ("stdlib", "time_datetime_test.zz", true),
     ("stdlib", "math_consts.zz", false),
     ("stdlib", "const_index_test.zz", true),
     ("stdlib", "fs_path.zz", true),

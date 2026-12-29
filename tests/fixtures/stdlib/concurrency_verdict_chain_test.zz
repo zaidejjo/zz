@@ -4,8 +4,8 @@
 // T3 waits on chA then blocks on chB; T2's trailing send hands off to T3.
 // T2's own completion must still arrive. Deterministic: sleeps order the
 // registration before the send; the poll only observes.
-import std.task
 import std.chan
+import std.task
 import std.time
 
 func main() {
@@ -20,7 +20,7 @@ func main() {
         y = std.chan.recv(chB)
         x + y
     })
-    time.sleep_ms(200)
+    time.sleep(time.millis(200))
     h2 := task.spawn(|_| {
         w := 0
         w = std.chan.recv(chZ)

@@ -1,14 +1,14 @@
 // features: assert, bool-logic, break-continue, bytes, closures, comparison, func-call, if-else, imports, int-arith, locals, match, option-result, print, return, selective-import, short-circuit, std-encoding, std-env, std-http, std-net, std-process, std-str, std-task, std-time, string-literal, while-loop
 // tests/fixtures/stdlib/http_bytes_p3.zz — Phase 3 binary bodies
 // Non-UTF8 POST bytes survive socket → handler exact via body_bytes().
+import std.encoding
 import std.env
 import std.http
 import std.net
+import std.process(pid)
 import std.str
 import std.task
 import std.time
-import std.encoding
-import std.process(pid)
 
 func main() -> Result<int, str> {
     // Port band 36000 (see the chart in http_keepalive_p1): a pid/token
@@ -32,7 +32,7 @@ func main() -> Result<int, str> {
         match stream {
             .ok(_) => break
             .err(_) => {
-                time.sleep_ms(100)
+                time.sleep(time.millis(100))
                 stream = net.tcp_connect(addr, 200)
                 tries = tries + 1
             }

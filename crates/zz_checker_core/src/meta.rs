@@ -742,15 +742,104 @@ fn build_meta() -> HashMap<String, StdMeta> {
         meta(
             Some("time"),
             Some("returns the current time in milliseconds"),
+            Some("now_millis"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.now_millis".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the current time in milliseconds"),
             None,
             None,
         ),
     );
     m.insert(
-        "std.time.sleep_ms".to_string(),
+        "std.time.now_secs".to_string(),
         meta(
             Some("time"),
-            Some("sleeps for a number of milliseconds"),
+            Some("returns the current time in seconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.now_utc".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the current UTC time as a DateTime"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.from_unix_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a DateTime from unix seconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.to_unix_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("converts a DateTime to unix seconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.diff_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the difference in seconds between two DateTimes"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.add_secs".to_string(),
+        meta(Some("time"), Some("adds seconds to a DateTime"), None, None),
+    );
+    m.insert(
+        "DateTime.to_map".to_string(),
+        meta(
+            Some("time"),
+            Some("converts a DateTime to a {str: int} dict"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "DateTime.format_rfc3339".to_string(),
+        meta(
+            Some("time"),
+            Some("formats a DateTime as RFC3339"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "DateTime.add_days".to_string(),
+        meta(Some("time"), Some("adds days to a DateTime"), None, None),
+    );
+    m.insert(
+        "DateTime.diff_days".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the difference in days between two DateTimes"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "DateTime.to_epoch_days".to_string(),
+        meta(
+            Some("time"),
+            Some("converts a DateTime to epoch days"),
             None,
             None,
         ),

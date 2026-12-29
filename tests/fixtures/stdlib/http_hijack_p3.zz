@@ -31,7 +31,7 @@ func main() -> Result<int, str> {
         match stream {
             .ok(_) => break
             .err(_) => {
-                time.sleep_ms(100)
+                time.sleep(time.millis(100))
                 stream = net.tcp_connect(addr, 200)
                 tries = tries + 1
             }

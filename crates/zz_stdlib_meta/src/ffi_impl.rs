@@ -44,7 +44,7 @@ pub fn ffi_impl(name: &str) -> Option<&'static str> {
         "time.now_nanos" | "std.time.now_nanos" => Some("zz_time_now_nanos"),
         "time.now_micros" | "std.time.now_micros" => Some("zz_time_now_micros"),
         "time.monotonic_nanos" | "std.time.monotonic_nanos" => Some("zz_time_monotonic_nanos"),
-        "time.sleep_micros" | "std.time.sleep_micros" => Some("zz_time_sleep_micros"),
+        "time.sleep" | "std.time.sleep" => Some("zz_time_sleep_micros"),
         "log.set_level" | "std.log.set_level" => Some("zz_log_set_level"),
         "log.get_level" | "std.log.get_level" => Some("zz_log_get_level"),
         "log.set_format" | "std.log.set_format" => Some("zz_log_set_format"),

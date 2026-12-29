@@ -594,6 +594,38 @@ fn stdlib_import_needs_no_file() {
 }
 
 #[test]
+fn stdlib_struct_seeding_exposes_public_structs() {
+    // `import std.time` should seed public structs from time/mod.zz so
+    // `DateTime{...}` and field access work without a hardcoded seed.
+    let dir = temp_project(&[(
+        "main.zz",
+        "import std.time\nfunc main() {\n    d := DateTime{ year: 2026, month: 12, day: 29, hour: 10, min: 30, sec: 0 }\n    println(d.year)\n    println(d.month)\n}\n",
+    )]);
+    let result = load_program(&dir.join("main.zz")).unwrap();
+    assert!(no_errors(&result), "errors: {:?}", result.errors);
+    assert!(result.structs.contains_key("DateTime"));
+}
+
+#[test]
+fn stdlib_struct_seeding_preserves_privacy() {
+    // `import std.regexp` should NOT seed `Regexp` because it is declared
+    // as `struct Regexp {}` (not `pub`) in regexp/mod.zz.
+    let dir = temp_project(&[(
+        "main.zz",
+        "import std.regexp\nfunc main() {\n    r := Regexp{}\n}\n",
+    )]);
+    let result = load_program(&dir.join("main.zz")).unwrap();
+    // `Regexp` is not `pub` in regexp/mod.zz, so it must not be seeded.
+    // Construction should fail with an unknown-struct error.
+    assert!(!result.structs.contains_key("Regexp"));
+    assert!(
+        !no_errors(&result),
+        "expected Regexp{{}} to fail without pub struct seeding, errors: {:?}",
+        result.errors
+    );
+}
+
+#[test]
 fn struct_in_module_namespaced() {
     let dir = temp_project(&[
         (

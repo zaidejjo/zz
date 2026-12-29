@@ -11,8 +11,6 @@ extern "C" {
     /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_time_now_ms(_unit: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth).
-    fn zz_time_sleep_ms(ms: CValue, err: *mut c_int) -> CValue;
-    /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_time_now_nanos(_unit: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_time_now_micros(_unit: CValue, err: *mut c_int) -> CValue;
@@ -35,17 +33,17 @@ pub(crate) fn time_now_ms(
     Ok(Value::Int(cv.as_i64().unwrap_or(0)))
 }
 
-pub(crate) fn time_sleep_ms(
+pub(crate) fn time_sleep(
     _interp: &mut Interp,
     args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    let ms = match args.first() {
-        Some(Value::Int(ms)) => *ms,
+    let micros = match args.first() {
+        Some(Value::Int(micros)) => *micros,
         other => {
             return Err(EvalError::new(
                 format!(
-                    "sleep_ms expects `int`, found `{}`",
+                    "sleep expects `int`, found `{}`",
                     other
                         .map(|v| v.type_name())
                         .unwrap_or_else(|| "nothing".to_string())
@@ -55,7 +53,7 @@ pub(crate) fn time_sleep_ms(
         }
     };
     let mut err: c_int = 0;
-    let _cv = unsafe { zz_time_sleep_ms(CValue::int(ms), &mut err) };
+    let _cv = unsafe { zz_time_sleep_micros(CValue::int(micros), &mut err) };
     Ok(Value::Unit)
 }
 
@@ -96,28 +94,4 @@ pub(crate) fn time_monotonic_nanos(
         return Ok(Value::Int(0));
     }
     Ok(Value::Int(cv.as_i64().unwrap_or(0)))
-}
-
-pub(crate) fn time_sleep_micros(
-    _interp: &mut Interp,
-    args: &mut Vec<Value>,
-    _span: Span,
-) -> Result<Value, EvalError> {
-    let micros = match args.first() {
-        Some(Value::Int(micros)) => *micros,
-        other => {
-            return Err(EvalError::new(
-                format!(
-                    "sleep_micros expects `int`, found `{}`",
-                    other
-                        .map(|v| v.type_name())
-                        .unwrap_or_else(|| "nothing".to_string())
-                ),
-                Span::new(0, 0),
-            ))
-        }
-    };
-    let mut err: c_int = 0;
-    let _cv = unsafe { zz_time_sleep_micros(CValue::int(micros), &mut err) };
-    Ok(Value::Unit)
 }

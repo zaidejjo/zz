@@ -315,7 +315,6 @@ mod tests {
         "std.test.free_port",
         "std.test.tmp_dir",
         "std.time.now_ms",
-        "std.time.sleep_ms",
         "std.vec.contains",
         "std.vec.enumerate",
         "std.vec.filter",
@@ -446,7 +445,6 @@ mod tests {
             "std.env.arch",
             // std.time
             "std.time.now_ms",
-            "std.time.sleep_ms",
             // std.sys
             "std.sys.os",
             "std.sys.arch",

@@ -4,13 +4,13 @@
 import std.time
 
 func main() {
-    start := time.now_ms()
+    start := time.now_millis()
     sum := 0
     for i in 0..100000 {
         arr := [i, i + 1, i + 2]
         sum = sum + len(arr)
     }
-    end := time.now_ms()
+    end := time.now_millis()
     println("sum: " + str(sum))
     println("elapsed_ms: " + str(end - start))
     println("bench_memory_arena_done")

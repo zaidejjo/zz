@@ -7,14 +7,14 @@ hint: available modules are: str, vec, json, http, fs, path, env, math, time, en
 |
 1 | <path> features: comparison, error-case, func-call, imports, int-arith
 | ^
-error: Z0001: undefined variable `property.for_all_int`
+error: Z0031: `property.for_all_int` is deprecated
 
 --> <path>
 |
 10 | property.for_all_int(0, 100, too_big, 200, 11)
-| ^^^^^^^^^^^^^^^^^^^^ help: replace variable ``print``
+| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace with successor ``std.testing.property.for_all_int``
 
-= did you mean `print`?
+= `property.for_all_int` is deprecated; use `std.testing.property.for_all_int` instead
 
 warning: Z0038: unused import `property`
 
@@ -23,8 +23,4 @@ warning: Z0038: unused import `property`
 3 | import std.property
 | ^^^^^^^^^^^^^^^^^^^
 = remove this import or use it in the program
-
-warning: unused private function `property_falsified.too_big`, consider prefixing with `_property_falsified.too_big` or removing it
-
-= function is never called or referenced
 zz: 1 file(s) failed type-check
