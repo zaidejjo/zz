@@ -1191,7 +1191,15 @@ fn push_link_inputs(
     // resolve the C runtime's symbols. Duplicates with the flags returned
     // by `link_args_for_target` (below) are harmless.
     let os = zz_codegen_ffi::target_os(target);
-    for lib in zz_codegen_ffi::sys_link_libs(os) {
+    let abi = zz_codegen_ffi::windows_abi_for(
+        if clang.zig {
+            zz_codegen_ffi::ClangProvider::Zig
+        } else {
+            zz_codegen_ffi::ClangProvider::Clang
+        },
+        target,
+    );
+    for lib in zz_codegen_ffi::sys_link_libs(os, abi) {
         cmd.arg(*lib);
     }
     // Unified Rust native runtime: link the static library providing FFI
@@ -1200,10 +1208,19 @@ fn push_link_inputs(
     // like regex/crypto/http/process, or float Display/JSON stringify).
     // Int-only programs skip the `libzz_native_rt.a` link entirely, which
     // avoids a multi-minute `cargo build` on a cold cache.
+    let provider = if clang.zig {
+        zz_codegen_ffi::ClangProvider::Zig
+    } else {
+        zz_codegen_ffi::ClangProvider::Clang
+    };
     if zz_codegen_ffi::needs_native_runtime_link(opts) {
-        let (extra, rt_lib) =
-            zz_codegen_ffi::link_args_for_target(opts.optimize, target, &opts.native_rt_features)
-                .map_err(|e| BuildError::NativeRt { reason: e.0 })?;
+        let (extra, rt_lib) = zz_codegen_ffi::link_args_for_target(
+            provider,
+            target,
+            opts.optimize,
+            &opts.native_rt_features,
+        )
+        .map_err(|e| BuildError::NativeRt { reason: e.0 })?;
         // Pre-#303 fallback (shared libstd): sidecar the shipped shared
         // libs next to the output binary (`$ORIGIN` rpath on Unix,
         // DLL next to .exe on Windows) so it runs with no toolchain.
@@ -1836,6 +1853,7 @@ pub fn emit_c_plus_script(
     // exactly what the real build links (no phantom sqlite/curl NEEDED).
     // `--as-needed` is GNU ld/lld only: ld64 (macOS) and link.exe reject it.
     let os = zz_codegen_ffi::target_os(target);
+    let abi = zz_codegen_ffi::windows_abi_for(zz_codegen_ffi::ClangProvider::Clang, target);
     let elf_linker = matches!(
         os,
         zz_codegen_ffi::TargetOs::Linux | zz_codegen_ffi::TargetOs::Other
@@ -1845,7 +1863,7 @@ pub fn emit_c_plus_script(
     // Independent of the Rust native staticlib: link them on every AOT
     // build so int-only programs that skip `libzz_native_rt.a` still
     // resolve the C runtime's symbols.
-    for lib in zz_codegen_ffi::sys_link_libs(os) {
+    for lib in zz_codegen_ffi::sys_link_libs(os, abi) {
         syslibs.push(' ');
         syslibs.push_str(lib);
     }
@@ -1890,8 +1908,12 @@ pub fn emit_c_plus_script(
                 rt_link.push_str(&flag);
             }
         }
-        match zz_codegen_ffi::link_args_for_target(opts.optimize, target, &opts.native_rt_features)
-        {
+        match zz_codegen_ffi::link_args_for_target(
+            zz_codegen_ffi::ClangProvider::Clang,
+            target,
+            opts.optimize,
+            &opts.native_rt_features,
+        ) {
             Ok((args, _)) => {
                 for a in &args {
                     rt_link.push(' ');
@@ -2168,25 +2190,6 @@ mod tests {
             .count();
         assert!(count <= 20, "expected bounded failed-C dirs, got {count}");
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn windows_pthread_failure_hints_at_vm_mode() {
-        // A Windows target without the POSIX runtime fails on <pthread.h>;
-        // the error must name the supported path instead of just dumping
-        // the compiler header error.
-        let e = BuildError::CompileFailed {
-            stderr: "core.h:26:10: fatal error: 'pthread.h' file not found".to_string(),
-        };
-        let msg = e.to_string();
-        assert!(msg.contains("not supported on Windows"), "{msg}");
-        assert!(msg.contains("VM"), "{msg}");
-        // Unrelated compile errors stay untouched.
-        let plain = BuildError::CompileFailed {
-            stderr: "app.c:1:1: error: expected ';'".to_string(),
-        }
-        .to_string();
-        assert!(!plain.contains("hint:"), "{plain}");
     }
 
     #[test]

@@ -451,11 +451,13 @@ pub fn cache_dir() -> PathBuf {
 /// Returns `Err` if `zz.toml` exists but is unparseable — the build must
 /// not silently degrade to a key that ignores path-dep content, as that
 /// would serve stale cached artifacts (Amendment 2, Round 4).
+#[allow(clippy::too_many_arguments)]
 fn cache_key(
     source_path: &Path,
     src: &str,
     opts: &BuildOptions,
     target: Option<&str>,
+    provider: ClangProvider,
     features: &FeatureSelection,
     opt_level: OptLevel,
     source_digest: Option<[u8; 32]>,
@@ -486,7 +488,7 @@ fn cache_key(
     key.artifact_hash = artifact_hash;
     key.artifact_flags = artifact_flags;
     key.native_build_sig = native_build_sig_for(source_path);
-    key.native_rt_archive_hash = native_rt_archive_hash();
+    key.native_rt_archive_hash = native_rt_archive_hash(provider, target);
     // Feature selection changes which modules compile (#488). Default
     // selection leaves the key untouched (existing caches stay valid).
     let features_fp = features.fingerprint();
@@ -566,8 +568,8 @@ fn native_build_sig_for(source_path: &Path) -> String {
 /// invalidation. A new prebuilt archive in a release zip, or a rebuilt
 /// archive from changed sources, busts entries linked against the older
 /// archive. Empty when no archive is found (stable slug).
-fn native_rt_archive_hash() -> String {
-    if let Some(path) = zz_codegen::ffi::native_rt_archive_path() {
+fn native_rt_archive_hash(provider: ClangProvider, target: Option<&str>) -> String {
+    if let Some(path) = zz_codegen::ffi::native_rt_archive_path(provider, target) {
         if let Ok(contents) = std::fs::read(&path) {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1729,6 +1731,7 @@ pub fn build_release(
         &source,
         &opts,
         target,
+        rel.provider,
         &rel.features,
         opt_level,
         source_digest,
@@ -1889,6 +1892,7 @@ pub fn build_release(
             &source,
             &opts,
             target,
+            rel.provider,
             &rel.features,
             opt_level,
             source_digest,
@@ -2111,6 +2115,7 @@ pub fn build_release_prechecked(
         &source,
         &opts,
         target,
+        rel.provider,
         &rel.features,
         opt_level,
         source_digest,
@@ -2266,6 +2271,7 @@ pub fn build_release_prechecked(
             &source,
             &opts,
             target,
+            rel.provider,
             &rel.features,
             opt_level,
             source_digest,

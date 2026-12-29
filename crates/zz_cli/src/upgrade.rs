@@ -389,13 +389,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(e);
     }
 
-    // The runtime archive (and, in bundled toolchains, Zig's own `lib/`)
+    // The runtime archives (and, in bundled toolchains, Zig's own `lib/`)
     // must match this exact build: FFI entry points and static libstd are
     // version-locked to the compiler, so keeping an old `lib/` next to a
     // new binary is a broken install, not a stale-but-working one.
-    let rt_lib = zz_codegen::ffi::lib_file_name();
+    // On Windows both MSVC and GNU archives ship side by side in one zip;
+    // on other platforms there is just the single archive.
+    let rt_libs: Vec<&str> = if cfg!(windows) {
+        vec![
+            zz_codegen::ffi::WindowsAbi::Msvc.runtime_archive(),
+            zz_codegen::ffi::WindowsAbi::Gnu.runtime_archive(),
+        ]
+    } else {
+        vec![zz_codegen::ffi::lib_file_name()]
+    };
     let published_lib = match find_staged_dir(&pkg, "lib") {
-        Some(staged) if staged.join(rt_lib).is_file() => {
+        Some(staged) if rt_libs.iter().all(|name| staged.join(name).is_file()) => {
             if let Err(e) = publish_dir(&dir, "lib", &staged) {
                 // Undo the binary swap: never leave a new compiler beside
                 // the previous runtime.
@@ -414,9 +423,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             true
         }
-        Some(_) => {
-            // `lib/` is present but lacks the version-locked runtime
-            // archive: publishing it would pair a new compiler with the
+        Some(staged) => {
+            // `lib/` is present but lacks one of the version-locked runtime
+            // archives: publishing it would pair a new compiler with the
             // previous ABI. Fail like any other packaging defect.
             for base in ["zz", "zz-lsp"] {
                 let name = exe_name(base);
@@ -429,10 +438,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             let _ = std::fs::remove_dir_all(&tmp);
+            let missing: Vec<&str> = rt_libs
+                .iter()
+                .filter(|name| !staged.join(name).is_file())
+                .copied()
+                .collect();
             return Err(format!(
-                "release zip ships lib/ without {rt_lib}; refusing to leave the previous \
+                "release zip ships lib/ without {}; refusing to leave the previous \
                  runtime next to the new compiler (rolled back)\n\
-                 hint: this is a packaging bug — report it with the release tag"
+                 hint: this is a packaging bug — report it with the release tag",
+                missing.join(", ")
             ));
         }
         None => false,
