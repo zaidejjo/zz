@@ -129,7 +129,7 @@ func time.date_valid(y: int, m: int, d: int) -> bool {
     return d <= time.days_in_month(y, m)
 }
 
-func time.days_from_civil(y: int, m: int, d: int) -> int {
+func time.__days_from_civil(y: int, m: int, d: int) -> int {
     yy := y
     mm := m
     if mm <= 2 {
@@ -146,7 +146,7 @@ func time.days_from_civil(y: int, m: int, d: int) -> int {
     return era * 146097 + doe - 719468
 }
 
-func time.civil_from_days(z: int) -> {str: int} {
+func time.__civil_from_days(z: int) -> {str: int} {
     zz := z + 719468
     era := zz / 146097
     if zz < 0 {
@@ -210,19 +210,19 @@ func time.format_rfc3339(d: {str: int}) -> str {
 }
 
 func time.to_epoch_days(d: {str: int}) -> int {
-    return time.days_from_civil(d["year"], d["month"], d["day"])
+    return time.__days_from_civil(d["year"], d["month"], d["day"])
 }
 
 func time.from_epoch_days(z: int) -> {str: int} {
-    return time.civil_from_days(z)
+    return time.__civil_from_days(z)
 }
 
 func time.add_days(d: {str: int}, n: int) -> {str: int} {
-    base := time.days_from_civil(d["year"], d["month"], d["day"]) + n
-    r := time.civil_from_days(base)
+    base := time.__days_from_civil(d["year"], d["month"], d["day"]) + n
+    r := time.__civil_from_days(base)
     return time.make_date(r["year"], r["month"], r["day"], d["hour"], d["min"], d["sec"])
 }
 
 func time.diff_days(a: {str: int}, b: {str: int}) -> int {
-    return time.days_from_civil(a["year"], a["month"], a["day"]) - time.days_from_civil(b["year"], b["month"], b["day"])
+    return time.__days_from_civil(a["year"], a["month"], a["day"]) - time.__days_from_civil(b["year"], b["month"], b["day"])
 }
