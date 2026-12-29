@@ -5339,6 +5339,23 @@ impl Lowerer {
                 method_receiver = None;
             }
         }
+        // A method call on a value of a stdlib type whose receiver is not a
+        // namespace Ident (e.g. `"  x ".to_lower()`): resolve the method to
+        // the qualified std native (`std.str.to_lower`) so it uses the direct
+        // C twin (`zz_str_lower`) instead of the undefined `zz_fn_*` wrapper.
+        // The receiver is kept as the first argument.
+        if method_receiver.is_some() && !cname.contains('.') {
+            let recv_ns = method_receiver.as_ref().and_then(|e| match e {
+                Expr::Str { .. } => Some("str"),
+                _ => None,
+            });
+            if let Some(ns) = recv_ns {
+                let qualified = format!("std.{ns}.{cname}");
+                if native_impl(&qualified).is_some() {
+                    cname = qualified;
+                }
+            }
+        }
 
         // Gated on the real stdlib spawn: receiver-free, arity 1, resolving
         // to the `zz_spawn` runtime fn. User methods named `spawn`, named
