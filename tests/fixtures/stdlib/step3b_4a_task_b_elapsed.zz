@@ -21,13 +21,13 @@ func task_a() {
 }
 
 func task_b() {
-    start := std.time.now_ms()
+    start := std.time.now_millis()
     n := 0
     while n < 1000 {
         hits = hits + 1
         n = n + 1
     }
-    elapsed := std.time.now_ms() - start
+    elapsed := std.time.now_millis() - start
     println("B_elapsed_ms={elapsed}")
     if elapsed >= 100 {
         println("FAIL: task B blocked by state lock (elapsed={elapsed} ms)")
@@ -37,8 +37,12 @@ func task_b() {
 }
 
 func main() -> Result<int, str> {
-    ha := task.spawn(|_| { task_a() })
-    hb := task.spawn(|_| { task_b() })
+    ha := task.spawn(|_| {
+        task_a()
+    })
+    hb := task.spawn(|_| {
+        task_b()
+    })
     task.join(ha)
     task.join(hb)
     return .ok(0)

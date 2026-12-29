@@ -2964,6 +2964,8 @@ pub fn build() -> HashMap<String, FuncSig> {
 
     // std.time
     m.insert("std.time.now_ms".into(), sig(vec![], Type::Int));
+    m.insert("std.time.now_millis".into(), sig(vec![], Type::Int));
+    m.insert("std.time.now_secs".into(), sig(vec![], Type::Int));
     m.insert(
         "std.time.sleep_ms".into(),
         sig(vec![("ms", Type::Int)], Type::Unit),

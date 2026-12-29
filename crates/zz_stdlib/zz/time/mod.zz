@@ -55,6 +55,14 @@ func time.to_nanos(d: int) -> int {
     return d * 1000
 }
 
+func time.now_millis() -> int {
+    return time.now_nanos() / 1000000
+}
+
+func time.now_secs() -> int {
+    return time.now_nanos() / 1000000000
+}
+
 func time.sleep(d: int) {
     time.sleep_micros(d)
 }

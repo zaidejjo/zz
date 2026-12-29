@@ -11,4 +11,7 @@ func main() {
     println(d.min)
     println(d.sec)
     println("datetime_struct_ok")
+    println(time.now_millis())
+    println(time.now_secs())
+    println("datetime_now_ok")
 }

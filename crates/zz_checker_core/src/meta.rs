@@ -742,6 +742,24 @@ fn build_meta() -> HashMap<String, StdMeta> {
         meta(
             Some("time"),
             Some("returns the current time in milliseconds"),
+            Some("now_millis"),
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.now_millis".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the current time in milliseconds"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.now_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("returns the current time in seconds"),
             None,
             None,
         ),
