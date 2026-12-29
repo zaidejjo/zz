@@ -1103,6 +1103,7 @@ e2e_success_test!(
 e2e_success_test!(e2e_stdlib_env_full, "stdlib", "env_full.zz");
 e2e_success_test!(e2e_stdlib_env_test, "stdlib", "env_test.zz");
 e2e_success_test!(e2e_stdlib_time_test, "stdlib", "time_test.zz");
+e2e_success_test!(e2e_stdlib_time_datetime, "stdlib", "time_datetime_test.zz");
 e2e_success_test!(e2e_stdlib_math_extended, "stdlib", "math_extended_test.zz");
 e2e_success_test!(e2e_stdlib_json_test, "stdlib", "json_test.zz");
 e2e_success_test!(e2e_stdlib_encoding_test, "stdlib", "encoding_test.zz");

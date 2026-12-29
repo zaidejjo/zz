@@ -10,6 +10,15 @@ import std.str
 import std.time
 import std.vec
 
+pub struct DateTime {
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    min: int,
+    sec: int,
+}
+
 //
 // Durations are plain `int` microseconds (struct methods do not lower
 // in AOT yet), converted with the `time.to_*` family:

@@ -1683,6 +1683,27 @@ impl Loader {
                         // No symbol copy: just claim the namespace.
                     }
                     self.register_std_ns(&ns, &module, path, &source);
+                    // Register the `DateTime` struct from the embedded
+                    // `time/mod.zz` so `import std.time` makes
+                    // `DateTime{...}` and field access available. Full
+                    // stdlib imports don't load the .zz source as a dep,
+                    // so the struct must be seeded like funcs/natives.
+                    if module == "time" {
+                        self.structs.insert(
+                            "DateTime".to_string(),
+                            StructSig {
+                                generics: Vec::new(),
+                                fields: vec![
+                                    ("year".to_string(), Type::Int),
+                                    ("month".to_string(), Type::Int),
+                                    ("day".to_string(), Type::Int),
+                                    ("hour".to_string(), Type::Int),
+                                    ("min".to_string(), Type::Int),
+                                    ("sec".to_string(), Type::Int),
+                                ],
+                            },
+                        );
+                    }
                     self.stdlib_aliases.push((module.clone(), ns.clone()));
                     self.stdlib_modules.insert(module.clone());
                 }
