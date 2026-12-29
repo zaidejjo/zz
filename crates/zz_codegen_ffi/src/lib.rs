@@ -622,6 +622,13 @@ pub fn windows_abi_for(provider: ClangProvider, target: Option<&str>) -> Option<
     Some(WindowsAbi::for_provider(provider).unwrap_or(WindowsAbi::Msvc))
 }
 
+/// Shipped per-ABI Rust std rlib subdirectory under `lib/` for a provider +
+/// target. Mirrors [`TargetSpec::shipped_rlib_subdir`]: `Some("rust-msvc")`
+/// for MSVC, `Some("rust-gnu")` for GNU, `None` for non-Windows.
+pub fn shipped_rlib_subdir(provider: ClangProvider, target: Option<&str>) -> Option<&'static str> {
+    windows_abi_for(provider, target).map(WindowsAbi::rust_rlib_dir)
+}
+
 /// True when `name` is a Rust std static archive.
 ///
 /// Unix and GNU Windows ship `libstd-<hash>.rlib`; the MSVC toolchain
@@ -1604,8 +1611,8 @@ pub fn link_args_for_target(
     // (`error: no such file`), so the archive goes in by absolute path.
     if os == TargetOs::Windows {
         // `zz_native_rt.lib` (the `staticlib` crate-type) provides
-        // `zz_float_format_raw`; rustc's std/alloc/core rlibs in the same
-        // libdir provide everything else the std objects reference
+        // `zz_float_format_raw`; rustc's std/alloc/core rlibs provide
+        // everything else the std objects reference
         // (`__rust_alloc`, `alloc::*`, `core::panicking`, ...). Linking only
         // `libstd-*.rlib` leaves those undefined on Windows, so link the full
         // rustc rlib set, plus the CRT/Win32 import libs the std objects
@@ -1619,12 +1626,32 @@ pub fn link_args_for_target(
                 .iter()
                 .map(|s| s.to_string()),
         );
+        // Prefer shipped per-ABI rlibs (release zip: lib/rust-msvc/ or
+        // lib/rust-gnu/ next to the archive) so installs never need rustc.
+        // Fall back to the rustc target libdir (dev checkout with rustc),
+        // then to a flat lib/ layout for backwards compatibility.
+        if let Some(subdir) = shipped_rlib_subdir(provider, target) {
+            let shipped_dir = libdir.join(subdir);
+            if let Ok(rlibs) = rust_std_rlibs(&shipped_dir) {
+                base.extend(rlibs);
+                return Ok((base, lib));
+            }
+        }
         if let Ok(rustc_dir) = rustc_libdir_for_target(target) {
             if let Ok(rlibs) = rust_std_rlibs(&rustc_dir) {
                 base.extend(rlibs);
+                return Ok((base, lib));
             }
         }
-        return Ok((base, lib));
+        // Flat lib/ layout (pre-3.2 releases, or rustc libdir copied in).
+        if let Ok(rlibs) = rust_std_rlibs(&libdir) {
+            base.extend(rlibs);
+            return Ok((base, lib));
+        }
+        return Err(FfiError(format!(
+            "no std-*.rlib for Windows ABI {:?}; native FFI link needs the static libstd",
+            abi.unwrap_or(WindowsAbi::Msvc)
+        )));
     }
 
     // Unix/macOS linking: -L and -l flags.

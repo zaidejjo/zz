@@ -131,21 +131,39 @@ jobs:
             {
               "linux": [
                 {"name": "linux-x86_64", "runner": "ubuntu-24.04", "native": true,
-                 "tier": "pr", "timeout": 30, "clang_pin": "", "docker_smoke": true},
+                 "tier": "pr", "timeout": 30, "clang_pin": "", "docker_smoke": true,
+                 "provider": "clang"},
+                {"name": "linux-x86_64", "runner": "ubuntu-24.04", "native": true,
+                 "tier": "full", "timeout": 30, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"},
                 {"name": "linux-aarch64", "runner": "ubuntu-24.04-arm", "native": true,
-                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false}
+                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"}
               ],
               "macos": [
                 {"name": "macos-aarch64", "runner": "macos-26", "native": true,
-                 "tier": "pr", "timeout": 45, "clang_pin": "", "docker_smoke": false},
+                 "tier": "pr", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"},
+                {"name": "macos-aarch64", "runner": "macos-26", "native": true,
+                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"},
                 {"name": "macos-x86_64", "runner": "macos-26-intel", "native": true,
-                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false}
+                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"}
               ],
               "windows": [
                 {"name": "windows-x86_64", "runner": "windows-2025", "native": true,
-                 "tier": "pr", "timeout": 60, "clang_pin": "", "docker_smoke": false},
+                 "tier": "pr", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"},
+                {"name": "windows-x86_64", "runner": "windows-2025", "native": true,
+                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"},
                 {"name": "windows-aarch64", "runner": "windows-11-arm", "native": true,
-                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false}
+                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"},
+                {"name": "windows-aarch64", "runner": "windows-11-arm", "native": true,
+                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"}
               ]
             }
         run: |

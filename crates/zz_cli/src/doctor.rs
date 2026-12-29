@@ -128,37 +128,126 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
 
+    // 2b. Provider / target / ABI resolution (Phase 3: explicit provider→
+    // triple→ABI mapping). Reports which provider would be selected, the
+    // effective target triple, the Windows ABI, and whether the bundled or
+    // system toolchain would be used.
+    let host_triple = zz_codegen::host_triple();
+    let provider_detected = zz_codegen::detect_clang_with(zz_codegen::ClangProvider::Any);
+    let (provider_name, provider_zig, provider_path) = match &provider_detected {
+        Some(c) => (c.label, c.zig, c.path.display().to_string()),
+        None => ("none", false, "<not found>".to_string()),
+    };
+    let resolved =
+        zz_codegen::ffi::resolve_target(zz_codegen::ClangProvider::Any, None, &host_triple);
+    match &resolved {
+        Ok(spec) => {
+            let abi_str = spec
+                .windows_abi
+                .map(|a| a.label().to_string())
+                .unwrap_or_else(|| "-".to_string());
+            checks.push(pass(
+                "Provider + target",
+                format!(
+                    "provider={provider_name} target={} abi={} compiler_target={}",
+                    spec.triple,
+                    abi_str,
+                    spec.compiler_target.as_deref().unwrap_or("<host native>")
+                ),
+            ));
+            // Bundled Zig availability (ships in release zips, preferred on Windows).
+            if let Some(bundled) = zz_codegen::compile::bundled_zig_path() {
+                let bver = std::process::Command::new(&bundled)
+                    .arg("version")
+                    .output()
+                    .ok()
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                checks.push(pass(
+                    "Bundled Zig",
+                    format!("{} at {}", bver, bundled.display()),
+                ));
+            } else {
+                checks.push(pass(
+                    "Bundled Zig",
+                    "none (not a release zip layout)".to_string(),
+                ));
+            }
+            // System Clang availability.
+            if provider_detected.is_some() && !provider_zig {
+                checks.push(pass(
+                    "System Clang",
+                    format!("{} at {}", provider_name, provider_path),
+                ));
+            } else {
+                // Check clang separately even if zig won detection.
+                let has_clang = std::process::Command::new("clang")
+                    .arg("--version")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if has_clang {
+                    checks.push(pass("System Clang", "clang found on PATH".to_string()));
+                } else {
+                    checks.push(fail(
+                        "System Clang",
+                        "clang not found on PATH".to_string(),
+                        "install clang 18+ or use bundled Zig (`--cc zig`)",
+                    ));
+                }
+            }
+        }
+        Err(e) => {
+            checks.push(fail(
+                "Provider + target",
+                format!("target resolution failed: {e}"),
+                "check `--cc` and `--target` flags, or install a C toolchain",
+            ));
+        }
+    }
+
     // 3. Native runtime (AOT linking for `zz build` / `zz run --native`).
     // Check both debug and release profiles — AOT defaults to release, but
     // dev checkouts may only have debug built. Report per-profile status.
-    let mut rt_sources: Vec<(bool, RtSource, PathBuf, &'static str)> = Vec::new();
+    // On Windows, check both MSVC and GNU ABI archives (both ship in one
+    // release zip).
+    let providers: Vec<(zz_codegen::ClangProvider, Option<&str>, &'static str)> = if cfg!(windows) {
+        vec![
+            (zz_codegen::ClangProvider::Clang, None, "MSVC"),
+            (zz_codegen::ClangProvider::Zig, None, "GNU"),
+        ]
+    } else {
+        vec![(zz_codegen::ClangProvider::Any, None, "-")]
+    };
+    let mut rt_sources: Vec<(bool, RtSource, PathBuf, &'static str, &'static str)> = Vec::new();
     for release in [false, true] {
-        match ffi::native_rt_resolution(
-            ffi::ClangProvider::Any,
-            None,
-            release,
-            &["all".to_string()],
-        ) {
-            Ok((lib, source, strategy)) => {
-                rt_sources.push((release, source, lib, strategy));
-            }
-            Err(e) => {
-                let profile = if release { "release" } else { "debug" };
-                checks.push(fail(
-                    "Native runtime",
-                    format!("cannot locate native runtime archive ({profile}): {}", e.0),
-                    "set ZZ_NATIVE_RT_DIR or build from a source checkout",
-                ));
+        for (provider, target, abi_label) in &providers {
+            match ffi::native_rt_resolution(*provider, *target, release, &["all".to_string()]) {
+                Ok((lib, source, strategy)) => {
+                    rt_sources.push((release, source, lib, strategy, abi_label));
+                }
+                Err(e) => {
+                    let profile = if release { "release" } else { "debug" };
+                    checks.push(fail(
+                        "Native runtime",
+                        format!(
+                            "cannot locate native runtime archive ({profile}, {abi_label} ABI): {}",
+                            e.0
+                        ),
+                        "set ZZ_NATIVE_RT_DIR or build from a source checkout",
+                    ));
+                }
             }
         }
     }
     let rt_source = rt_sources
         .iter()
-        .find(|(_, source, _, _)| *source == RtSource::Prebuilt)
+        .find(|(_, source, _, _, _)| *source == RtSource::Prebuilt)
         .or_else(|| rt_sources.first())
-        .map(|(_, source, _, _)| *source);
+        .map(|(_, source, _, _, _)| *source);
 
-    for (release, source, lib, strategy) in &rt_sources {
+    for (release, source, lib, strategy, abi_label) in &rt_sources {
         let kind = match source {
             RtSource::Cargo => "cargo-built",
             RtSource::Cached => "cached",
@@ -168,7 +257,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         checks.push(pass(
             "Native runtime",
             format!(
-                "native runtime ({profile}): {kind} {} ({})",
+                "native runtime ({profile}, {abi_label} ABI): {kind} {} ({})",
                 lib.display(),
                 strategy
             ),

@@ -429,6 +429,21 @@ pub fn detect_clang_with(provider: ClangProvider) -> Option<Clang> {
     if zz_paths::paths::env_var_os("ZZ_TEST_HIDE_CLANG").is_some() {
         return None;
     }
+    // `ZZ_CC_FORCE=zig` / `ZZ_CC_FORCE=clang` forces a provider for CI
+    // provider lanes. Only applies when no explicit `--cc` was given
+    // (provider == Any), so explicit `--cc` choices always win.
+    let provider = if provider == ClangProvider::Any {
+        match std::env::var_os("ZZ_CC_FORCE")
+            .map(|v| v.to_string_lossy().trim().to_string())
+            .as_deref()
+        {
+            Some("zig") => ClangProvider::Zig,
+            Some("clang") => ClangProvider::Clang,
+            _ => ClangProvider::Any,
+        }
+    } else {
+        provider
+    };
     let allow_clang = matches!(provider, ClangProvider::Any | ClangProvider::Clang);
     let allow_zig = matches!(provider, ClangProvider::Any | ClangProvider::Zig);
     // Pinned version wins when present (`ZZ_CLANG_VERSION=19` probes

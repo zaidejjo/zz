@@ -38,6 +38,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Force the C provider for provider lanes: `clang` (system clang/MSVC)
+  # or `zig` (bundled Zig). Only applies when no explicit `--cc` was given.
+  ZZ_CC_FORCE: ${{ matrix.provider }}
 
 jobs:
   test:
