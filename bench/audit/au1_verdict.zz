@@ -2,8 +2,8 @@
 // off to waiter T3, which re-suspends. If the inline run's verdict=1 leaks
 // into T2's run, the trampoline drops T2's completion and try_join never
 // fires. Expected: verdict_ok. Buggy: verdict_stale (hang-free detector).
-import std.task
 import std.chan
+import std.task
 import std.time
 
 func main() {
@@ -18,7 +18,7 @@ func main() {
         y = std.chan.recv(chB)
         x + y
     })
-    time.sleep_ms(300)
+    time.sleep(time.millis(300))
     h2 := task.spawn(|_| {
         w := 0
         w = std.chan.recv(chZ)

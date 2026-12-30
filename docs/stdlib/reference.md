@@ -1,10 +1,11 @@
 # Stdlib reference — generated
 
-Exhaustive signature index: **711 entries across 44 groups**.
+Exhaustive signature index: **674 entries across 46 groups**.
 Generated from compiled `FuncSig` data (`crates/zz_stdlib/src/funcs.rs`
 via `dump_sigs`) — do not hand-edit. Regenerate with
 `python3 scripts/gen-stdlib-ref.py`. Semantics: per-module guides linked below.
-A `= …` param has a default and may be omitted. Bare names (`print`, `assert_eq`) need no import; `std.*` names need their module import.
+A `= …` param has a default and may be omitted. Bare names (`print`,
+`assert_eq`, `map`) need no import; `std.*` names need their module import.
 
 ## `args` — 14 entries ([guide](args.md))
 
@@ -31,32 +32,25 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 |---|---|
 | `ArgsParser.new` | `new() -> args` |
 
-## `builtins` — 39 entries ([guide](overview.md))
+## `builtins` — 22 entries ([guide](overview.md))
 
 | Function | Signature |
 |---|---|
+| `__zz_fail_raw` | `__zz_fail_raw(msg: str) -> unit` |
+| `__zz_io_format` | `__zz_io_format<T>(v: T) -> str` |
+| `__zz_io_print_args` | `__zz_io_print_args<T>(arr: [T], sep: str, newline: bool) -> unit` |
+| `__zz_io_print_one` | `__zz_io_print_one<T>(v: T) -> unit` |
+| `__zz_io_println_one` | `__zz_io_println_one<T>(v: T) -> unit` |
+| `__zz_io_stdin_read_line` | `__zz_io_stdin_read_line<T>() -> Result<str, str>` |
+| `__zz_io_stdout_flush` | `__zz_io_stdout_flush<T>() -> unit` |
+| `__zz_io_stdout_write` | `__zz_io_stdout_write<T>(s: str) -> unit` |
+| `__zz_time_sleep_micros` | `__zz_time_sleep_micros(us: int) -> unit` |
 | `assert` | `assert(cond: bool) -> unit` |
-| `assert_approx_eq` | `assert_approx_eq(left: float, right: float, epsilon: float) -> unit` |
-| `assert_contains` | `assert_contains(hay: str, needle: str) -> unit` |
-| `assert_ends_with` | `assert_ends_with(s: str, suffix: str) -> unit` |
-| `assert_eq` | `assert_eq<T>(left: T, right: T) -> unit` |
-| `assert_gt` | `assert_gt<T,U>(left: T, right: U) -> unit` |
-| `assert_is_err` | `assert_is_err<T,E>(val: Result<T, E>) -> unit` |
-| `assert_is_none` | `assert_is_none<T>(val: Option<T>) -> unit` |
-| `assert_is_ok` | `assert_is_ok<T,E>(val: Result<T, E>) -> unit` |
-| `assert_is_some` | `assert_is_some<T>(val: Option<T>) -> unit` |
-| `assert_len` | `assert_len<T>(val: T, n: int) -> unit` |
-| `assert_lt` | `assert_lt<T,U>(left: T, right: U) -> unit` |
-| `assert_ne` | `assert_ne<T>(left: T, right: T) -> unit` |
-| `assert_snapshot` | `assert_snapshot(actual: str, name: str) -> unit` |
-| `assert_starts_with` | `assert_starts_with(s: str, prefix: str) -> unit` |
-| `black_box` | `black_box<T>(val: T) -> T` |
 | `clone` | `clone<T>(v: T) -> T` |
 | `dbg` | `dbg<T>(v: T) -> T` |
 | `fail` | `fail(msg: str) -> unit` |
-| `filter` | `filter<T>(arr: [T] | T.., f: func(T) -> bool) -> [T]` |
-| `float` | `float<T>(v: T) -> float` |
-| `input` | `input<T>(prompt: str) -> str` |
+| `float` | `float<T>(v: T) -> Option<float>` |
+| `input` | `input(prompt: str) -> str` |
 | `int` | `int<T>(v: T) -> Option<int>` |
 | `len` | `len<T>(v: T) -> int` |
 | `print` | `print<T>(v: T) -> unit` |
@@ -64,10 +58,8 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `range` | `range(start: int, stop: int, step: int) -> int..` |
 | `str` | `str<T>(v: T) -> str` |
 | `typeof` | `typeof<T>(v: T) -> str` |
-| `upgrade` | `upgrade<T>(v: T) -> T` |
-| `weak` | `weak<T>(v: T) -> T` |
 
-## `bytes` — 9 entries ([guide](bytes.md))
+## `bytes` — 8 entries ([guide](bytes.md))
 
 | Function | Signature |
 |---|---|
@@ -75,7 +67,6 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.bytes.extend` | `extend(b: [int], vs: [int]) -> [int]` |
 | `std.bytes.finish` | `finish(vs: [int]) -> Result<bytes, str>` |
 | `std.bytes.from_ints` | `from_ints(vs: [int]) -> [int]` |
-| `std.bytes.len` | `len(v: bytes) -> int` |
 | `std.bytes.len_of` | `len_of(vs: [int]) -> int` |
 | `std.bytes.push_byte` | `push_byte(b: [int], v: int) -> [int]` |
 | `std.bytes.to_ints` | `to_ints(b: bytes) -> [int]` |
@@ -90,31 +81,25 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.cell.new` | `new<T>(v: T) -> cell` |
 | `std.cell.set` | `set<T>(c: cell, v: T) -> Result<bool, str>` |
 
-## `chan` — 5 entries ([guide](chan.md))
+## `chan` — 7 entries ([guide](chan.md))
 
 | Function | Signature |
 |---|---|
+| `std.chan.close` | `close<T>(ch: chan) -> unit` |
 | `std.chan.recv` | `recv<T>(ch: chan) -> T` |
 | `std.chan.recv_batch` | `recv_batch<T>(ch: chan, n: int) -> [T]` |
 | `std.chan.send` | `send<T>(ch: chan, v: T) -> unit` |
 | `std.chan.send_batch` | `send_batch<T>(ch: chan, arr: [T]) -> unit` |
 | `std.chan.try_recv` | `try_recv<T>(ch: chan) -> Option<T>` |
+| `std.chan.try_send` | `try_send<T>(ch: chan, v: T) -> unit` |
 
-## `colors` — 51 entries ([guide](colors.md))
+## `colors` — 31 entries ([guide](colors.md))
 
 | Function | Signature |
 |---|---|
 | `std.colors.bg_256` | `bg_256(s: str, n: int) -> str` |
 | `std.colors.bg_black` | `bg_black(s: str) -> str` |
 | `std.colors.bg_blue` | `bg_blue(s: str) -> str` |
-| `std.colors.bg_bright_black` | `bg_bright_black(s: str) -> str` |
-| `std.colors.bg_bright_blue` | `bg_bright_blue(s: str) -> str` |
-| `std.colors.bg_bright_cyan` | `bg_bright_cyan(s: str) -> str` |
-| `std.colors.bg_bright_green` | `bg_bright_green(s: str) -> str` |
-| `std.colors.bg_bright_magenta` | `bg_bright_magenta(s: str) -> str` |
-| `std.colors.bg_bright_red` | `bg_bright_red(s: str) -> str` |
-| `std.colors.bg_bright_white` | `bg_bright_white(s: str) -> str` |
-| `std.colors.bg_bright_yellow` | `bg_bright_yellow(s: str) -> str` |
 | `std.colors.bg_cyan` | `bg_cyan(s: str) -> str` |
 | `std.colors.bg_green` | `bg_green(s: str) -> str` |
 | `std.colors.bg_magenta` | `bg_magenta(s: str) -> str` |
@@ -126,26 +111,14 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.colors.blink` | `blink(s: str) -> str` |
 | `std.colors.blue` | `blue(s: str) -> str` |
 | `std.colors.bold` | `bold(s: str) -> str` |
-| `std.colors.bright_black` | `bright_black(s: str) -> str` |
-| `std.colors.bright_blue` | `bright_blue(s: str) -> str` |
-| `std.colors.bright_cyan` | `bright_cyan(s: str) -> str` |
-| `std.colors.bright_green` | `bright_green(s: str) -> str` |
-| `std.colors.bright_magenta` | `bright_magenta(s: str) -> str` |
-| `std.colors.bright_red` | `bright_red(s: str) -> str` |
-| `std.colors.bright_white` | `bright_white(s: str) -> str` |
-| `std.colors.bright_yellow` | `bright_yellow(s: str) -> str` |
 | `std.colors.clamp255` | `clamp255(v: int) -> int` |
 | `std.colors.color256` | `color256(s: str, n: int) -> str` |
-| `std.colors.cyan` | `cyan(s: str) -> str` |
 | `std.colors.dim` | `dim(s: str) -> str` |
 | `std.colors.green` | `green(s: str) -> str` |
 | `std.colors.hex` | `hex(s: str, code: str) -> str` |
-| `std.colors.hex3` | `hex3(s: str, digits: [str]) -> str` |
-| `std.colors.hex6` | `hex6(s: str, digits: [str]) -> str` |
 | `std.colors.hex_byte` | `hex_byte(hi: str, lo: str) -> int` |
 | `std.colors.hex_val` | `hex_val(c: str) -> int` |
 | `std.colors.italic` | `italic(s: str) -> str` |
-| `std.colors.magenta` | `magenta(s: str) -> str` |
 | `std.colors.red` | `red(s: str) -> str` |
 | `std.colors.reset` | `reset(s: str) -> str` |
 | `std.colors.reverse` | `reverse(s: str) -> str` |
@@ -200,6 +173,16 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.csv.to_json` | `to_json(rows: [[str]]) -> json` |
 | `std.csv.validate` | `validate(src: str) -> bool` |
 
+## `datetime` — 5 entries ([guide](overview.md))
+
+| Function | Signature |
+|---|---|
+| `DateTime.add_days` | `add_days(d: DateTime, n: int) -> DateTime` |
+| `DateTime.diff_days` | `diff_days(a: DateTime, b: DateTime) -> int` |
+| `DateTime.format_rfc3339` | `format_rfc3339(d: DateTime) -> str` |
+| `DateTime.to_epoch_days` | `to_epoch_days(d: DateTime) -> int` |
+| `DateTime.to_map` | `to_map(d: DateTime) -> {str: int}` |
+
 ## `dec` — 14 entries ([guide](dec.md))
 
 | Function | Signature |
@@ -218,6 +201,24 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.dec.sub` | `sub(a: str, b: str) -> str` |
 | `std.dec.to_scaled` | `to_scaled(s: str, scale: int) -> int` |
 | `std.dec.trim_zeros` | `trim_zeros(s: str) -> str` |
+
+## `duration` — 13 entries ([guide](overview.md))
+
+| Function | Signature |
+|---|---|
+| `Duration.abs` | `abs(d: Duration) -> Duration` |
+| `Duration.add` | `add(d: Duration, o: Duration) -> Duration` |
+| `Duration.as_micros` | `as_micros(d: Duration) -> int` |
+| `Duration.as_millis` | `as_millis(d: Duration) -> int` |
+| `Duration.as_nanos` | `as_nanos(d: Duration) -> int` |
+| `Duration.as_secs` | `as_secs(d: Duration) -> int` |
+| `Duration.cmp` | `cmp(d: Duration, o: Duration) -> int` |
+| `Duration.div` | `div(d: Duration, n: int) -> Duration` |
+| `Duration.is_negative` | `is_negative(d: Duration) -> bool` |
+| `Duration.is_zero` | `is_zero(d: Duration) -> bool` |
+| `Duration.mul` | `mul(d: Duration, n: int) -> Duration` |
+| `Duration.sub` | `sub(d: Duration, o: Duration) -> Duration` |
+| `Duration.to_str` | `to_str(d: Duration) -> str` |
 
 ## `encoding` — 7 entries ([guide](encoding.md))
 
@@ -354,6 +355,15 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.http.text` | `text(res: http.response) -> str` |
 | `std.http.with_headers` | `with_headers(res: http.response, extra: {str: str}) -> http.response` |
 
+## `instant` — 4 entries ([guide](overview.md))
+
+| Function | Signature |
+|---|---|
+| `Instant.add` | `add(i: Instant, d: Duration) -> Instant` |
+| `Instant.elapsed` | `elapsed(i: Instant) -> Duration` |
+| `Instant.remaining` | `remaining(i: Instant) -> Duration` |
+| `Instant.sub` | `sub(i: Instant, earlier: Instant) -> Duration` |
+
 ## `json` — 28 entries ([guide](json.md))
 
 | Function | Signature |
@@ -382,7 +392,7 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.json.parse_or_null` | `parse_or_null(s: str) -> json` |
 | `std.json.path_exists` | `path_exists(j: json, path: str) -> bool` |
 | `std.json.path_get_or` | `path_get_or(j: json, path: str, default: json) -> json` |
-| `std.json.pretty` | `pretty(j: json) -> str` |
+| `std.json.pretty` | `pretty<T>(j: T) -> str` |
 | `std.json.stringify` | `stringify<T>(v: T) -> Result<str, str>` |
 | `std.json.type` | `type(j: json) -> str` |
 | `std.json.validate` | `validate(s: str) -> bool` |
@@ -403,24 +413,20 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.log.trace` | `trace(msg: str) -> unit` |
 | `std.log.warn` | `warn(msg: str) -> unit` |
 
-## `map` — 12 entries ([guide](map.md))
+## `map` — 8 entries ([guide](map.md))
 
 | Function | Signature |
 |---|---|
 | `std.map.get_or` | `get_or(d: {str: int}, key: str, default: int) -> int` |
-| `std.map.get_str` | `get_str(d: {str: str}, key: str, default: str) -> str` |
 | `std.map.has` | `has(d: {str: int}, key: str) -> bool` |
 | `std.map.is_empty` | `is_empty(d: {str: int}) -> bool` |
 | `std.map.keys` | `keys(d: {str: int}) -> [str]` |
-| `std.map.keys_str` | `keys_str(d: {str: str}) -> [str]` |
 | `std.map.len` | `len(d: {str: int}) -> int` |
 | `std.map.merge` | `merge(a: {str: int}, b: {str: int}) -> {str: int}` |
-| `std.map.merge_str` | `merge_str(a: {str: str}, b: {str: str}) -> {str: str}` |
 | `std.map.remove` | `remove(d: {str: int}, key: str) -> {str: int}` |
-| `std.map.values` | `values(d: {str: int}) -> [int]` |
-| `std.map.values_str` | `values_str(d: {str: str}) -> [str]` |
+| `std.map.values` | `values(d: {str: int}) -> [str]` |
 
-## `math` — 73 entries ([guide](math.md))
+## `math` — 71 entries ([guide](math.md))
 
 | Function | Signature |
 |---|---|
@@ -451,13 +457,14 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.math.asin` | `asin<T>(x: T) -> float` |
 | `std.math.atan` | `atan<T>(x: T) -> float` |
 | `std.math.ceil` | `ceil(v: float) -> int` |
-| `std.math.clamp` | `clamp<T>(val: T, min: T, max: T) -> float` |
+| `std.math.clamp` | `clamp<T>(val: T, min: T, max: T) -> T` |
 | `std.math.cos` | `cos<T>(x: T) -> float` |
 | `std.math.cos_deg` | `cos_deg<T>(x: T) -> float` |
-| `std.math.count` | `count(arr: [int], target: int) -> int` |
+| `std.math.count` | `count<T>(arr: [T], target: T) -> int` |
 | `std.math.dot_product` | `dot_product(v1: [float], v2: [float]) -> Result<float, str>` |
 | `std.math.exp` | `exp<T>(x: T) -> float` |
 | `std.math.factorial` | `factorial(n: int) -> Result<int, str>` |
+| `std.math.factorial_f` | `factorial_f(n: int) -> float` |
 | `std.math.floor` | `floor(v: float) -> int` |
 | `std.math.gcd` | `gcd(a: int, b: int) -> int` |
 | `std.math.hypot` | `hypot<T>(x: T, y: T) -> float` |
@@ -473,15 +480,13 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.math.matrix_mul` | `matrix_mul(m1: [[float]], m2: [[float]]) -> Result<[[float]], str>` |
 | `std.math.max` | `max<T>(a: T, b: T) -> T` |
 | `std.math.max_arr` | `max_arr<T>(arr: [T]) -> Option<T>` |
-| `std.math.mean` | `mean(list: [float]) -> Result<float, str>` |
 | `std.math.mean_f` | `mean_f(arr: [float]) -> Result<float, str>` |
 | `std.math.median` | `median(list: [float]) -> Result<float, str>` |
 | `std.math.median_f` | `median_f(arr: [float]) -> Result<float, str>` |
 | `std.math.min` | `min<T>(a: T, b: T) -> T` |
 | `std.math.min_arr` | `min_arr<T>(arr: [T]) -> Option<T>` |
 | `std.math.pow` | `pow<T>(base: T, exp: T) -> float` |
-| `std.math.product` | `product(arr: [int]) -> int` |
-| `std.math.product_f` | `product_f(arr: [float]) -> float` |
+| `std.math.product` | `product<T>(arr: [T]) -> Option<T>` |
 | `std.math.rand_range` | `rand_range<T>(min: T, max: T) -> float` |
 | `std.math.random` | `random() -> float` |
 | `std.math.root` | `root<T>(x: T, n: T) -> float` |
@@ -490,8 +495,7 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.math.sin` | `sin<T>(x: T) -> float` |
 | `std.math.sin_deg` | `sin_deg<T>(x: T) -> float` |
 | `std.math.sqrt` | `sqrt<T>(v: T) -> float` |
-| `std.math.sum` | `sum(arr: [int]) -> int` |
-| `std.math.sum_f` | `sum_f(arr: [float]) -> float` |
+| `std.math.sum` | `sum<T>(arr: [T]) -> Option<T>` |
 | `std.math.tan` | `tan<T>(x: T) -> float` |
 | `std.math.tan_deg` | `tan_deg<T>(x: T) -> float` |
 | `std.math.to_degrees` | `to_degrees<T>(rad: T) -> float` |
@@ -589,25 +593,6 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.process.spawn_pty` | `spawn_pty(cmd: str, argv: [str], slave_fd: int) -> Result<int, str>` |
 | `std.process.wait` | `wait(child: process) -> Result<[int | str | str], str>` |
 
-## `property` — 14 entries ([guide](property.md))
-
-| Function | Signature |
-|---|---|
-| `std.property.alpha_char` | `alpha_char(seed: int, i: int) -> str` |
-| `std.property.alpha_str` | `alpha_str(seed: int, i: int, len: int) -> str` |
-| `std.property.boolean` | `boolean(seed: int, i: int) -> bool` |
-| `std.property.check` | `check<T>(gen: func(int, int) -> T, shrink: func(T) -> [T], prop: func(T) -> bool, iters: int, seed: int) -> unit` |
-| `std.property.for_all_int` | `for_all_int(lo: int, hi: int, prop: func(int) -> bool, iters: int, seed: int) -> unit` |
-| `std.property.int_in` | `int_in(seed: int, i: int, lo: int, hi: int) -> int` |
-| `std.property.norm_state` | `norm_state(s: int) -> int` |
-| `std.property.pick` | `pick(seed: int, i: int, n: int) -> int` |
-| `std.property.seed` | `seed(n: int) -> int` |
-| `std.property.shrink_int` | `shrink_int(v: int) -> [int]` |
-| `std.property.shrink_str` | `shrink_str(s: str) -> [str]` |
-| `std.property.shrink_value` | `shrink_value<T>(prop: func(T) -> bool, shrink: func(T) -> [T], v: T) -> T` |
-| `std.property.step` | `step(state: int) -> int` |
-| `std.property.stream` | `stream(seed: int, i: int) -> int` |
-
 ## `pty` — 8 entries ([guide](overview.md))
 
 | Function | Signature |
@@ -641,23 +626,18 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `result.unwrap` | `unwrap<T,E>(res: Result<T, E>) -> T` |
 | `result.unwrap_or` | `unwrap_or<T,E>(res: Result<T, E>, default: T) -> T` |
 
-## `set` — 13 entries ([guide](set.md))
+## `set` — 8 entries ([guide](set.md))
 
 | Function | Signature |
 |---|---|
 | `std.set.diff` | `diff(a: [str], b: [str]) -> [str]` |
 | `std.set.has` | `has(s: [str], x: str) -> bool` |
-| `std.set.has_int` | `has_int(s: [int], x: int) -> bool` |
 | `std.set.insert` | `insert(s: [str], x: str) -> [str]` |
-| `std.set.insert_int` | `insert_int(s: [int], x: int) -> [int]` |
 | `std.set.intersect` | `intersect(a: [str], b: [str]) -> [str]` |
-| `std.set.intersect_int` | `intersect_int(a: [int], b: [int]) -> [int]` |
 | `std.set.is_empty` | `is_empty(s: [str]) -> bool` |
 | `std.set.len` | `len(s: [str]) -> int` |
 | `std.set.remove` | `remove(s: [str], x: str) -> [str]` |
-| `std.set.remove_int` | `remove_int(s: [int], x: int) -> [int]` |
 | `std.set.union` | `union(a: [str], b: [str]) -> [str]` |
-| `std.set.union_int` | `union_int(a: [int], b: [int]) -> [int]` |
 
 ## `signal` — 4 entries ([guide](overview.md))
 
@@ -699,7 +679,7 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 |---|---|
 | `std.chan` | `chan() -> chan` |
 
-## `str` — 36 entries ([guide](str.md))
+## `str` — 35 entries ([guide](str.md))
 
 | Function | Signature |
 |---|---|
@@ -718,7 +698,6 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.str.find_in` | `find_in(s: str, sub: str, start: int, end: int) -> int` |
 | `std.str.finish` | `finish(b: [str]) -> str` |
 | `std.str.is_empty` | `is_empty(s: str) -> bool` |
-| `std.str.join` | `join(items: [str], sep: str) -> str` |
 | `std.str.join_parts` | `join_parts(parts: [str], sep: str) -> str` |
 | `std.str.length` | `length(s: str) -> int` |
 | `std.str.ord` | `ord(ch: str) -> int` |
@@ -771,12 +750,11 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.term.poll` | `poll(ms: int) -> Result<bool, str>` |
 | `std.term.read_key` | `read_key() -> Result<int, str>` |
 
-## `test` — 20 entries ([guide](test.md))
+## `test` — 17 entries ([guide](test.md))
 
 | Function | Signature |
 |---|---|
-| `std.test.assert` | `assert(cond: bool) -> unit` |
-| `std.test.assert_approx_eq` | `assert_approx_eq(left: float, right: float, epsilon: float) -> unit` |
+| `std.test.assert_approx_eq` | `assert_approx_eq<T,U,V>(left: T, right: U, epsilon: V) -> unit` |
 | `std.test.assert_contains` | `assert_contains(hay: str, needle: str) -> unit` |
 | `std.test.assert_ends_with` | `assert_ends_with(s: str, suffix: str) -> unit` |
 | `std.test.assert_eq` | `assert_eq<T>(left: T, right: T) -> unit` |
@@ -791,42 +769,56 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.test.assert_snapshot` | `assert_snapshot(actual: str, name: str) -> unit` |
 | `std.test.assert_starts_with` | `assert_starts_with(s: str, prefix: str) -> unit` |
 | `std.test.black_box` | `black_box<T>(val: T) -> T` |
-| `std.test.fail` | `fail(msg: str) -> unit` |
 | `std.test.free_port` | `free_port() -> Result<int, str>` |
 | `std.test.tmp_dir` | `tmp_dir(prefix: str) -> Result<str, str>` |
 
-## `time` — 28 entries ([guide](time.md))
+## `testing` — 14 entries ([guide](overview.md))
 
 | Function | Signature |
 |---|---|
-| `std.time.add_days` | `add_days(d: {str: int}, n: int) -> {str: int}` |
-| `std.time.civil_from_days` | `civil_from_days(z: int) -> {str: int}` |
+| `std.testing.property.alpha_char` | `alpha_char(seed: int, i: int) -> str` |
+| `std.testing.property.alpha_str` | `alpha_str(seed: int, i: int, len: int) -> str` |
+| `std.testing.property.boolean` | `boolean(seed: int, i: int) -> bool` |
+| `std.testing.property.check` | `check<T>(gen: func(int, int) -> T, shrink: func(T) -> [T], prop: func(T) -> bool, iters: int, seed: int) -> unit` |
+| `std.testing.property.for_all_int` | `for_all_int(lo: int, hi: int, prop: func(int) -> bool, iters: int, seed: int) -> unit` |
+| `std.testing.property.int_in` | `int_in(seed: int, i: int, lo: int, hi: int) -> int` |
+| `std.testing.property.norm_state` | `norm_state(s: int) -> int` |
+| `std.testing.property.pick` | `pick(seed: int, i: int, n: int) -> int` |
+| `std.testing.property.seed` | `seed(n: int) -> int` |
+| `std.testing.property.shrink_int` | `shrink_int(v: int) -> [int]` |
+| `std.testing.property.shrink_str` | `shrink_str(s: str) -> [str]` |
+| `std.testing.property.shrink_value` | `shrink_value<T>(prop: func(T) -> bool, shrink: func(T) -> [T], v: T) -> T` |
+| `std.testing.property.step` | `step(state: int) -> int` |
+| `std.testing.property.stream` | `stream(seed: int, i: int) -> int` |
+
+## `time` — 24 entries ([guide](time.md))
+
+| Function | Signature |
+|---|---|
+| `std.time.add_secs` | `add_secs(d: DateTime, n: int) -> DateTime` |
 | `std.time.date_valid` | `date_valid(y: int, m: int, d: int) -> bool` |
-| `std.time.days_from_civil` | `days_from_civil(y: int, m: int, d: int) -> int` |
 | `std.time.days_in_month` | `days_in_month(y: int, m: int) -> int` |
-| `std.time.diff_days` | `diff_days(a: {str: int}, b: {str: int}) -> int` |
-| `std.time.epoch_fallback` | `epoch_fallback() -> {str: int}` |
-| `std.time.format_rfc3339` | `format_rfc3339(d: {str: int}) -> str` |
-| `std.time.from_epoch_days` | `from_epoch_days(z: int) -> {str: int}` |
+| `std.time.diff_secs` | `diff_secs(a: DateTime, b: DateTime) -> int` |
+| `std.time.from_unix_secs` | `from_unix_secs(s: int) -> DateTime` |
+| `std.time.instant` | `instant() -> Instant` |
 | `std.time.is_leap` | `is_leap(y: int) -> bool` |
-| `std.time.make_date` | `make_date(y: int, mo: int, d: int, h: int, mi: int, se: int) -> {str: int}` |
 | `std.time.monotonic_nanos` | `monotonic_nanos() -> int` |
 | `std.time.now_micros` | `now_micros() -> int` |
+| `std.time.now_millis` | `now_millis() -> int` |
 | `std.time.now_ms` | `now_ms() -> int` |
 | `std.time.now_nanos` | `now_nanos() -> int` |
-| `std.time.pad2` | `pad2(n: int) -> str` |
-| `std.time.parse_rfc3339` | `parse_rfc3339(s: str) -> {str: int}` |
-| `std.time.sleep_micros` | `sleep_micros(micros: int) -> unit` |
-| `std.time.sleep_ms` | `sleep_ms(ms: int) -> unit` |
-| `std.time.to_epoch_days` | `to_epoch_days(d: {str: int}) -> int` |
-| `time.micros` | `micros(us: int) -> int` |
-| `time.millis` | `millis(ms: int) -> int` |
-| `time.secs` | `secs(s: int) -> int` |
-| `time.sleep` | `sleep(d: int) -> unit` |
-| `time.to_micros` | `to_micros(d: int) -> int` |
-| `time.to_millis` | `to_millis(d: int) -> int` |
-| `time.to_nanos` | `to_nanos(d: int) -> int` |
-| `time.to_secs` | `to_secs(d: int) -> int` |
+| `std.time.now_secs` | `now_secs() -> int` |
+| `std.time.now_utc` | `now_utc() -> DateTime` |
+| `std.time.since` | `since(d: DateTime) -> Duration` |
+| `std.time.sleep` | `sleep(d: Duration) -> unit` |
+| `std.time.to_unix_secs` | `to_unix_secs(d: DateTime) -> int` |
+| `std.time.until` | `until(d: DateTime) -> Duration` |
+| `time.hours` | `hours(n: int) -> Duration` |
+| `time.micros` | `micros(n: int) -> Duration` |
+| `time.millis` | `millis(n: int) -> Duration` |
+| `time.minutes` | `minutes(n: int) -> Duration` |
+| `time.nanos` | `nanos(n: int) -> Duration` |
+| `time.secs` | `secs(n: int) -> Duration` |
 
 ## `tls` — 14 entries ([guide](overview.md))
 
@@ -887,13 +879,14 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.uuid.v4` | `v4() -> str` |
 | `std.uuid.v7` | `v7() -> str` |
 
-## `vec` — 24 entries ([guide](vec.md))
+## `vec` — 27 entries ([guide](vec.md))
 
 | Function | Signature |
 |---|---|
 | `std.vec.concat` | `concat(a: [int], b: [int]) -> [int]` |
 | `std.vec.contains` | `contains<T>(v: [T], x: T) -> bool` |
-| `std.vec.enumerate` | `enumerate<T>(v: [T]) -> [(int, T)]` |
+| `std.vec.enumerate` | `enumerate<T>(arr: [T]) -> [(int, T)]` |
+| `std.vec.filter` | `filter<T>(arr: [T] | T.., f: func(T) -> bool) -> [T]` |
 | `std.vec.flatten` | `flatten(arr: [[int]]) -> [int]` |
 | `std.vec.fold` | `fold(arr: [int], init: int) -> int` |
 | `std.vec.index_of` | `index_of(arr: [int], target: int) -> int` |
@@ -901,6 +894,7 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.vec.join` | `join<T>(v: [T], sep: str) -> str` |
 | `std.vec.last_index_of` | `last_index_of(arr: [int], target: int) -> int` |
 | `std.vec.len` | `len<T>(v: [T]) -> int` |
+| `std.vec.map` | `map<T,U>(arr: [T] | T.., f: func(T) -> U) -> [U]` |
 | `std.vec.max_val` | `max_val<T>(arr: [T]) -> Option<T>` |
 | `std.vec.min_val` | `min_val<T>(arr: [T]) -> Option<T>` |
 | `std.vec.pop` | `pop<T>(v: [T]) -> [T]` |
@@ -915,5 +909,6 @@ A `= …` param has a default and may be omitted. Bare names (`print`, `assert_e
 | `std.vec.sort_key` | `sort_key<T,U>(v: [T], key: func(T) -> U) -> [T]` |
 | `std.vec.sum` | `sum(arr: [int]) -> int` |
 | `std.vec.sum_f` | `sum_f(arr: [float]) -> float` |
+| `std.vec.zip` | `zip<T,U>(a: [T], b: [U]) -> [(T, U)]` |
 
 Top-level built-ins live under `builtins` above. Method aliases (`File.open`, `Regexp.is_match`) dispatch on receivers — see [Built-ins](builtins.md) and [Regexp](regexp.md).

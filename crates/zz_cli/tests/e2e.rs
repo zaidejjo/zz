@@ -1108,6 +1108,7 @@ e2e_success_test!(
 e2e_success_test!(e2e_stdlib_env_full, "stdlib", "env_full.zz");
 e2e_success_test!(e2e_stdlib_env_test, "stdlib", "env_test.zz");
 e2e_success_test!(e2e_stdlib_time_test, "stdlib", "time_test.zz");
+e2e_success_test!(e2e_stdlib_time_datetime, "stdlib", "time_datetime_test.zz");
 e2e_success_test!(e2e_stdlib_math_extended, "stdlib", "math_extended_test.zz");
 e2e_success_test!(e2e_stdlib_json_test, "stdlib", "json_test.zz");
 e2e_success_test!(e2e_stdlib_encoding_test, "stdlib", "encoding_test.zz");
@@ -1118,6 +1119,7 @@ e2e_success_test!(
 );
 e2e_success_test!(e2e_stdlib_str_find_test, "stdlib", "str_find_test.zz");
 e2e_success_test!(e2e_stdlib_str_bytes_test, "stdlib", "str_bytes_test.zz");
+e2e_success_test!(e2e_stdlib_bytes_len, "stdlib", "bytes_len_test.zz");
 e2e_success_test!(e2e_stdlib_str_ord_chr_test, "stdlib", "str_ord_chr_test.zz");
 e2e_success_test!(
     e2e_stdlib_str_classify_test,
@@ -1602,6 +1604,7 @@ e2e_success_test!(e2e_stdlib_sqlz_sqlite, "stdlib", "sqlz_sqlite.zz");
 e2e_success_test!(e2e_stdlib_link_gates_test, "stdlib", "link_gates_test.zz");
 e2e_success_test!(e2e_stdlib_sqlz_transaction, "stdlib", "sqlz_transaction.zz");
 e2e_success_test!(e2e_stdlib_colors_demo, "stdlib", "colors_demo.zz");
+e2e_success_test!(e2e_stdlib_colors_dedup, "stdlib", "colors_dedup_test.zz");
 e2e_success_test!(e2e_stdlib_colors_styles, "stdlib", "colors_styles.zz");
 e2e_success_test!(
     e2e_stdlib_nested_assign_test,
@@ -1654,6 +1657,7 @@ e2e_error_test!(
 );
 
 e2e_error_test!(e2e_err_type_mismatch, "type_mismatch.zz");
+e2e_error_test!(e2e_err_time_sleep_int, "time_sleep_int.zz");
 e2e_error_test!(e2e_err_alias_cycle, "alias_cycle.zz");
 e2e_error_test!(e2e_err_alias_dup, "alias_dup.zz");
 e2e_error_test!(e2e_err_alias_arity, "alias_arity.zz");
@@ -1796,6 +1800,10 @@ e2e_error_test!(
 e2e_error_test!(
     e2e_err_suggest_unimported_member,
     "suggest_unimported_member.zz"
+);
+e2e_error_test!(
+    e2e_err_colors_bare_without_import,
+    "colors_bare_without_import.zz"
 );
 e2e_error_test!(e2e_err_suggest_type_typo, "suggest_type_typo.zz");
 e2e_error_test!(

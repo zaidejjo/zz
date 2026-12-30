@@ -58,7 +58,7 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "str" => Some("zz_str_cast"),
         // vec methods — canonical `std.vec.*` spellings only.
         "std.vec.len" => Some("zz_vec_len"),
-        "std.bytes.len" => Some("zz_len"),
+        // NOTE: `std.bytes.len` removed — builtin `len(b)` covers bytes.
         "std.vec.push" => Some("zz_vec_push"),
         "std.vec.pop" => Some("zz_vec_pop"),
         "std.vec.remove" => Some("zz_vec_remove"),
@@ -123,10 +123,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "math.log10" | "std.math.log10" => Some("zz_math_log10"),
         "math.exp" | "std.math.exp" => Some("zz_math_exp"),
         "math.sqrt" | "std.math.sqrt" => Some("zz_math_sqrt"),
-        // math.pow is wired to the zz_math_pow libm twin (math.c) for the
-        // AOT fast-path; VM calls the same libm, keeping VM and native
-        // bit-identical (~1 ulp acceptance, no concrete repro).
-        "math.pow" | "std.math.pow" => Some("zz_math_pow"),
         // math.abs is generic <T: Num + Ord> — returns int for int input,
         "math.floor" | "std.math.floor" => Some("zz_math_floor"),
         "math.ceil" | "std.math.ceil" => Some("zz_math_ceil"),
@@ -245,7 +241,6 @@ pub fn native_impl(name: &str) -> Option<&'static str> {
         "std.encoding.hex_decode" => Some("zz_encoding_hex_decode"),
         // time
         "std.time.now_ms" => Some("zz_time_now_ms"),
-        "std.time.sleep_ms" => Some("zz_time_sleep_ms"),
         // net tcp
         // net tcp — canonical spellings only.
         "std.net.tcp_connect" => Some("zz_tcp_connect"),

@@ -92,7 +92,6 @@ mod tests {
         "result.unwrap",
         "result.unwrap_or",
         "std.bytes.finish",
-        "std.bytes.len",
         "std.bytes.to_ints",
         "std.bytes.to_str",
         "std.cell.drop",
@@ -242,7 +241,6 @@ mod tests {
         "std.math.floor",
         "std.math.log",
         "std.math.log10",
-        "std.math.pow",
         "std.math.sin",
         "std.math.sqrt",
         "std.math.tan",
@@ -317,7 +315,6 @@ mod tests {
         "std.test.free_port",
         "std.test.tmp_dir",
         "std.time.now_ms",
-        "std.time.sleep_ms",
         "std.vec.contains",
         "std.vec.enumerate",
         "std.vec.filter",
@@ -448,7 +445,6 @@ mod tests {
             "std.env.arch",
             // std.time
             "std.time.now_ms",
-            "std.time.sleep_ms",
             // std.sys
             "std.sys.os",
             "std.sys.arch",

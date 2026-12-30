@@ -1,8 +1,8 @@
 // features: elvis, if-else, imports, locals, nondeterministic, print, std-fs, std-log, std-str, std-time, string-literal
 // E2E: std.log — levels, filtering, file sink, JSON format, spans
-import std.log
 import std.env
 import std.fs
+import std.log
 import std.process(pid)
 import std.str
 import std.time
@@ -62,7 +62,7 @@ println("json_msg: {str.contains(jbody, jmsg)}")
 
 // ── spans measure elapsed microseconds ──
 sp := log.span_begin("work")
-time.sleep_micros(20000)
+time.sleep(time.micros(20000))
 us := sp.end()
 println("span_us: {us >= 20000}")
 println("span_sane: {us < 20000000000}")

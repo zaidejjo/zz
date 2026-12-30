@@ -56,7 +56,7 @@ func main() -> Result<int, str> {
             }
         }
     })
-    time.sleep_ms(200)
+    time.sleep(time.millis(200))
     c := net.unix_connect(sock, 5000)?
     println("connect_ok")
     c.write("hello\n")?

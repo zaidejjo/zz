@@ -14,7 +14,8 @@ func main() -> Result<int, str> {
     ch := std.chan()
     ha := task.spawn(|_| {
         while s < 10 {
-            _ = std.chan.recv(ch)  // cooperative yield; lock not held
+            _ = std.chan.recv(ch) // cooperative yield; lock not held
+            
         }
         println("A_done s={s}")
     })
@@ -23,8 +24,10 @@ func main() -> Result<int, str> {
         while n < 200 {
             s = s + 1
             n = n + 1
-            std.chan.send(ch, 1)  // wake A to re-check s
-            std.time.sleep_ms(5)  // B's own pacing sleep (outside A's body)
+            std.chan.send(ch, 1)
+            // wake A to re-check s
+            std.time.sleep(time.millis(5)) // B's own pacing sleep (outside A's body)
+            
         }
         println("B_done n={n}")
     })

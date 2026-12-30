@@ -4,10 +4,10 @@
 import std.env
 import std.http
 import std.net
+import std.process(pid)
 import std.str
 import std.task
 import std.time
-import std.process(pid)
 
 func main() -> Result<int, str> {
     s := http.server()
@@ -30,7 +30,6 @@ func main() -> Result<int, str> {
     task.spawn(|_| {
         http.listen(s, port)
     })
-
     // wait for bind (retry: spawn scheduling is async)
     tries := 0
     stream := net.tcp_connect(addr, 200)
@@ -38,7 +37,7 @@ func main() -> Result<int, str> {
         match stream {
             .ok(_) => break
             .err(_) => {
-                time.sleep_ms(100)
+                time.sleep(time.millis(100))
                 stream = net.tcp_connect(addr, 200)
                 tries = tries + 1
             }
@@ -47,7 +46,6 @@ func main() -> Result<int, str> {
     c := stream?
     c.set_read_timeout(5000)?
     println("connected")
-
     // req 1: keep-alive GET /ping
     c.write("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")?
     st1 := c.read_line()?
@@ -66,7 +64,6 @@ func main() -> Result<int, str> {
     b1 := c.read_bytes(4)?
     assert(b1.len() == 4)
     println("req1_ok")
-
     // req 2: same connection, param route
     c.write("GET /users/7 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")?
     st2 := c.read_line()?
@@ -80,7 +77,6 @@ func main() -> Result<int, str> {
     b2 := c.read_bytes(6)?
     assert(b2.len() == 6)
     println("req2_ok")
-
     // req 3: wrong method -> 405 + Allow (framing intact, conn reusable)
     c.write("POST /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")?
     st3 := c.read_line()?
@@ -106,7 +102,6 @@ func main() -> Result<int, str> {
     }
     assert(got.len() == 18)
     println("req3_ok")
-
     // req 4: close -> server must drop the socket after responding
     c.write("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
     st4 := c.read_line()?
@@ -123,7 +118,6 @@ func main() -> Result<int, str> {
         .ok(_) => println("ERROR: conn should be closed")
         .err(_) => println("close_ok")
     }
-
     println("http_keepalive_p1_ok")
     return .ok(0)
 }

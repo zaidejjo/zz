@@ -367,6 +367,7 @@ fn encode_op(v: &mut Vec<u8>, op: &Op) {
     match op {
         Op::PushConst(id) => put_u32(v, id.0),
         Op::PopN(n) => put_u16(v, *n),
+        Op::IsType { ty } => put_u16(v, *ty),
         Op::LoadVar(id) | Op::DefineVar(id) | Op::StoreVar(id) | Op::TakeVar(id) => {
             put_u32(v, id.0);
         }
@@ -1322,6 +1323,7 @@ fn decode_op(r: &mut Reader) -> Result<Op, IrError> {
         74 => Ok(Op::Swap),
         2 => Ok(Op::PopN(r.u16()?)),
         3 => Ok(Op::Truthy),
+        112 => Ok(Op::IsType { ty: r.u16()? }),
         4 => Ok(Op::LoadVar(StrId(r.u32()?))),
         5 => Ok(Op::LoadPath(str_ids(r)?)),
         6 => Ok(Op::DefineVar(StrId(r.u32()?))),

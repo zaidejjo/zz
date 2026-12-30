@@ -1,11 +1,11 @@
 //! `std.time` high-resolution extension for the unified native runtime.
 //!
 //! One implementation serves both engines: the VM calls the safe API
-//! ([`now_nanos`], [`now_micros`], [`monotonic_nanos`], [`sleep_micros`])
+//! ([`now_nanos`], [`now_micros`], [`monotonic_nanos`], [`sleep`])
 //! through thin `zz_stdlib` adapters, while AOT binaries call the
 //! `extern "C"` `zz_time_*` functions (same `zz_value` convention).
-//! The pre-existing `now_ms`/`sleep_ms` stay where they are (working
-//! code is not churned); everything new is unified from birth.
+//! The pre-existing `now_ms` stays where it is (working code is not
+//! churned); everything new is unified from birth.
 //!
 //! Clocks:
 //! - `now_*`: system clock (UNIX epoch). Subject to NTP adjustments —

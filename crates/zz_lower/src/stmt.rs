@@ -733,11 +733,37 @@ impl Lowerer {
                 // The Assign path handles this at stmt.rs:1075; Decl needs it too.
                 if effective_ctype.starts_with("zz_struct_") && !val_is_unboxed {
                     if let Some(sname) = self.unmangled_struct_name(effective_ctype) {
-                        let cid = names.enter_with_type(&name.name, effective_ctype);
-                        out.push_str(&format!("    {effective_ctype} {cid};\n"));
+                        let (raw, cell): (String, Option<(String, String, usize)>) = if self
+                            .green_active()
+                        {
+                            let captured = names.capture_set.contains(&name.name);
+                            let (ptr, deref, n) = self.green_cell(
+                                names,
+                                effective_ctype,
+                                captured,
+                                out,
+                                Some("_green_arena"),
+                            );
+                            (deref.clone(), Some((ptr, deref, n)))
+                        } else if names.capture_set.contains(&name.name) {
+                            let n = names.bump_counter();
+                            let ptr = format!("_cell{n}");
+                            let deref = NameCtx::owner_deref(&ptr);
+                            out.push_str(&format!(
+                                    "    {effective_ctype} *{ptr} = ({effective_ctype}*)malloc(sizeof({effective_ctype}));\n"
+                                ));
+                            (deref.clone(), Some((ptr, deref, n)))
+                        } else {
+                            let cid = names.enter_with_type(&name.name, effective_ctype);
+                            out.push_str(&format!("    {effective_ctype} {cid};\n"));
+                            (cid, None)
+                        };
                         let tmp = names.fresh("_unbox");
                         out.push_str(&format!("    zz_value {tmp} = {val};\n"));
-                        self.emit_unbox_struct(&sname, &tmp, &cid, names, out);
+                        self.emit_unbox_struct(&sname, &tmp, &raw, names, out);
+                        if let Some((ptr, deref, n)) = cell {
+                            names.enter_cell(&name.name, &ptr, &deref, effective_ctype, n);
+                        }
                         return;
                     }
                 }

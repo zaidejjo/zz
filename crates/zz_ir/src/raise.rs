@@ -313,6 +313,7 @@ impl<'a> Raiser<'a> {
                 span: VmSpan::default(),
             }),
             Op::Truthy => Ok(VmOp::Truthy),
+            Op::IsType { ty } => Ok(VmOp::IsType { ty: *ty }),
             Op::LoadVar(id) => Ok(VmOp::LoadVar(self.str(*id)?, VmSpan::default())),
             Op::LoadPath(parts) => Ok(VmOp::LoadPath(
                 parts

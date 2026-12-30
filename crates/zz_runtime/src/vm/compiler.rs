@@ -14,7 +14,12 @@ use zz_frontend::span::Span;
 
 use super::capture::*;
 use super::chunk::Chunk;
-use super::op::{Op, TakeHome};
+use super::op::{
+    Op, TakeHome, IS_ARRAY, IS_BOOL, IS_BYTES, IS_CHAN, IS_DB, IS_DICT, IS_FLAT_ARRAY, IS_FLOAT,
+    IS_FUNC, IS_HTTP_REQUEST, IS_HTTP_SERVER, IS_INT, IS_JSON, IS_NATIVE, IS_OBJECT, IS_OPAQUE,
+    IS_OPTION, IS_RANGE, IS_RESPONSE, IS_RESULT, IS_STR, IS_TASK_JOIN, IS_TCP_LISTENER,
+    IS_TCP_STREAM, IS_TUPLE, IS_UNIT, IS_WEAK,
+};
 use crate::value::{FlatKind, Value};
 
 // Counter for [`zz_checker::lookup_std`] calls made from the VM compiler.
@@ -959,6 +964,7 @@ impl Compiler {
             Op::Rot3 => 0,
             Op::Swap => 0,
             Op::Truthy => 0,
+            Op::IsType { .. } => 0,
             Op::LoadVar(..) | Op::LoadPath(..) | Op::LoadSlot(_) => 1,
             Op::TakeSlot(_) | Op::TakeVar(..) => 1,
             Op::DefineVar(_) => 0,
@@ -6423,10 +6429,12 @@ impl Compiler {
                 self.patch_jump(j2);
             }
             Expr::Block(b) => self.compile_block(b),
-            Expr::Is { .. } => {
-                // Flow-sensitive `is` narrowing is a checker concern; the
-                // bytecode VM does not yet lower runtime `is` tests.
-                unimplemented!("`expr is T` is not yet lowered to bytecode");
+            Expr::Is { expr, ty, .. } => {
+                // Runtime type test: push the value, then replace it with a
+                // bool indicating whether its tag matches `ty`.
+                self.compile_expr(expr);
+                let discriminant = is_ty_discriminant(&ty.kind);
+                self.emit(Op::IsType { ty: discriminant });
             }
             Expr::Fmt { parts, .. } => {
                 // sqlz context: when this Fmt is the SQL arg of
@@ -6883,5 +6891,43 @@ impl Compiler {
                 });
             }
         }
+    }
+}
+
+/// Map a `TyKind` to the `Op::IsType` discriminant used by the VM runtime
+/// and the C tag check in the AOT lowerer. Must stay in sync with the
+/// `IS_*` constants in `runtime.rs`.
+fn is_ty_discriminant(kind: &TyKind) -> u16 {
+    match kind {
+        TyKind::Int => IS_INT,
+        TyKind::Float => IS_FLOAT,
+        TyKind::Bool => IS_BOOL,
+        TyKind::Str => IS_STR,
+        TyKind::Unit => IS_UNIT,
+        TyKind::Array(_) => IS_ARRAY,
+        TyKind::Dict(_, _) => IS_DICT,
+        TyKind::Func(_, _) => IS_FUNC,
+        TyKind::Option(_) => IS_OPTION,
+        TyKind::Result(_, _) => IS_RESULT,
+        TyKind::Tuple(_) => IS_TUPLE,
+        // Named types that have a dedicated Value variant / zz_tag.
+        TyKind::Named(name, ..) if name == "Range" => IS_RANGE,
+        TyKind::Named(name, ..) if name == "Bytes" => IS_BYTES,
+        TyKind::Named(name, ..) if name == "Json" => IS_JSON,
+        TyKind::Named(name, ..) if name == "Object" => IS_OBJECT,
+        TyKind::Named(name, ..) if name == "Chan" => IS_CHAN,
+        TyKind::Named(name, ..) if name == "TaskJoin" => IS_TASK_JOIN,
+        TyKind::Named(name, ..) if name == "Weak" => IS_WEAK,
+        TyKind::Named(name, ..) if name == "Native" => IS_NATIVE,
+        TyKind::Named(name, ..) if name == "TcpStream" => IS_TCP_STREAM,
+        TyKind::Named(name, ..) if name == "TcpListener" => IS_TCP_LISTENER,
+        TyKind::Named(name, ..) if name == "Db" => IS_DB,
+        TyKind::Named(name, ..) if name == "HttpServer" => IS_HTTP_SERVER,
+        TyKind::Named(name, ..) if name == "HttpRequest" => IS_HTTP_REQUEST,
+        TyKind::Named(name, ..) if name == "Response" => IS_RESPONSE,
+        TyKind::Named(name, ..) if name == "FlatArray" => IS_FLAT_ARRAY,
+        TyKind::Named(name, ..) if name == "Opaque" => IS_OPAQUE,
+        // Everything else (Void, Ptr, Union, unknown Named): no runtime tag.
+        _ => IS_OBJECT,
     }
 }

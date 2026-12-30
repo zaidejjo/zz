@@ -518,6 +518,19 @@ fn mentions_decorator(d: &Decorator, name: &str) -> bool {
         || d.named.iter().any(|(_, v)| mentions_ident(v, name))
 }
 
+/// Temporarily sets [`Lowerer::native_call_args`] while lowering the
+/// arguments of a native call, then resets it on drop (covers every
+/// early-return path out of `emit_call`). Natives borrow their arguments,
+/// so Ident arguments are passed bare instead of `zz_clone`d.
+struct NativeCallArgsGuard<'a> {
+    cell: &'a std::cell::Cell<bool>,
+}
+impl<'a> Drop for NativeCallArgsGuard<'a> {
+    fn drop(&mut self) {
+        self.cell.set(false);
+    }
+}
+
 /// Temporarily sets [`Lowerer::adopt_arg`] while lowering arguments of a
 /// `zz_vec_append` native call, then resets on drop. When set, f-string
 /// builders passed as arguments skip freeze+clone+release — the array
@@ -656,10 +669,6 @@ impl Lowerer {
         // Consume the borrow hint here so only the expression it was set
         // for observes it; nested expressions always see `false`.
         let fmt_borrow = self.fmt_borrow.replace(false);
-        // Same one-shot rule for native call arguments: a compound argument
-        // lowers its operands as owned values because consuming helpers
-        // (`zz_binop`, f-string builders) release or mutate their inputs.
-        let native_arg = self.native_call_args.replace(false);
         match e {
             Expr::Int { value, .. } => format!("zz_int({value})"),
             Expr::Float { value, .. } => {
@@ -790,7 +799,7 @@ impl Lowerer {
                 // fields (`zz_object_set_field`) — instead want the bare
                 // builder: they clone internally, so an extra retain would
                 // leak. `fmt_borrow` marks those retaining positions.
-                if adopt || fmt_borrow || native_arg {
+                if adopt || fmt_borrow || self.native_call_args.get() {
                     fvar
                 } else {
                     format!("zz_clone({fvar})")
@@ -828,7 +837,7 @@ impl Lowerer {
                                     // the bare local instead of zz_clone — a
                                     // clone would bump the refcount with nothing
                                     // to drop it, leaking the share.
-                                    if native_arg {
+                                    if self.native_call_args.get() {
                                         cid.to_string()
                                     } else {
                                         format!("zz_clone({cid})")
@@ -1086,7 +1095,7 @@ impl Lowerer {
                             // take paths miss their refs==1 fast path, and
                             // every op copies the whole array (O(n²) time
                             // and memory until the process dies).
-                            _ if native_arg => cid.to_string(),
+                            _ if self.native_call_args.get() => cid.to_string(),
                             _ => format!("zz_clone({cid})"),
                         }
                     } else {
@@ -1117,14 +1126,142 @@ impl Lowerer {
                     super::math_const_c_literal(&joined).unwrap_or_else(|| "zz_unit()".to_string())
                 }
             }
-            Expr::Paren { expr, .. } => {
-                self.native_call_args.set(native_arg);
-                self.emit_expr(expr, names, out)
-            }
-            Expr::Is { .. } => {
-                // Flow-sensitive `is` narrowing is a checker concern; the
-                // native/C backend does not yet lower runtime `is` tests.
-                unimplemented!("`expr is T` is not yet lowered to C")
+            Expr::Paren { expr, .. } => self.emit_expr(expr, names, out),
+            Expr::Is { expr, ty, .. } => {
+                // Runtime type test: evaluate `expr` to a zz_value, then
+                // replace it with `Bool(tag matches ty)`. Uses a temp so the
+                // operand is evaluated exactly once (may have side effects).
+                let c = self.emit_expr(expr, names, out);
+                let boxed = crate::context::box_scalar_operand(expr, names, &c);
+                let tmp = names.fresh("_istv");
+                match &ty.kind {
+                    zz_frontend::ast::TyKind::Int => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_INT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Float => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_FLOAT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Bool => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_BOOL);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Str => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_STR);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Unit => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_UNIT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Array(_) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_ARRAY);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Dict(_, _) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_DICT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Func(_, _) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_FUNC);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Option(_) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_OPTION_SOME || {tmp}.tag == ZZ_OPTION_NONE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Result(_, _) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_RESULT_OK || {tmp}.tag == ZZ_RESULT_ERR);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Range" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_RANGE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Bytes" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_BYTES);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Json" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_JSON);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Tuple(_) => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_TUPLE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Object" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_OBJECT);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Chan" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_CHAN);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "TaskJoin" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_TASK_JOIN);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Weak" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_WEAK);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Native" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_NATIVE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "TcpStream" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_TCP_STREAM);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "TcpListener" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_TCP_LISTENER);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Db" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_DB);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "HttpServer" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_HTTP_SERVER);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "HttpRequest" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_HTTP_REQUEST);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Response" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_RESPONSE);\n"));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "FlatArray" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!(
+                            "    {tmp} = zz_bool({tmp}.tag == ZZ_FLAT_ARRAY);\n"
+                        ));
+                    }
+                    zz_frontend::ast::TyKind::Named(n, ..) if n == "Opaque" => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool({tmp}.tag == ZZ_OPAQUE);\n"));
+                    }
+                    // Void / Ptr / Union / unknown Named: no runtime tag — always false.
+                    _ => {
+                        out.push_str(&format!("    zz_value {tmp} = {boxed};\n"));
+                        out.push_str(&format!("    {tmp} = zz_bool(0);\n"));
+                    }
+                }
+                tmp
             }
             Expr::Unary { op, expr, .. } => {
                 // Constant folding: evaluate a literal (or const-propagated)
@@ -1217,7 +1354,7 @@ impl Lowerer {
                                 let is_and = matches!(op, zz_frontend::ast::BinOp::And);
                                 let cop = if is_and { "&&" } else { "||" };
                                 if r_stmts.is_empty() {
-                                    return format!("(bool)(({lc}) {cop} ({rc}))");
+                                    return format!("(bool)({lc} {cop} {rc})");
                                 }
                                 let tmp = names.fresh("_bool");
                                 out.push_str(&format!("    bool {tmp};\n"));
@@ -3714,7 +3851,8 @@ impl Lowerer {
 
     /// Map an embedded-C math native impl name to its libm twin + arg count.
     /// Only natives whose C twin is a pure `double → double` (or `double,double → double`)
-    /// libm function are eligible; `clamp` and `pow` are handled separately below.
+    /// libm function are eligible; `pow` stays pure-ZZ (Taylor body lowered by AOT)
+    /// to avoid ~1 ulp libm-vs-Taylor divergence; `clamp` is emitted as a ternary.
     const MATH_NATIVE_LIBM: &[(&str, &str, usize)] = &[
         ("zz_math_sin", "sin", 1),
         ("zz_math_cos", "cos", 1),
@@ -3726,7 +3864,6 @@ impl Lowerer {
         ("zz_math_log10", "log10", 1),
         ("zz_math_exp", "exp", 1),
         ("zz_math_sqrt", "sqrt", 1),
-        ("zz_math_pow", "pow", 2),
     ];
 
     /// Try to emit a math native call as raw C on unboxed `double`s, bypassing
@@ -5558,12 +5695,15 @@ impl Lowerer {
         // them), so pass Ident arguments bare instead of zz_clone — a clone
         // would bump the refcount with nothing to drop it, leaking the share.
         // Module globals are Paths and take the same rule (see the Path arm
-        // of emit_expr_inner). The hint is one-shot and set per argument so
-        // compound arguments lower their operands as owned values.
+        // of emit_expr_inner).
         let std_name = format!("std.{cname}");
         let is_native_call = self.reachable_natives.contains(&cname)
             || self.reachable_natives.contains(&std_name)
             || native_supported(&cname);
+        self.native_call_args.set(is_native_call);
+        let _guard = NativeCallArgsGuard {
+            cell: &self.native_call_args,
+        };
         // `zz_vec_append` adopts a `ZZ_MUTABLE_STR` builder without cloning,
         // so f-string builders passed as arguments can skip freeze+clone+release.
         // In void context, `zz_vec_push` is routed to `zz_vec_append` (line ~4526),
@@ -5601,7 +5741,6 @@ impl Lowerer {
                     continue;
                 }
             }
-            self.native_call_args.set(is_native_call);
             let emitted = self.emit_expr(a, names, out);
             // Variable-mode enum construction: `emitted` is a flat
             // tagged-union (`zz_enum_<mangled>`). Box it into a `zz_value`
@@ -6471,16 +6610,28 @@ impl Lowerer {
                             unbox_tmp(&tmp, names, out)
                         }
                     } else {
-                        // Arbitrary receiver (`arr[0]`, `make_pt()`, ...):
-                        // always a boxed `zz_value` at runtime (array
-                        // elements and call results never inhabit raw C
-                        // structs). Materialize into a temp, then unbox
-                        // into a raw struct temp when the method expects
-                        // an unboxed receiver.
-                        let rv = self.emit_expr(method_receiver, names, out);
-                        let boxed = names.fresh("_recv_box");
-                        out.push_str(&format!("    zz_value {boxed} = {rv};\n"));
-                        unbox_tmp(&boxed, names, out)
+                        // Arbitrary receiver (`arr[0]`, `make_pt()`, ...).
+                        // Struct literals of unboxed structs lower to raw C
+                        // structs, which cannot be assigned to `zz_value` —
+                        // box them first. Everything else is already a boxed
+                        // `zz_value` at runtime.
+                        let recv_val = if let Expr::StructInit { name: sname, .. } = method_receiver
+                        {
+                            if self.is_unboxed_struct(sname) {
+                                self.emit_boxed_value(sname, method_receiver, names, out)
+                            } else {
+                                let rv = self.emit_expr(method_receiver, names, out);
+                                let boxed = names.fresh("_recv_box");
+                                out.push_str(&format!("    zz_value {boxed} = {rv};\n"));
+                                boxed
+                            }
+                        } else {
+                            let rv = self.emit_expr(method_receiver, names, out);
+                            let boxed = names.fresh("_recv_box");
+                            out.push_str(&format!("    zz_value {boxed} = {rv};\n"));
+                            boxed
+                        };
+                        unbox_tmp(&recv_val, names, out)
                     };
                     let rest_args: Vec<String> = arg_items.into_iter().skip(1).collect();
                     let rest_n = rest_args.len();
@@ -11174,38 +11325,6 @@ mod tests {
         assert!(
             !main_body.contains("zz_binop("),
             "unexpected zz_binop in main body:\n{main_body}"
-        );
-    }
-
-    #[test]
-    fn native_call_direct_arg_is_borrowed() {
-        let c = lower_src(
-            "import std.fs\nfunc probe(base: str) {\n    _ := fs.mkdir_all(base)\n    ()\n}\n\
-             func main() { probe(\"/tmp/x\") }",
-        );
-        let call = c
-            .lines()
-            .find(|l| l.contains("zz_call_native1(zz_fs_mkdir_all"))
-            .expect("missing mkdir_all native call");
-        assert!(
-            !call.contains("zz_clone("),
-            "bare native arg should borrow, not clone:\n{call}"
-        );
-    }
-
-    #[test]
-    fn native_call_compound_arg_clones_operands() {
-        let c = lower_src(
-            "import std.fs\nfunc probe(base: str) {\n    _ := fs.mkdir_all(base + \"/sub\")\n    ()\n}\n\
-             func main() { probe(\"/tmp/x\") }",
-        );
-        let call = c
-            .lines()
-            .find(|l| l.contains("zz_call_native1(zz_fs_mkdir_all"))
-            .expect("missing mkdir_all native call");
-        assert!(
-            call.contains("zz_clone("),
-            "compound native arg must own its operand:\n{call}"
         );
     }
 

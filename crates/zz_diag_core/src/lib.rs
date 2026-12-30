@@ -626,8 +626,8 @@ pub static ALL_ERROR_CODES: &[ErrorCatalogEntry] = &[
         code: ErrorCode(57),
         title: "yield/block while atomic depth > 0",
         description: "A task yielded or blocked while holding the state lock.",
-        bad_example: "atomic { time.sleep_ms(10) }",
-        fixed_example: "let _ = time.sleep_ms(10)\natomic { n = 1 }",
+        bad_example: "atomic { time.sleep(time.millis(10)) }",
+        fixed_example: "let _ = time.sleep(time.millis(10))\natomic { n = 1 }",
         example_source: None,
     },
     ErrorCatalogEntry {

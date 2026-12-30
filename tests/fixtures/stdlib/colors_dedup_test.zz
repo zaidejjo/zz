@@ -1,0 +1,11 @@
+// features: comparison, func-call, imports, print, std-colors
+// E2E: `std.colors.*` works with import; bare `colors.*` requires import.
+import std.colors
+
+func main() {
+    println(std.colors.red("HELLO"))
+    println(std.colors.green("go"))
+    println(std.colors.bold("bold"))
+    println(std.colors.strip(std.colors.red("x")) == "x")
+    println("colors_dedup_ok")
+}

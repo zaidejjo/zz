@@ -1,0 +1,5 @@
+// features: error-case, std-colors
+// E2E: bare `colors.*` without `import std.colors` is rejected.
+func main() {
+    colors.red("hi")
+}

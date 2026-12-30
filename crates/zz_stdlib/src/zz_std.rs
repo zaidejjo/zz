@@ -302,6 +302,19 @@ const PROGRAM_MODULES: &[&[&str]] = &[
     &["test"],         // 32 test/assert_is.zz
 ];
 
+/// Look up the public structs defined by a stdlib module's compiled pure-ZZ
+/// program, e.g. `stdlib_module_pub_structs("time")` → `DateTime`.
+///
+/// Returns `None` for native-only modules (like `sqlz`) that have no
+/// compiled `.zz` source, or for modules that define no public structs.
+pub fn stdlib_module_pub_structs(module: &str) -> Option<HashMap<String, StructSig>> {
+    let idx = PROGRAM_MODULES
+        .iter()
+        .position(|names| names.contains(&module))?;
+    let program = zz_stdlib_program_at(idx).as_ref().ok()?;
+    Some(program.pub_structs.clone())
+}
+
 /// Dotted short names one program declares (`ns.name`), test oracle for
 /// the cross-call audit and the serves-table check.
 #[cfg(test)]
@@ -640,15 +653,55 @@ mod tests {
             .as_ref()
             .unwrap_or_else(|e| panic!("time module failed to compile: {e}")); // time/mod.zz
         for name in [
+            "time.nanos",
             "time.micros",
             "time.millis",
             "time.secs",
-            "time.to_micros",
-            "time.to_millis",
-            "time.to_secs",
-            "time.to_nanos",
+            "time.minutes",
+            "time.hours",
             "time.sleep",
         ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
+        // Duration methods
+        for name in [
+            "Duration.as_nanos",
+            "Duration.as_micros",
+            "Duration.as_millis",
+            "Duration.as_secs",
+            "Duration.add",
+            "Duration.sub",
+            "Duration.mul",
+            "Duration.div",
+            "Duration.abs",
+            "Duration.cmp",
+            "Duration.is_zero",
+            "Duration.is_negative",
+            "Duration.to_str",
+        ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
+        // Instant
+        for name in [
+            "time.instant",
+            "Instant.elapsed",
+            "Instant.sub",
+            "Instant.add",
+            "Instant.remaining",
+        ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
+        // since/until
+        for name in ["std.time.since", "std.time.until"] {
             assert!(
                 time_prog.funcs.contains_key(name),
                 "{name} should be defined"
@@ -819,11 +872,8 @@ mod tests {
             "colors.green",
             "colors.blue",
             "colors.yellow",
-            "colors.magenta",
-            "colors.cyan",
             "colors.white",
             "colors.black",
-            "colors.bright_red",
             "colors.bg_blue",
             "colors.bold",
             "colors.dim",
@@ -834,8 +884,6 @@ mod tests {
             "colors.rgb",
             "colors.bg_rgb",
             "colors.hex",
-            "colors.hex6",
-            "colors.hex3",
             "colors.clamp255",
         ] {
             assert!(

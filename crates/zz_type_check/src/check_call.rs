@@ -5,7 +5,7 @@ use crate::check_stmt::find_union_violation;
 use crate::ScopeOps as _;
 use crate::TypeCheckOps;
 use zz_checker_core::{
-    is_std_module_head, lookup_std_key, trait_type_key, Checker, FuncSig, Resolution,
+    is_std_module_head, lookup_std_key, meta_for, trait_type_key, Checker, FuncSig, Resolution,
 };
 use zz_diag_core::{DiagKind, FixIt};
 use zz_http_routes::is_route_method;
@@ -114,6 +114,41 @@ static REMOVED_APIS: &[RemovedApi] = &[
         replacement: "stream.close() / stream.shutdown()",
         ret: RemovedRet::ResultUnitStr,
     },
+    RemovedApi {
+        names: &["std.bytes.len", "bytes.len"],
+        replacement: "len",
+        ret: RemovedRet::Int,
+    },
+    RemovedApi {
+        names: &["std.time.sleep_ms", "time.sleep_ms"],
+        replacement: "time.sleep(d)",
+        ret: RemovedRet::Unit,
+    },
+    RemovedApi {
+        names: &["std.time.sleep_micros", "time.sleep_micros"],
+        replacement: "time.sleep(d)",
+        ret: RemovedRet::Unit,
+    },
+    RemovedApi {
+        names: &["std.time.to_micros", "time.to_micros"],
+        replacement: "d.as_micros()",
+        ret: RemovedRet::Int,
+    },
+    RemovedApi {
+        names: &["std.time.to_millis", "time.to_millis"],
+        replacement: "d.as_millis()",
+        ret: RemovedRet::Int,
+    },
+    RemovedApi {
+        names: &["std.time.to_secs", "time.to_secs"],
+        replacement: "d.as_secs()",
+        ret: RemovedRet::Int,
+    },
+    RemovedApi {
+        names: &["std.time.to_nanos", "time.to_nanos"],
+        replacement: "d.as_nanos()",
+        ret: RemovedRet::Int,
+    },
 ];
 
 struct RemovedApi {
@@ -175,18 +210,103 @@ pub(crate) fn check_call_removed_api(
     for (_, val) in named {
         checker.check_expr(val);
     }
-    let mut diag = DiagKind::UnknownFunction {
+    // Render a successor call hint like `len(b)` from the actual argument
+    // expressions. Only renders the arguments when every one is a plain
+    // identifier, so the hint never shows a made-up call shape.
+    let hint = successor_hint(api.replacement, args);
+    let mut diag = DiagKind::DeprecatedApiUsage {
         name: name.to_string(),
         span,
-        custom_message: Some(format!(
-            "removed: `{name}` is gone — use {} instead",
-            api.replacement
-        )),
+        custom_message: Some(format!("`{name}` is deprecated")),
     }
     .into_raw();
     diag.span = Some(span);
+    // Note line (after "="): keep it to the bare successor name, e.g.
+    // "`std.bytes.len` is deprecated; use `len` instead".
+    diag = diag.with_note(format!(
+        "`{name}` is deprecated; use `{}` instead",
+        api.replacement
+    ));
+    // Fix-it / help line: replace the whole call with `len(b)` so both the
+    // rendered hint and auto-apply are correct. Span covers the whole call.
+    if is_bare_ident(api.replacement) {
+        diag = diag.with_fixit(FixIt::safe(span, hint, "replace with successor"));
+    }
     checker.errors.push(diag);
     Some(api.ret.to_type(&mut checker.unifier))
+}
+
+/// Render a successor call hint like `len(b)` from the successor name and the
+/// actual argument expressions. Only renders the arguments when every one is
+/// a plain identifier, so the hint never invents a call shape that doesn't
+/// match the source (complex expressions fall back to just the name).
+fn successor_hint(replacement: &str, args: &[Expr]) -> String {
+    if args.is_empty() {
+        return replacement.to_string();
+    }
+    let idents: Vec<&str> = args
+        .iter()
+        .filter_map(|arg| match arg {
+            Expr::Ident { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if idents.len() == args.len() {
+        format!("{}({})", replacement, idents.join(", "))
+    } else {
+        replacement.to_string()
+    }
+}
+
+/// True when `replacement` is a single bare identifier safe to substitute
+/// for the callee (e.g. `len` for `std.bytes.len`), keeping the arguments.
+fn is_bare_ident(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    matches!(bytes.next(), Some(b) if b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Check whether `name` (or its alias-resolved form `resolved`) is a
+/// deprecated stdlib API with a successor. Emits Z0031 with an
+/// argument-aware fix-it and returns `Some(ret)` if so, `None` otherwise.
+///
+/// Checked *before* the import gate so a deprecated name reports its
+/// successor without requiring `import std.X` first — the user gets a
+/// one-step fix (`len(name)`) instead of "add import" then "use len instead".
+fn check_call_deprecated(
+    checker: &mut Checker,
+    name: &str,
+    resolved: &str,
+    args: &[Expr],
+    named: &[(Ident, Expr)],
+    span: Span,
+) -> Option<Type> {
+    let meta = meta_for(name).or_else(|| meta_for(resolved))?;
+    let replaced_by = meta.replaced_by?;
+    // Still check the args so nested errors inside them surface, then stop:
+    // the name is deprecated and should not be used.
+    for arg in args {
+        checker.check_expr(arg);
+    }
+    for (_, val) in named {
+        checker.check_expr(val);
+    }
+    let display = zz_checker_core::canonical_std_name(name).unwrap_or_else(|| name.to_string());
+    let hint = successor_hint(replaced_by, args);
+    let mut diag = DiagKind::DeprecatedApiUsage {
+        name: name.to_string(),
+        span,
+        custom_message: Some(format!("`{display}` is deprecated")),
+    }
+    .into_raw();
+    diag.span = Some(span);
+    diag = diag
+        .with_note(format!(
+            "`{display}` is deprecated; use `{replaced_by}` instead"
+        ))
+        .with_fixit(FixIt::safe(span, hint, "replace with successor"));
+    checker.errors.push(diag);
+    Some(Type::Unit)
 }
 
 /// True when `name` is `print` or `println`.
@@ -1749,6 +1869,12 @@ pub(crate) fn check_call_direct_name(
     if let Some(t) = check_call_print_builtin(checker, name, args, named, span, call_node) {
         return Some(t);
     }
+    // Deprecated stdlib APIs report their successor before the import gate,
+    // so `str.length(name)` without `import std.str` gets a one-step fix
+    // (`len(name)`) instead of "add import" then "use len instead".
+    if let Some(ret) = check_call_deprecated(checker, name, &resolved, args, named, span) {
+        return Some(ret);
+    }
     if !checker.method_shadow_call(callee, args, named) {
         // Gate the std.* canonical fallback on import: `math.sin` without
         // `import std.math` must not resolve via canonical_std_name.
@@ -1804,31 +1930,6 @@ pub(crate) fn check_call_direct_name(
                     .or_else(|| lookup_std_key(&checker.funcs, &resolved))
                     .unwrap_or_else(|| used.clone());
                 checker.used_names.insert(used.clone());
-                // Phase 2: Emit deprecation warning if the resolved function
-                // has a successor API.
-                if let Some(meta) = zz_checker_core::meta_for(&used) {
-                    if let Some(replaced_by) = meta.replaced_by {
-                        let display = zz_checker_core::canonical_std_name(&used)
-                            .unwrap_or_else(|| used.clone());
-                        let mut diag = DiagKind::DeprecatedApiUsage {
-                            name: used.clone(),
-                            span,
-                            custom_message: Some(format!("`{display}` is deprecated")),
-                        }
-                        .into_raw();
-                        diag.span = Some(span);
-                        diag = diag
-                            .with_note(format!(
-                                "`{display}` is deprecated; use `{replaced_by}` instead"
-                            ))
-                            .with_fixit(FixIt::safe(
-                                span,
-                                replaced_by.to_string(),
-                                "replace with successor",
-                            ));
-                        checker.errors.push(diag);
-                    }
-                }
                 let (ps, ret, subs) = checker.instantiate(&sig);
                 record_call_resolution(checker, call_node, &key, &sig, &subs);
                 if let Some(t) = check_call_input_range(

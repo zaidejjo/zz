@@ -78,6 +78,11 @@ pub enum Op {
     PopN(u16),
     /// Replace the top with `Bool(v.is_truthy())`.
     Truthy,
+    /// Pop a value, push `Bool(tag_matches(v, ty))` — runtime type test for
+    /// `if x is T`. `ty` is an `IsTy` discriminant.
+    IsType {
+        ty: u16,
+    },
 
     // ---- variables ----
     /// Push the value bound to a name (env, then funcs, then natives).
@@ -693,6 +698,7 @@ impl Op {
             Op::StateBatchEnd => 106,
             Op::ArrayInsert => 109,
             Op::Rot3 => 110,
+            Op::IsType { .. } => 112,
         }
     }
 
@@ -705,6 +711,7 @@ impl Op {
             Op::Swap => "swap",
             Op::PopN(_) => "popn",
             Op::Truthy => "truthy",
+            Op::IsType { .. } => "istype",
             Op::LoadVar(_) => "load",
             Op::LoadPath(_) => "loadpath",
             Op::DefineVar(_) => "define",

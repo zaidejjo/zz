@@ -42,50 +42,8 @@ func colors.blue(s: str) -> str {
     return "\e[34m" + s + "\e[0m"
 }
 
-func colors.magenta(s: str) -> str {
-    return "\e[35m" + s + "\e[0m"
-}
-
-func colors.cyan(s: str) -> str {
-    return "\e[36m" + s + "\e[0m"
-}
-
 func colors.white(s: str) -> str {
     return "\e[37m" + s + "\e[0m"
-}
-
-// ── Bright palette (foreground 90-97) ────────────────────────────────────────
-
-func colors.bright_black(s: str) -> str {
-    return "\e[90m" + s + "\e[0m"
-}
-
-func colors.bright_red(s: str) -> str {
-    return "\e[91m" + s + "\e[0m"
-}
-
-func colors.bright_green(s: str) -> str {
-    return "\e[92m" + s + "\e[0m"
-}
-
-func colors.bright_yellow(s: str) -> str {
-    return "\e[93m" + s + "\e[0m"
-}
-
-func colors.bright_blue(s: str) -> str {
-    return "\e[94m" + s + "\e[0m"
-}
-
-func colors.bright_magenta(s: str) -> str {
-    return "\e[95m" + s + "\e[0m"
-}
-
-func colors.bright_cyan(s: str) -> str {
-    return "\e[96m" + s + "\e[0m"
-}
-
-func colors.bright_white(s: str) -> str {
-    return "\e[97m" + s + "\e[0m"
 }
 
 // ── Background colors (40-47) ────────────────────────────────────────────────
@@ -120,40 +78,6 @@ func colors.bg_cyan(s: str) -> str {
 
 func colors.bg_white(s: str) -> str {
     return "\e[47m" + s + "\e[0m"
-}
-
-// ── Bright backgrounds (100-107) ─────────────────────────────────────────────
-
-func colors.bg_bright_black(s: str) -> str {
-    return "\e[100m" + s + "\e[0m"
-}
-
-func colors.bg_bright_red(s: str) -> str {
-    return "\e[101m" + s + "\e[0m"
-}
-
-func colors.bg_bright_green(s: str) -> str {
-    return "\e[102m" + s + "\e[0m"
-}
-
-func colors.bg_bright_yellow(s: str) -> str {
-    return "\e[103m" + s + "\e[0m"
-}
-
-func colors.bg_bright_blue(s: str) -> str {
-    return "\e[104m" + s + "\e[0m"
-}
-
-func colors.bg_bright_magenta(s: str) -> str {
-    return "\e[105m" + s + "\e[0m"
-}
-
-func colors.bg_bright_cyan(s: str) -> str {
-    return "\e[106m" + s + "\e[0m"
-}
-
-func colors.bg_bright_white(s: str) -> str {
-    return "\e[107m" + s + "\e[0m"
 }
 
 // ── 256-color indexed (38;5;n / 48;5;n, clamped like `rgb`) ──────────────────
@@ -347,54 +271,36 @@ func colors.hex(s: str, code: str) -> str {
     }
     count = vec.len(digits)
     if count == 6 {
-        return colors.hex6(s, digits)
+        r:int = colors.hex_byte(digits[0], digits[1])
+        g:int = colors.hex_byte(digits[2], digits[3])
+        b:int = colors.hex_byte(digits[4], digits[5])
+        if r < 0 {
+            return s
+        }
+        if g < 0 {
+            return s
+        }
+        if b < 0 {
+            return s
+        }
+        return colors.rgb(s, r, g, b)
     }
     if count == 3 {
-        return colors.hex3(s, digits)
+        r:int = colors.hex_val(digits[0])
+        g:int = colors.hex_val(digits[1])
+        b:int = colors.hex_val(digits[2])
+        if r < 0 {
+            return s
+        }
+        if g < 0 {
+            return s
+        }
+        if b < 0 {
+            return s
+        }
+        return colors.rgb(s, r * 16 + r, g * 16 + g, b * 16 + b)
     }
     return s
-}
-
-// Six-digit helper for `hex` (no loops: straight-line like `hex_val`).
-
-func colors.hex6(s: str, digits: [str]) -> str {
-    a := digits[0]
-    b := digits[1]
-    r:int = colors.hex_byte(a, b)
-    c := digits[2]
-    d := digits[3]
-    g:int = colors.hex_byte(c, d)
-    e := digits[4]
-    f := digits[5]
-    bch:int = colors.hex_byte(e, f)
-    if r < 0 {
-        return s
-    }
-    if g < 0 {
-        return s
-    }
-    if bch < 0 {
-        return s
-    }
-    return colors.rgb(s, r, g, bch)
-}
-
-// Three-digit helper for `hex`: each nibble is doubled (`F53` → `FF5533`).
-
-func colors.hex3(s: str, digits: [str]) -> str {
-    r:int = colors.hex_val(digits[0])
-    g:int = colors.hex_val(digits[1])
-    b:int = colors.hex_val(digits[2])
-    if r < 0 {
-        return s
-    }
-    if g < 0 {
-        return s
-    }
-    if b < 0 {
-        return s
-    }
-    return colors.rgb(s, r * 16 + r, g * 16 + g, b * 16 + b)
 }
 
 // ── Introspection ────────────────────────────────────────────────────────────

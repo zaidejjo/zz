@@ -1,6 +1,8 @@
 # Time — `std.time`
 
-Clocks, sleeps, and calendar dates. Dates are `{str: int}` dicts (`year`, `month`, `day`, `hour`, `min`, `sec`). Parse/format are UTC RFC3339 (`...Z`) only; invalid input falls back to epoch so callers stay total.
+Clocks, sleeps, durations, and calendar dates. `DateTime` is a wall-clock
+struct; `Instant` is a monotonic clock reading; `Duration` is a signed
+time span. All parse/format ops are UTC RFC3339 (`...Z`) only.
 
 ```zz
 import std.time
@@ -8,96 +10,176 @@ import std.time
 
 ## Purpose
 
-`std.time` provides wall-clock and monotonic time, sleeps (cooperative — yield green threads), and calendar-date math on dict-based dates. All parse/format ops are UTC RFC3339; invalid input falls back to epoch (total).
+`std.time` provides wall-clock and monotonic time, cooperative sleeps
+(yield green threads), typed durations, monotonic instants, and
+calendar-date math. Use `Instant` for elapsed time and timeouts — the
+wall clock can jump, so `DateTime`-based `since`/`until` are not
+suitable for timeouts.
 
 ## Quickstart
 
 ```zz
 import std.time
 
-start := time.now_ms()
-time.sleep_ms(1000)
-elapsed := time.now_ms() - start
-println("slept {elapsed}ms")
+start := time.instant()
+time.sleep(time.millis(150))
+println("slept {start.elapsed().to_str()}")
+
+deadline := time.instant().add(time.secs(2))
+while !deadline.remaining().is_zero() {
+    time.sleep(time.millis(100))
+}
 
 d := time.parse_rfc3339("2024-02-29T12:30:45Z")
 println(time.format_rfc3339(d))  // 2024-02-29T12:30:45Z
-println(time.add_days(d, 1)["day"])
-println(time.diff_days(d, time.make_date(2024, 2, 28, 0, 0, 0)))  // 1
+println(time.since(d).to_str())
 ```
 
-## Durations (pure-ZZ)
+## Durations
 
-Spans as integer microseconds:
+A `Duration` is a signed span of nanoseconds. Constructors saturate at
+`int` min/max:
+
+| Constructor | Description |
+|---|---|
+| `time.nanos(n)` | Duration from nanoseconds |
+| `time.micros(n)` | Duration from microseconds |
+| `time.millis(n)` | Duration from milliseconds |
+| `time.secs(n)` | Duration from seconds |
+| `time.minutes(n)` | Duration from minutes |
+| `time.hours(n)` | Duration from hours |
 
 ```zz
-time.micros(1_000_000)   // 1 second in micros
-time.millis(1000)        // 1000 ms in micros
-time.secs(1)             // 1 sec in micros
-d := time.millis(1000)   // duration span
-time.to_micros(d)        // convert duration span to micros
-time.to_millis(d)
-time.to_secs(d)
-time.to_nanos(d)
-time.sleep(d)            // sleep a duration span
+d := time.millis(150)   // 150 milliseconds
+d := time.secs(2)       // 2 seconds
+d := time.hours(1)      // 1 hour
 ```
 
-## Exhaustive reference
+### Duration methods
 
-### Clocks
+| Method | Result | Description |
+|---|---|---|
+| `d.as_nanos()` | `int` | Nanoseconds, truncated toward zero |
+| `d.as_micros()` | `int` | Microseconds, truncated toward zero |
+| `d.as_millis()` | `int` | Milliseconds, truncated toward zero |
+| `d.as_secs()` | `int` | Seconds, truncated toward zero |
+| `d.add(o)` | `Duration` | Saturating add |
+| `d.sub(o)` | `Duration` | Saturating subtract |
+| `d.mul(n)` | `Duration` | Saturating multiply by `int` |
+| `d.div(n)` | `Duration` | Divide by `int` (traps on zero) |
+| `d.abs()` | `Duration` | Absolute value (min saturates to max) |
+| `d.cmp(o)` | `int` | `-1`, `0`, or `1` |
+| `d.is_zero()` | `bool` | True when zero |
+| `d.is_negative()` | `bool` | True when negative |
+| `d.to_str()` | `str` | Human-readable (e.g. `1h30m`, `1.5s`, `999ns`) |
+
+## Instant
+
+`time.instant()` reads the monotonic clock. Meaningful only within one
+process — never formatted as a date.
+
+| Method | Result | Description |
+|---|---|---|
+| `i.elapsed()` | `Duration` | Time since `i` (never negative) |
+| `i.sub(earlier)` | `Duration` | Signed difference `i - earlier` |
+| `i.add(d)` | `Instant` | Saturating add (deadlines) |
+| `i.remaining()` | `Duration` | Time until `i` (zero once passed) |
+
+## Sleep
+
+`time.sleep(d: Duration)` sleeps cooperatively (yields green threads).
+
+- Zero or negative durations return immediately.
+- Positive durations round up to microseconds so the sleep is never
+  shorter than requested.
+
+```zz
+time.sleep(time.millis(150))   // sleep 150 ms
+time.sleep(time.secs(1))       // sleep 1 second
+time.sleep(time.nanos(0))      // no-op
+time.sleep(time.nanos(-5))     // no-op
+```
+
+## since / until
+
+Wall-clock durations relative to a `DateTime`:
+
+| Function | Result | Description |
+|---|---|---|
+| `time.since(d)` | `Duration` | `now - d` (past date → positive) |
+| `time.until(d)` | `Duration` | `d - now` (past date → negative) |
+
+Both use the wall clock and saturate on seconds→nanoseconds. Sub-second
+precision comes from `now_nanos`. Documented: use `Instant` for elapsed
+time and timeouts — the wall clock can jump.
+
+## Clocks
 
 | Function | Signature | Description |
-|----------|-----------|-------------|
+|---|---|---|
 | `time.now_ms` | `time.now_ms() -> int` | ms since epoch |
+| `time.now_millis` | `time.now_millis() -> int` | ms since epoch |
+| `time.now_secs` | `time.now_secs() -> int` | seconds since epoch |
 | `time.now_nanos` | `time.now_nanos() -> int` | nanos since epoch |
 | `time.now_micros` | `time.now_micros() -> int` | micros since epoch |
 | `time.monotonic_nanos` | `time.monotonic_nanos() -> int` | Monotonic clock |
-
-### Sleeps
-
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `time.sleep_ms` | `time.sleep_ms(ms: int) -> unit` | Cooperative sleep (yields green threads) |
-| `time.sleep_micros` | `time.sleep_micros(micros: int) -> unit` | Sleep micros |
-| `time.sleep` | `time.sleep(d: int) -> unit` | Sleep a duration span |
-
-### Duration helpers
-
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `time.micros` | `time.micros(us: int) -> int` | Duration span (micros) |
-| `time.millis` | `time.millis(ms: int) -> int` | Duration span (millis) |
-| `time.secs` | `time.secs(s: int) -> int` | Duration span (secs) |
-| `time.to_micros` | `time.to_micros(d: int) -> int` | Convert to micros |
-| `time.to_millis` | `time.to_millis(d: int) -> int` | Convert to millis |
-| `time.to_secs` | `time.to_secs(d: int) -> int` | Convert to secs |
-| `time.to_nanos` | `time.to_nanos(d: int) -> int` | Convert to nanos |
-
-### Calendar dates
-
-| Function | Signature | Description | Example |
-|----------|-----------|-------------|---------|
-| `time.make_date` | `time.make_date(y, mo, d, h, mi, se) -> {str: int}` | Build date dict | |
-| `time.parse_rfc3339` | `time.parse_rfc3339(s: str) -> {str: int}` | Parse UTC RFC3339 (epoch on invalid) | |
-| `time.format_rfc3339` | `time.format_rfc3339(d) -> str` | Format as UTC RFC3339 | |
-| `time.add_days` | `time.add_days(d, n: int) -> {str: int}` | Shift by N days (leap-correct) | |
-| `time.diff_days` | `time.diff_days(a, b) -> int` | `a - b` in days | |
-| `time.to_epoch_days` | `time.to_epoch_days(d) -> int` | Days since 1970-01-01 | |
-| `time.from_epoch_days` | `time.from_epoch_days(z: int) -> {str: int}` | Inverse of above | |
-| `time.is_leap` | `time.is_leap(y: int) -> bool` | Gregorian leap year | |
-| `time.days_in_month` | `time.days_in_month(y, m: int) -> int` | Month length | |
-| `time.date_valid` | `time.date_valid(y, m, d: int) -> bool` | Range check | |
-| `time.epoch_fallback` | `time.epoch_fallback() -> {str: int}` | Epoch date dict | |
+| `time.instant` | `time.instant() -> Instant` | Monotonic clock reading |
 
 ## Calendar dates
 
-Dates are `{str: int}` dicts with keys `year`, `month`, `day`, `hour`, `min`, `sec`. Access fields with `d["year"]`, etc.
+`DateTime` is a struct with fields `year`, `month`, `day`, `hour`,
+`min`, `sec`. Construct with `DateTime{year: 2024, month: 2, day: 29,
+...}`.
+
+| Function | Signature | Description |
+|---|---|---|
+| `time.now_utc()` | `DateTime` | Current UTC time |
+| `time.from_unix_secs(s)` | `DateTime` | From unix seconds |
+| `time.to_unix_secs(d)` | `int` | To unix seconds |
+| `time.diff_secs(a, b)` | `int` | `a - b` in seconds |
+| `time.add_secs(d, n)` | `DateTime` | Add seconds |
+
+### DateTime methods
+
+| Method | Result | Description |
+|---|---|---|
+| `d.to_map()` | `{str: int}` | Fields as dict |
+| `d.format_rfc3339()` | `str` | UTC RFC3339 |
+| `d.add_days(n)` | `DateTime` | Add N days (leap-correct) |
+| `d.diff_days(b)` | `int` | Days between |
+| `d.to_epoch_days()` | `int` | Days since epoch |
+
+### Calendar helpers
+
+| Function | Signature | Description |
+|---|---|---|
+| `time.is_leap(y)` | `bool` | Gregorian leap year |
+| `time.days_in_month(y, m)` | `int` | Month length |
+| `time.date_valid(y, m, d)` | `bool` | Range check |
+
+## Migration
+
+| Old call | New call | Notes |
+|---|---|---|
+| `time.sleep_ms(ms)` | `time.sleep(time.millis(ms))` | `sleep_ms` removed |
+| `time.sleep_micros(us)` | `time.sleep(time.micros(us))` | `sleep_micros` removed |
+| `time.sleep(d: int)` | `time.sleep(d: Duration)` | `d` is now a `Duration` |
+| `time.to_micros(d)` | `d.as_micros()` | `to_micros` removed |
+| `time.to_millis(d)` | `d.as_millis()` | `to_millis` removed |
+| `time.to_secs(d)` | `d.as_secs()` | `to_secs` removed |
+| `time.to_nanos(d)` | `d.as_nanos()` | `to_nanos` removed |
+| `time.micros(us)` | `time.micros(us)` | Returns `Duration`, not `int` |
+| `time.millis(ms)` | `time.millis(ms)` | Returns `Duration`, not `int` |
+| `time.secs(s)` | `time.secs(s)` | Returns `Duration`, not `int` |
 
 ## Gotchas
 
 - **Parse/format are UTC RFC3339 (`...Z`) only** — no time zones, no locale.
-- **Invalid input falls back to epoch** — callers stay total but should validate with `date_valid` first.
+- **`DateTime` is a struct** — access fields with `d.year`, not `d["year"]`.
+- **`time.micros/millis/secs` return `Duration`** — not plain `int` microseconds.
+- **`sleep_ms`/`sleep_micros`/`to_*` are removed** — see migration table above.
 - **`sleep_ms`/`sleep` are cooperative** — they yield green threads, never block the OS thread.
+- **Use `Instant` for elapsed time and timeouts** — the wall clock can jump, so `DateTime`-based `since`/`until` are not suitable for deadlines.
 - **`to_epoch_days`/`from_epoch_days`** use the civil calendar algorithm (Howard Hinnant).
 
 ## Production patterns
@@ -105,15 +187,20 @@ Dates are `{str: int}` dicts with keys `year`, `month`, `day`, `hour`, `min`, `s
 ```zz
 import std.time
 
-// Measure elapsed cooperatively
-start := time.monotonic_nanos()
+// Measure elapsed with a monotonic instant
+start := time.instant()
 // ... work ...
-elapsed_ms := (time.monotonic_nanos() - start) / 1_000_000
+println("elapsed {start.elapsed().to_str()}")
+
+// Deadline loop
+deadline := time.instant().add(time.secs(5))
+while !deadline.remaining().is_zero() {
+    time.sleep(time.millis(100))
+}
 
 // Validate before using
 d := time.parse_rfc3339("2024-02-29T12:30:45Z")
-if time.date_valid(d["year"], d["month"], d["day"]) {
+if time.date_valid(d.year, d.month, d.day) {
     // safe to use d
 }
 ```
-

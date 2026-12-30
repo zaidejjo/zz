@@ -93,8 +93,8 @@ Whitelisted natives:
 | `std.args.get_str`, `std.args.get_int`, `std.args.get_bool`, `std.args.positional`, `std.args.was_help` | Pure getters only (NOT parser/flag setters) |
 
 Still EXCLUDED (blocking, effectful, I/O, closure-taking, spawn/chan/task):
-`chan.recv`, `chan.send`, `task.join`, `task.spawn`, `time.sleep_ms`,
-`time.sleep_micros`, `std.fs.*`, `std.net.*`, `std.http.*`, `std.process.*`,
+`chan.recv`, `chan.send`, `task.join`, `task.spawn`, `time.sleep`,
+`std.fs.*`, `std.net.*`, `std.http.*`, `std.process.*`,
 `std.env.set_var`, `sqlz.*`, `io.*`, `print`/`println`, and closure-taking
 natives (`vec.sort_by`, `vec.sort_by_desc`, `vec.sort_key`, `map`, `filter`,
 …). Those raise **Z0014** inside an auto-atomic statement: "wrap the

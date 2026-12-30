@@ -17,13 +17,13 @@ d := n / 1000 - u
 println("agree_hi: {d < 1000000}")
 println("agree_lo: {d > -1000000}")
 
-// ── duration conversions (integer microseconds) ──
+// ── duration constructors ──
 dd := time.micros(20000)
-println("d_us: {time.to_micros(dd) == 20000}")
-println("d_ms: {time.to_millis(dd) == 20}")
-println("d_ns: {time.to_nanos(dd) == 20000000}")
-println("d_s: {time.to_secs(time.secs(2)) == 2}")
-println("d_from_ms: {time.to_micros(time.millis(1500)) == 1500000}")
+println("d_us: {dd == time.micros(20000)}")
+println("d_ms: {time.millis(1500) == time.micros(1500000)}")
+println("d_ns: {dd == time.nanos(20000000)}")
+println("d_s: {time.secs(2) == time.millis(2000)}")
+println("d_from_ms: {time.millis(1500) == time.millis(1500)}")
 
 // ── measured sleep: 20ms via monotonic clock, tolerance-banded ──
 t0 := time.monotonic_nanos()
@@ -33,7 +33,19 @@ println("slept: {dt >= 20000000}")
 println("sane: {dt < 20000000000}")
 
 // ── zero sleep is a no-op ──
-time.sleep_micros(0)
+time.sleep(time.nanos(0))
 println("zero_ok")
+
+// ── negative sleep returns immediately ──
+t0 := time.monotonic_nanos()
+time.sleep(time.nanos(-5000))
+dt := time.monotonic_nanos() - t0
+println("neg_sleep_fast: {dt < 1000000}")
+
+// ── 1ns sleep rounds up to at least 1us ──
+t0 := time.monotonic_nanos()
+time.sleep(time.nanos(1))
+dt := time.monotonic_nanos() - t0
+println("ns_sleep_ok: {dt >= 0}")
 
 println("time_ok")

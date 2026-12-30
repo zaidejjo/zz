@@ -853,10 +853,7 @@ pub fn build() -> HashMap<String, FuncSig> {
 
     // vec.* methods (for method dispatch: [1,2].push(3))
     // bytes.* methods (for method dispatch: `b.len()` on byte buffers).
-    m.insert(
-        "std.bytes.len".into(),
-        sig(vec![("v", Type::Bytes)], Type::Int),
-    );
+    // NOTE: `std.bytes.len` was removed — builtin `len(b)` covers bytes.
     m.insert(
         "std.bytes.to_str".into(),
         sig(
@@ -2967,65 +2964,208 @@ pub fn build() -> HashMap<String, FuncSig> {
 
     // std.time
     m.insert("std.time.now_ms".into(), sig(vec![], Type::Int));
-    m.insert(
-        "std.time.sleep_ms".into(),
-        sig(vec![("ms", Type::Int)], Type::Unit),
-    );
+    m.insert("std.time.now_millis".into(), sig(vec![], Type::Int));
+    m.insert("std.time.now_secs".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_nanos".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_micros".into(), sig(vec![], Type::Int));
     m.insert("std.time.monotonic_nanos".into(), sig(vec![], Type::Int));
+    let duration = Type::Struct("Duration".to_string(), vec![]);
+    // Internal sleep primitive (microseconds); public `time.sleep` is
+    // pure-ZZ over this.
     m.insert(
-        "std.time.sleep_micros".into(),
-        sig(vec![("micros", Type::Int)], Type::Unit),
+        "__zz_time_sleep_micros".into(),
+        sig(vec![("us", Type::Int)], Type::Unit),
+    );
+    m.insert(
+        "std.time.sleep".into(),
+        sig(vec![("d", duration.clone())], Type::Unit),
+    );
+    // Duration methods (zz/time/mod.zz impl block).
+    m.insert(
+        "Duration.as_nanos".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_micros".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_millis".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_secs".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.add".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.sub".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.mul".into(),
+        sig(
+            vec![("d", duration.clone()), ("n", Type::Int)],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.div".into(),
+        sig(
+            vec![("d", duration.clone()), ("n", Type::Int)],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.abs".into(),
+        sig(vec![("d", duration.clone())], duration.clone()),
+    );
+    m.insert(
+        "Duration.cmp".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "Duration.is_zero".into(),
+        sig(vec![("d", duration.clone())], Type::Bool),
+    );
+    m.insert(
+        "Duration.is_negative".into(),
+        sig(vec![("d", duration.clone())], Type::Bool),
+    );
+    m.insert(
+        "Duration.to_str".into(),
+        sig(vec![("d", duration.clone())], Type::Str),
+    );
+    let instant = Type::Struct("Instant".to_string(), vec![]);
+    m.insert("std.time.instant".into(), sig(vec![], instant.clone()));
+    // Instant methods (zz/time/mod.zz impl block).
+    m.insert(
+        "Instant.elapsed".into(),
+        sig(vec![("i", instant.clone())], duration.clone()),
+    );
+    m.insert(
+        "Instant.sub".into(),
+        sig(
+            vec![("i", instant.clone()), ("earlier", instant.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Instant.add".into(),
+        sig(
+            vec![("i", instant.clone()), ("d", duration.clone())],
+            instant.clone(),
+        ),
+    );
+    m.insert(
+        "Instant.remaining".into(),
+        sig(vec![("i", instant.clone())], duration.clone()),
+    );
+    let datetime = Type::Struct("DateTime".to_string(), vec![]);
+    m.insert(
+        "std.time.since".into(),
+        sig(vec![("d", datetime.clone())], duration.clone()),
+    );
+    m.insert(
+        "std.time.until".into(),
+        sig(vec![("d", datetime.clone())], duration.clone()),
+    );
+    m.insert("std.time.now_utc".into(), sig(vec![], datetime.clone()));
+    m.insert(
+        "std.time.from_unix_secs".into(),
+        sig(vec![("s", Type::Int)], datetime.clone()),
+    );
+    m.insert(
+        "std.time.to_unix_secs".into(),
+        sig(vec![("d", datetime.clone())], Type::Int),
+    );
+    m.insert(
+        "std.time.diff_secs".into(),
+        sig(
+            vec![("a", datetime.clone()), ("b", datetime.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "std.time.add_secs".into(),
+        sig(
+            vec![("d", datetime.clone()), ("n", Type::Int)],
+            datetime.clone(),
+        ),
+    );
+    m.insert(
+        "DateTime.to_map".into(),
+        sig(
+            vec![("d", datetime.clone())],
+            Type::Dict(Box::new(Type::Str), Box::new(Type::Int)),
+        ),
+    );
+    let datetime = datetime.clone();
+    m.insert(
+        "DateTime.format_rfc3339".into(),
+        sig(vec![("d", datetime.clone())], Type::Str),
+    );
+    m.insert(
+        "DateTime.add_days".into(),
+        sig(
+            vec![("d", datetime.clone()), ("n", Type::Int)],
+            datetime.clone(),
+        ),
+    );
+    m.insert(
+        "DateTime.diff_days".into(),
+        sig(
+            vec![("a", datetime.clone()), ("b", datetime.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "DateTime.to_epoch_days".into(),
+        sig(vec![("d", datetime.clone())], Type::Int),
     );
 
     // Bare `time.*` aliases (like `vec.*`): back direct calls, method
     // dispatch, and references from pure-ZZ helpers (`Duration.sleep`).
-    // Pure-ZZ durations (zz/time/mod.zz): spans as integer microseconds.
+    // Pure-ZZ durations (zz/time/mod.zz): typed spans (nanoseconds).
+    m.insert(
+        "time.nanos".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
+    );
     m.insert(
         "time.micros".into(),
-        sig(vec![("us", Type::Int)], Type::Int),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
         "time.millis".into(),
-        sig(vec![("ms", Type::Int)], Type::Int),
-    );
-    m.insert("time.secs".into(), sig(vec![("s", Type::Int)], Type::Int));
-    m.insert(
-        "time.to_micros".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
-        "time.to_millis".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        "time.secs".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
-        "time.to_secs".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        "time.minutes".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
-        "time.to_nanos".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        "time.hours".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
-    m.insert("time.sleep".into(), sig(vec![("d", Type::Int)], Type::Unit));
-    // Pure-ZZ calendar dates (zz/time date section): dict-based Date
-    // `{year,month,day,hour,min,sec}` so no struct export needed.
+    // Pure-ZZ calendar dates (zz/time date section): int-based helpers.
     {
-        let dict_si = Type::Dict(Box::new(Type::Str), Box::new(Type::Int));
         for (name, params, ret) in [
-            (
-                "make_date",
-                vec![
-                    ("y", Type::Int),
-                    ("mo", Type::Int),
-                    ("d", Type::Int),
-                    ("h", Type::Int),
-                    ("mi", Type::Int),
-                    ("se", Type::Int),
-                ],
-                dict_si.clone(),
-            ),
-            ("epoch_fallback", vec![], dict_si.clone()),
             ("is_leap", vec![("y", Type::Int)], Type::Bool),
             (
                 "days_in_month",
@@ -3036,27 +3176,6 @@ pub fn build() -> HashMap<String, FuncSig> {
                 "date_valid",
                 vec![("y", Type::Int), ("m", Type::Int), ("d", Type::Int)],
                 Type::Bool,
-            ),
-            (
-                "days_from_civil",
-                vec![("y", Type::Int), ("m", Type::Int), ("d", Type::Int)],
-                Type::Int,
-            ),
-            ("civil_from_days", vec![("z", Type::Int)], dict_si.clone()),
-            ("parse_rfc3339", vec![("s", Type::Str)], dict_si.clone()),
-            ("pad2", vec![("n", Type::Int)], Type::Str),
-            ("format_rfc3339", vec![("d", dict_si.clone())], Type::Str),
-            ("to_epoch_days", vec![("d", dict_si.clone())], Type::Int),
-            ("from_epoch_days", vec![("z", Type::Int)], dict_si.clone()),
-            (
-                "add_days",
-                vec![("d", dict_si.clone()), ("n", Type::Int)],
-                dict_si.clone(),
-            ),
-            (
-                "diff_days",
-                vec![("a", dict_si.clone()), ("b", dict_si.clone())],
-                Type::Int,
             ),
         ] {
             let s = sig(params, ret);
@@ -3392,17 +3511,7 @@ pub fn build() -> HashMap<String, FuncSig> {
         "green",
         "yellow",
         "blue",
-        "magenta",
-        "cyan",
         "white",
-        "bright_black",
-        "bright_red",
-        "bright_green",
-        "bright_yellow",
-        "bright_blue",
-        "bright_magenta",
-        "bright_cyan",
-        "bright_white",
         "bg_black",
         "bg_red",
         "bg_green",
@@ -3411,14 +3520,6 @@ pub fn build() -> HashMap<String, FuncSig> {
         "bg_magenta",
         "bg_cyan",
         "bg_white",
-        "bg_bright_black",
-        "bg_bright_red",
-        "bg_bright_green",
-        "bg_bright_yellow",
-        "bg_bright_blue",
-        "bg_bright_magenta",
-        "bg_bright_cyan",
-        "bg_bright_white",
         "bold",
         "dim",
         "italic",
@@ -3474,22 +3575,6 @@ pub fn build() -> HashMap<String, FuncSig> {
         (
             "hex",
             vec![("s", Type::Str), ("code", Type::Str)],
-            Type::Str,
-        ),
-        (
-            "hex6",
-            vec![
-                ("s", Type::Str),
-                ("digits", Type::Array(Box::new(Type::Str))),
-            ],
-            Type::Str,
-        ),
-        (
-            "hex3",
-            vec![
-                ("s", Type::Str),
-                ("digits", Type::Array(Box::new(Type::Str))),
-            ],
             Type::Str,
         ),
     ] {

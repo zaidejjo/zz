@@ -481,6 +481,7 @@ impl<'a> Lowerer<'a> {
             VmOp::Swap => Ok(vec![Op::Swap]),
             VmOp::PopN { n, .. } => Ok(vec![Op::PopN(*n)]),
             VmOp::Truthy => Ok(vec![Op::Truthy]),
+            VmOp::IsType { ty } => Ok(vec![Op::IsType { ty: *ty }]),
             VmOp::LoadVar(name, _) => Ok(vec![Op::LoadVar(self.intern(name))]),
             VmOp::LoadPath(parts, _) => Ok(vec![Op::LoadPath(
                 parts.iter().map(|p| self.intern(p)).collect(),

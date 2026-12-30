@@ -86,7 +86,7 @@ func main() -> Result<int, str> {
             }
         }
     })
-    time.sleep_ms(200)
+    time.sleep(time.millis(200))
     c := net.tls_connect_with_ca(tls_addr, "localhost", cert, 5000)?
     println("connect_ok")
     c.write("hello\n")?
@@ -130,7 +130,7 @@ func main() -> Result<int, str> {
             }
         }
     })
-    time.sleep_ms(200)
+    time.sleep(time.millis(200))
     c2 := net.tls_connect_insecure(addr10, "localhost", 5000)?
     println("insecure_ok")
     line3 := tls_echo(c2, "ping\n")?
@@ -154,7 +154,7 @@ func main() -> Result<int, str> {
             }
         }
     })
-    time.sleep_ms(200)
+    time.sleep(time.millis(200))
     match net.tls_connect_with_ca(addr11, "wrong.invalid", cert, 3000) {
         .ok(_) => println("ERROR: wrong hostname should fail")
         .err(e) => {
