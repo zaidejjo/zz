@@ -326,5 +326,4 @@ The previous v1 limitation ("function-only decorators") is removed in v2.
 See the v2 design discussion for details.
 
 ---
-*This document describes v1 + v2 of the `@lint` decorator platform. For the
-syntax delta, see `docs/superpowers/plans/lint-decorator-delta.md`.*
+*This document describes v1 + v2 of the `@lint` decorator platform.*

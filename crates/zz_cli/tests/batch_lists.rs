@@ -534,7 +534,7 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     // State concurrency timing fixtures: 4 tasks x 50-100k increments under
     // lock contention; output depends on green-thread scheduling, so not
     // exact-output deterministic between VM and AOT. Covered by e2e exit-0
-    // where registered, and by the S0-S6 state-verification evidence docs.
+    // where registered, and by e2e exit-0 checks.
     (
         "stdlib/state_atomic_int.zz",
         "concurrency timing fixture (task.spawn/join + 50-run lock contention)",

@@ -5,7 +5,7 @@
 
 ## Source of truth
 
-- Version lives in workspace `Cargo.toml` (`[workspace.package] version`, now `0.3.0`).
+- Version lives in workspace `Cargo.toml` (`[workspace.package] version`, now `0.4.0`).
 - Releases cut from `main` via `.github/workflows/release.yml` (per-arch zips
   with `lib/` native runtime). Downstream pins follow the tag.
 - `zz --version` prints the same version the docs describe.
@@ -19,7 +19,7 @@
 3. `docs/llms.txt` snapshots alongside — AI consumers pin `llms.txt` at a tag
    for stable answers.
 4. `docs/stdlib/reference.md` header records the generator run
-   (`691 entries` now); drift between tags is reviewable in git.
+   (`674 entries` now); drift between tags is reviewable in git.
 
 ## Changelog link
 

@@ -58,4 +58,4 @@ thread-local arenas, thread-safe refcounts/intern table. Pure-CPU loops yield at
 safepoints (folded into `ForNext`/`WhileCond` on the VM, `zz_safepoint()` in AOT).
 
 Specs: [IR draft](../ir-spec-draft.md), [threading](../threading.md),
-[concurrency audit](../concurrency_audit.md), [VM CoW](../design/vm-cow.md).
+[concurrency audit](../concurrency_audit.md).

@@ -2,7 +2,7 @@
 # Compile-time benchmarks: time zz check (VM frontend) and zz build (AOT)
 # across program sizes (small / loops / big).
 #
-# Usage: benches/compile_time.sh [runs] [zz_bin]
+# Usage: bench/compile_time.sh [runs] [zz_bin]
 #   runs     best-of-N timed repetitions per mode (default 3)
 #   zz_bin   zz binary to test (default `zz` on PATH)
 #
@@ -18,13 +18,13 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export ZZ_NATIVE_RT_DIR="${ZZ_NATIVE_RT_DIR:-$ROOT}"
-FIXTURES_DIR="$ROOT/benches/fixtures"
+FIXTURES_DIR="$ROOT/bench/fixtures"
 RUNS="${1:-3}"
 ZZ="${2:-zz}"
 
 command -v "$ZZ" >/dev/null 2>&1 || {
 	echo "missing zz binary: $ZZ"
-	echo "usage: benches/compile_time.sh [runs] [zz_bin]"
+	echo "usage: bench/compile_time.sh [runs] [zz_bin]"
 	exit 1
 }
 ZZ="$(command -v "$ZZ")"

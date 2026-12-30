@@ -56,8 +56,6 @@ This is the developer-friendly entry point. Pick a path below.
 - [Built-ins](stdlib/builtins.md) — no import: `println`, `input`, `len`, `range`, `map`, `filter`, `int`, `float`.
 - [Stdlib reference](stdlib/reference.md) — generated entries with signatures.
 - Exhaustive API tables: [stdlib.md](stdlib.md).
-- [Stdlib reference](stdlib/reference.md) — generated 691 entries with signatures across 42 groups.
-- Exhaustive API tables: [stdlib.md](stdlib.md).
 
 ## Tooling
 
@@ -78,7 +76,7 @@ This is the developer-friendly entry point. Pick a path below.
 - [Architecture](compiler/architecture.md) — frontend → checker → HIR → IR → VM / AOT.
 - [Checker](compiler/checker.md) — unification, inference, errors, suggestions.
 - [Runtime and codegen](compiler/runtime-codegen.md) — tree-walker, bytecode VM, HIR→C, CoW, DCE.
-- Specs: [IR draft](ir-spec-draft.md), [VM CoW](./design/vm-cow.md).
+- Specs: [IR draft](ir-spec-draft.md)
 
 ## Guides
 
