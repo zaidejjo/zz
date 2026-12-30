@@ -79,3 +79,10 @@
   - [VM vs native parity](guides/parity.md)
   - [Docker and production AOT](guides/docker.md)
   - [FAQ and glossary](guides/faq-glossary.md)
+- Developer reference
+  - [ZZ defaults](zz-defaults.md)
+  - [Compiler workflow](compiler-workflow.md)
+  - [Invariants](invariants.md)
+  - [Releasing](releasing.md)
+  - [Style guide](style.md)
+  - [Windows bootstrap](windows-bootstrap.md)

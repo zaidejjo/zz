@@ -46,7 +46,7 @@ flowchart LR
 | `zz_codegen_ffi` | native + staticlib symbol tables, `extern` preludes, link metadata |
 | `zz_codegen_runtime` | embedded C runtime (concatenated TU) + content-hash rebuild guard |
 | `zz_codegen_types` | `BuildOptions`, `PgoMode`, `EmbedAsset`, `BuildError`, `Clang`, `ClangProvider` |
-| `zz_stdlib` | 691 entries (465 `std.*` fns + builtins/aliases/consts) across 42 groups: VM registry + C twins + Rust staticlib (`ffi.rs`), see [reference](../stdlib/reference.md) |
+| `zz_stdlib` | 674 entries (465 `std.*` fns + builtins/aliases/consts) across 46 groups: VM registry + C twins + Rust staticlib (`ffi.rs`), see [reference](../stdlib/reference.md) |
 | `zz_cli` (`zz`) | run/build/test/check/fix/fmt, REPL, loader + module cache, doctor, upgrade |
 | `zz_lsp` / `zz-dap` | editor server, debug adapter |
 | `zz_pm` | registry/git/path deps, publish |
@@ -71,5 +71,4 @@ New compiler work needs `cargo install --path crates/zz_cli` before dogfooding.
 Branches off `dev` (`feat/...`, `fix/...`), `cargo fmt` + zero clippy + green tests,
 PR to `dev` (never push to `dev`/`main` directly).
 
-Specs: [IR draft](../ir-spec-draft.md), [VM CoW](../design/vm-cow.md).
-Checker detail: [Checker](checker.md). Backends: [Runtime and codegen](runtime-codegen.md).
+Specs: [IR draft](../ir-spec-draft.md). Checker detail: [Checker](checker.md).
