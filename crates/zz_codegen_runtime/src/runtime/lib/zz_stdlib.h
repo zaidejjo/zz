@@ -306,8 +306,10 @@ zz_value zz_fn_time_now__millis(zz_value *args, size_t argc);
 zz_value zz_fn_time_now__secs(zz_value *args, size_t argc);
 zz_value zz_fn_time_now__utc(zz_value *args, size_t argc);
 zz_value zz_fn_time_secs(zz_value *args, size_t argc);
+zz_value zz_fn_time_since(zz_value *args, size_t argc);
 zz_value zz_fn_time_sleep(zz_value *args, size_t argc);
 zz_value zz_fn_time_to__unix__secs(zz_value *args, size_t argc);
+zz_value zz_fn_time_until(zz_value *args, size_t argc);
 
 // vec
 zz_value zz_fn_vec_concat(zz_value *args, size_t argc);

@@ -814,6 +814,24 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
     m.insert(
+        "std.time.since".to_string(),
+        meta(
+            Some("time"),
+            Some("signed wall-clock Duration from DateTime to now"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.until".to_string(),
+        meta(
+            Some("time"),
+            Some("signed wall-clock Duration from now to DateTime"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
         "std.time.nanos".to_string(),
         meta(
             Some("time"),

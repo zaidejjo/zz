@@ -700,6 +700,13 @@ mod tests {
                 "{name} should be defined"
             );
         }
+        // since/until
+        for name in ["std.time.since", "std.time.until"] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
     }
 
     #[test]

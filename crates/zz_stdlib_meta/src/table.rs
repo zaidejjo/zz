@@ -3074,6 +3074,14 @@ pub fn build() -> HashMap<String, FuncSig> {
         sig(vec![("i", instant.clone())], duration.clone()),
     );
     let datetime = Type::Struct("DateTime".to_string(), vec![]);
+    m.insert(
+        "std.time.since".into(),
+        sig(vec![("d", datetime.clone())], duration.clone()),
+    );
+    m.insert(
+        "std.time.until".into(),
+        sig(vec![("d", datetime.clone())], duration.clone()),
+    );
     m.insert("std.time.now_utc".into(), sig(vec![], datetime.clone()));
     m.insert(
         "std.time.from_unix_secs".into(),

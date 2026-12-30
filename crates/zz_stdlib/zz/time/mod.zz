@@ -549,6 +549,28 @@ func time.add_secs(d: DateTime, n: int) -> DateTime {
     return time.from_unix_secs(time.to_unix_secs(d) + n)
 }
 
+/// Signed wall-clock duration from `d` to now. Past date → positive.
+/// Sub-second precision from now_nanos. Saturates on seconds→nanos.
+
+func time.since(d: DateTime) -> Duration {
+    now_ns := time.now_nanos()
+    d_secs := time.to_unix_secs(d)
+    d_ns := time.__sat_mul(d_secs, 1000000000)
+    ns := time.__sat_sub(now_ns, d_ns)
+    return Duration{ns: ns}
+}
+
+/// Signed wall-clock duration from now to `d`. Past date → negative.
+/// Sub-second precision from now_nanos. Saturates on seconds→nanos.
+
+func time.until(d: DateTime) -> Duration {
+    now_ns := time.now_nanos()
+    d_secs := time.to_unix_secs(d)
+    d_ns := time.__sat_mul(d_secs, 1000000000)
+    ns := time.__sat_sub(d_ns, now_ns)
+    return Duration{ns: ns}
+}
+
 impl DateTime {
     func to_map(self) -> {str: int} {
         out:{str: int} = {}

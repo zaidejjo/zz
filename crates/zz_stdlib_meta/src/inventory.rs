@@ -201,6 +201,8 @@ pub const PURE_ZZ: &[&str] = &[
     "std.time.diff_secs",
     "std.time.add_secs",
     "std.time.sleep",
+    "std.time.since",
+    "std.time.until",
     // Duration methods (pure-ZZ, zz/time/mod.zz impl block).
     "Duration.as_nanos",
     "Duration.as_micros",
