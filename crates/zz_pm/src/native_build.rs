@@ -206,6 +206,18 @@ pub fn shared_suffix_for_tag(tag: &str) -> &'static str {
     }
 }
 
+/// Object and archive extensions for a platform tag.
+///
+/// MSVC (Windows) produces `.obj` / `.lib`; GNU everywhere else produces
+/// `.o` / `.a`.
+fn object_archive_exts_for_tag(tag: &str) -> (&'static str, &'static str) {
+    if tag.starts_with("windows-") {
+        ("obj", "lib")
+    } else {
+        ("o", "a")
+    }
+}
+
 /// Shared-link driver flag for a platform tag (`-dynamiclib` on macOS,
 /// `-shared` elsewhere).
 pub fn shared_link_flag_for_tag(tag: &str) -> &'static str {
@@ -1737,9 +1749,11 @@ fn extract_validated_prebuilt(
 fn validate_prebuilt_layout(dir: &Path, pkg_name: &str, tag: &str) -> Result<(), String> {
     let mut files: Vec<PathBuf> = Vec::new();
     collect_files(dir, &mut files);
-    let has_object = files
-        .iter()
-        .any(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("o" | "a")));
+    let (obj_ext, arch_ext) = object_archive_exts_for_tag(tag);
+    let has_object = files.iter().any(|p| {
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+        ext == obj_ext || ext == arch_ext
+    });
     let suffix = shared_suffix_for_tag(tag);
     let has_shared = files.iter().any(|p| {
         p.extension().and_then(|e| e.to_str()) == Some(suffix)
@@ -1823,9 +1837,10 @@ fn install_prebuilt_dir(
             std::fs::copy(src, &dest)
                 .map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
         }
+        let (obj_ext, arch_ext) = object_archive_exts_for_tag(tag);
         match dest.extension().and_then(|e| e.to_str()) {
-            Some("o") => objects.push(dest.clone()),
-            Some("a") => archives.push(dest.clone()),
+            Some(e) if e == obj_ext => objects.push(dest.clone()),
+            Some(e) if e == arch_ext => archives.push(dest.clone()),
             Some(ext) if ext == suffix => {
                 shared.get_or_insert(dest.clone());
             }
@@ -1926,9 +1941,10 @@ pub fn verify_artifact_file(
         // Symbol check against this package's own plugin.zzi.
         let mut files: Vec<PathBuf> = Vec::new();
         collect_files(&staging, &mut files);
+        let (_obj_ext, arch_ext) = object_archive_exts_for_tag(&tag);
         let archives: Vec<PathBuf> = files
             .iter()
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("a"))
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(arch_ext))
             .cloned()
             .collect();
         let suffix = shared_suffix_for_tag(&tag);
@@ -1943,9 +1959,10 @@ pub fn verify_artifact_file(
             .cloned()
             .ok_or_else(|| format!("no lib*.{suffix} in `{file_name}`"))?;
         let zzi_path = pkg_dir.join("plugin.zzi");
+        let (obj_ext, _arch_ext) = object_archive_exts_for_tag(&tag);
         let objects: Vec<PathBuf> = files
             .iter()
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("o"))
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(obj_ext))
             .cloned()
             .collect();
         verify_engine_parity(
