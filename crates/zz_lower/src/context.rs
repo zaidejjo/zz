@@ -4539,12 +4539,16 @@ pub(crate) fn raw_fallback_box(e: &Expr, names: &NameCtx, emitted: &str) -> Stri
     // left as-is to avoid double cloning.
     if !emitted.starts_with("zz_clone(") {
         if let Expr::Ident { name, .. } = e {
-            if let Some(ctype) = names.checker_types.get(name) {
+            // Use the C storage type (lookup_type), not the checker type
+            // (checker_types). A float *parameter* is stored as a boxed
+            // "zz_value" (e.g. "zz_value v0 = args[0]"), so lookup_type
+            // returns "zz_value" and we must NOT re-box it as "zz_float(v0)".
+            // Only raw C scalars (int64_t/double/bool) need boxing.
+            if let Some(ctype) = names.lookup_type(name) {
                 match ctype {
-                    zz_checker::Type::Int => return format!("zz_int({emitted})"),
-                    zz_checker::Type::Float => return format!("zz_float({emitted})"),
-                    zz_checker::Type::Bool => return format!("zz_bool({emitted})"),
-                    zz_checker::Type::Str => return format!("zz_clone({emitted})"),
+                    "int64_t" => return format!("zz_int({emitted})"),
+                    "double" => return format!("zz_float({emitted})"),
+                    "bool" => return format!("zz_bool({emitted})"),
                     _ => {}
                 }
             }
