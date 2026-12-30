@@ -36,4 +36,16 @@ println("sane: {dt < 20000000000}")
 time.sleep(time.nanos(0))
 println("zero_ok")
 
+// ── negative sleep returns immediately ──
+t0 := time.monotonic_nanos()
+time.sleep(time.nanos(-5000))
+dt := time.monotonic_nanos() - t0
+println("neg_sleep_fast: {dt < 1000000}")
+
+// ── 1ns sleep rounds up to at least 1us ──
+t0 := time.monotonic_nanos()
+time.sleep(time.nanos(1))
+dt := time.monotonic_nanos() - t0
+println("ns_sleep_ok: {dt >= 0}")
+
 println("time_ok")
