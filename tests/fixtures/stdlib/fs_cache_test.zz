@@ -50,8 +50,7 @@ func main() {
     }
     // A write from another process has a new stat fingerprint: the next
     // read must not serve the old cache line.
-    sh_body := "printf 'outside' > {path}"
-    match process.run("sh", ["-c", sh_body]) {
+    match fs.write(path, "outside") {
         .ok(_) => println("outside_ok")
         .err(_) => println("outside_bad")
     }
@@ -90,10 +89,10 @@ func main() {
         .err(e) => println("gen_err: {e}")
     }
     // Invalid UTF-8 is a stable read error (negative-cached after the first
-    // probe); reading it again must stay an error, not panic.
+    // probe); reading it again must stay an error, not panic. Copy a
+    // checked-in invalid sample: `\xff` in a ZZ string is U+00FF (valid UTF-8).
     raw := base + "/raw.bin"
-    sh_raw := "printf '\\377\\376\\n' > {raw}"
-    match process.run("sh", ["-c", sh_raw]) {
+    match fs.copy("tests/fixtures/stdlib/data/invalid_utf8.bin", raw) {
         .ok(_) => println("raw_ok")
         .err(_) => println("raw_bad")
     }

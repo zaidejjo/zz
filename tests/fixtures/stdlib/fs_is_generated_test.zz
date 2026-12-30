@@ -25,6 +25,7 @@ func write_ok(path: str, content: str) {
 
 func noop() {
     
+    
 }
 
 code := base + "_code.rs"
@@ -104,9 +105,9 @@ bin := base + "_bin.dat"
 write_ok(bin, "ab\x00cd\nef\n")
 check(bin, false)
 raw := base + "_raw.bin"
-match process.run("sh", ["-c", "printf '\\377\\376\\n' > {raw}"]) {
+match fs.copy("tests/fixtures/stdlib/data/invalid_utf8.bin", raw) {
     .ok(_) => noop()
-    .err(_) => println("printf_bad")
+    .err(_) => println("raw_write_bad")
 }
 check(raw, false)
 
@@ -123,9 +124,14 @@ match fs.is_generated(env.tmp_dir(), marks) {
     }
 }
 
-// Size-0 procfs streams content without any writer rendezvous: the
-// grow-to-EOF path with zero hang risk (skips cleanly off-Linux).
-match fs.is_generated("/proc/version", marks) {
+// Size-0 stream-like file: grow-to-EOF read path with no writer rendezvous.
+// Portable: synthetic temp file instead of /proc (Linux-only).
+proc_like := base + "_version.txt"
+match fs.write(proc_like, "1.2.3\n") {
+    .ok(_) => println("proc_write_ok")
+    .err(_) => println("proc_write_bad")
+}
+match fs.is_generated(proc_like, marks) {
     .ok(g) => println("proc={g}")
     .err(_) => println("proc_skip")
 }

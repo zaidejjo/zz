@@ -7,7 +7,7 @@
 use std::ffi::c_int;
 
 use crate::natives::expect_str;
-use zz_native_rt::cabi::{cvalue_to_string, CValue};
+use zz_native_rt::cabi::{cvalue_to_string, zz_value_release, CValue};
 use zz_runtime::{EvalError, Interp, Span, Value};
 
 extern "C" {
@@ -15,6 +15,8 @@ extern "C" {
     fn zz_sys_os(_unit: CValue, err: *mut c_int) -> CValue;
     /// Canonical C implementation shared with AOT (single source of truth).
     fn zz_sys_arch(_unit: CValue, err: *mut c_int) -> CValue;
+    /// Canonical C implementation shared with AOT (single source of truth).
+    fn zz_env_temp_dir(_unit: CValue, err: *mut c_int) -> CValue;
 }
 
 pub(crate) fn env_var(
@@ -99,26 +101,29 @@ pub(crate) fn env_remove(
 }
 
 /// `env.vars() -> Dict<str, str>`: snapshot of the whole environment.
-/// Non-Unicode entries are skipped (keys/values must be ZZ strings).
+/// Non-Unicode entries are skipped (keys/values must be ZZ strings) and
+/// Windows per-drive hidden entries (`=C:=...`) are dropped, matching the
+/// C twin.
 pub(crate) fn env_vars(
     _interp: &mut Interp,
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    let mut pairs: Vec<(Value, Value)> = std::env::vars()
+    let mut entries: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(k, v)| {
+            let k = k.into_string().ok()?;
+            let v = v.into_string().ok()?;
+            if cfg!(windows) && k.starts_with('=') {
+                return None;
+            }
+            Some((k, v))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let pairs: Vec<(Value, Value)> = entries
+        .into_iter()
         .map(|(k, v)| (Value::Str(k.into()), Value::Str(v.into())))
         .collect();
-    pairs.sort_by(|a, b| {
-        let ka = match &a.0 {
-            Value::Str(s) => s.to_string(),
-            other => other.to_string(),
-        };
-        let kb = match &b.0 {
-            Value::Str(s) => s.to_string(),
-            other => other.to_string(),
-        };
-        ka.cmp(&kb)
-    });
     Ok(Value::Dict(std::sync::Arc::new(
         zz_runtime::DictData::from_entries(pairs),
     )))
@@ -188,16 +193,23 @@ pub(crate) fn env_home_dir(
     }
 }
 
-/// `env.tmp_dir() -> str`: total (`std::env::temp_dir` never fails —
-/// `$TMPDIR` / `/tmp` on Unix, `TMP`/`TEMP`/Windows dir on Windows).
+/// `env.tmp_dir() -> str`: total (`$TMPDIR` or `/tmp` on Unix;
+/// `GetTempPath` on Windows). Routes through the C twin so VM and AOT
+/// resolve the identical path.
 pub(crate) fn env_temp_dir(
     _interp: &mut Interp,
     _args: &mut Vec<Value>,
     _span: Span,
 ) -> Result<Value, EvalError> {
-    Ok(Value::Str(
-        std::env::temp_dir().to_string_lossy().into_owned().into(),
-    ))
+    let mut err: c_int = 0;
+    let cv = unsafe { zz_env_temp_dir(CValue::unit(), &mut err) };
+    if err != 0 {
+        return Err(EvalError::new("std.env.tmp_dir: failed", _span));
+    }
+    let out = cvalue_to_string(cv).unwrap_or_default();
+    // SAFETY: `zz_env_temp_dir` hands ownership of a fresh string to the caller.
+    unsafe { zz_value_release(cv) };
+    Ok(Value::Str(out.into()))
 }
 
 /// `env.user() -> Option<str>` (`USER`/`LOGNAME` on Unix, `USERNAME` on
@@ -305,6 +317,30 @@ mod tests {
                 val_to_string(&v).starts_with(".err("),
                 "expected .err for {bad:?}, got {v}"
             );
+        }
+    }
+
+    #[test]
+    fn vars_skips_non_unicode_entries() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let key = std::ffi::OsString::from_vec(b"ZZ_ENV_NONUTF8_\xff".to_vec());
+            let val = std::ffi::OsString::from_vec(b"v\xff".to_vec());
+            // SAFETY: unique key; this test process never shares it.
+            unsafe { std::env::set_var(&key, &val) };
+            let mut interp = Interp::new();
+            let mut no_args: Vec<Value> = vec![];
+            let vars = env_vars(&mut interp, &mut no_args, Span::new(0, 0)).unwrap();
+            // SAFETY: removes the key set above.
+            unsafe { std::env::remove_var(&key) };
+            let Value::Dict(d) = vars else {
+                panic!("env.vars did not return a dict");
+            };
+            assert!(d.iter().all(|(k, _)| match k {
+                Value::Str(s) => !s.starts_with("ZZ_ENV_NONUTF8_"),
+                _ => true,
+            }));
         }
     }
 

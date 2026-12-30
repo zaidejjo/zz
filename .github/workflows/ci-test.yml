@@ -52,6 +52,10 @@ jobs:
       # Empty is fine: clang_pin() filters it out. Kept job-level so every
       # step (fast suite, parity, sanitizers) sees the pinned clang.
       ZZ_CLANG_VERSION: ${{ matrix.clang_pin }}
+      # Force the C provider for provider lanes: `clang` (system clang/MSVC)
+      # or `zig` (bundled Zig). Only applies when no explicit `--cc` was
+      # given (provider == Any), so explicit `--cc` choices always win.
+      ZZ_CC_FORCE: ${{ matrix.provider }}
     steps:
       - uses: actions/checkout@v4
         with:

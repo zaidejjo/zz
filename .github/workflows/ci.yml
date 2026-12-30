@@ -78,6 +78,10 @@ jobs:
         # declarative table in `zz_stdlib_meta`. Fails when a signature was
         # edited by hand without regenerating.
         run: cargo run -q -p zz_stdlib_meta --bin regen -- --check
+      - name: build stdlib archive
+        # `zz_stdlib_native --check` requires `libzz_stdlib.a` to exist;
+        # build it first so the drift check can compare against it.
+        run: cargo run -q -p zz_stdlib_native --release
       - name: pnsa archive drift (zz_stdlib_native --check)
         # `libzz_stdlib.a` and `zz_stdlib.manifest` must match the stdlib
         # sources on disk. Fails when a .zz file was edited without
@@ -130,22 +134,40 @@ jobs:
           LEGS: |
             {
               "linux": [
-                {"name": "linux-x86_64", "runner": "ubuntu-24.04", "native": false,
-                 "tier": "pr", "timeout": 30, "clang_pin": "", "docker_smoke": true},
+                {"name": "linux-x86_64", "runner": "ubuntu-24.04", "native": true,
+                 "tier": "pr", "timeout": 30, "clang_pin": "", "docker_smoke": true,
+                 "provider": "clang"},
+                {"name": "linux-x86_64", "runner": "ubuntu-24.04", "native": true,
+                 "tier": "full", "timeout": 30, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"},
                 {"name": "linux-aarch64", "runner": "ubuntu-24.04-arm", "native": true,
-                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false}
+                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"}
               ],
               "macos": [
                 {"name": "macos-aarch64", "runner": "macos-26", "native": true,
-                 "tier": "pr", "timeout": 45, "clang_pin": "", "docker_smoke": false},
+                 "tier": "pr", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"},
+                {"name": "macos-aarch64", "runner": "macos-26", "native": true,
+                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"},
                 {"name": "macos-x86_64", "runner": "macos-26-intel", "native": true,
-                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false}
+                 "tier": "full", "timeout": 45, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"}
               ],
               "windows": [
                 {"name": "windows-x86_64", "runner": "windows-2025", "native": true,
-                 "tier": "pr", "timeout": 60, "clang_pin": "", "docker_smoke": false},
+                 "tier": "pr", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"},
+                {"name": "windows-x86_64", "runner": "windows-2025", "native": true,
+                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"},
                 {"name": "windows-aarch64", "runner": "windows-11-arm", "native": true,
-                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false}
+                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "clang"},
+                {"name": "windows-aarch64", "runner": "windows-11-arm", "native": true,
+                 "tier": "full", "timeout": 60, "clang_pin": "", "docker_smoke": false,
+                 "provider": "zig"}
               ]
             }
         run: |

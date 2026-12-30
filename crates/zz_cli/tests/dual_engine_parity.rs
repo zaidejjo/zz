@@ -2146,6 +2146,11 @@ parity_strict!(parity_stdlib_encoding_test, "stdlib", "encoding_test.zz");
 parity_strict!(parity_stdlib_filesystem, "stdlib", "filesystem.zz");
 parity_strict!(parity_stdlib_fs_test, "stdlib", "fs_test.zz");
 parity_strict!(
+    parity_stdlib_fs_move_replace_test,
+    "stdlib",
+    "fs_move_replace_test.zz"
+);
+parity_strict!(
     parity_stdlib_fs_comprehensive,
     "stdlib",
     "fs_comprehensive.zz"
@@ -2190,6 +2195,7 @@ parity_strict!(
     "stdlib",
     "net_unix_listener_shutdown.zz"
 );
+parity_strict!(parity_stdlib_fs_fifo_test, "stdlib", "fs_fifo_test.zz");
 parity_strict!(parity_stdlib_cell_test, "stdlib", "cell_test.zz");
 parity_strict!(parity_stdlib_state_counter, "stdlib", "state_counter.zz");
 parity_strict!(parity_stdlib_state_simple, "stdlib", "state_simple.zz");
@@ -2446,6 +2452,11 @@ parity_strict!(
 );
 parity_strict!(parity_stdlib_input_chained, "stdlib", "input_chained.zz");
 parity_strict!(
+    parity_stdlib_input_lines_test,
+    "stdlib",
+    "input_lines_test.zz"
+);
+parity_strict!(
     parity_stdlib_http_request_response,
     "stdlib",
     "http_request_response.zz"
@@ -2652,9 +2663,13 @@ fn release_vm_bin() -> PathBuf {
     .clone()
 }
 
-/// True when native legs must be skipped (Windows CI: no AOT backend).
+/// True when native legs are opted out of (`ZZ_SKIP_NATIVE=1`).
+///
+/// This is an explicit opt-out, not a host-based skip: Windows runs native
+/// builds in CI now, so `quad_skip_native` is false on Windows unless the
+/// flag is set.
 fn quad_skip_native() -> bool {
-    cfg!(windows) || std::env::var("ZZ_SKIP_NATIVE").is_ok()
+    std::env::var("ZZ_SKIP_NATIVE").is_ok()
 }
 
 /// One matrix leg outcome: (exit, stdout, stderr).
@@ -2789,7 +2804,7 @@ fn run_quad(file: &Path, token: &str) -> QuadLegs {
     // QUAD_SEM so total CPU never exceeds ZZ_QUAD_JOBS.
     if quad_skip_native() || vm_only() {
         eprintln!(
-            "SKIP native legs for {} (fast/Windows mode)",
+            "SKIP native legs for {} (ZZ_SKIP_NATIVE / ZZ_PARITY_VM_ONLY)",
             file.display()
         );
     }

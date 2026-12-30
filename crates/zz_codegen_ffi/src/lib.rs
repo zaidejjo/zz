@@ -26,7 +26,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use zz_codegen_types::BuildOptions;
+pub use zz_codegen_types::{
+    resolve_target, target_os, BuildOptions, ClangProvider, TargetOs, TargetSpec, WindowsAbi,
+};
 
 /// FFI protocol version. Re-exported from `zz_native_rt` (single source of
 /// truth); AOT binaries built against a mismatched static library must be
@@ -395,11 +397,20 @@ fn target_dir(root: &std::path::Path) -> PathBuf {
 /// Build (incrementally) and locate `libzz_native_rt.a` for `profile`
 /// (`release = true` → `--release`, matching optimized AOT builds).
 ///
+/// `provider`/`target` select the Windows ABI (MSVC for system Clang, GNU
+/// for Zig) so the right archive is resolved and the cache key never mixes
+/// ABIs.
+///
 /// Fast-path: if the archive already exists and is newer than every source
 /// file under `crates/zz_native_rt/src/`, skip `cargo build` entirely.
 /// This turns the common case (lib already built) from 0.5-50s → ~0ms.
-pub fn ensure_staticlib(release: bool, features: &[String]) -> Result<PathBuf, FfiError> {
-    resolve_staticlib(release, features).map(|(lib, _)| lib)
+pub fn ensure_staticlib(
+    provider: ClangProvider,
+    target: Option<&str>,
+    release: bool,
+    features: &[String],
+) -> Result<PathBuf, FfiError> {
+    resolve_staticlib(provider, target, release, features).map(|(lib, _)| lib)
 }
 
 /// How the native runtime archive would be resolved: which strategy found
@@ -407,10 +418,12 @@ pub fn ensure_staticlib(release: bool, features: &[String]) -> Result<PathBuf, F
 /// environment so contributors know whether `zz build` / `zz run --native`
 /// can link without `ZZ_NATIVE_RT_DIR`.
 pub fn native_rt_resolution(
+    provider: ClangProvider,
+    target: Option<&str>,
     release: bool,
     features: &[String],
 ) -> Result<(PathBuf, RtSource, &'static str), FfiError> {
-    let (lib, source) = resolve_staticlib(release, features)?;
+    let (lib, source) = resolve_staticlib(provider, target, release, features)?;
     let strategy = match source {
         RtSource::Cargo => "cargo build from workspace sources",
         RtSource::Cached => "content-addressed cache",
@@ -434,14 +447,21 @@ pub enum RtSource {
     Prebuilt,
 }
 
-fn resolve_staticlib(release: bool, features: &[String]) -> Result<(PathBuf, RtSource), FfiError> {
+fn resolve_staticlib(
+    provider: ClangProvider,
+    target: Option<&str>,
+    release: bool,
+    features: &[String],
+) -> Result<(PathBuf, RtSource), FfiError> {
+    let abi = windows_abi_for(provider, target);
+    let archive_name = lib_file_name_for(target_os(target), abi);
     // 1. Explicit `$ZZ_NATIVE_RT_DIR`: Cargo.toml → cargo build, bare
     // archive → use directly. Anything else is a loud misconfiguration.
     if let Some(dir) = std::env::var_os("ZZ_NATIVE_RT_DIR").map(PathBuf::from) {
         if dir.join("Cargo.toml").is_file() {
-            return build_staticlib(&dir, release, features);
+            return build_staticlib(&dir, provider, target, release, features);
         }
-        let prebuilt = dir.join(lib_file_name());
+        let prebuilt = dir.join(archive_name);
         if prebuilt.is_file() {
             return Ok((prebuilt, RtSource::Prebuilt));
         }
@@ -449,12 +469,12 @@ fn resolve_staticlib(release: bool, features: &[String]) -> Result<(PathBuf, RtS
             "ZZ_NATIVE_RT_DIR={} has neither Cargo.toml nor {}; \
              point it at the workspace root or a dir with the prebuilt archive",
             dir.display(),
-            lib_file_name()
+            archive_name
         )));
     }
     // 2. Dev checkout (compile-time baked layout).
     if let Some(root) = checkout_root() {
-        return build_staticlib(&root, release, features);
+        return build_staticlib(&root, provider, target, release, features);
     }
     // 3. Runtime workspace-root fallback: walk up from CWD and the exe
     // directory looking for a Cargo.toml whose tree contains
@@ -462,11 +482,11 @@ fn resolve_staticlib(release: bool, features: &[String]) -> Result<(PathBuf, RtS
     // checkout_root() path is stale, so no ZZ_NATIVE_RT_DIR is required
     // when building from a source checkout on any machine.
     if let Some(root) = runtime_checkout_root() {
-        return build_staticlib(&root, release, features);
+        return build_staticlib(&root, provider, target, release, features);
     }
     // 4. Release install: archive shipped next to the binaries.
-    if let Some(dir) = find_bundled_libdir() {
-        return Ok((dir.join(lib_file_name()), RtSource::Prebuilt));
+    if let Some(dir) = find_bundled_libdir(provider, target) {
+        return Ok((dir.join(archive_name), RtSource::Prebuilt));
     }
     Err(FfiError(
         "cannot locate native runtime archive; tried:\n \
@@ -539,15 +559,19 @@ fn bundled_lib_candidates() -> Vec<PathBuf> {
     out
 }
 
-fn find_bundled_libdir() -> Option<PathBuf> {
+fn find_bundled_libdir(provider: ClangProvider, target: Option<&str>) -> Option<PathBuf> {
+    let abi = windows_abi_for(provider, target);
+    let archive_name = lib_file_name_for(target_os(target), abi);
     bundled_lib_candidates()
         .into_iter()
-        .find(|d| d.join(lib_file_name()).is_file())
+        .find(|d| d.join(archive_name).is_file())
 }
 
 /// Path to the native-runtime archive, without triggering a build.
 /// Checks cargo target dirs (dev checkout) and bundled libdir (release install).
-pub fn native_rt_archive_path() -> Option<PathBuf> {
+pub fn native_rt_archive_path(provider: ClangProvider, target: Option<&str>) -> Option<PathBuf> {
+    let abi = windows_abi_for(provider, target);
+    let archive_name = lib_file_name_for(target_os(target), abi);
     // Dev checkout: cargo target dirs
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
         let root = PathBuf::from(manifest_dir)
@@ -555,63 +579,20 @@ pub fn native_rt_archive_path() -> Option<PathBuf> {
             .unwrap_or(Path::new("."))
             .to_path_buf();
         for profile in ["debug", "release"] {
-            let path = root.join("target").join(profile).join(lib_file_name());
+            let path = root.join("target").join(profile).join(archive_name);
             if path.is_file() {
                 return Some(path);
             }
         }
     }
     // Release install: bundled libdir
-    if let Some(dir) = find_bundled_libdir() {
-        let path = dir.join(lib_file_name());
+    if let Some(dir) = find_bundled_libdir(provider, target) {
+        let path = dir.join(archive_name);
         if path.is_file() {
             return Some(path);
         }
     }
     None
-}
-
-/// Platform family for a `--target` triple (or the host when `None`).
-///
-/// Every linker-facing decision goes through this instead of `cfg!(...)`
-/// so cross builds (`zz build --target ...`) emit the *target's* flags,
-/// never the host's. `cfg!` remains the fallback only when no triple is
-/// given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetOs {
-    Linux,
-    Macos,
-    Windows,
-    Other,
-}
-
-/// Classify a target triple (or the host when `None`) into a platform family.
-pub fn target_os(target: Option<&str>) -> TargetOs {
-    match target {
-        Some(t) => {
-            let t = t.to_ascii_lowercase();
-            if t.contains("windows") {
-                TargetOs::Windows
-            } else if t.contains("darwin") || t.contains("macos") || t.contains("apple") {
-                TargetOs::Macos
-            } else if t.contains("linux") {
-                TargetOs::Linux
-            } else {
-                TargetOs::Other
-            }
-        }
-        None => {
-            if cfg!(windows) {
-                TargetOs::Windows
-            } else if cfg!(target_os = "macos") {
-                TargetOs::Macos
-            } else if cfg!(target_os = "linux") {
-                TargetOs::Linux
-            } else {
-                TargetOs::Other
-            }
-        }
-    }
 }
 
 /// C name → linker symbol name for a `-u`/`--undefined` request.
@@ -627,6 +608,25 @@ pub fn force_undef_symbol(sym: &str, target: Option<&str>) -> String {
         TargetOs::Macos => format!("_{sym}"),
         _ => sym.to_string(),
     }
+}
+
+/// Resolve the Windows ABI for a provider + target triple.
+///
+/// Returns `None` for non-Windows targets. On Windows the provider fixes
+/// the ABI: system Clang → MSVC, Zig → GNU. `ClangProvider::Any` defaults
+/// to MSVC (the system-clang default on Windows).
+pub fn windows_abi_for(provider: ClangProvider, target: Option<&str>) -> Option<WindowsAbi> {
+    if target_os(target) != TargetOs::Windows {
+        return None;
+    }
+    Some(WindowsAbi::for_provider(provider).unwrap_or(WindowsAbi::Msvc))
+}
+
+/// Shipped per-ABI Rust std rlib subdirectory under `lib/` for a provider +
+/// target. Mirrors [`TargetSpec::shipped_rlib_subdir`]: `Some("rust-msvc")`
+/// for MSVC, `Some("rust-gnu")` for GNU, `None` for non-Windows.
+pub fn shipped_rlib_subdir(provider: ClangProvider, target: Option<&str>) -> Option<&'static str> {
+    windows_abi_for(provider, target).map(WindowsAbi::rust_rlib_dir)
 }
 
 /// True when `name` is a Rust std static archive.
@@ -680,8 +680,13 @@ fn find_shipped_libstd(libdir: &std::path::Path, os: TargetOs) -> Option<String>
 
 /// Build or reuse the native runtime archive: returns the path to link and
 /// how it was obtained (content-addressed cache hit vs cargo build).
+///
+/// `provider`/`target` select the Windows ABI for archive naming and the
+/// cache key, so MSVC and GNU archives never collide.
 fn build_staticlib(
     root: &std::path::Path,
+    provider: ClangProvider,
+    target: Option<&str>,
     release: bool,
     features: &[String],
 ) -> Result<(PathBuf, RtSource), FfiError> {
@@ -699,13 +704,15 @@ fn build_staticlib(
     // the whole runtime tree, the workspace manifest/lockfile and
     // rustflags, so a hit is byte-equivalent to rebuilding.
     let cache_base = zz_paths::paths::build_cache_dir();
-    if let Some(hit) = cached_native_rt(&cache_base, root, release, &features[..]) {
+    if let Some(hit) = cached_native_rt(&cache_base, root, provider, target, release, &features[..])
+    {
         return Ok((hit, RtSource::Cached));
     }
 
+    let abi = windows_abi_for(provider, target);
     let lib = target_dir(root)
         .join(if release { "release" } else { "debug" })
-        .join(lib_file_name());
+        .join(lib_file_name_for(target_os(target), abi));
     // Sidecar recording which feature set the archive at `lib` was built
     // with, so the fast-path below never reuses an archive built for a
     // different feature set (e.g. a regex-only archive for a tls program).
@@ -726,7 +733,15 @@ fn build_staticlib(
             if !src_dir_mtime_newer_than(&src_dir, lib_mtime) && sidecar_matches {
                 let snap = snapshot_staticlib(&lib, release)?;
                 return Ok(
-                    match publish_native_rt(&cache_base, root, release, &features[..], &snap) {
+                    match publish_native_rt(
+                        &cache_base,
+                        root,
+                        provider,
+                        target,
+                        release,
+                        &features[..],
+                        &snap,
+                    ) {
                         Some(path) => (path, RtSource::Cached),
                         None => (snap, RtSource::Cargo),
                     },
@@ -790,7 +805,15 @@ fn build_staticlib(
     // never mutates the cargo output (a linker may be reading it).
     let snap = snapshot_staticlib(&lib, release)?;
     Ok(
-        match publish_native_rt(&cache_base, root, release, &features[..], &snap) {
+        match publish_native_rt(
+            &cache_base,
+            root,
+            provider,
+            target,
+            release,
+            &features[..],
+            &snap,
+        ) {
             Some(path) => (path, RtSource::Cached),
             None => (snap, RtSource::Cargo),
         },
@@ -810,8 +833,13 @@ const NATIVE_RT_CACHE_VERSION: &str = "v2";
 /// `None` when `root` is not the workspace layout — an explicit
 /// `ZZ_NATIVE_RT_DIR` points at an arbitrary crate tree whose inputs cannot
 /// be enumerated safely, so those builds are never cached.
+///
+/// The provider, target triple, and Windows ABI are hashed into the key so
+/// a MSVC archive and a GNU archive for the same source never collide.
 fn native_rt_cache_key(
     root: &std::path::Path,
+    provider: ClangProvider,
+    target: Option<&str>,
     release: bool,
     features: &[String],
 ) -> Option<String> {
@@ -842,6 +870,8 @@ fn native_rt_cache_key(
 
     let feed = |h: &mut std::collections::hash_map::DefaultHasher| {
         NATIVE_RT_CACHE_VERSION.hash(h);
+        provider.name().hash(h);
+        target.unwrap_or("host").hash(h);
         release.hash(h);
         manifest.hash(h);
         lock.hash(h);
@@ -911,11 +941,17 @@ fn is_static_archive(path: &std::path::Path) -> bool {
 fn cached_native_rt(
     base: &std::path::Path,
     root: &std::path::Path,
+    provider: ClangProvider,
+    target: Option<&str>,
     release: bool,
     features: &[String],
 ) -> Option<PathBuf> {
-    let key = native_rt_cache_key(root, release, features)?;
-    let lib = base.join("native-rt").join(key).join(lib_file_name());
+    let key = native_rt_cache_key(root, provider, target, release, features)?;
+    let abi = windows_abi_for(provider, target);
+    let lib = base
+        .join("native-rt")
+        .join(&key)
+        .join(lib_file_name_for(target_os(target), abi));
     is_static_archive(&lib).then_some(lib)
 }
 
@@ -929,13 +965,16 @@ fn cached_native_rt(
 fn publish_native_rt(
     base: &std::path::Path,
     root: &std::path::Path,
+    provider: ClangProvider,
+    target: Option<&str>,
     release: bool,
     features: &[String],
     snapshot: &std::path::Path,
 ) -> Option<PathBuf> {
-    let key = native_rt_cache_key(root, release, features)?;
+    let key = native_rt_cache_key(root, provider, target, release, features)?;
+    let abi = windows_abi_for(provider, target);
     let dir = base.join("native-rt").join(&key);
-    let dst = dir.join(lib_file_name());
+    let dst = dir.join(lib_file_name_for(target_os(target), abi));
     if is_static_archive(&dst) {
         return Some(dst);
     }
@@ -960,7 +999,7 @@ fn publish_native_rt(
     if std::fs::rename(&tmp, &dst).is_err() {
         // Lost the publish race: adopt the winner if it is complete.
         let _ = std::fs::remove_file(&tmp);
-        return cached_native_rt(base, root, release, features);
+        return cached_native_rt(base, root, provider, target, release, features);
     }
     prune_native_rt_cache(&base.join("native-rt"), &key);
     Some(dst)
@@ -1286,17 +1325,34 @@ fn src_dir_mtime_newer_than(dir: &std::path::Path, threshold: std::time::SystemT
     false
 }
 
-/// Static library file name for the current host platform.
-pub fn lib_file_name() -> &'static str {
-    lib_file_name_for(target_os(None))
-}
-
-/// Static library file name for a platform family.
-pub fn lib_file_name_for(os: TargetOs) -> &'static str {
-    match os {
-        TargetOs::Windows => "zz_native_rt.lib",
+/// Static library file name for a platform family + Windows ABI.
+///
+/// MSVC on Windows → `zz_native_rt.lib` (cargo's staticlib output name).
+/// GNU on Windows → `libzz_native_rt_gnu.a` (distinct from cargo's
+/// `libzz_native_rt.a` so both ABIs coexist in one release zip).
+/// Non-Windows → `libzz_native_rt.a`.
+pub fn lib_file_name_for(os: TargetOs, windows_abi: Option<WindowsAbi>) -> &'static str {
+    match (os, windows_abi) {
+        (TargetOs::Windows, Some(WindowsAbi::Msvc)) => "zz_native_rt.lib",
+        (TargetOs::Windows, Some(WindowsAbi::Gnu)) => "libzz_native_rt_gnu.a",
+        // Windows without an explicit ABI: default to MSVC (system clang).
+        (TargetOs::Windows, None) => "zz_native_rt.lib",
         _ => "libzz_native_rt.a",
     }
+}
+
+/// Static library file name for the current host platform.
+///
+/// Host Windows defaults to the MSVC ABI (system clang); callers that know
+/// the provider/ABI should use [`lib_file_name_for`] instead.
+pub fn lib_file_name() -> &'static str {
+    let os = target_os(None);
+    let abi = if cfg!(windows) {
+        Some(WindowsAbi::Msvc)
+    } else {
+        None
+    };
+    lib_file_name_for(os, abi)
 }
 
 /// System libraries appended after the Rust archives on every link.
@@ -1315,10 +1371,10 @@ pub fn lib_file_name_for(os: TargetOs) -> &'static str {
 /// linked. Added unconditionally on every AOT link so pthread/dl
 /// resolution is available even for int-only programs that skip
 /// `libzz_native_rt.a`.
-pub fn sys_link_libs(os: TargetOs) -> &'static [&'static str] {
-    match os {
-        TargetOs::Linux => &["-lpthread", "-ldl", "-lm"],
-        TargetOs::Macos => &[
+pub fn sys_link_libs(os: TargetOs, windows_abi: Option<WindowsAbi>) -> &'static [&'static str] {
+    match (os, windows_abi) {
+        (TargetOs::Linux, _) => &["-lpthread", "-ldl", "-lm"],
+        (TargetOs::Macos, _) => &[
             "-lpthread",
             "-ldl",
             "-lm",
@@ -1330,55 +1386,80 @@ pub fn sys_link_libs(os: TargetOs) -> &'static [&'static str] {
             "Security",
         ],
         // FreeBSD / OpenBSD / NetBSD / DragonFly: no libdl.
-        TargetOs::Other => &["-lpthread", "-lm"],
-        // Windows never reaches here (MSVC-style branch above); the
-        // Windows import libs come from `sys_link_libs_windows` inside the
-        // native-runtime gate. Winsock (`-lws2_32`) is added unconditionally
-        // by `push_link_inputs`.
-        TargetOs::Windows => &[],
+        (TargetOs::Other, _) => &["-lpthread", "-lm"],
+        // Windows: handled by `sys_link_libs_windows(abi)`; the C runtime
+        // archive itself needs no extra Unix-style libs.
+        (TargetOs::Windows, _) => &[],
     }
 }
 
-/// System libraries for Windows/MSVC native FFI links.
+/// System libraries for Windows native FFI links, split by ABI.
 ///
-/// Windows system import libraries.
+/// MSVC: Rust std objects reference the MSVC CRT and Win32 import libs.
+/// GNU: MinGW import libs only — no MSVC CRT archives (`libcmt`, `ucrt`,
+/// etc.), which would be meaningless with a GNU toolchain.
 ///
 /// `-l<name>` (not bare `<name>.lib`): bare file names only resolve when
 /// the MSVC `LIB` directory happens to be in the environment, so a
 /// clang/GNU-ABI link on Windows failed with "no such file or directory:
 /// 'kernel32.lib'". clang maps `-l` to the right import library for both
 /// the MSVC and the GNU driver.
-fn sys_link_libs_windows() -> &'static [&'static str] {
-    // Import libraries Rust's std needs on Windows MSVC. Linking `std.rlib`
-    // (required for float formatting and any `zz_native_rt` native) pulls in
-    // std objects that reference the Windows API surface plus the MSVC CRT.
-    // kernel32/user32/advapi32/ws2_32/crypt32 are the pre-existing set; the
-    // rest mirror rustc's default windows-msvc link libs.
-    // Order does not matter for lld-link.
-    &[
-        "-lkernel32",
-        "-luser32",
-        "-ladvapi32",
-        "-lws2_32",
-        "-lcrypt32",
-        "-lbcrypt",
-        "-lntdll",
-        "-luserenv",
-        "-lshell32",
-        "-lole32",
-        "-loleaut32",
-        "-luuid",
-        "-lversion",
-        "-lshlwapi",
-        "-lmsvcrt",
-        "-llegacy_stdio_definitions",
-        // MSVC CRT static archives that Rust std object files reference
-        // (memset, memcmp, __security_cookie, ...) when linked with clang.
-        "-llibcmt",
-        "-llibvcruntime",
-        "-loldnames",
-        "-lucrt",
-    ]
+pub fn sys_link_libs_windows(abi: WindowsAbi) -> &'static [&'static str] {
+    match abi {
+        WindowsAbi::Msvc => &[
+            // Import libraries Rust's std needs on Windows MSVC. Linking
+            // `std.rlib` (required for float formatting and any
+            // `zz_native_rt` native) pulls in std objects that reference
+            // the Windows API surface plus the MSVC CRT.
+            // kernel32/user32/advapi32/ws2_32/crypt32 are the pre-existing
+            // set; the rest mirror rustc's default windows-msvc link libs.
+            // Order does not matter for lld-link.
+            "-lkernel32",
+            "-luser32",
+            "-ladvapi32",
+            "-lws2_32",
+            "-lcrypt32",
+            "-lbcrypt",
+            "-lntdll",
+            "-luserenv",
+            "-lshell32",
+            "-lole32",
+            "-loleaut32",
+            "-luuid",
+            "-lversion",
+            "-lshlwapi",
+            // MSVC CRT static archives that Rust std object files reference
+            // (memset, memcmp, __security_cookie, ...) when linked with
+            // clang.
+            "-lmsvcrt",
+            "-llegacy_stdio_definitions",
+            "-llibcmt",
+            "-llibvcruntime",
+            "-loldnames",
+            "-lucrt",
+        ],
+        WindowsAbi::Gnu => &[
+            // MinGW import libraries for the Win32 API surface Rust std
+            // objects reference. No MSVC CRT archives — the GNU runtime
+            // provides its own CRT.
+            "-lkernel32",
+            "-luser32",
+            "-ladvapi32",
+            "-lws2_32",
+            "-lcrypt32",
+            "-lbcrypt",
+            "-lntdll",
+            "-luserenv",
+            "-lshell32",
+            "-lole32",
+            "-loleaut32",
+            "-luuid",
+            "-lversion",
+            "-lshlwapi",
+            "-lmingw32",
+            "-lmingwex",
+        ],
+    }
 }
 
 /// `rustc`'s platform library directory (home of `libstd-*.rlib`).
@@ -1494,18 +1575,24 @@ fn find_libstd(libdir: &std::path::Path, os: TargetOs) -> Result<String, FfiErro
 ///
 /// `features` is the sorted, deduplicated set of `zz_native_rt` Cargo
 /// features used to build the archive (passed through to `resolve_staticlib`).
-pub fn link_args(release: bool, features: &[String]) -> Result<(Vec<String>, PathBuf), FfiError> {
-    link_args_for_target(release, None, features)
+pub fn link_args(
+    provider: ClangProvider,
+    target: Option<&str>,
+    release: bool,
+    features: &[String],
+) -> Result<(Vec<String>, PathBuf), FfiError> {
+    link_args_for_target(provider, target, release, features)
 }
 
 /// [`link_args`] scoped to a `--target=<triple>` cross triple: the
 /// target's std rlib is used so cross builds never mix host objects in.
 pub fn link_args_for_target(
-    release: bool,
+    provider: ClangProvider,
     target: Option<&str>,
+    release: bool,
     features: &[String],
 ) -> Result<(Vec<String>, PathBuf), FfiError> {
-    let (lib, _source) = resolve_staticlib(release, features)?;
+    let (lib, _source) = resolve_staticlib(provider, target, release, features)?;
     let libdir = lib
         .parent()
         .map(|p| p.to_path_buf())
@@ -1515,6 +1602,7 @@ pub fn link_args_for_target(
     // provided, otherwise fall back to the host. This matters for
     // cross-compilation (e.g. building Windows targets from Linux).
     let os = target_os(target);
+    let abi = windows_abi_for(provider, target);
 
     // Windows/MSVC linking. The compiler driver is the GNU-flavoured
     // `clang` (or `zig cc`), not clang-cl: only `-L`/`-l` are translated to
@@ -1523,20 +1611,47 @@ pub fn link_args_for_target(
     // (`error: no such file`), so the archive goes in by absolute path.
     if os == TargetOs::Windows {
         // `zz_native_rt.lib` (the `staticlib` crate-type) provides
-        // `zz_float_format_raw`; rustc's std/alloc/core rlibs in the same
-        // libdir provide everything else the std objects reference
+        // `zz_float_format_raw`; rustc's std/alloc/core rlibs provide
+        // everything else the std objects reference
         // (`__rust_alloc`, `alloc::*`, `core::panicking`, ...). Linking only
         // `libstd-*.rlib` leaves those undefined on Windows, so link the full
         // rustc rlib set, plus the CRT/Win32 import libs the std objects
         // reference externally (memset, HeapAlloc, __security_cookie, ...).
-        let mut base = vec![libdir.join(lib_file_name_for(os)).display().to_string()];
-        base.extend(sys_link_libs_windows().iter().map(|s| s.to_string()));
+        let mut base = vec![libdir
+            .join(lib_file_name_for(os, abi))
+            .display()
+            .to_string()];
+        base.extend(
+            sys_link_libs_windows(abi.unwrap_or(WindowsAbi::Msvc))
+                .iter()
+                .map(|s| s.to_string()),
+        );
+        // Prefer shipped per-ABI rlibs (release zip: lib/rust-msvc/ or
+        // lib/rust-gnu/ next to the archive) so installs never need rustc.
+        // Fall back to the rustc target libdir (dev checkout with rustc),
+        // then to a flat lib/ layout for backwards compatibility.
+        if let Some(subdir) = shipped_rlib_subdir(provider, target) {
+            let shipped_dir = libdir.join(subdir);
+            if let Ok(rlibs) = rust_std_rlibs(&shipped_dir) {
+                base.extend(rlibs);
+                return Ok((base, lib));
+            }
+        }
         if let Ok(rustc_dir) = rustc_libdir_for_target(target) {
             if let Ok(rlibs) = rust_std_rlibs(&rustc_dir) {
                 base.extend(rlibs);
+                return Ok((base, lib));
             }
         }
-        return Ok((base, lib));
+        // Flat lib/ layout (pre-3.2 releases, or rustc libdir copied in).
+        if let Ok(rlibs) = rust_std_rlibs(&libdir) {
+            base.extend(rlibs);
+            return Ok((base, lib));
+        }
+        return Err(FfiError(format!(
+            "no std-*.rlib for Windows ABI {:?}; native FFI link needs the static libstd",
+            abi.unwrap_or(WindowsAbi::Msvc)
+        )));
     }
 
     // Unix/macOS linking: -L and -l flags.
@@ -1547,7 +1662,7 @@ pub fn link_args_for_target(
         format!("-L{}", libdir.display()),
         "-lzz_native_rt".to_string(),
     ];
-    base.extend(sys_link_libs(os).iter().map(|s| s.to_string()));
+    base.extend(sys_link_libs(os, abi).iter().map(|s| s.to_string()));
     // Release installs ship the static libstd next to the archive: link
     // it by absolute path — no rustc, no RUNPATH, no sidecar. The `ldd`
     // output shows no `libstd` line (glibc/libm dynamic is fine).
@@ -1771,7 +1886,7 @@ mod tests {
     #[test]
     fn static_link_prefers_rlib_without_rpath() {
         // The #303 contract: static libstd, no `-l:`, no RUNPATH.
-        let (args, _lib) = link_args(false, &[]).expect("link_args");
+        let (args, _lib) = link_args(ClangProvider::Clang, None, false, &[]).expect("link_args");
         let joined = args.join(" ");
         assert!(
             joined.contains(".rlib"),
@@ -2053,7 +2168,7 @@ mod tests {
         // native_rt_resolution should either resolve an archive (cargo
         // checkout or bundled libdir) or fail cleanly with all strategies
         // named. On this dev checkout it resolves via the cargo target dir.
-        match native_rt_resolution(false, &[]) {
+        match native_rt_resolution(ClangProvider::Clang, None, false, &[]) {
             Ok((lib, source, strategy)) => {
                 assert!(
                     lib.is_file(),
@@ -2110,6 +2225,86 @@ mod tests {
         assert!(!name.is_empty());
     }
 
+    /// ABI-aware archive naming: MSVC and GNU Windows archives coexist with
+    /// distinct names in one release zip.
+    #[test]
+    fn lib_file_name_for_windows_abi() {
+        // MSVC keeps cargo's staticlib output name.
+        assert_eq!(
+            lib_file_name_for(TargetOs::Windows, Some(WindowsAbi::Msvc)),
+            "zz_native_rt.lib"
+        );
+        // GNU gets a distinct name so both ABIs ship side by side.
+        assert_eq!(
+            lib_file_name_for(TargetOs::Windows, Some(WindowsAbi::Gnu)),
+            "libzz_native_rt_gnu.a"
+        );
+        // Non-Windows is always the Unix name regardless of ABI.
+        assert_eq!(
+            lib_file_name_for(TargetOs::Linux, None),
+            "libzz_native_rt.a"
+        );
+        assert_eq!(
+            lib_file_name_for(TargetOs::Macos, None),
+            "libzz_native_rt.a"
+        );
+    }
+
+    /// System libraries split by ABI: MSVC gets the CRT static archives,
+    // GNU gets MinGW import libs only.
+    #[test]
+    fn sys_link_libs_windows_split_by_abi() {
+        let msvc = sys_link_libs_windows(WindowsAbi::Msvc);
+        let gnu = sys_link_libs_windows(WindowsAbi::Gnu);
+        // Both share the Win32 import libs.
+        assert!(msvc.contains(&"-lkernel32"));
+        assert!(gnu.contains(&"-lkernel32"));
+        assert!(msvc.contains(&"-lws2_32"));
+        assert!(gnu.contains(&"-lws2_32"));
+        // MSVC has the CRT archives; GNU does not.
+        assert!(msvc.contains(&"-llibcmt"));
+        assert!(msvc.contains(&"-llibvcruntime"));
+        assert!(msvc.contains(&"-lucrt"));
+        assert!(!gnu.contains(&"-llibcmt"));
+        assert!(!gnu.contains(&"-llibvcruntime"));
+        assert!(!gnu.contains(&"-lucrt"));
+        // GNU has MinGW libs; MSVC does not.
+        assert!(gnu.contains(&"-lmingw32"));
+        assert!(gnu.contains(&"-lmingwex"));
+        assert!(!msvc.contains(&"-lmingw32"));
+        assert!(!msvc.contains(&"-lmingwex"));
+    }
+
+    /// Provider→ABI mapping on Windows: Clang → MSVC, Zig → GNU.
+    #[test]
+    fn windows_abi_for_provider() {
+        let host_windows = "x86_64-pc-windows-msvc";
+        let host_linux = "x86_64-unknown-linux-gnu";
+
+        // Clang on Windows → MSVC.
+        assert_eq!(
+            windows_abi_for(ClangProvider::Clang, Some(host_windows)),
+            Some(WindowsAbi::Msvc)
+        );
+        // Zig on Windows → GNU.
+        assert_eq!(
+            windows_abi_for(ClangProvider::Zig, Some(host_windows)),
+            Some(WindowsAbi::Gnu)
+        );
+        // Any defaults to MSVC on Windows.
+        assert_eq!(
+            windows_abi_for(ClangProvider::Any, Some(host_windows)),
+            Some(WindowsAbi::Msvc)
+        );
+        // Non-Windows targets → None regardless of provider.
+        assert_eq!(
+            windows_abi_for(ClangProvider::Clang, Some(host_linux)),
+            None
+        );
+        assert_eq!(windows_abi_for(ClangProvider::Zig, Some(host_linux)), None);
+        assert_eq!(windows_abi_for(ClangProvider::Clang, None), None);
+    }
+
     /// Throw-away workspace layout: `<dir>/Cargo.toml`, `Cargo.lock`, and a
     /// `crates/zz_native_rt` tree. Caller removes the dir.
     fn temp_workspace(tag: &str) -> PathBuf {
@@ -2137,14 +2332,21 @@ mod tests {
     #[test]
     fn native_rt_cache_key_is_content_addressed() {
         let root = temp_workspace("key");
-        let key = native_rt_cache_key(&root, true, &[]).expect("workspace key");
-        assert_eq!(key, native_rt_cache_key(&root, true, &[]).unwrap());
+        let key = native_rt_cache_key(&root, ClangProvider::Clang, None, true, &[])
+            .expect("workspace key");
+        assert_eq!(
+            key,
+            native_rt_cache_key(&root, ClangProvider::Clang, None, true, &[]).unwrap()
+        );
         // 128-bit hex + a readable version prefix.
         assert!(key.starts_with(NATIVE_RT_CACHE_VERSION));
         assert_eq!(key.len(), NATIVE_RT_CACHE_VERSION.len() + 1 + 32);
 
         // Profile, source bytes, and the locked dependency graph all feed it.
-        assert_ne!(key, native_rt_cache_key(&root, false, &[]).unwrap());
+        assert_ne!(
+            key,
+            native_rt_cache_key(&root, ClangProvider::Clang, None, false, &[]).unwrap()
+        );
         std::fs::write(
             root.join("crates")
                 .join("zz_native_rt")
@@ -2153,15 +2355,24 @@ mod tests {
             "pub fn a() { let _ = 1; }\n",
         )
         .unwrap();
-        assert_ne!(key, native_rt_cache_key(&root, true, &[]).unwrap());
-        let changed = native_rt_cache_key(&root, true, &[]).unwrap();
+        assert_ne!(
+            key,
+            native_rt_cache_key(&root, ClangProvider::Clang, None, true, &[]).unwrap()
+        );
+        let changed = native_rt_cache_key(&root, ClangProvider::Clang, None, true, &[]).unwrap();
         std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-        assert_ne!(changed, native_rt_cache_key(&root, true, &[]).unwrap());
+        assert_ne!(
+            changed,
+            native_rt_cache_key(&root, ClangProvider::Clang, None, true, &[]).unwrap()
+        );
 
         // A directory that is not the workspace layout is never cached.
         let plain = root.join("elsewhere");
         std::fs::create_dir_all(&plain).unwrap();
-        assert_eq!(native_rt_cache_key(&plain, true, &[]), None);
+        assert_eq!(
+            native_rt_cache_key(&plain, ClangProvider::Clang, None, true, &[]),
+            None
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2175,27 +2386,63 @@ mod tests {
         bytes.resize(4096, 0x7f);
         std::fs::write(&snapshot, &bytes).unwrap();
 
-        assert_eq!(cached_native_rt(&base, &root, true, &[]), None);
-        let published = publish_native_rt(&base, &root, true, &[], &snapshot).expect("publish");
+        assert_eq!(
+            cached_native_rt(&base, &root, ClangProvider::Clang, None, true, &[]),
+            None
+        );
+        let published = publish_native_rt(
+            &base,
+            &root,
+            ClangProvider::Clang,
+            None,
+            true,
+            &[],
+            &snapshot,
+        )
+        .expect("publish");
         assert!(published.starts_with(base.join("native-rt")));
         assert_eq!(std::fs::read(&published).unwrap(), bytes);
         assert_eq!(
-            cached_native_rt(&base, &root, true, &[]).as_ref(),
+            cached_native_rt(&base, &root, ClangProvider::Clang, None, true, &[]).as_ref(),
             Some(&published)
         );
         // Empty or non-archive snapshots are never published.
         let empty = root.join("empty.a");
         std::fs::write(&empty, b"").unwrap();
-        assert_eq!(publish_native_rt(&base, &root, false, &[], &empty), None);
+        assert_eq!(
+            publish_native_rt(&base, &root, ClangProvider::Clang, None, false, &[], &empty,),
+            None
+        );
         let garbage = root.join("garbage.a");
         std::fs::write(&garbage, vec![0x7fu8; 4096]).unwrap();
-        assert_eq!(publish_native_rt(&base, &root, false, &[], &garbage), None);
-        assert_eq!(cached_native_rt(&base, &root, false, &[]), None);
+        assert_eq!(
+            publish_native_rt(
+                &base,
+                &root,
+                ClangProvider::Clang,
+                None,
+                false,
+                &[],
+                &garbage,
+            ),
+            None
+        );
+        assert_eq!(
+            cached_native_rt(&base, &root, ClangProvider::Clang, None, false, &[]),
+            None
+        );
         // A corrupted cache entry (right key, wrong bytes) is not linked.
-        let key = native_rt_cache_key(&root, true, &[]).unwrap();
-        let corrupt = base.join("native-rt").join(key).join(lib_file_name());
+        let key = native_rt_cache_key(&root, ClangProvider::Clang, None, true, &[]).unwrap();
+        let abi = windows_abi_for(ClangProvider::Clang, None);
+        let corrupt = base
+            .join("native-rt")
+            .join(key)
+            .join(lib_file_name_for(target_os(None), abi));
         std::fs::write(&corrupt, b"not an archive").unwrap();
-        assert_eq!(cached_native_rt(&base, &root, true, &[]), None);
+        assert_eq!(
+            cached_native_rt(&base, &root, ClangProvider::Clang, None, true, &[]),
+            None
+        );
 
         // Moving the source bumps the key: the old entry is not reused.
         std::fs::write(
@@ -2206,7 +2453,10 @@ mod tests {
             "pub fn b() {}\n",
         )
         .unwrap();
-        assert_eq!(cached_native_rt(&base, &root, true, &[]), None);
+        assert_eq!(
+            cached_native_rt(&base, &root, ClangProvider::Clang, None, true, &[]),
+            None
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

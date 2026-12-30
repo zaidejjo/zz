@@ -1,12 +1,13 @@
-// features: imports, match, option-result, print, std-net, string-literal
+// features: imports, match, option-result, print, std-env, std-net, std-process, string-literal
 // platform: unix
 // tests/fixtures/stdlib/net_unix_listener_shutdown.zz — Unix listener shutdown C twin.
 // Create a unix listener, shut it down, verify .ok(true) on VM and AOT.
+import std.env
 import std.net
+import std.process
 
 func main() -> Result<int, str> {
-    sock := "/tmp/zz_unix_shutdown.sock"
-
+    sock := "{env.tmp_dir()}/zz_unix_shutdown_{process.pid()}.sock"
     l := net.unix_listen(sock)
     match l {
         .ok(h) => {
@@ -25,7 +26,6 @@ func main() -> Result<int, str> {
             println("unix_listen_err: {e}")
         }
     }
-
     println("net_unix_listener_shutdown_ok")
     return .ok(0)
 }

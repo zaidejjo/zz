@@ -58,7 +58,7 @@ fn run(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, S
     )
 }
 
-/// Skip when the host cannot build natively (Windows / `ZZ_SKIP_NATIVE`).
+/// Skip when native builds are opted out of (`ZZ_SKIP_NATIVE=1`).
 fn unsupported() -> bool {
     if support::native_unsupported() {
         eprintln!("skip: native backend unsupported on this host");

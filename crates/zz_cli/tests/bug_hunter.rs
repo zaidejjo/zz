@@ -23,10 +23,10 @@ use std::process::Command;
 /// Write source to a temp file, run both `zz run` (VM) and `zz run --native`
 /// (AOT), return `(vm_exit, vm_stdout, vm_stderr, native_exit, native_stdout, native_stderr)`.
 ///
-/// When `ZZ_SKIP_NATIVE=1` (Windows CI: the native backend is unsupported
-/// there — FFI link unimplemented, POSIX C runtime), the native leg is
-/// skipped and reported as exit 0 with empty output; callers must check the
-/// flag via [`native_skipped`] before comparing outputs.
+/// When `ZZ_SKIP_NATIVE=1`, the native leg is skipped and reported as exit
+/// 0 with empty output; callers must check the flag via [`native_skipped`]
+/// before comparing outputs. This is an explicit opt-out, not a host-based
+/// skip: Windows runs native builds in CI now.
 fn run_both(src: &str) -> (i32, String, String, i32, String, String) {
     let zz_bin = env!("CARGO_BIN_EXE_zz");
     let dir = std::env::temp_dir().join(format!(
@@ -79,17 +79,13 @@ fn run_both(src: &str) -> (i32, String, String, i32, String, String) {
     )
 }
 
-/// True when `ZZ_SKIP_NATIVE=1` **or** the host is Windows: skip the
-/// `--native` leg (unsupported C backend — Windows CI; the epoll/fork AOT
-/// server and FFI link are POSIX/Linux-only). VM legs still run everywhere.
+/// True when `ZZ_SKIP_NATIVE=1`: skip the `--native` leg.
 ///
-/// Mirrors `tests/support/mod.rs::native_unsupported` (`cfg!(windows) ||
-/// ZZ_SKIP_NATIVE`). Windows legs are declared `native: false` in ci.yml,
-/// but `ZZ_SKIP_NATIVE=1` is only set for some scopes (PR fast/full,
-/// merge unit), so `misc`/`full` would otherwise run native and fail to
-/// link float-formatting programs (exit 1120).
+/// This is an explicit opt-out, not a host-based skip: Windows runs native
+/// builds in CI now, so `native_skipped` is false on Windows unless
+/// `ZZ_SKIP_NATIVE=1` is set. VM legs still run everywhere.
 fn native_skipped() -> bool {
-    cfg!(windows) || std::env::var("ZZ_SKIP_NATIVE").is_ok()
+    std::env::var("ZZ_SKIP_NATIVE").is_ok()
 }
 
 /// Process-wide unique suffix for temp dirs (atomic: tests run in parallel

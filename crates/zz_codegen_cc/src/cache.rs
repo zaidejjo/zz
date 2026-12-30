@@ -68,14 +68,16 @@ fn clang_id(clang: &Clang) -> String {
 /// change to `build_compile_flags` (the key does not hash flags).
 const RT_CACHE_VERSION: &str = "rt8";
 
-/// Assemble the 8-field cache key.
+/// Assemble the 9-field cache key.
 ///
-/// Format: `{target}-{mode}-{src_hash}-{clang_id}-{pin}-{rt_version}-{san}-{deps}`
+/// Format: `{target}-{mode}-{provider_bit}-{src_hash}-{clang_id}-{pin}-{rt_version}-{san}-{deps}`
 /// `pin` is the managed-toolchain pin (`nopin` when none): switching the
 /// `zz toolchain` pin must never reuse an archive built by another
 /// toolchain, even when the resolved `clang_id` hash collides in theory.
 /// (`clang_id` already covers provider path + version output; the pin
 /// additionally keeps cache dirs human-grepable per toolchain.)
+/// `provider_bit` is `c` for system clang / `z` for zig cc, so MSVC and
+/// GNU caches on Windows never collide even if triples converged.
 /// `san` is the requested sanitizer set (`nosan` normally): a
 /// sanitizer-instrumented archive must never satisfy a plain link (or
 /// vice versa).
@@ -105,6 +107,9 @@ pub fn cache_key(
     } else {
         san
     };
+    // Provider bit (0=clang, 1=zig) so MSVC and GNU caches on Windows
+    // never collide even if triples were to converge.
+    let provider_bit = if clang.zig { "z" } else { "c" };
     let deps = format!(
         "c{}s{}p{}f{}a{}",
         u8::from(curl),
@@ -114,9 +119,10 @@ pub fn cache_key(
         u8::from(crate::alloc_stats_enabled())
     );
     format!(
-        "{}-{}-{}-{}-{}-{}-{}-{}",
+        "{}-{}-{}-{}-{}-{}-{}-{}-{}",
         triple,
         mode,
+        provider_bit,
         runtime_src_hash(),
         clang_id(clang),
         pin,
@@ -485,15 +491,15 @@ fn compile_rt_a(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // lib.exe: lib.exe /out:<archive> <object1> <object2> ... ;
-    // ar: ar rcs <archive> <object1> <object2> ...
-    // On Windows/MSVC, try lib.exe then llvm-lib.exe (ships with LLVM/clang,
-    // which is always on PATH when clang is). Fall back to reporting the last
-    // Io error if none is found.
+    // Select the archiver by ABI/provider:
+    //   MSVC (clang on Windows): lib.exe / llvm-lib.exe / llvm-lib → COFF .lib
+    //   GNU (zig or system clang on any platform): ar / llvm-ar / zig ar → .a
+    // Zig's `ar` is preferred when zig is the provider since it knows its own
+    // object format; llvm-ar is a good universal fallback; plain ar last.
     let archive_out = if use_lib {
         let mut last_err: Option<std::io::Error> = None;
         let out = 'arch: {
-            for archiver in ["lib.exe", "llvm-lib.exe"] {
+            for archiver in ["lib.exe", "llvm-lib.exe", "llvm-lib"] {
                 let mut cmd = Command::new(archiver);
                 cmd.arg(format!("/out:{}", tmp_archive_str));
                 for o in &o_path_strs {
@@ -520,7 +526,7 @@ fn compile_rt_a(
                 last_err
                     .map(|e| {
                         format!(
-                            "no MSVC-compatible archiver found (tried lib.exe, llvm-lib.exe): {e}"
+                            "no MSVC-compatible archiver found (tried lib.exe, llvm-lib.exe, llvm-lib): {e}"
                         )
                     })
                     .unwrap_or_else(|| "no MSVC-compatible archiver found".to_string()),
@@ -528,12 +534,52 @@ fn compile_rt_a(
         };
         out
     } else {
-        let mut cmd = Command::new("ar");
-        cmd.arg("rcs").arg(tmp_archive_str);
-        for o in &o_path_strs {
-            cmd.arg(o);
+        // GNU archiver: try llvm-ar first (universal), then ar, then zig ar
+        // when zig is the provider.
+        let mut archivers: Vec<&str> = vec!["llvm-ar", "ar"];
+        if clang.zig {
+            // zig ar: invoke the zig binary with the `ar` subcommand.
+            archivers.insert(0, "zig");
         }
-        cmd.output()?
+        let mut last_err: Option<std::io::Error> = None;
+        let out = 'arch: {
+            for archiver in archivers {
+                let mut cmd = if archiver == "zig" {
+                    let mut c = Command::new(&clang.path);
+                    c.arg("ar");
+                    c
+                } else {
+                    Command::new(archiver)
+                };
+                cmd.arg("rcs").arg(tmp_archive_str);
+                for o in &o_path_strs {
+                    cmd.arg(o);
+                }
+                match cmd.output() {
+                    Ok(o) => {
+                        if o.status.success() {
+                            break 'arch o;
+                        }
+                        for o in &o_paths {
+                            let _ = std::fs::remove_file(o);
+                        }
+                        let _ = std::fs::remove_file(&tmp_archive);
+                        return Err(BuildError::CompileFailed {
+                            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                        });
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            return Err(BuildError::Io(std::io::Error::other(
+                last_err
+                    .map(|e| {
+                        format!("no GNU-compatible archiver found (tried llvm-ar, ar, zig ar): {e}")
+                    })
+                    .unwrap_or_else(|| "no GNU-compatible archiver found".to_string()),
+            )));
+        };
+        out
     };
     if !archive_out.status.success() {
         for o in &o_paths {

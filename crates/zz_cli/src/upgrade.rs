@@ -13,6 +13,9 @@
 //! `zz` and `zz-lsp` are always upgraded as one unit: a zip without the
 //! LSP is rejected rather than leaving a version-skewed pair, and both
 //! binaries are version-checked before the swap is considered successful.
+//! On Windows, a running `zz.exe` image cannot be deleted, so a leftover
+//! `.bak` that is still in use is left in place and retried on the next
+//! upgrade instead of failing the install.
 //!
 //! The zip's `lib/` (prebuilt native runtime, static libstd, bundled Zig
 //! std) is swapped in the same transaction: those symbols are
@@ -157,6 +160,36 @@ fn install_dir() -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "cannot locate install directory".to_string())
 }
 
+/// Remove `path`, treating a "file in use" sharing violation as skippable
+/// so a running `zz.exe` image never blocks an upgrade. On Windows a file
+/// that is executing cannot be deleted; on other platforms a permission
+/// error is always reported. Returns `true` when removed, `false` when the
+/// file was left in place because it is in use (Windows only).
+fn remove_file_tolerant(path: &std::path::Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return Ok(true); // nothing to remove
+            }
+            if is_sharing_violation(&e) {
+                return Ok(false);
+            }
+            Err(format!("cannot remove {}: {e}", path.display()))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_sharing_violation(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+#[cfg(not(windows))]
+fn is_sharing_violation(_e: &std::io::Error) -> bool {
+    false
+}
+
 /// `zz upgrade [--dry-run] [--version vX.Y.Z] [--keep-backup]`.
 /// `--check` is a deprecated alias for `--dry-run` until 0.3.
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -290,7 +323,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
             return Ok(());
         };
         let bak = dir.join(format!("{name}.bak"));
-        let _ = std::fs::remove_file(&bak);
+        // A leftover `.bak` that is a running image (Windows) cannot be
+        // removed while zz is executing — refuse to destroy anything and
+        // tell the user to close running zz processes instead.
+        match remove_file_tolerant(&bak) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(format!(
+                    "cannot upgrade {}: a previous instance is still running \
+                     ({}); close running zz processes and retry",
+                    name,
+                    bak.display()
+                ));
+            }
+            Err(e) => return Err(e),
+        }
         // Stage next to the target before renaming: the download is
         // unpacked in the temp dir, which may be a different filesystem
         // (tmpfs `/tmp` on Linux, another volume on Windows) where
@@ -342,13 +389,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(e);
     }
 
-    // The runtime archive (and, in bundled toolchains, Zig's own `lib/`)
+    // The runtime archives (and, in bundled toolchains, Zig's own `lib/`)
     // must match this exact build: FFI entry points and static libstd are
     // version-locked to the compiler, so keeping an old `lib/` next to a
     // new binary is a broken install, not a stale-but-working one.
-    let rt_lib = zz_codegen::ffi::lib_file_name();
+    // On Windows both MSVC and GNU archives ship side by side in one zip;
+    // on other platforms there is just the single archive.
+    let rt_libs: Vec<&str> = if cfg!(windows) {
+        vec![
+            zz_codegen::ffi::WindowsAbi::Msvc.runtime_archive(),
+            zz_codegen::ffi::WindowsAbi::Gnu.runtime_archive(),
+        ]
+    } else {
+        vec![zz_codegen::ffi::lib_file_name()]
+    };
     let published_lib = match find_staged_dir(&pkg, "lib") {
-        Some(staged) if staged.join(rt_lib).is_file() => {
+        Some(staged) if rt_libs.iter().all(|name| staged.join(name).is_file()) => {
             if let Err(e) = publish_dir(&dir, "lib", &staged) {
                 // Undo the binary swap: never leave a new compiler beside
                 // the previous runtime.
@@ -367,9 +423,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             true
         }
-        Some(_) => {
-            // `lib/` is present but lacks the version-locked runtime
-            // archive: publishing it would pair a new compiler with the
+        Some(staged) => {
+            // `lib/` is present but lacks one of the version-locked runtime
+            // archives: publishing it would pair a new compiler with the
             // previous ABI. Fail like any other packaging defect.
             for base in ["zz", "zz-lsp"] {
                 let name = exe_name(base);
@@ -382,10 +438,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             let _ = std::fs::remove_dir_all(&tmp);
+            let missing: Vec<&str> = rt_libs
+                .iter()
+                .filter(|name| !staged.join(name).is_file())
+                .copied()
+                .collect();
             return Err(format!(
-                "release zip ships lib/ without {rt_lib}; refusing to leave the previous \
+                "release zip ships lib/ without {}; refusing to leave the previous \
                  runtime next to the new compiler (rolled back)\n\
-                 hint: this is a packaging bug — report it with the release tag"
+                 hint: this is a packaging bug — report it with the release tag",
+                missing.join(", ")
             ));
         }
         None => false,
@@ -428,7 +490,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if !keep_backup {
         for base in ["zz", "zz-lsp"] {
-            let _ = std::fs::remove_file(dir.join(format!("{}.bak", exe_name(base))));
+            let bak = dir.join(format!("{}.bak", exe_name(base)));
+            match remove_file_tolerant(&bak) {
+                Ok(false) => ui::warn(&format!(
+                    "{}: still in use by a running process; left as .bak \
+                     and retried on the next upgrade",
+                    bak.display()
+                )),
+                Ok(true) => {}
+                Err(e) => ui::warn(&format!("cannot clean up {}: {e}", bak.display())),
+            }
         }
         if published_lib {
             let _ = std::fs::remove_dir_all(dir.join("lib.bak"));

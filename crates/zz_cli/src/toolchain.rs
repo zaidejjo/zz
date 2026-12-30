@@ -55,6 +55,7 @@ fn platform_key() -> Result<&'static str, String> {
         ("x86_64", "macos") => Ok("x86_64-macos"),
         ("aarch64", "macos") => Ok("aarch64-macos"),
         ("x86_64", "windows") => Ok("x86_64-windows"),
+        ("aarch64", "windows") => Ok("aarch64-windows"),
         (arch, os) => Err(format!(
             "no prebuilt zig for {arch}-{os}\n\
               hint: install clang 18+ or zig manually and ensure it is on PATH"

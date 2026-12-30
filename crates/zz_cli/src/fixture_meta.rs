@@ -182,6 +182,45 @@ pub fn parse_features(src: &str) -> Vec<String> {
     tags
 }
 
+/// Platform names accepted in a fixture's `// platform:` header tag.
+pub const PLATFORM_TAGS: &[&str] = &["unix", "windows"];
+
+/// True when `platform` is a known fixture platform tag.
+pub fn is_valid_platform(platform: &str) -> bool {
+    PLATFORM_TAGS.contains(&platform)
+}
+
+/// Parse the `// platform:` header tag out of ZZ source.
+///
+/// Only the leading comment block is scanned (same rule as
+/// [`parse_features`]). Returns the first declared platform, trimmed, or
+/// `None` when the fixture is platform-portable.
+pub fn parse_platform(src: &str) -> Option<String> {
+    for line in header_comment_lines(src) {
+        if let Some(value) = line.strip_prefix("platform:") {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Leading `//` comment block, with the comment marker stripped and each
+/// line trimmed, stopping at the first non-comment non-blank line.
+fn header_comment_lines(src: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let Some(rest) = t.strip_prefix("//") else {
+            break;
+        };
+        out.push(rest.trim());
+    }
+    out
+}
+
 /// Read `path` and parse its feature header. `Err` on IO failure or
 /// when the file declares no tags.
 pub fn fixture_features(path: &Path) -> Result<Vec<String>, String> {
@@ -256,11 +295,46 @@ mod tests {
         assert!(!covers_subset(&wider, M2_FEATURES));
     }
 
-    /// Every `.zz` fixture in the workspace must declare at least one
-    /// valid vocabulary tag. Walks the real `tests/fixtures/` tree so a
-    /// new untagged (or mistyped-tag) fixture fails fast.
+    /// Every `// platform:` tag must name a known platform and carry a
+    /// reason in the fixture's leading comment block. Walk the real tree so
+    /// a bare or typoed tag fails fast.
     #[test]
-    fn all_fixtures_declare_valid_tags() {
+    fn platform_tags_are_known_and_explained() {
+        for path in fixture_files() {
+            let src = std::fs::read_to_string(&path).expect("read fixture");
+            let Some(platform) = parse_platform(&src) else {
+                continue;
+            };
+            assert!(
+                is_valid_platform(&platform),
+                "{}: unknown platform tag `{platform}`",
+                path.display()
+            );
+            let explained = header_comment_lines(&src).iter().any(|line| {
+                !line.is_empty()
+                    && !line.starts_with("features:")
+                    && !line.starts_with("platform:")
+                    && !line.starts_with("E2E:")
+            });
+            assert!(
+                explained,
+                "{}: `// platform: {platform}` needs a comment explaining why",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn platform_parser_stops_at_code() {
+        assert_eq!(
+            parse_platform("// platform: unix\nprintln(1)\n"),
+            Some("unix".into())
+        );
+        assert_eq!(parse_platform("println(1)\n// platform: unix\n"), None);
+        assert_eq!(parse_platform("// features: print\n"), None);
+    }
+
+    fn fixture_files() -> Vec<std::path::PathBuf> {
         let root =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
         let mut files: Vec<std::path::PathBuf> = Vec::new();
@@ -277,13 +351,22 @@ mod tests {
                 }
             }
         }
+        files.sort();
+        files
+    }
+
+    /// Every `.zz` fixture in the workspace must declare at least one
+    /// valid vocabulary tag. Walks the real `tests/fixtures/` tree so a
+    /// new untagged (or mistyped-tag) fixture fails fast.
+    #[test]
+    fn all_fixtures_declare_valid_tags() {
+        let files = fixture_files();
         assert!(
             files.len() >= 260,
             "expected the full fixture tree, found {} files",
             files.len()
         );
         let mut problems = Vec::new();
-        files.sort();
         for path in &files {
             match fixture_features(path) {
                 Ok(tags) => {

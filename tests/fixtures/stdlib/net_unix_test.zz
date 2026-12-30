@@ -18,8 +18,8 @@ func main() -> Result<int, str> {
     sweep_tok := env.get("ZZ_SWEEP_TOKEN") ?? "0"
     tok_num := int(str.replace(sweep_tok, "t", "")) ?? 0
     tag := pid() % 20000 + tok_num % 20000
-    sock := "/tmp/zz_unix_{tag}.sock"
-    sock2 := "/tmp/zz_unix_{tag + 1}.sock"
+    sock := "{env.tmp_dir()}/zz_unix_{tag}.sock"
+    sock2 := "{env.tmp_dir()}/zz_unix_{tag + 1}.sock"
     // 1. Listen + connect + line echo + exact bytes.
     l := net.unix_listen(sock)?
     println("listen_ok")

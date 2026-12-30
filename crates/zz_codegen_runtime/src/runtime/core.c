@@ -11,7 +11,11 @@
 // plain `malloc` only guarantees max_align_t (16 bytes on x86-64) and the
 // runtime panics on misaligned member access. `aligned_alloc` requires the
 // size to be a multiple of the alignment, so round up.
-#if defined(_MSC_VER)
+//
+// MinGW's `<stdlib.h>` does not declare `aligned_alloc`, so key on `_WIN32`
+// (covers MSVC, clang-cl and zig cc GNU) rather than `_MSC_VER`.
+#if defined(_WIN32)
+#include <malloc.h>
 #define ZZ_ALIGNED_ALLOC(size, align) _aligned_malloc((size), (align))
 #define ZZ_ALIGNED_FREE(p) _aligned_free((p))
 #else
@@ -1326,6 +1330,9 @@ zz_value zz_assert_is_err(zz_value v, int *err) {
 /// `__zz_io_stdout_write(s)` — raw, unbuffered write of the UTF-8 bytes of
 /// `s` to stdout, looping on partial writes. Portable: POSIX `write(1, ..)`
 /// on Unix, `WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), ..)` on Windows.
+/// On a legacy Windows console (output code page != UTF-8) the bytes are
+/// widened and sent through `WriteConsoleW`, mirroring Rust std's stdout so
+/// VM and AOT render non-ASCII identically.
 #if defined(ZZ_OS_WINDOWS)
 #include <windows.h>
 #endif
@@ -1335,15 +1342,55 @@ zz_value zz_assert_is_err(zz_value v, int *err) {
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(ZZ_OS_WINDOWS)
+static int zz_stdout_write_console_utf8(HANDLE h, const char *p, size_t len) {
+    WCHAR wbuf[4096];
+    size_t off = 0;
+    while (off < len) {
+        size_t n = len - off;
+        if (n > 4096) {
+            n = 4096;
+            // Do not split a multi-byte UTF-8 sequence at the chunk edge.
+            while (n > 0 && ((unsigned char)p[off + n] & 0xC0) == 0x80) n--;
+            if (n == 0) n = 4096; // malformed input: let conversion report it
+        }
+        int wlen = MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, p + off, (int)n, wbuf,
+            (int)(sizeof wbuf / sizeof wbuf[0]));
+        if (wlen <= 0) return -1;
+        size_t woff = 0;
+        while (woff < (size_t)wlen) {
+            DWORD wn = 0;
+            if (!WriteConsoleW(h, wbuf + woff, (DWORD)(wlen - woff), &wn, NULL)) {
+                return -1;
+            }
+            if (wn == 0) return -1;
+            woff += (size_t)wn;
+        }
+        off += n;
+    }
+    return 0;
+}
+#endif
+
 zz_value zz_io_stdout_write(zz_value s, int *err) {
     const char *p = zz_str_cptr(s.s);
     size_t len = s.s->len;
     size_t written = 0;
 #if defined(ZZ_OS_WINDOWS)
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD console_mode = 0;
+    if (GetConsoleMode(h, &console_mode) && GetConsoleOutputCP() != CP_UTF8) {
+        if (zz_stdout_write_console_utf8(h, p, len) != 0) {
+            *err = 1;
+            return zz_unit();
+        }
+        return zz_unit();
+    }
     while (written < len) {
         DWORD n = 0;
         if (!WriteFile(
-                GetStdHandle(STD_OUTPUT_HANDLE),
+                h,
                 p + written,
                 (DWORD)(len - written),
                 &n,
@@ -1388,87 +1435,133 @@ zz_value zz_io_stdout_flush(zz_value unit, int *err) {
 /// buffer (no truncation), stripping trailing `\n` and `\r\n`.
 ///
 /// `Ok(line)` on success, `Err("eof")` on EOF, `Err("io")` on read error.
-zz_value zz_io_stdin_read_line(zz_value unit, int *err) {
-    (void)unit;
+///
+/// Reads in chunks, so bytes after the first newline belong to the next
+/// call: they are kept in a process-wide pending buffer (guarded by a
+/// mutex, matching Rust stdin's shared reader in the VM).
+static char *zz_stdin_pending = NULL;
+static size_t zz_stdin_pending_len = 0;
+static size_t zz_stdin_pending_off = 0;
+static zz_mtx_t zz_stdin_mu = ZZ_MTX_INIT;
+
+static zz_value zz_io_stdin_read_line_locked(int *err) {
     // Growable buffer: start small, double as needed. No fixed 1024 cap.
     size_t cap = 256;
     size_t len = 0;
     bool hit_eof = false;
+    bool have_line = false;
     char *buf = malloc(cap);
     if (!buf) {
         *err = 1;
         return zz_variant_err(zz_str_static("io"));
     }
+    // Drain bytes over-read by an earlier call, stopping at the first newline.
+    if (zz_stdin_pending_off < zz_stdin_pending_len) {
+        char *start = zz_stdin_pending + zz_stdin_pending_off;
+        size_t avail = zz_stdin_pending_len - zz_stdin_pending_off;
+        char *nl = memchr(start, '\n', avail);
+        size_t take = nl ? (size_t)(nl - start) + 1 : avail;
+        if (take + 1 > cap) {
+            char *nb = realloc(buf, take + 1);
+            if (!nb) {
+                free(buf);
+                *err = 1;
+                return zz_variant_err(zz_str_static("io"));
+            }
+            buf = nb;
+            cap = take + 1;
+        }
+        memcpy(buf, start, take);
+        len = take;
+        zz_stdin_pending_off += take;
+        if (zz_stdin_pending_off >= zz_stdin_pending_len) {
+            free(zz_stdin_pending);
+            zz_stdin_pending = NULL;
+            zz_stdin_pending_len = 0;
+            zz_stdin_pending_off = 0;
+        }
+        have_line = nl != NULL;
+    }
+    while (!have_line) {
+        char chunk[4096];
+        size_t n;
 #if defined(ZZ_OS_WINDOWS)
-    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
-    for (;;) {
-        if (len + 1 >= cap) {
-            cap *= 2;
-            char *nb = realloc(buf, cap);
-            if (!nb) {
-                free(buf);
-                *err = 1;
-                return zz_variant_err(zz_str_static("io"));
-            }
-            buf = nb;
-        }
-        DWORD n = 0;
-        if (!ReadFile(h, buf + len, (DWORD)(cap - len - 1), &n, NULL)) {
+        HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD rd = 0;
+        if (!ReadFile(h, chunk, (DWORD)sizeof chunk, &rd, NULL)) {
             free(buf);
             *err = 1;
             return zz_variant_err(zz_str_static("io"));
         }
-        if (n == 0) {
-            hit_eof = true;
-            break; // EOF
-        }
-        len += (size_t)n;
-        // Stop at newline (include it so we can strip; matches read_line).
-        if (memchr(buf + len - n, '\n', n) != NULL) {
-            break;
-        }
-    }
+        n = (size_t)rd;
 #else
-    for (;;) {
-        if (len + 1 >= cap) {
-            cap *= 2;
-            char *nb = realloc(buf, cap);
+        ssize_t rn = read(0, chunk, sizeof chunk);
+        if (rn < 0) {
+            free(buf);
+            *err = 1;
+            return zz_variant_err(zz_str_static("io"));
+        }
+        n = (size_t)rn;
+#endif
+        if (n == 0) {
+            hit_eof = true;
+            break;
+        }
+        char *nl = memchr(chunk, '\n', n);
+        size_t take = nl ? (size_t)(nl - chunk) + 1 : n;
+        if (len + take + 1 > cap) {
+            size_t ncap = cap;
+            while (len + take + 1 > ncap) ncap *= 2;
+            char *nb = realloc(buf, ncap);
             if (!nb) {
                 free(buf);
                 *err = 1;
                 return zz_variant_err(zz_str_static("io"));
             }
             buf = nb;
+            cap = ncap;
         }
-        ssize_t n = read(0, buf + len, cap - len - 1);
-        if (n < 0) {
-            free(buf);
-            *err = 1;
-            return zz_variant_err(zz_str_static("io"));
-        }
-        if (n == 0) {
-            hit_eof = true;
-            break; // EOF
-        }
-        len += (size_t)n;
-        if (memchr(buf + len - n, '\n', n) != NULL) {
+        memcpy(buf + len, chunk, take);
+        len += take;
+        if (nl) {
+            size_t rest = n - take;
+            if (rest > 0) {
+                char *pend = malloc(rest);
+                if (!pend) {
+                    free(buf);
+                    *err = 1;
+                    return zz_variant_err(zz_str_static("io"));
+                }
+                memcpy(pend, chunk + take, rest);
+                zz_stdin_pending = pend;
+                zz_stdin_pending_len = rest;
+                zz_stdin_pending_off = 0;
+            }
             break;
         }
     }
-#endif
     buf[len] = '\0';
+    bool had_data = len > 0;
     // Strip trailing \n and \r\n (and lone \r).
     while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
         buf[--len] = '\0';
     }
     // EOF with no data read → Err("eof"). EOF after reading data → Ok("").
-    if (hit_eof && len == 0) {
+    if (hit_eof && !had_data) {
         free(buf);
         return zz_variant_err(zz_str_static("eof"));
     }
     zz_value out = zz_str_new(buf, len);
     free(buf);
     return zz_variant_ok(out);
+}
+
+zz_value zz_io_stdin_read_line(zz_value unit, int *err) {
+    (void)unit;
+    zz_mtx_lock(&zz_stdin_mu);
+    zz_value v = zz_io_stdin_read_line_locked(err);
+    zz_mtx_unlock(&zz_stdin_mu);
+    return v;
 }
 
 /// `__zz_io_format(v)` — render a value for display: unwrap `.ok`/`.some`,
@@ -9863,6 +9956,12 @@ void zz_native_err_abort(zz_value v) {
 int main(int argc, char **argv) {
     zz_g_argc = argc;
     zz_g_argv = argv;
+#ifdef ZZ_OS_WINDOWS
+    // CRT text mode turns `\n` into `\r\n` on redirected streams. The VM
+    // emits raw LF on every host, so pin the byte streams to match.
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
     return zz_run();
 }
 // ---- codegen shims ------------------------------------------------------
@@ -10308,8 +10407,13 @@ zz_value zz_env_vars(zz_value unused, int *err) {
             if (*p == '=') continue;
             char *eq = strchr(p, '=');
             if (!eq) continue;
-            zz_value k = zz_str_new(p, (size_t)(eq - p));
-            zz_value v = zz_str_new(eq + 1, strlen(eq + 1));
+            size_t klen = (size_t)(eq - p), vlen = strlen(eq + 1);
+            // VM strings are Unicode: non-UTF-8 entries are skipped there
+            // too (`vars_os` + `into_string`), so skip them here for parity.
+            if (!zz_utf8_valid((const unsigned char *)p, klen) ||
+                !zz_utf8_valid((const unsigned char *)(eq + 1), vlen)) continue;
+            zz_value k = zz_str_new(p, klen);
+            zz_value v = zz_str_new(eq + 1, vlen);
             zz_dict_set(out.dict, k, v);
             // dict_set retains the key but takes ownership of the value.
             zz_release(&k);
@@ -10321,8 +10425,11 @@ zz_value zz_env_vars(zz_value unused, int *err) {
     for (char **e = environ; e && *e; e++) {
         char *eq = strchr(*e, '=');
         if (!eq) continue;
-        zz_value k = zz_str_new(*e, (size_t)(eq - *e));
-        zz_value v = zz_str_new(eq + 1, strlen(eq + 1));
+        size_t klen = (size_t)(eq - *e), vlen = strlen(eq + 1);
+        if (!zz_utf8_valid((const unsigned char *)*e, klen) ||
+            !zz_utf8_valid((const unsigned char *)(eq + 1), vlen)) continue;
+        zz_value k = zz_str_new(*e, klen);
+        zz_value v = zz_str_new(eq + 1, vlen);
         zz_dict_set(out.dict, k, v);
         // dict_set retains the key but takes ownership of the value.
         zz_release(&k);
@@ -11846,6 +11953,33 @@ zz_value zz_fs_copy(zz_value src, zz_value dst, int *err) {
 }
 
 // fs.move(src, dst) → Result<unit>
+#ifdef ZZ_OS_WINDOWS
+// Win32 error codes → the errno values `zz_fs_code` classifies.
+static int zz_fs_winerr(DWORD e) {
+    switch (e) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+        return ENOENT;
+    case ERROR_ACCESS_DENIED:
+        return EACCES;
+    case ERROR_ALREADY_EXISTS:
+    case ERROR_FILE_EXISTS:
+        return EEXIST;
+#ifdef ENOTEMPTY
+    case ERROR_DIR_NOT_EMPTY:
+        return ENOTEMPTY;
+#endif
+    case ERROR_DIRECTORY:
+        return ENOTDIR;
+    case ERROR_INVALID_NAME:
+    case ERROR_INVALID_PARAMETER:
+        return EINVAL;
+    default:
+        return EIO;
+    }
+}
+#endif
+
 zz_value zz_fs_move(zz_value src, zz_value dst, int *err) {
     (void)err;
     const char *s = zz_fs_cstr(src);
@@ -11855,7 +11989,9 @@ zz_value zz_fs_move(zz_value src, zz_value dst, int *err) {
     zz_fs_cache_invalidate_value(dst);
     zz_fs_top_up();
 #ifdef ZZ_OS_WINDOWS
-    if (!MoveFileA(s, d)) return zz_fs_err2("move", s, d, (int)GetLastError());
+    if (!MoveFileExA(s, d, MOVEFILE_REPLACE_EXISTING)) {
+        return zz_fs_err2("move", s, d, zz_fs_winerr(GetLastError()));
+    }
 #else
     if (rename(s, d) != 0) return zz_fs_err2("move", s, d, errno);
 #endif

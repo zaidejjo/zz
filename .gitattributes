@@ -25,3 +25,4 @@
 *.zip  binary
 *.png  binary
 *.ico  binary
+*.stdin -text

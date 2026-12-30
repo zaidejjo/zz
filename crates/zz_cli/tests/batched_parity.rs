@@ -35,10 +35,10 @@ fn zz_bin() -> PathBuf {
 }
 
 fn vm_only() -> bool {
-    // Mirrors dual_engine_parity: native backend unsupported here.
-    cfg!(windows)
-        || std::env::var("ZZ_SKIP_NATIVE").is_ok()
-        || std::env::var("ZZ_PARITY_VM_ONLY").is_ok()
+    // Mirrors dual_engine_parity: native backend opted out via env flag.
+    // Windows runs native builds in CI now, so this is false on Windows
+    // unless ZZ_SKIP_NATIVE=1 or ZZ_PARITY_VM_ONLY is set.
+    std::env::var("ZZ_SKIP_NATIVE").is_ok() || std::env::var("ZZ_PARITY_VM_ONLY").is_ok()
 }
 
 fn batch_full() -> bool {
@@ -122,6 +122,10 @@ fn batch_inventory_complete() {
             std::fs::read_to_string(fixtures.join(cat).join(file)).expect("read eligible fixture");
         let actual = src.lines().any(|l| l.starts_with("func main"));
         assert_eq!(*has_main, actual, "stale has_main flag for {cat}/{file}");
+        assert!(
+            zz_cli::fixture_meta::parse_platform(&src).is_none(),
+            "{cat}/{file} is `// platform:` tagged and must be EXCLUDED, not batch-eligible"
+        );
     }
 }
 

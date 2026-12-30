@@ -149,6 +149,31 @@ jobs:
           }
           clang --version
 
+      # Download zig early on Windows so it is available as the C compiler
+      # for the GNU-ABI cross-build of zz_native_rt below. The packaging
+      # step re-downloads it (separate step context), but this ensures zig
+      # is on PATH for cargo's CC_/AR_ env vars.
+      - name: download zig for GNU cross-build (windows)
+        if: inputs.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zigUrl = switch ("${{ inputs.os }}-${{ inputs.arch }}") {
+            "windows-x86_64"  { "https://ziglang.org/download/0.17.0/zig-x86_64-windows-0.17.0.zip" }
+            "windows-aarch64" { "https://ziglang.org/download/0.17.0/zig-aarch64-windows-0.17.0.zip" }
+            default { throw "unsupported os-arch ${{ inputs.os }}-${{ inputs.arch }}" }
+          }
+          Remove-Item -Recurse -Force zigci, zig.zip -ErrorAction SilentlyContinue
+          Invoke-WebRequest -Uri $zigUrl -OutFile zig.zip
+          & tar.exe -xf zig.zip
+          $zigRoot = Get-ChildItem zigci -Directory | Select-Object -First 1
+          if (-not $zigRoot) { throw "zig zip has no top-level directory" }
+          $zigExe = Join-Path $zigRoot.FullName "zig.exe"
+          $zigDir = Split-Path -Parent $zigExe
+          $zigDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:PATH = "$zigDir;$env:PATH"
+          & $zigExe version
+
       - name: verify version + build
         shell: bash
         run: |
@@ -186,6 +211,16 @@ jobs:
               # already omits debug info, and llvm-strip on PE risks
               # corrupting a binary we cannot smoke-test after stripping
               # (the version check above ran on the unstripped file).
+              # Also build the GNU-ABI archive (Zig provider) alongside MSVC:
+              # `zz_native_rt` builds with --no-default-features so its dep
+              # graph is small enough to cross-compile with zig as the C
+              # compiler. Both archives ship in one zip, one per ABI.
+              rustup target add "${{ inputs.arch }}-pc-windows-gnu"
+              CC_$(echo "${{ inputs.arch }}-pc-windows-gnu" | tr '[:lower:]-' '[:upper:]_')=zig \
+                AR_$(echo "${{ inputs.arch }}-pc-windows-gnu" | tr '[:lower:]-' '[:upper:]_')="zig ar" \
+                cargo build --release --locked -p zz_native_rt \
+                  --target "${{ inputs.arch }}-pc-windows-gnu" \
+                  --no-default-features --features float-fmt
               ;;
           esac
 
@@ -293,18 +328,30 @@ jobs:
             throw "bundled zig cannot compile without its lib"
           }
           Copy-Item target/release/zz.exe, target/release/zz-lsp.exe dist/
+          # Ship both Windows ABI archives side by side: MSVC
+          # (system clang provider) and GNU (bundled Zig provider).
           Copy-Item target/release/zz_native_rt.lib dist/lib/zz_native_rt.lib
-          # rustc keeps the `lib` prefix for rlibs on every target
-          # (`libstd-<hash>.rlib`, confirmed against the MSVC rust-std
-          # component); the unprefixed `std-<hash>.dll.lib` is the import
-          # library, not the static libstd. Accept both spellings so an
-          # older/newer toolchain layout does not break the packaging.
-          $libdir = (& rustc --print target-libdir).Trim()
-          $rlib = Get-ChildItem $libdir -Filter "*.rlib" |
-            Where-Object { $_.Name -match '^(lib)?std-[0-9a-f]+\.rlib$' } |
-            Sort-Object Name | Select-Object -Last 1
-          if (-not $rlib) { throw "no libstd-*.rlib in $libdir" }
-          Copy-Item $rlib.FullName dist/lib/
+          $gnuTarget = "${{ inputs.arch }}-pc-windows-gnu"
+          $gnuLib = Get-ChildItem "target/$gnuTarget/release" -Filter "libzz_native_rt.a" |
+            Select-Object -First 1
+          if (-not $gnuLib) { throw "no GNU native runtime archive in target/$gnuTarget/release" }
+          Copy-Item $gnuLib.FullName dist/lib/libzz_native_rt_gnu.a
+          # Rust std rlibs per ABI so release installs never need rustc.
+          # MSVC: `std-<hash>.rlib` (no `lib` prefix); GNU: `libstd-<hash>.rlib`.
+          New-Item -ItemType Directory -Force dist/lib/rust-msvc | Out-Null
+          New-Item -ItemType Directory -Force dist/lib/rust-gnu | Out-Null
+          $msvcLibdir = (& rustc --print target-libdir).Trim()
+          $msvcRlibs = Get-ChildItem $msvcLibdir -Filter "*.rlib" |
+            Where-Object { $_.Name -match '^(lib)?std-[0-9a-f]+\.rlib$' -or $_.Name -match '^(lib)?(alloc|core|panic_unwind|unicode_|hashbrown|cfg_if|compiler_builtins|std_detection|ads|getrandom|libc|winapi)-[0-9a-f]+\.rlib$' } |
+            Sort-Object Name
+          foreach ($r in $msvcRlibs) { Copy-Item $r.FullName dist/lib/rust-msvc/ }
+          if (-not (Get-ChildItem dist/lib/rust-msvc)) { throw "no MSVC std rlibs in $msvcLibdir" }
+          $gnuLibdir = (& rustc --print target-libdir --target $gnuTarget).Trim()
+          $gnuRlibs = Get-ChildItem $gnuLibdir -Filter "*.rlib" |
+            Where-Object { $_.Name -match '^lib(std|alloc|core|panic_unwind|unicode_|hashbrown|cfg_if|compiler_builtins|std_detection|ads|getrandom|libc|winapi)-[0-9a-f]+\.rlib$' } |
+            Sort-Object Name
+          foreach ($r in $gnuRlibs) { Copy-Item $r.FullName dist/lib/rust-gnu/ }
+          if (-not (Get-ChildItem dist/lib/rust-gnu)) { throw "no GNU std rlibs in $gnuLibdir" }
           Copy-Item LICENSE, README.md dist/
           # bsdtar is an order of magnitude faster than Compress-Archive on
           # the ~15k-file zig tree and writes forward-slash members that the
@@ -322,12 +369,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cannot list $zip" }
           $members | ForEach-Object { Write-Host "  $_" }
           foreach ($required in @("zz.exe", "zz-lsp.exe", "zig.exe",
-                                  "lib/zz_native_rt.lib", "lib/std/std.zig",
-                                  "LICENSE", "README.md")) {
+                                  "lib/zz_native_rt.lib", "lib/libzz_native_rt_gnu.a",
+                                  "lib/std/std.zig", "LICENSE", "README.md")) {
             if ($members -notcontains $required) { throw "missing $required in $zip" }
           }
           if (-not ($members | Where-Object { $_ -match '^lib/(lib)?std-[0-9a-f]+\.rlib$' })) {
             throw "missing lib/libstd-<hash>.rlib in $zip"
+          }
+          # Both per-ABI rlib dirs must be present.
+          if (-not ($members | Where-Object { $_ -match '^lib/rust-msvc/.*\.rlib$' })) {
+            throw "missing lib/rust-msvc/*.rlib in $zip"
+          }
+          if (-not ($members | Where-Object { $_ -match '^lib/rust-gnu/.*\.rlib$' })) {
+            throw "missing lib/rust-gnu/*.rlib in $zip"
           }
           (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" |
             Out-File -Encoding ascii "$zip.sha256"
@@ -339,7 +393,7 @@ jobs:
       # `ffi::resolve_staticlib` down the bundled `<exe>/lib` path an end
       # user takes. Providers installed on the runner cannot mask a broken
       # zip: the bundled zig wins detection and this asserts it compiles.
-      - name: smoke the packaged zip as an end user
+      - name: smoke the packaged zip as an end user (bundled zig)
         if: inputs.os != 'windows'
         shell: bash
         run: |
@@ -354,8 +408,8 @@ jobs:
           printf 'func main() {\n    println(1.5)\n    println("zip-ok")\n}\n' > zipsmoke/hello.zz
           mv Cargo.toml Cargo.toml.smoke-hidden
           trap 'mv Cargo.toml.smoke-hidden Cargo.toml' EXIT
-          if ! ( cd zipsmoke && ./zz build -p --verbose hello.zz ) > build.log 2>&1; then
-            echo "error: packaged zz failed to build" >&2
+          if ! ( cd zipsmoke && ZZ_CC_FORCE=zig ./zz build -p --verbose hello.zz ) > build.log 2>&1; then
+            echo "error: packaged zz failed to build (zig)" >&2
             cat build.log >&2
             exit 1
           fi
@@ -370,6 +424,36 @@ jobs:
             exit 1
           }
           ./zipsmoke/zz-lsp --version
+
+      # Second provider: system clang on Unix. The zip ships bundled zig but
+      # the runner also has system clang; `ZZ_CC_FORCE=clang` forces it so
+      # the clang/MSVC path is exercised too.
+      - name: smoke the packaged zip as an end user (system clang)
+        if: inputs.os != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="zz-${{ inputs.pkgver }}-${{ inputs.os }}-${{ inputs.arch }}.zip"
+          rm -rf zipsmoke-clang
+          mkdir zipsmoke-clang
+          unzip -q "$ZIP" -d zipsmoke-clang
+          printf 'func main() {\n    println(2.5)\n    println("zip-clang-ok")\n}\n' > zipsmoke-clang/hello.zz
+          mv Cargo.toml Cargo.toml.smoke-hidden
+          trap 'mv Cargo.toml.smoke-hidden Cargo.toml' EXIT
+          if ! ( cd zipsmoke-clang && ZZ_CC_FORCE=clang ./zz build -p --verbose hello.zz ) > build-clang.log 2>&1; then
+            echo "error: packaged zz failed to build (clang)" >&2
+            cat build-clang.log >&2
+            exit 1
+          fi
+          mv Cargo.toml.smoke-hidden Cargo.toml
+          trap - EXIT
+          cat build-clang.log
+          out="$(./zipsmoke-clang/hello)"
+          expected="$(printf '2.5\nzip-clang-ok')"
+          [ "$out" = "$expected" ] || {
+            echo "error: unexpected output: $out" >&2
+            exit 1
+          }
 
       - name: smoke the packaged zip as an end user (windows)
         if: inputs.os == 'windows'
@@ -395,11 +479,6 @@ jobs:
             '}'
           ) -join "`n"
           Set-Content -Path zipsmoke/hello.zz -Value $hello -Encoding ascii
-          # VM + CLI only: the AOT C backend needs a POSIX-thread/socket
-          # runtime (see README "Supported platforms"), so `zz build` is
-          # not exercised on Windows until that port lands. The unix legs
-          # run the float/AOT gate that proves the packaged archives link.
-          #
           # Run from inside the extracted tree: `zz run hello.zz` resolves
           # the entry relative to the *process* CWD, not to the binary's
           # directory, so invoking `./zipsmoke/zz.exe` from the repo root
@@ -419,6 +498,78 @@ jobs:
             if ($zigver -notmatch '^0\.17\.') { throw "unexpected bundled zig version: $zigver" }
             & ./zz-lsp.exe --version
             if ($LASTEXITCODE -ne 0) { throw "packaged zz-lsp failed (exit $LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+
+      # Windows AOT smoke: bundled Zig (GNU ABI). Builds and runs a float
+      # program through the packaged GNU archive + shipped rlibs, proving
+      # a release zip user needs no Rust toolchain.
+      - name: smoke the packaged zip (windows, zig GNU AOT)
+        if: inputs.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $zip = "zz-${{ inputs.pkgver }}-windows-${{ inputs.arch }}.zip"
+          Remove-Item -Recurse -Force zipsmoke-zig -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory zipsmoke-zig | Out-Null
+          & tar.exe -xf $zip -C zipsmoke-zig
+          if ($LASTEXITCODE -ne 0) { throw "cannot extract $zip" }
+          $float = @(
+            'func main() {'
+            '    println(1.5)'
+            '    println("zip-zig-aot-ok")'
+            '}'
+          ) -join "`n"
+          Set-Content -Path zipsmoke-zig/float.zz -Value $float -Encoding ascii
+          Push-Location zipsmoke-zig
+          try {
+            # Hide the checkout marker so the binary uses its bundled lib/.
+            mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
+            trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
+            $env:ZZ_CC_FORCE="zig"
+            & ./zz.exe build -p --verbose float.zz
+            if ($LASTEXITCODE -ne 0) { throw "packaged zz build failed (zig)" }
+            $out = & ./float.exe
+            if ($out -notcontains '1.5' -or $out -notcontains 'zip-zig-aot-ok') {
+              throw "unexpected AOT output: $($out -join '|')"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      # Windows AOT smoke: system clang (MSVC ABI). Only runs when the
+      # runner has an MSVC environment (all Windows runners do).
+      - name: smoke the packaged zip (windows, clang MSVC AOT)
+        if: inputs.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $zip = "zz-${{ inputs.pkgver }}-windows-${{ inputs.arch }}.zip"
+          Remove-Item -Recurse -Force zipsmoke-clang -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory zipsmoke-clang | Out-Null
+          & tar.exe -xf $zip -C zipsmoke-clang
+          if ($LASTEXITCODE -ne 0) { throw "cannot extract $zip" }
+          $float = @(
+            'func main() {'
+            '    println(2.5)'
+            '    println("zip-clang-aot-ok")'
+            '}'
+          ) -join "`n"
+          Set-Content -Path zipsmoke-clang/float.zz -Value $float -Encoding ascii
+          Push-Location zipsmoke-clang
+          try {
+            mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
+            trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
+            $env:ZZ_CC_FORCE="clang"
+            & ./zz.exe build -p --verbose float.zz
+            if ($LASTEXITCODE -ne 0) { throw "packaged zz build failed (clang)" }
+            $out = & ./float.exe
+            if ($out -notcontains '2.5' -or $out -notcontains 'zip-clang-aot-ok') {
+              throw "unexpected AOT output: $($out -join '|')"
+            }
           } finally {
             Pop-Location
           }

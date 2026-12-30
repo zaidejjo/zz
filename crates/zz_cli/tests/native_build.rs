@@ -44,11 +44,11 @@ func main() {
 "#;
 
 /// Skip helper: every test in this file needs the native backend, which is
-/// unsupported with `ZZ_SKIP_NATIVE=1` (Windows CI — POSIX C runtime, no FFI
-/// link). Returns false after logging so failures stay visible as skips.
+/// opted out of with `ZZ_SKIP_NATIVE=1`. Returns false after logging so
+/// failures stay visible as skips.
 fn require_native() -> bool {
     if support::native_unsupported() {
-        eprintln!("skip: native backend unsupported on Windows (ZZ_SKIP_NATIVE=1)");
+        eprintln!("skip: native backend opted out (ZZ_SKIP_NATIVE=1)");
         return false;
     }
     true
