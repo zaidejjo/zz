@@ -10,7 +10,8 @@
 use std::ffi::c_int;
 
 use zz_native_rt::cabi::{
-    cvalue_str, cvalue_to_string, zz_array_new, zz_array_push, zz_value_release, CValue,
+    cvalue_str, cvalue_to_string, zz_array_new, zz_array_push, zz_value_release, zz_vbox_release,
+    CValue, TAG_OPTION_NONE, TAG_OPTION_SOME,
 };
 use zz_runtime::{EvalError, Interp, Span, Value};
 
@@ -297,12 +298,24 @@ pub(crate) fn args_positional(
             span,
         ));
     }
-    if cv.payload == 0 {
-        return Ok(Value::Option(None));
+    // `zz_args_positional` returns a TAG_OPTION_SOME(TAG_STR) variant —
+    // unwrap the boxed inner payload rather than treating the variant tag as
+    // a bare string (that always yields `None` → empty string).
+    match cv.tag {
+        TAG_OPTION_NONE => Ok(Value::Option(None)),
+        TAG_OPTION_SOME => {
+            let inner_ptr = cv.payload as *mut CValue;
+            if inner_ptr.is_null() {
+                Ok(Value::Option(None))
+            } else {
+                let inner = unsafe { inner_ptr.read_unaligned() };
+                let val = cvalue_to_string(inner).unwrap_or_default().into();
+                unsafe { zz_vbox_release(inner_ptr) };
+                Ok(Value::Option(Some(Box::new(Value::Str(val)))))
+            }
+        }
+        _ => Ok(Value::Option(None)),
     }
-    Ok(Value::Option(Some(Box::new(Value::Str(
-        cvalue_to_string(cv).unwrap_or_default().into(),
-    )))))
 }
 
 pub(crate) fn args_subcommand(
