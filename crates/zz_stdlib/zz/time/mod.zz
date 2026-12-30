@@ -15,6 +15,14 @@ pub struct Duration {
     ns: int,
 }
 
+// A monotonic clock reading. Meaningful only within one process;
+// never formatted as a date. Use Instant for elapsed time and
+// timeouts, because the wall clock can jump.
+
+pub struct Instant {
+    ns: int,
+}
+
 pub struct DateTime {
     year: int,
     month: int,
@@ -332,6 +340,13 @@ func time.sleep(d: Duration) {
     __zz_time_sleep_micros(us)
 }
 
+/// Read the monotonic clock. Meaningful only within one process.
+
+func time.instant() -> Instant {
+    ns := time.monotonic_nanos()
+    return Instant{ns: ns}
+}
+
 // ── Duration methods ────────────────────────────────────────────────────
 
 impl Duration {
@@ -467,6 +482,39 @@ impl Duration {
         m := abs_n / minute
         s := (abs_n % minute) / 1000000000
         return sign + str(m) + "m" + str(s) + "s"
+    }
+}
+
+// ── Instant methods ─────────────────────────────────────────────────────
+
+impl Instant {
+    /// Time elapsed since this instant. Never negative (clamps to zero).
+    func elapsed(self) -> Duration {
+        now := time.monotonic_nanos()
+        ns := time.__sat_sub(now, self.ns)
+        if ns < 0 {
+            return Duration{ns: 0}
+        }
+        return Duration{ns: ns}
+    }
+    /// Signed difference from `earlier` (self - earlier).
+    func sub(self, earlier: Instant) -> Duration {
+        ns := time.__sat_sub(self.ns, earlier.ns)
+        return Duration{ns: ns}
+    }
+    /// Saturating addition of a Duration — used for deadlines.
+    func add(self, d: Duration) -> Instant {
+        ns := time.__sat_add(self.ns, d.ns)
+        return Instant{ns: ns}
+    }
+    /// Time remaining until this instant. Zero once passed.
+    func remaining(self) -> Duration {
+        now := time.monotonic_nanos()
+        ns := time.__sat_sub(self.ns, now)
+        if ns < 0 {
+            return Duration{ns: 0}
+        }
+        return Duration{ns: ns}
     }
 }
 

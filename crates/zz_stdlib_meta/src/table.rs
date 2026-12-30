@@ -3048,6 +3048,31 @@ pub fn build() -> HashMap<String, FuncSig> {
         "Duration.to_str".into(),
         sig(vec![("d", duration.clone())], Type::Str),
     );
+    let instant = Type::Struct("Instant".to_string(), vec![]);
+    m.insert("std.time.instant".into(), sig(vec![], instant.clone()));
+    // Instant methods (zz/time/mod.zz impl block).
+    m.insert(
+        "Instant.elapsed".into(),
+        sig(vec![("i", instant.clone())], duration.clone()),
+    );
+    m.insert(
+        "Instant.sub".into(),
+        sig(
+            vec![("i", instant.clone()), ("earlier", instant.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Instant.add".into(),
+        sig(
+            vec![("i", instant.clone()), ("d", duration.clone())],
+            instant.clone(),
+        ),
+    );
+    m.insert(
+        "Instant.remaining".into(),
+        sig(vec![("i", instant.clone())], duration.clone()),
+    );
     let datetime = Type::Struct("DateTime".to_string(), vec![]);
     m.insert("std.time.now_utc".into(), sig(vec![], datetime.clone()));
     m.insert(

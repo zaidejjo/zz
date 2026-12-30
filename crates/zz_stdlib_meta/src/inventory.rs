@@ -215,6 +215,12 @@ pub const PURE_ZZ: &[&str] = &[
     "Duration.is_zero",
     "Duration.is_negative",
     "Duration.to_str",
+    // Instant (pure-ZZ, zz/time/mod.zz impl block).
+    "std.time.instant",
+    "Instant.elapsed",
+    "Instant.sub",
+    "Instant.add",
+    "Instant.remaining",
     "DateTime.to_map",
     "DateTime.format_rfc3339",
     "DateTime.add_days",

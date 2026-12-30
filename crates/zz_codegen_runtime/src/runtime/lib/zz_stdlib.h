@@ -296,6 +296,7 @@ zz_value zz_fn_time_days__in__month(zz_value *args, size_t argc);
 zz_value zz_fn_time_diff__secs(zz_value *args, size_t argc);
 zz_value zz_fn_time_from__unix__secs(zz_value *args, size_t argc);
 zz_value zz_fn_time_hours(zz_value *args, size_t argc);
+zz_value zz_fn_time_instant(zz_value *args, size_t argc);
 zz_value zz_fn_time_is__leap(zz_value *args, size_t argc);
 zz_value zz_fn_time_micros(zz_value *args, size_t argc);
 zz_value zz_fn_time_millis(zz_value *args, size_t argc);

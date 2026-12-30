@@ -980,6 +980,51 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
     m.insert(
+        "std.time.instant".to_string(),
+        meta(
+            Some("time"),
+            Some("reads the monotonic clock as an Instant"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.elapsed".to_string(),
+        meta(
+            Some("time"),
+            Some("time elapsed since this Instant, never negative"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.sub".to_string(),
+        meta(
+            Some("time"),
+            Some("signed difference between two Instants"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.add".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Instant plus Duration (deadlines)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.remaining".to_string(),
+        meta(
+            Some("time"),
+            Some("time until this Instant, zero once passed"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
         "DateTime.to_map".to_string(),
         meta(
             Some("time"),

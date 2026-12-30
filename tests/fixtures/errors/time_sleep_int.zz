@@ -1,8 +1,9 @@
 // features: error-case, std-time
-// E2E: time.sleep expects Duration, not int
+// E2E: time.sleep expects Duration, not int or Instant
 import std.time
 
 func main() {
     time.sleep(100)
+    time.sleep(time.instant())
     println("should_not_reach")
 }

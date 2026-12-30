@@ -687,6 +687,19 @@ mod tests {
                 "{name} should be defined"
             );
         }
+        // Instant
+        for name in [
+            "time.instant",
+            "Instant.elapsed",
+            "Instant.sub",
+            "Instant.add",
+            "Instant.remaining",
+        ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
     }
 
     #[test]
