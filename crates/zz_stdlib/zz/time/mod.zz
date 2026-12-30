@@ -1,20 +1,19 @@
-// Pure-ZZ time helpers — durations as integer microseconds.
+// Pure-ZZ time helpers — typed Duration spans and calendar dates.
 // Module: std.time
 //
-// The clocks themselves (now_nanos, now_micros, monotonic_nanos,
-// sleep) stay as native Rust in src/natives/time/mod.rs (VM) and
+// The clocks themselves (now_nanos, now_micros, monotonic_nanos) and
+// the raw sleep primitive stay in src/natives/time/mod.rs (VM) and
 // zz_native_rt/src/time_ext.rs (AOT FFI). Everything below is pure
 // composition over those primitives.
 
 import std.time
 
-// Pure-ZZ time helpers — durations as integer microseconds.
-// Module: std.time
-//
-// The clocks themselves (now_nanos, now_micros, monotonic_nanos,
-// sleep) stay as native Rust in src/natives/time/mod.rs (VM) and
-// zz_native_rt/src/time_ext.rs (AOT FFI). Everything below is pure
-// composition over those primitives.
+// A signed span of nanoseconds. The `ns` field is an implementation
+// detail; use the constructors, accessors and arithmetic methods.
+
+pub struct Duration {
+    ns: int,
+}
 
 pub struct DateTime {
     year: int,
@@ -25,40 +24,171 @@ pub struct DateTime {
     sec: int,
 }
 
-//
-// Durations are plain `int` microseconds (struct methods do not lower
-// in AOT yet), converted with the `time.to_*` family:
-//
-//   d := time.millis(1500)
-//   time.to_secs(d)
-//   time.sleep(d)
+// ── Saturating int64 arithmetic helpers ─────────────────────────────────
+// ZZ integer arithmetic wraps; durations must saturate instead. Bounds
+// are checked before operating so no intermediate wraps.
 
-func time.micros(us: int) -> int {
-    return us
+func time.__sat_add(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if b > 0 {
+        if a > max - b {
+            return max
+        }
+    } else {
+        if b < 0 {
+            if a < min - b {
+                return min
+            }
+        }
+    }
+    return a + b
 }
 
-func time.millis(ms: int) -> int {
-    return ms * 1000
+func time.__sat_sub(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if b > 0 {
+        if a < min + b {
+            return min
+        }
+    } else {
+        if b < 0 {
+            if a > max + b {
+                return max
+            }
+        }
+    }
+    return a - b
 }
 
-func time.secs(s: int) -> int {
-    return s * 1000000
+func time.__sat_mul(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if a == 0 {
+        return 0
+    }
+    if b == 0 {
+        return 0
+    }
+    if a == 1 {
+        return b
+    }
+    if b == 1 {
+        return a
+    }
+    if a == -1 {
+        if b == min {
+            return max
+        }
+        return -b
+    }
+    if b == -1 {
+        if a == min {
+            return max
+        }
+        return -a
+    }
+    if a > 0 {
+        if b > 0 {
+            if a > max / b {
+                return max
+            }
+            return a * b
+        }
+        if b == min {
+            return min
+        }
+        if a > max / (-b) {
+            return min
+        }
+        return a * b
+    }
+    if b > 0 {
+        if a == min {
+            return min
+        }
+        if (-a) > max / b {
+            return min
+        }
+        return a * b
+    }
+    if a == min || b == min {
+        return max
+    }
+    if (-a) > max / (-b) {
+        return max
+    }
+    return a * b
 }
 
-func time.to_micros(d: int) -> int {
-    return d
+func time.__sat_div(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if b == -1 {
+        if a == min {
+            return max
+        }
+    }
+    return a / b
 }
 
-func time.to_millis(d: int) -> int {
-    return d / 1000
+func time.__sat_abs(a: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if a == min {
+        return max
+    }
+    if a < 0 {
+        return -a
+    }
+    return a
 }
 
-func time.to_secs(d: int) -> int {
-    return d / 1000000
+// ── Duration constructors ───────────────────────────────────────────────
+// Compute into a local first so the int64 value is unboxed before
+// struct-literal initialization (ZZ function args/results are boxed
+// zz_value; struct fields expect unboxed int64).
+
+func time.nanos(n: int) -> Duration {
+    ns := n
+    return Duration{ns: ns}
 }
 
-func time.to_nanos(d: int) -> int {
-    return d * 1000
+func time.micros(n: int) -> Duration {
+    ns := time.__sat_mul(n, 1000)
+    return Duration{ns: ns}
+}
+
+func time.millis(n: int) -> Duration {
+    ns := time.__sat_mul(n, 1000000)
+    return Duration{ns: ns}
+}
+
+func time.secs(n: int) -> Duration {
+    ns := time.__sat_mul(n, 1000000000)
+    return Duration{ns: ns}
+}
+
+func time.minutes(n: int) -> Duration {
+    ns := time.__sat_mul(n, 60000000000)
+    return Duration{ns: ns}
+}
+
+func time.hours(n: int) -> Duration {
+    ns := time.__sat_mul(n, 3600000000000)
+    return Duration{ns: ns}
+}
+
+func time.sleep(d: Duration) {
+    if d.ns <= 0 {
+        return
+    }
+    us := d.ns / 1000
+    if d.ns % 1000 != 0 {
+        us = us + 1
+    }
+    __zz_time_sleep_micros(us)
 }
 
 func time.now_millis() -> int {

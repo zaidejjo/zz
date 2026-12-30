@@ -3,12 +3,36 @@
 import std.time
 
 func main() {
-    // ── Duration conversions ──
-    println("time.millis(1): {time.millis(1)}")
-    println("time.secs(1): {time.secs(1)}")
-    println("time.to_millis(1500): {time.to_millis(1500)}")
-    println("time.to_secs(2000000): {time.to_secs(2000000)}")
-    println("time.to_nanos(1): {time.to_nanos(1)}")
+    // ── Duration constructors and saturation ──
+    println(time.micros(1) == time.nanos(1000))
+    println(time.millis(1) == time.micros(1000))
+    println(time.secs(1) == time.millis(1000))
+    println(time.minutes(1) == time.secs(60))
+    println(time.hours(1) == time.minutes(60))
+    println(time.nanos(42) == time.nanos(42))
+    println(time.secs(-2) == time.micros(-2000000))
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    println(time.micros(9223372036854775) == time.nanos(9223372036854775000))
+    println(time.micros(9223372036854776) == time.nanos(max))
+    println(time.micros(-9223372036854775) == time.nanos(-9223372036854775000))
+    println(time.micros(-9223372036854776) == time.nanos(min))
+    println(time.millis(9223372036854) == time.nanos(9223372036854000000))
+    println(time.millis(9223372036855) == time.nanos(max))
+    println(time.millis(-9223372036854) == time.nanos(-9223372036854000000))
+    println(time.millis(-9223372036855) == time.nanos(min))
+    println(time.secs(9223372036) == time.nanos(9223372036000000000))
+    println(time.secs(9223372037) == time.nanos(max))
+    println(time.secs(-9223372036) == time.nanos(-9223372036000000000))
+    println(time.secs(-9223372037) == time.nanos(min))
+    println(time.minutes(153722867) == time.nanos(9223372020000000000))
+    println(time.minutes(153722868) == time.nanos(max))
+    println(time.minutes(-153722867) == time.nanos(-9223372020000000000))
+    println(time.minutes(-153722868) == time.nanos(min))
+    println(time.hours(2562047) == time.nanos(9223369200000000000))
+    println(time.hours(2562048) == time.nanos(max))
+    println(time.hours(-2562047) == time.nanos(-9223369200000000000))
+    println(time.hours(-2562048) == time.nanos(min))
     // ── Calendar dates ──
     d := DateTime{year: 2026, month: 11, day: 12, hour: 10, min: 30, sec: 0}
     println(d.format_rfc3339())

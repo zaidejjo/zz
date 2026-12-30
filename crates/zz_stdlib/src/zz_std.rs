@@ -653,13 +653,13 @@ mod tests {
             .as_ref()
             .unwrap_or_else(|e| panic!("time module failed to compile: {e}")); // time/mod.zz
         for name in [
+            "time.nanos",
             "time.micros",
             "time.millis",
             "time.secs",
-            "time.to_micros",
-            "time.to_millis",
-            "time.to_secs",
-            "time.to_nanos",
+            "time.minutes",
+            "time.hours",
+            "time.sleep",
         ] {
             assert!(
                 time_prog.funcs.contains_key(name),

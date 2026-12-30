@@ -805,6 +805,69 @@ fn build_meta() -> HashMap<String, StdMeta> {
         meta(Some("time"), Some("adds seconds to a DateTime"), None, None),
     );
     m.insert(
+        "std.time.sleep".to_string(),
+        meta(
+            Some("time"),
+            Some("sleeps for a Duration (yields green threads)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.nanos".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from nanoseconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.micros".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from microseconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.millis".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from milliseconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.secs".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from seconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.minutes".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from minutes (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.hours".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from hours (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
         "DateTime.to_map".to_string(),
         meta(
             Some("time"),
