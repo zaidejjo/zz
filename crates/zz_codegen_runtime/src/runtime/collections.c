@@ -1487,6 +1487,20 @@ zz_value zz_len(zz_value v, int *err) {
     if (v.tag == ZZ_DICT) {
         return (zz_value){ZZ_INT, {.i = v.dict ? (int64_t)v.dict->len : 0}};
     }
+    if (v.tag == ZZ_RANGE) {
+        // Range length: ceil((end - start) / step) when direction matches,
+        // else 0. Mirrors the VM's Range::len.
+        int64_t start = v.range->start;
+        int64_t end = v.range->end;
+        int64_t step = v.range->step;
+        if (step == 0) {
+            return (zz_value){ZZ_INT, {.i = 0}};
+        }
+        if ((step > 0 && start < end) || (step < 0 && start > end)) {
+            return (zz_value){ZZ_INT, {.i = (end - start + step - (step > 0 ? 1 : -1)) / step}};
+        }
+        return (zz_value){ZZ_INT, {.i = 0}};
+    }
     return (zz_value){ZZ_INT, {.i = 0}};
 }
 
