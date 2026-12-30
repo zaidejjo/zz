@@ -17,10 +17,6 @@
 // std:csv.mod.zz
 // std:dec.mod.zz
 // std:http.mod.zz
-// std:io.input.zz
-// std:io.mod.zz
-// std:io.print.zz
-// std:io.println.zz
 // std:json.mod.zz
 // std:math.int.zz
 // std:math.linalg.zz
@@ -31,19 +27,10 @@
 // std:math.stats.zz
 // std:math.trig.zz
 // std:path.mod.zz
+// std:property.mod.zz
 // std:regexp.mod.zz
 // std:str.mod.zz
-// std:test.assert.zz
-// std:test.assert_approx_eq.zz
-// std:test.assert_contains.zz
-// std:test.assert_is.zz
-// std:test.assert_len.zz
-// std:test.assert_ne.zz
-// std:testing.property.mod.zz
 // std:time.mod.zz
-
-// assert
-zz_value zz_fn_assert(zz_value *args, size_t argc);
 
 // bytes
 zz_value zz_fn_bytes_builder(zz_value *args, size_t argc);
@@ -56,6 +43,14 @@ zz_value zz_fn_bytes_push__byte(zz_value *args, size_t argc);
 zz_value zz_fn_colors_bg__256(zz_value *args, size_t argc);
 zz_value zz_fn_colors_bg__black(zz_value *args, size_t argc);
 zz_value zz_fn_colors_bg__blue(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__black(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__blue(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__cyan(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__green(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__magenta(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__red(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__white(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bg__bright__yellow(zz_value *args, size_t argc);
 zz_value zz_fn_colors_bg__cyan(zz_value *args, size_t argc);
 zz_value zz_fn_colors_bg__green(zz_value *args, size_t argc);
 zz_value zz_fn_colors_bg__magenta(zz_value *args, size_t argc);
@@ -67,14 +62,26 @@ zz_value zz_fn_colors_black(zz_value *args, size_t argc);
 zz_value zz_fn_colors_blink(zz_value *args, size_t argc);
 zz_value zz_fn_colors_blue(zz_value *args, size_t argc);
 zz_value zz_fn_colors_bold(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__black(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__blue(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__cyan(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__green(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__magenta(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__red(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__white(zz_value *args, size_t argc);
+zz_value zz_fn_colors_bright__yellow(zz_value *args, size_t argc);
 zz_value zz_fn_colors_clamp255(zz_value *args, size_t argc);
 zz_value zz_fn_colors_color256(zz_value *args, size_t argc);
+zz_value zz_fn_colors_cyan(zz_value *args, size_t argc);
 zz_value zz_fn_colors_dim(zz_value *args, size_t argc);
 zz_value zz_fn_colors_green(zz_value *args, size_t argc);
 zz_value zz_fn_colors_hex(zz_value *args, size_t argc);
+zz_value zz_fn_colors_hex3(zz_value *args, size_t argc);
+zz_value zz_fn_colors_hex6(zz_value *args, size_t argc);
 zz_value zz_fn_colors_hex__byte(zz_value *args, size_t argc);
 zz_value zz_fn_colors_hex__val(zz_value *args, size_t argc);
 zz_value zz_fn_colors_italic(zz_value *args, size_t argc);
+zz_value zz_fn_colors_magenta(zz_value *args, size_t argc);
 zz_value zz_fn_colors_red(zz_value *args, size_t argc);
 zz_value zz_fn_colors_reset(zz_value *args, size_t argc);
 zz_value zz_fn_colors_reverse(zz_value *args, size_t argc);
@@ -130,9 +137,6 @@ zz_value zz_fn_http_secure__header__dict(zz_value *args, size_t argc);
 zz_value zz_fn_http_secure__headers(zz_value *args, size_t argc);
 zz_value zz_fn_http_use(zz_value *args, size_t argc);
 
-// input
-zz_value zz_fn_input(zz_value *args, size_t argc);
-
 // json
 zz_value zz_fn_json_is__array(zz_value *args, size_t argc);
 zz_value zz_fn_json_is__bool(zz_value *args, size_t argc);
@@ -149,13 +153,17 @@ zz_value zz_fn_json_validate(zz_value *args, size_t argc);
 
 // map
 zz_value zz_fn_map_get__or(zz_value *args, size_t argc);
+zz_value zz_fn_map_get__str(zz_value *args, size_t argc);
 zz_value zz_fn_map_has(zz_value *args, size_t argc);
 zz_value zz_fn_map_is__empty(zz_value *args, size_t argc);
 zz_value zz_fn_map_keys(zz_value *args, size_t argc);
+zz_value zz_fn_map_keys__str(zz_value *args, size_t argc);
 zz_value zz_fn_map_len(zz_value *args, size_t argc);
 zz_value zz_fn_map_merge(zz_value *args, size_t argc);
+zz_value zz_fn_map_merge__str(zz_value *args, size_t argc);
 zz_value zz_fn_map_remove(zz_value *args, size_t argc);
 zz_value zz_fn_map_values(zz_value *args, size_t argc);
+zz_value zz_fn_map_values__str(zz_value *args, size_t argc);
 
 // math
 zz_value zz_fn_math_abs(zz_value *args, size_t argc);
@@ -186,6 +194,7 @@ zz_value zz_fn_math_magnitude(zz_value *args, size_t argc);
 zz_value zz_fn_math_matrix__mul(zz_value *args, size_t argc);
 zz_value zz_fn_math_max(zz_value *args, size_t argc);
 zz_value zz_fn_math_max__arr(zz_value *args, size_t argc);
+zz_value zz_fn_math_mean(zz_value *args, size_t argc);
 zz_value zz_fn_math_mean__f(zz_value *args, size_t argc);
 zz_value zz_fn_math_median(zz_value *args, size_t argc);
 zz_value zz_fn_math_median__f(zz_value *args, size_t argc);
@@ -219,11 +228,21 @@ zz_value zz_fn_path_join(zz_value *args, size_t argc);
 zz_value zz_fn_path_join__all(zz_value *args, size_t argc);
 zz_value zz_fn_path_normalize(zz_value *args, size_t argc);
 
-// print
-zz_value zz_fn_print(zz_value *args, size_t argc);
-
-// println
-zz_value zz_fn_println(zz_value *args, size_t argc);
+// property
+zz_value zz_fn_property_alpha__char(zz_value *args, size_t argc);
+zz_value zz_fn_property_alpha__str(zz_value *args, size_t argc);
+zz_value zz_fn_property_boolean(zz_value *args, size_t argc);
+zz_value zz_fn_property_check(zz_value *args, size_t argc);
+zz_value zz_fn_property_for__all__int(zz_value *args, size_t argc);
+zz_value zz_fn_property_int__in(zz_value *args, size_t argc);
+zz_value zz_fn_property_norm__state(zz_value *args, size_t argc);
+zz_value zz_fn_property_pick(zz_value *args, size_t argc);
+zz_value zz_fn_property_seed(zz_value *args, size_t argc);
+zz_value zz_fn_property_shrink__int(zz_value *args, size_t argc);
+zz_value zz_fn_property_shrink__str(zz_value *args, size_t argc);
+zz_value zz_fn_property_shrink__value(zz_value *args, size_t argc);
+zz_value zz_fn_property_step(zz_value *args, size_t argc);
+zz_value zz_fn_property_stream(zz_value *args, size_t argc);
 
 // regexp
 zz_value zz_fn_regexp_is__email(zz_value *args, size_t argc);
@@ -231,12 +250,17 @@ zz_value zz_fn_regexp_is__email(zz_value *args, size_t argc);
 // set
 zz_value zz_fn_set_diff(zz_value *args, size_t argc);
 zz_value zz_fn_set_has(zz_value *args, size_t argc);
+zz_value zz_fn_set_has__int(zz_value *args, size_t argc);
 zz_value zz_fn_set_insert(zz_value *args, size_t argc);
+zz_value zz_fn_set_insert__int(zz_value *args, size_t argc);
 zz_value zz_fn_set_intersect(zz_value *args, size_t argc);
+zz_value zz_fn_set_intersect__int(zz_value *args, size_t argc);
 zz_value zz_fn_set_is__empty(zz_value *args, size_t argc);
 zz_value zz_fn_set_len(zz_value *args, size_t argc);
 zz_value zz_fn_set_remove(zz_value *args, size_t argc);
+zz_value zz_fn_set_remove__int(zz_value *args, size_t argc);
 zz_value zz_fn_set_union(zz_value *args, size_t argc);
+zz_value zz_fn_set_union__int(zz_value *args, size_t argc);
 
 // str
 zz_value zz_fn_str_builder(zz_value *args, size_t argc);
@@ -250,70 +274,32 @@ zz_value zz_fn_str_push__part(zz_value *args, size_t argc);
 zz_value zz_fn_str_repeat(zz_value *args, size_t argc);
 zz_value zz_fn_str_reverse(zz_value *args, size_t argc);
 
-// test
-zz_value zz_fn_test_assert__approx__eq(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__contains(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__ends__with(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__is__err(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__is__none(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__is__ok(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__is__some(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__len(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__ne(zz_value *args, size_t argc);
-zz_value zz_fn_test_assert__starts__with(zz_value *args, size_t argc);
-
-// testing
-zz_value zz_fn_testing_property_alpha__char(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_alpha__str(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_boolean(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_check(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_for__all__int(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_int__in(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_norm__state(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_pick(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_seed(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_shrink__int(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_shrink__str(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_shrink__value(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_step(zz_value *args, size_t argc);
-zz_value zz_fn_testing_property_stream(zz_value *args, size_t argc);
-
 // time
-zz_value zz_fn_time_____civil__from__days(zz_value *args, size_t argc);
-zz_value zz_fn_time_____days__from__civil(zz_value *args, size_t argc);
-zz_value zz_fn_time_____frac3(zz_value *args, size_t argc);
-zz_value zz_fn_time_____frac6(zz_value *args, size_t argc);
-zz_value zz_fn_time_____frac9(zz_value *args, size_t argc);
-zz_value zz_fn_time_____pad2(zz_value *args, size_t argc);
-zz_value zz_fn_time_____sat__abs(zz_value *args, size_t argc);
-zz_value zz_fn_time_____sat__add(zz_value *args, size_t argc);
-zz_value zz_fn_time_____sat__div(zz_value *args, size_t argc);
-zz_value zz_fn_time_____sat__mul(zz_value *args, size_t argc);
-zz_value zz_fn_time_____sat__sub(zz_value *args, size_t argc);
-zz_value zz_fn_time_add__secs(zz_value *args, size_t argc);
+zz_value zz_fn_time_add__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_civil__from__days(zz_value *args, size_t argc);
 zz_value zz_fn_time_date__valid(zz_value *args, size_t argc);
+zz_value zz_fn_time_days__from__civil(zz_value *args, size_t argc);
 zz_value zz_fn_time_days__in__month(zz_value *args, size_t argc);
-zz_value zz_fn_time_diff__secs(zz_value *args, size_t argc);
-zz_value zz_fn_time_from__unix__secs(zz_value *args, size_t argc);
-zz_value zz_fn_time_hours(zz_value *args, size_t argc);
-zz_value zz_fn_time_instant(zz_value *args, size_t argc);
+zz_value zz_fn_time_diff__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_epoch__fallback(zz_value *args, size_t argc);
+zz_value zz_fn_time_format__rfc3339(zz_value *args, size_t argc);
+zz_value zz_fn_time_from__epoch__days(zz_value *args, size_t argc);
 zz_value zz_fn_time_is__leap(zz_value *args, size_t argc);
+zz_value zz_fn_time_make__date(zz_value *args, size_t argc);
 zz_value zz_fn_time_micros(zz_value *args, size_t argc);
 zz_value zz_fn_time_millis(zz_value *args, size_t argc);
-zz_value zz_fn_time_minutes(zz_value *args, size_t argc);
-zz_value zz_fn_time_nanos(zz_value *args, size_t argc);
-zz_value zz_fn_time_now__millis(zz_value *args, size_t argc);
-zz_value zz_fn_time_now__secs(zz_value *args, size_t argc);
-zz_value zz_fn_time_now__utc(zz_value *args, size_t argc);
+zz_value zz_fn_time_pad2(zz_value *args, size_t argc);
+zz_value zz_fn_time_parse__rfc3339(zz_value *args, size_t argc);
 zz_value zz_fn_time_secs(zz_value *args, size_t argc);
-zz_value zz_fn_time_since(zz_value *args, size_t argc);
 zz_value zz_fn_time_sleep(zz_value *args, size_t argc);
-zz_value zz_fn_time_to__unix__secs(zz_value *args, size_t argc);
-zz_value zz_fn_time_until(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__epoch__days(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__micros(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__millis(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__nanos(zz_value *args, size_t argc);
+zz_value zz_fn_time_to__secs(zz_value *args, size_t argc);
 
 // vec
 zz_value zz_fn_vec_concat(zz_value *args, size_t argc);
-zz_value zz_fn_vec_enumerate(zz_value *args, size_t argc);
 zz_value zz_fn_vec_flatten(zz_value *args, size_t argc);
 zz_value zz_fn_vec_fold(zz_value *args, size_t argc);
 zz_value zz_fn_vec_index__of(zz_value *args, size_t argc);
@@ -324,6 +310,5 @@ zz_value zz_fn_vec_product(zz_value *args, size_t argc);
 zz_value zz_fn_vec_product__f(zz_value *args, size_t argc);
 zz_value zz_fn_vec_sum(zz_value *args, size_t argc);
 zz_value zz_fn_vec_sum__f(zz_value *args, size_t argc);
-zz_value zz_fn_vec_zip(zz_value *args, size_t argc);
 
 #endif // ZZ_STDLIB_H
