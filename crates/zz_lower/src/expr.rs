@@ -825,17 +825,8 @@ impl Lowerer {
                                 return cid.to_string();
                             }
                             match ctype {
-                                "int64_t" | "double" | "bool" => {
-                                    // Box scalar idents so they are valid
-                                    // zz_value arguments (e.g. for zz_to_str
-                                    // in format-string interpolation).
-                                    match ctype {
-                                        "int64_t" => format!("zz_int({cid})"),
-                                        "double" => format!("zz_float({cid})"),
-                                        "bool" => format!("zz_bool({cid})"),
-                                        _ => cid.to_string(),
-                                    }
-                                }
+                                "int64_t" | "double" => cid.to_string(),
+                                "bool" => format!("zz_bool({cid})"),
                                 // Raw C structs are Copy (not refcounted) — pass
                                 // through; cloning would also be a type error
                                 // (zz_clone takes zz_value).
@@ -2853,15 +2844,7 @@ impl Lowerer {
                             // calls returning bool/int/float lower to raw
                             // scalar statement expressions, which are not
                             // valid `zz_value` arguments.
-                            let val = match self.infer_expr_type(expr, names) {
-                                Some(ty) if !val.starts_with("zz_") => match ty {
-                                    zz_checker::Type::Bool => format!("zz_bool({val})"),
-                                    zz_checker::Type::Int => format!("zz_int({val})"),
-                                    zz_checker::Type::Float => format!("zz_float({val})"),
-                                    _ => val,
-                                },
-                                _ => val,
-                            };
+                            let val = box_scalar_operand(expr, names, &val);
                             // Unboxed structs render through their generated
                             // `debug_string`. (`zz_to_str` needs a `zz_value`.)
                             let val = if spec.is_none() {
@@ -9076,12 +9059,6 @@ impl Lowerer {
                 zz_checker::Type::Str => Some(zz_checker::Type::Str),
                 _ => None,
             },
-            // The type of a block is the type of its final expression
-            // statement (e.g. `{ bool v2 = true; v2 }` is `bool`).
-            Expr::Block(block, ..) => block.stmts.iter().rev().find_map(|stmt| match stmt {
-                Stmt::Expr(e, ..) => self.infer_expr_type(e, names),
-                _ => None,
-            }),
             Expr::Call { callee, .. } => {
                 // `x.expect(msg)`, `x.unwrap()`, `x.unwrap_or(def)`: resolve
                 // the method namespace from the receiver's Result/Option type

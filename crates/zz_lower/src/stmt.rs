@@ -334,19 +334,10 @@ impl Lowerer {
                     .as_ref()
                     .map(|t| self.type_to_c(t))
                     .unwrap_or_else(|| {
-                        // The checker didn't record a type for this expression
-                        // (e.g. a literal like `true`). Infer it from the
-                        // initializer so that subsequent reads of `name` can
-                        // box scalar values correctly.
-                        if let Some(ty) = self.infer_expr_type(value, names) {
-                            names.checker_types.insert(name.name.clone(), ty.clone());
-                            self.type_to_c(&ty)
-                        } else {
-                            names
-                                .lookup_type(&name.name)
-                                .unwrap_or("zz_value")
-                                .to_string()
-                        }
+                        names
+                            .lookup_type(&name.name)
+                            .unwrap_or("zz_value")
+                            .to_string()
                     });
                 let db_local = matches!(&checker_ty, Some(zz_checker::Type::Db));
                 // Store the checker type for method dispatch (e.g., to distinguish
