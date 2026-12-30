@@ -4,8 +4,8 @@
 // shifting every later slot by one per captured param (`h` read `n`);
 // and AOT `zz_value_dup` misread unboxed int cells as `zz_value*`
 // (spawn segfault). Deterministic: exact sums, no timing dependence.
-import std.task
 import std.chan
+import std.task
 
 func work(n: int) -> int {
     h := task.spawn(|_| {
@@ -36,8 +36,22 @@ func fan(n: int) -> int {
     return sum
 }
 
+struct Acc {
+    n: int,
+}
+
+impl Acc {
+    func plus(self, x: int) -> int {
+        return self.n + x
+    }
+}
+
 func main() {
     println("{work(100)}")
     println("{fan(10)}")
+    a := Acc{n: 40}
+    h := task.spawn(|_| a.plus(2))
+    r:int = task.join(h)
+    println("{r}")
     println("capture_ok")
 }

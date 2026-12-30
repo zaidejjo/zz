@@ -129,6 +129,26 @@ static REMOVED_APIS: &[RemovedApi] = &[
         replacement: "time.sleep(d)",
         ret: RemovedRet::Unit,
     },
+    RemovedApi {
+        names: &["std.time.to_micros", "time.to_micros"],
+        replacement: "d.as_micros()",
+        ret: RemovedRet::Int,
+    },
+    RemovedApi {
+        names: &["std.time.to_millis", "time.to_millis"],
+        replacement: "d.as_millis()",
+        ret: RemovedRet::Int,
+    },
+    RemovedApi {
+        names: &["std.time.to_secs", "time.to_secs"],
+        replacement: "d.as_secs()",
+        ret: RemovedRet::Int,
+    },
+    RemovedApi {
+        names: &["std.time.to_nanos", "time.to_nanos"],
+        replacement: "d.as_nanos()",
+        ret: RemovedRet::Int,
+    },
 ];
 
 struct RemovedApi {

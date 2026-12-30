@@ -653,14 +653,55 @@ mod tests {
             .as_ref()
             .unwrap_or_else(|e| panic!("time module failed to compile: {e}")); // time/mod.zz
         for name in [
+            "time.nanos",
             "time.micros",
             "time.millis",
             "time.secs",
-            "time.to_micros",
-            "time.to_millis",
-            "time.to_secs",
-            "time.to_nanos",
+            "time.minutes",
+            "time.hours",
+            "time.sleep",
         ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
+        // Duration methods
+        for name in [
+            "Duration.as_nanos",
+            "Duration.as_micros",
+            "Duration.as_millis",
+            "Duration.as_secs",
+            "Duration.add",
+            "Duration.sub",
+            "Duration.mul",
+            "Duration.div",
+            "Duration.abs",
+            "Duration.cmp",
+            "Duration.is_zero",
+            "Duration.is_negative",
+            "Duration.to_str",
+        ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
+        // Instant
+        for name in [
+            "time.instant",
+            "Instant.elapsed",
+            "Instant.sub",
+            "Instant.add",
+            "Instant.remaining",
+        ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
+        // since/until
+        for name in ["std.time.since", "std.time.until"] {
             assert!(
                 time_prog.funcs.contains_key(name),
                 "{name} should be defined"

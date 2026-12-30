@@ -846,6 +846,17 @@ pub fn reachable_refs(
                     }
                     admit(&parts.join("."), funcs, &mut names, &mut stack);
                     admit(&parts[0], funcs, &mut names, &mut stack);
+                    // A method path like `p.sum()` lowers to CallPath; the
+                    // receiver's type is only known at runtime, so admit the
+                    // tail through the `.{method}` suffix rule too.
+                    if parts.len() > 1 {
+                        admit(
+                            parts.last().expect("checked non-empty"),
+                            funcs,
+                            &mut names,
+                            &mut stack,
+                        );
+                    }
                 }
                 // Method names can resolve bare through the env
                 // (`lookup_method` fallback), so they join the load set.

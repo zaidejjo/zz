@@ -1651,6 +1651,7 @@ e2e_error_test!(
 );
 
 e2e_error_test!(e2e_err_type_mismatch, "type_mismatch.zz");
+e2e_error_test!(e2e_err_time_sleep_int, "time_sleep_int.zz");
 e2e_error_test!(e2e_err_alias_cycle, "alias_cycle.zz");
 e2e_error_test!(e2e_err_alias_dup, "alias_dup.zz");
 e2e_error_test!(e2e_err_alias_arity, "alias_arity.zz");

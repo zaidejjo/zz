@@ -6610,16 +6610,28 @@ impl Lowerer {
                             unbox_tmp(&tmp, names, out)
                         }
                     } else {
-                        // Arbitrary receiver (`arr[0]`, `make_pt()`, ...):
-                        // always a boxed `zz_value` at runtime (array
-                        // elements and call results never inhabit raw C
-                        // structs). Materialize into a temp, then unbox
-                        // into a raw struct temp when the method expects
-                        // an unboxed receiver.
-                        let rv = self.emit_expr(method_receiver, names, out);
-                        let boxed = names.fresh("_recv_box");
-                        out.push_str(&format!("    zz_value {boxed} = {rv};\n"));
-                        unbox_tmp(&boxed, names, out)
+                        // Arbitrary receiver (`arr[0]`, `make_pt()`, ...).
+                        // Struct literals of unboxed structs lower to raw C
+                        // structs, which cannot be assigned to `zz_value` —
+                        // box them first. Everything else is already a boxed
+                        // `zz_value` at runtime.
+                        let recv_val = if let Expr::StructInit { name: sname, .. } = method_receiver
+                        {
+                            if self.is_unboxed_struct(sname) {
+                                self.emit_boxed_value(sname, method_receiver, names, out)
+                            } else {
+                                let rv = self.emit_expr(method_receiver, names, out);
+                                let boxed = names.fresh("_recv_box");
+                                out.push_str(&format!("    zz_value {boxed} = {rv};\n"));
+                                boxed
+                            }
+                        } else {
+                            let rv = self.emit_expr(method_receiver, names, out);
+                            let boxed = names.fresh("_recv_box");
+                            out.push_str(&format!("    zz_value {boxed} = {rv};\n"));
+                            boxed
+                        };
+                        unbox_tmp(&recv_val, names, out)
                     };
                     let rest_args: Vec<String> = arg_items.into_iter().skip(1).collect();
                     let rest_n = rest_args.len();

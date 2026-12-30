@@ -2969,11 +2969,119 @@ pub fn build() -> HashMap<String, FuncSig> {
     m.insert("std.time.now_nanos".into(), sig(vec![], Type::Int));
     m.insert("std.time.now_micros".into(), sig(vec![], Type::Int));
     m.insert("std.time.monotonic_nanos".into(), sig(vec![], Type::Int));
+    let duration = Type::Struct("Duration".to_string(), vec![]);
+    // Internal sleep primitive (microseconds); public `time.sleep` is
+    // pure-ZZ over this.
+    m.insert(
+        "__zz_time_sleep_micros".into(),
+        sig(vec![("us", Type::Int)], Type::Unit),
+    );
     m.insert(
         "std.time.sleep".into(),
-        sig(vec![("d", Type::Int)], Type::Unit),
+        sig(vec![("d", duration.clone())], Type::Unit),
+    );
+    // Duration methods (zz/time/mod.zz impl block).
+    m.insert(
+        "Duration.as_nanos".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_micros".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_millis".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_secs".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.add".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.sub".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.mul".into(),
+        sig(
+            vec![("d", duration.clone()), ("n", Type::Int)],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.div".into(),
+        sig(
+            vec![("d", duration.clone()), ("n", Type::Int)],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.abs".into(),
+        sig(vec![("d", duration.clone())], duration.clone()),
+    );
+    m.insert(
+        "Duration.cmp".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "Duration.is_zero".into(),
+        sig(vec![("d", duration.clone())], Type::Bool),
+    );
+    m.insert(
+        "Duration.is_negative".into(),
+        sig(vec![("d", duration.clone())], Type::Bool),
+    );
+    m.insert(
+        "Duration.to_str".into(),
+        sig(vec![("d", duration.clone())], Type::Str),
+    );
+    let instant = Type::Struct("Instant".to_string(), vec![]);
+    m.insert("std.time.instant".into(), sig(vec![], instant.clone()));
+    // Instant methods (zz/time/mod.zz impl block).
+    m.insert(
+        "Instant.elapsed".into(),
+        sig(vec![("i", instant.clone())], duration.clone()),
+    );
+    m.insert(
+        "Instant.sub".into(),
+        sig(
+            vec![("i", instant.clone()), ("earlier", instant.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Instant.add".into(),
+        sig(
+            vec![("i", instant.clone()), ("d", duration.clone())],
+            instant.clone(),
+        ),
+    );
+    m.insert(
+        "Instant.remaining".into(),
+        sig(vec![("i", instant.clone())], duration.clone()),
     );
     let datetime = Type::Struct("DateTime".to_string(), vec![]);
+    m.insert(
+        "std.time.since".into(),
+        sig(vec![("d", datetime.clone())], duration.clone()),
+    );
+    m.insert(
+        "std.time.until".into(),
+        sig(vec![("d", datetime.clone())], duration.clone()),
+    );
     m.insert("std.time.now_utc".into(), sig(vec![], datetime.clone()));
     m.insert(
         "std.time.from_unix_secs".into(),
@@ -3030,31 +3138,30 @@ pub fn build() -> HashMap<String, FuncSig> {
 
     // Bare `time.*` aliases (like `vec.*`): back direct calls, method
     // dispatch, and references from pure-ZZ helpers (`Duration.sleep`).
-    // Pure-ZZ durations (zz/time/mod.zz): spans as integer microseconds.
+    // Pure-ZZ durations (zz/time/mod.zz): typed spans (nanoseconds).
+    m.insert(
+        "time.nanos".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
+    );
     m.insert(
         "time.micros".into(),
-        sig(vec![("us", Type::Int)], Type::Int),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
         "time.millis".into(),
-        sig(vec![("ms", Type::Int)], Type::Int),
-    );
-    m.insert("time.secs".into(), sig(vec![("s", Type::Int)], Type::Int));
-    m.insert(
-        "time.to_micros".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
-        "time.to_millis".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        "time.secs".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
-        "time.to_secs".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        "time.minutes".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     m.insert(
-        "time.to_nanos".into(),
-        sig(vec![("d", Type::Int)], Type::Int),
+        "time.hours".into(),
+        sig(vec![("n", Type::Int)], duration.clone()),
     );
     // Pure-ZZ calendar dates (zz/time date section): int-based helpers.
     {

@@ -1,0 +1,28 @@
+first module that broke: <path> <path>
+
+error: Z0002: type mismatch: expected `Duration` for `d`, found `int`
+
+--> <path>
+|
+6 | time.sleep(100)
+| ^^^
+--> <path>
+
+6 | time.sleep(100)
+| --- found `int` here
+
+= parameter `d` expects `Duration`
+
+error: Z0002: type mismatch: expected `Duration` for `d`, found `Instant`
+
+--> <path>
+|
+7 | time.sleep(time.instant())
+| ^^^^^^^^^^^^^^
+--> <path>
+
+7 | time.sleep(time.instant())
+| -------------- found `Instant` here
+
+= parameter `d` expects `Duration`
+zz: 1 file(s) failed type-check

@@ -1,20 +1,27 @@
-// Pure-ZZ time helpers — durations as integer microseconds.
+// Pure-ZZ time helpers — typed Duration spans and calendar dates.
 // Module: std.time
 //
-// The clocks themselves (now_nanos, now_micros, monotonic_nanos,
-// sleep) stay as native Rust in src/natives/time/mod.rs (VM) and
+// The clocks themselves (now_nanos, now_micros, monotonic_nanos) and
+// the raw sleep primitive stay in src/natives/time/mod.rs (VM) and
 // zz_native_rt/src/time_ext.rs (AOT FFI). Everything below is pure
 // composition over those primitives.
 
 import std.time
 
-// Pure-ZZ time helpers — durations as integer microseconds.
-// Module: std.time
-//
-// The clocks themselves (now_nanos, now_micros, monotonic_nanos,
-// sleep) stay as native Rust in src/natives/time/mod.rs (VM) and
-// zz_native_rt/src/time_ext.rs (AOT FFI). Everything below is pure
-// composition over those primitives.
+// A signed span of nanoseconds. The `ns` field is an implementation
+// detail; use the constructors, accessors and arithmetic methods.
+
+pub struct Duration {
+    ns: int,
+}
+
+// A monotonic clock reading. Meaningful only within one process;
+// never formatted as a date. Use Instant for elapsed time and
+// timeouts, because the wall clock can jump.
+
+pub struct Instant {
+    ns: int,
+}
 
 pub struct DateTime {
     year: int,
@@ -25,40 +32,490 @@ pub struct DateTime {
     sec: int,
 }
 
-//
-// Durations are plain `int` microseconds (struct methods do not lower
-// in AOT yet), converted with the `time.to_*` family:
-//
-//   d := time.millis(1500)
-//   time.to_secs(d)
-//   time.sleep(d)
+// ── Saturating int64 arithmetic helpers ─────────────────────────────────
+// ZZ integer arithmetic wraps; durations must saturate instead. Bounds
+// are checked before operating so no intermediate wraps.
 
-func time.micros(us: int) -> int {
-    return us
+func time.__sat_add(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if b > 0 {
+        if a > max - b {
+            return max
+        }
+    } else {
+        if b < 0 {
+            if a < min - b {
+                return min
+            }
+        }
+    }
+    return a + b
 }
 
-func time.millis(ms: int) -> int {
-    return ms * 1000
+func time.__sat_sub(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if b > 0 {
+        if a < min + b {
+            return min
+        }
+    } else {
+        if b < 0 {
+            if a > max + b {
+                return max
+            }
+        }
+    }
+    return a - b
 }
 
-func time.secs(s: int) -> int {
-    return s * 1000000
+func time.__sat_mul(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if a == 0 {
+        return 0
+    }
+    if b == 0 {
+        return 0
+    }
+    if a == 1 {
+        return b
+    }
+    if b == 1 {
+        return a
+    }
+    if a == -1 {
+        if b == min {
+            return max
+        }
+        return -b
+    }
+    if b == -1 {
+        if a == min {
+            return max
+        }
+        return -a
+    }
+    if a > 0 {
+        if b > 0 {
+            if a > max / b {
+                return max
+            }
+            return a * b
+        }
+        if b == min {
+            return min
+        }
+        if a > max / (-b) {
+            return min
+        }
+        return a * b
+    }
+    if b > 0 {
+        if a == min {
+            return min
+        }
+        if (-a) > max / b {
+            return min
+        }
+        return a * b
+    }
+    if a == min || b == min {
+        return max
+    }
+    if (-a) > max / (-b) {
+        return max
+    }
+    return a * b
 }
 
-func time.to_micros(d: int) -> int {
-    return d
+func time.__sat_div(a: int, b: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if b == -1 {
+        if a == min {
+            return max
+        }
+    }
+    return a / b
 }
 
-func time.to_millis(d: int) -> int {
-    return d / 1000
+func time.__sat_abs(a: int) -> int {
+    max := 9223372036854775807
+    min := -9223372036854775807 - 1
+    if a == min {
+        return max
+    }
+    if a < 0 {
+        return -a
+    }
+    return a
 }
 
-func time.to_secs(d: int) -> int {
-    return d / 1000000
+// ── Fraction formatting helpers (trailing zeros trimmed) ────────────────
+// `__frac3(n)` formats n in [0, 999] as up to 3 digits with trailing zeros
+// removed. Used for the microsecond fraction. `__frac6`/`__frac9` likewise
+// for millisecond (6 digits) and second (9 digits) fractions.
+
+func time.__frac3(n: int) -> str {
+    if n == 0 {
+        return ""
+    }
+    d2 := n / 100
+    d1 := (n / 10) % 10
+    d0 := n % 10
+    // least significant non-zero digit position
+    last := if d0 != 0 {
+        0
+    } else if d1 != 0 {
+        1
+    } else {
+        2
+    }
+    out := ""
+    if last <= 2 {
+        out = out + str(d2)
+    }
+    if last <= 1 {
+        out = out + str(d1)
+    }
+    if last <= 0 {
+        out = out + str(d0)
+    }
+    return out
 }
 
-func time.to_nanos(d: int) -> int {
-    return d * 1000
+func time.__frac6(n: int) -> str {
+    if n == 0 {
+        return ""
+    }
+    d5 := n / 100000
+    d4 := (n / 10000) % 10
+    d3 := (n / 1000) % 10
+    d2 := (n / 100) % 10
+    d1 := (n / 10) % 10
+    d0 := n % 10
+    last := if d0 != 0 {
+        0
+    } else if d1 != 0 {
+        1
+    } else if d2 != 0 {
+        2
+    } else if d3 != 0 {
+        3
+    } else if d4 != 0 {
+        4
+    } else {
+        5
+    }
+    out := ""
+    if last <= 5 {
+        out = out + str(d5)
+    }
+    if last <= 4 {
+        out = out + str(d4)
+    }
+    if last <= 3 {
+        out = out + str(d3)
+    }
+    if last <= 2 {
+        out = out + str(d2)
+    }
+    if last <= 1 {
+        out = out + str(d1)
+    }
+    if last <= 0 {
+        out = out + str(d0)
+    }
+    return out
+}
+
+func time.__frac9(n: int) -> str {
+    if n == 0 {
+        return ""
+    }
+    d8 := n / 100000000
+    d7 := (n / 10000000) % 10
+    d6 := (n / 1000000) % 10
+    d5 := (n / 100000) % 10
+    d4 := (n / 10000) % 10
+    d3 := (n / 1000) % 10
+    d2 := (n / 100) % 10
+    d1 := (n / 10) % 10
+    d0 := n % 10
+    last := if d0 != 0 {
+        0
+    } else if d1 != 0 {
+        1
+    } else if d2 != 0 {
+        2
+    } else if d3 != 0 {
+        3
+    } else if d4 != 0 {
+        4
+    } else if d5 != 0 {
+        5
+    } else if d6 != 0 {
+        6
+    } else if d7 != 0 {
+        7
+    } else {
+        8
+    }
+    out := ""
+    if last <= 8 {
+        out = out + str(d8)
+    }
+    if last <= 7 {
+        out = out + str(d7)
+    }
+    if last <= 6 {
+        out = out + str(d6)
+    }
+    if last <= 5 {
+        out = out + str(d5)
+    }
+    if last <= 4 {
+        out = out + str(d4)
+    }
+    if last <= 3 {
+        out = out + str(d3)
+    }
+    if last <= 2 {
+        out = out + str(d2)
+    }
+    if last <= 1 {
+        out = out + str(d1)
+    }
+    if last <= 0 {
+        out = out + str(d0)
+    }
+    return out
+}
+
+// ── Duration constructors ───────────────────────────────────────────────
+// Compute into a local first so the int64 value is unboxed before
+// struct-literal initialization (ZZ function args/results are boxed
+// zz_value; struct fields expect unboxed int64).
+
+func time.nanos(n: int) -> Duration {
+    ns := n
+    return Duration{ns: ns}
+}
+
+func time.micros(n: int) -> Duration {
+    ns := time.__sat_mul(n, 1000)
+    return Duration{ns: ns}
+}
+
+func time.millis(n: int) -> Duration {
+    ns := time.__sat_mul(n, 1000000)
+    return Duration{ns: ns}
+}
+
+func time.secs(n: int) -> Duration {
+    ns := time.__sat_mul(n, 1000000000)
+    return Duration{ns: ns}
+}
+
+func time.minutes(n: int) -> Duration {
+    ns := time.__sat_mul(n, 60000000000)
+    return Duration{ns: ns}
+}
+
+func time.hours(n: int) -> Duration {
+    ns := time.__sat_mul(n, 3600000000000)
+    return Duration{ns: ns}
+}
+
+func time.sleep(d: Duration) {
+    if d.ns <= 0 {
+        return
+    }
+    us := d.ns / 1000
+    if d.ns % 1000 != 0 {
+        us = us + 1
+    }
+    __zz_time_sleep_micros(us)
+}
+
+/// Read the monotonic clock. Meaningful only within one process.
+
+func time.instant() -> Instant {
+    ns := time.monotonic_nanos()
+    return Instant{ns: ns}
+}
+
+// ── Duration methods ────────────────────────────────────────────────────
+
+impl Duration {
+    func as_nanos(self) -> int {
+        return self.ns
+    }
+    func as_micros(self) -> int {
+        return self.ns / 1000
+    }
+    func as_millis(self) -> int {
+        return self.ns / 1000000
+    }
+    func as_secs(self) -> int {
+        return self.ns / 1000000000
+    }
+    func add(self, o: Duration) -> Duration {
+        ns := time.__sat_add(self.ns, o.ns)
+        return Duration{ns: ns}
+    }
+    func sub(self, o: Duration) -> Duration {
+        ns := time.__sat_sub(self.ns, o.ns)
+        return Duration{ns: ns}
+    }
+    func mul(self, n: int) -> Duration {
+        ns := time.__sat_mul(self.ns, n)
+        return Duration{ns: ns}
+    }
+    func div(self, n: int) -> Duration {
+        ns := time.__sat_div(self.ns, n)
+        return Duration{ns: ns}
+    }
+    func abs(self) -> Duration {
+        ns := time.__sat_abs(self.ns)
+        return Duration{ns: ns}
+    }
+    func cmp(self, o: Duration) -> int {
+        if self.ns < o.ns {
+            return -1
+        }
+        if self.ns > o.ns {
+            return 1
+        }
+        return 0
+    }
+    func is_zero(self) -> bool {
+        return self.ns == 0
+    }
+    func is_negative(self) -> bool {
+        return self.ns < 0
+    }
+    func to_str(self) -> str {
+        n := self.ns
+        if n == 0 {
+            return "0s"
+        }
+        // nanoseconds: |n| < 1000
+        if n > -1000 && n < 1000 {
+            return str(n) + "ns"
+        }
+        // microseconds: |n| < 1_000_000, 3-digit fraction
+        if n > -1000000 && n < 1000000 {
+            us := n / 1000
+            rem := n % 1000
+            rem_mag := if rem < 0 {
+                -rem
+            } else {
+                rem
+            }
+            frac := time.__frac3(rem_mag)
+            if frac == "" {
+                return str(us) + "us"
+            }
+            return str(us) + "." + frac + "us"
+        }
+        // milliseconds: |n| < 1_000_000_000, 6-digit fraction
+        if n > -1000000000 && n < 1000000000 {
+            ms := n / 1000000
+            rem := n % 1000000
+            rem_mag := if rem < 0 {
+                -rem
+            } else {
+                rem
+            }
+            frac := time.__frac6(rem_mag)
+            if frac == "" {
+                return str(ms) + "ms"
+            }
+            return str(ms) + "." + frac + "ms"
+        }
+        // seconds: |n| < 60 seconds, 9-digit fraction
+        if n > -60000000000 && n < 60000000000 {
+            s := n / 1000000000
+            rem := n % 1000000000
+            rem_mag := if rem < 0 {
+                -rem
+            } else {
+                rem
+            }
+            frac := time.__frac9(rem_mag)
+            if frac == "" {
+                return str(s) + "s"
+            }
+            return str(s) + "." + frac + "s"
+        }
+        // Composite: |n| >= 60 seconds → minutes:seconds or hours:minutes:seconds
+        hour := 3600000000000
+        minute := 60000000000
+        abs_n := if n < 0 {
+            if n == -9223372036854775807 - 1 {
+                // i64::MIN: -n overflows; format manually
+                h := -(n / hour)
+                rem := n % hour
+                m := -(rem / minute)
+                s := -(rem % minute) / 1000000000
+                return "-" + str(h) + "h" + str(m) + "m" + str(s) + "s"
+            }
+            -n
+        } else {
+            n
+        }
+        sign := if n < 0 {
+            "-"
+        } else {
+            ""
+        }
+        if abs_n >= hour {
+            h := abs_n / hour
+            rem := abs_n % hour
+            m := rem / minute
+            s := (rem % minute) / 1000000000
+            return sign + str(h) + "h" + str(m) + "m" + str(s) + "s"
+        }
+        m := abs_n / minute
+        s := (abs_n % minute) / 1000000000
+        return sign + str(m) + "m" + str(s) + "s"
+    }
+}
+
+// ── Instant methods ─────────────────────────────────────────────────────
+
+impl Instant {
+    /// Time elapsed since this instant. Never negative (clamps to zero).
+    func elapsed(self) -> Duration {
+        now := time.monotonic_nanos()
+        ns := time.__sat_sub(now, self.ns)
+        if ns < 0 {
+            return Duration{ns: 0}
+        }
+        return Duration{ns: ns}
+    }
+    /// Signed difference from `earlier` (self - earlier).
+    func sub(self, earlier: Instant) -> Duration {
+        ns := time.__sat_sub(self.ns, earlier.ns)
+        return Duration{ns: ns}
+    }
+    /// Saturating addition of a Duration — used for deadlines.
+    func add(self, d: Duration) -> Instant {
+        ns := time.__sat_add(self.ns, d.ns)
+        return Instant{ns: ns}
+    }
+    /// Time remaining until this instant. Zero once passed.
+    func remaining(self) -> Duration {
+        now := time.monotonic_nanos()
+        ns := time.__sat_sub(self.ns, now)
+        if ns < 0 {
+            return Duration{ns: 0}
+        }
+        return Duration{ns: ns}
+    }
 }
 
 func time.now_millis() -> int {
@@ -90,6 +547,28 @@ func time.diff_secs(a: DateTime, b: DateTime) -> int {
 
 func time.add_secs(d: DateTime, n: int) -> DateTime {
     return time.from_unix_secs(time.to_unix_secs(d) + n)
+}
+
+/// Signed wall-clock duration from `d` to now. Past date → positive.
+/// Sub-second precision from now_nanos. Saturates on seconds→nanos.
+
+func time.since(d: DateTime) -> Duration {
+    now_ns := time.now_nanos()
+    d_secs := time.to_unix_secs(d)
+    d_ns := time.__sat_mul(d_secs, 1000000000)
+    ns := time.__sat_sub(now_ns, d_ns)
+    return Duration{ns: ns}
+}
+
+/// Signed wall-clock duration from now to `d`. Past date → negative.
+/// Sub-second precision from now_nanos. Saturates on seconds→nanos.
+
+func time.until(d: DateTime) -> Duration {
+    now_ns := time.now_nanos()
+    d_secs := time.to_unix_secs(d)
+    d_ns := time.__sat_mul(d_secs, 1000000000)
+    ns := time.__sat_sub(d_ns, now_ns)
+    return Duration{ns: ns}
 }
 
 impl DateTime {

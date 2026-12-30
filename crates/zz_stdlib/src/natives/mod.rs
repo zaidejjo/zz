@@ -1476,7 +1476,7 @@ fn build_stdlib_natives() -> HashMap<String, NativeEntry> {
         },
     );
     m.insert(
-        "std.time.sleep".into(),
+        "__zz_time_sleep_micros".into(),
         NativeEntry {
             arity: 1,
             f: time::time_sleep,

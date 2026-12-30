@@ -805,6 +805,244 @@ fn build_meta() -> HashMap<String, StdMeta> {
         meta(Some("time"), Some("adds seconds to a DateTime"), None, None),
     );
     m.insert(
+        "std.time.sleep".to_string(),
+        meta(
+            Some("time"),
+            Some("sleeps for a Duration (yields green threads)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.since".to_string(),
+        meta(
+            Some("time"),
+            Some("signed wall-clock Duration from DateTime to now"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.until".to_string(),
+        meta(
+            Some("time"),
+            Some("signed wall-clock Duration from now to DateTime"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.nanos".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from nanoseconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.micros".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from microseconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.millis".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from milliseconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.secs".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from seconds (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.minutes".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from minutes (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.hours".to_string(),
+        meta(
+            Some("time"),
+            Some("builds a Duration from hours (saturating)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.as_nanos".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as nanoseconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.as_micros".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as microseconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.as_millis".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as milliseconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.as_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as seconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.add".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Duration addition"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.sub".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Duration subtraction"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.mul".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Duration scaling by int"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.div".to_string(),
+        meta(
+            Some("time"),
+            Some("Duration divided by int (traps on zero)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.abs".to_string(),
+        meta(
+            Some("time"),
+            Some("absolute value of Duration (min saturates to max)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.cmp".to_string(),
+        meta(
+            Some("time"),
+            Some("compare two Durations (-1, 0, 1)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.is_zero".to_string(),
+        meta(Some("time"), Some("true when Duration is zero"), None, None),
+    );
+    m.insert(
+        "Duration.is_negative".to_string(),
+        meta(
+            Some("time"),
+            Some("true when Duration is negative"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.to_str".to_string(),
+        meta(
+            Some("time"),
+            Some("format Duration as human-readable string (e.g. 1h30m, 1.5s)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "std.time.instant".to_string(),
+        meta(
+            Some("time"),
+            Some("reads the monotonic clock as an Instant"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.elapsed".to_string(),
+        meta(
+            Some("time"),
+            Some("time elapsed since this Instant, never negative"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.sub".to_string(),
+        meta(
+            Some("time"),
+            Some("signed difference between two Instants"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.add".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Instant plus Duration (deadlines)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Instant.remaining".to_string(),
+        meta(
+            Some("time"),
+            Some("time until this Instant, zero once passed"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
         "DateTime.to_map".to_string(),
         meta(
             Some("time"),
