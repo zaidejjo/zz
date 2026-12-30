@@ -81,8 +81,10 @@ jobs:
       - name: build stdlib archive
         # `zz_stdlib_native --check` requires `libzz_stdlib.a` to exist;
         # build it first so the drift check can compare against it.
-        run: cargo run -q -p zz_stdlib_native --release
-      - name: pnsa archive drift (zz_stdlib_native --check)
+        # The archive links curl and sqlite3, so install dev headers first.
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev libsqlite3-dev >/dev/null 2>&1 || true
+          cargo run -q -p zz_stdlib_native --release      - name: pnsa archive drift (zz_stdlib_native --check)
         # `libzz_stdlib.a` and `zz_stdlib.manifest` must match the stdlib
         # sources on disk. Fails when a .zz file was edited without
         # regenerating the precompiled archive.
