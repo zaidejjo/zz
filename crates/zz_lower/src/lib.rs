@@ -483,6 +483,13 @@ impl Lowerer {
                     if !self.reachable_funcs.contains(&fname) {
                         continue;
                     }
+                    // Stdlib functions come from libzz_stdlib.a (linked at
+                    // link time) and are declared non-static in zz_stdlib.h
+                    // (via RUNTIME_H). Emitting them as static definitions
+                    // here would conflict with that declaration.
+                    if self.precompiled && stdlib_func_names().contains(&fname) {
+                        continue;
+                    }
                     funcs.push_str(&self.emit_function(&fname, params, b));
                 }
                 Stmt::Impl { name, methods, .. } => {
@@ -502,6 +509,13 @@ impl Lowerer {
                         {
                             let fname = format!("{tname}.{}", mname.join("."));
                             if !self.reachable_funcs.contains(&fname) {
+                                continue;
+                            }
+                            // Stdlib functions come from libzz_stdlib.a (linked
+                            // at link time) and are declared non-static in
+                            // zz_stdlib.h (via RUNTIME_H). Emitting them as
+                            // static definitions here would conflict.
+                            if self.precompiled && stdlib_func_names().contains(&fname) {
                                 continue;
                             }
                             funcs.push_str(&self.emit_function(&fname, params, b));

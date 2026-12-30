@@ -3113,32 +3113,38 @@ mod tests {
         static FIX_COUNTER: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!("zz-transient-race-{}", std::process::id()));
         std::thread::scope(|s| {
-            let mut handles = Vec::new();
+            let mut handles: Vec<(usize, _)> = Vec::new();
             for i in 0..8usize {
                 let base = base.clone();
-                handles.push(s.spawn(move || {
-                    let n = FIX_COUNTER.fetch_add(1, Ordering::SeqCst);
-                    let dir = base.join(format!("case-{n}"));
-                    std::fs::create_dir_all(&dir).unwrap();
-                    let src = dir.join("t.zz");
-                    std::fs::write(&src, format!("func main() {{\n    println(\"t{i}\")\n}}\n"))
+                handles.push((
+                    i,
+                    s.spawn(move || {
+                        let n = FIX_COUNTER.fetch_add(1, Ordering::SeqCst);
+                        let dir = base.join(format!("case-{n}"));
+                        std::fs::create_dir_all(&dir).unwrap();
+                        let src = dir.join("t.zz");
+                        std::fs::write(
+                            &src,
+                            format!("func main() {{\n    println(\"t{i}\")\n}}\n"),
+                        )
                         .unwrap();
-                    let (bin, cleanup) = transient_build(&src).expect("transient build");
-                    let res = std::process::Command::new(&bin)
-                        .output()
-                        .expect("exec transient binary");
-                    cleanup();
-                    let _ = std::fs::remove_dir_all(&dir);
-                    (
-                        res.status.code().unwrap_or(-1),
-                        String::from_utf8_lossy(&res.stdout).into_owned(),
-                    )
-                }));
+                        let (bin, cleanup) = transient_build(&src).expect("transient build");
+                        let res = std::process::Command::new(&bin)
+                            .output()
+                            .expect("exec transient binary");
+                        cleanup();
+                        let _ = std::fs::remove_dir_all(&dir);
+                        (
+                            res.status.code().unwrap_or(-1),
+                            String::from_utf8_lossy(&res.stdout).into_owned(),
+                        )
+                    }),
+                ));
             }
-            for (k, h) in handles.into_iter().enumerate() {
+            for (i, h) in handles {
                 let (code, out) = h.join().unwrap();
-                assert_eq!(code, 0, "case {k} exit");
-                assert_eq!(out, format!("t{k}\n"), "case {k} ran its own binary");
+                assert_eq!(code, 0, "case {i} exit");
+                assert_eq!(out, format!("t{i}\n"), "case {i} ran its own binary");
             }
         });
         let _ = std::fs::remove_dir_all(&base);
