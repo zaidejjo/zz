@@ -29,7 +29,7 @@ zz test --slow-threshold 200
 
 - `test.black_box(v)` returns its arg and blocks AOT dead-code elimination —
   wrap measured inputs/outputs.
-- Callgraph + DCE run before codegen; `perf/` + `bench/` + `benchmarks/` hold
+- Callgraph + DCE run before codegen; `perf/` + `bench/` hold
   history (`perf/baseline.md`, `perf/append-elision-report.md`).
 - Profile CPU with `workers-profiling` skill flow (deployed Workers/DOs) or
   local `perf`/` Instruments` on the built binary; memory via arena benches

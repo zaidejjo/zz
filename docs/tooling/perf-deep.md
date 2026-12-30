@@ -60,8 +60,7 @@ inside the bench fn. Benches take no params, not generic, no `@test` mixing.
 | Recursive wrap build | O(n²) depth-n | prefer iteration for large inputs |
 
 History: `perf/baseline.md`, `perf/append-elision-report.md`,
-`bench/`, `benchmarks/`, `performace_check/arena/bench_memory_arena.zz`.
-Design: `design/vm-cow.md`.
+`bench/`.
 
 ## Checklist before claiming fast
 
