@@ -838,23 +838,67 @@ mod tests {
         let opts = BuildOptions::dev();
         let rt_a = compile_rt_a(&opts, &clang, None, None).expect("rt archive builds");
 
-        let ar_out = std::process::Command::new("ar")
-            .args(["t", rt_a.to_str().unwrap()])
-            .output()
-            .expect("ar runs");
-        assert!(ar_out.status.success(), "ar t failed");
-        let members = String::from_utf8_lossy(&ar_out.stdout);
+        // List archive members with the platform-appropriate archiver.
+        let obj_suffix = if cfg!(windows) { ".obj" } else { ".o" };
+        let member_out = if cfg!(windows) {
+            let mut last_err: Option<std::io::Error> = None;
+            let mut found = None;
+            for archiver in ["lib.exe", "llvm-lib.exe", "llvm-lib"] {
+                match std::process::Command::new(archiver)
+                    .arg("/list")
+                    .arg(&rt_a)
+                    .output()
+                {
+                    Ok(o) if o.status.success() => {
+                        found = Some(o);
+                        break;
+                    }
+                    Ok(_) => break,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            match found {
+                Some(o) => o,
+                None => panic!("no MSVC archiver found to list archive: {last_err:?}"),
+            }
+        } else {
+            let mut last_err: Option<std::io::Error> = None;
+            let mut found = None;
+            for archiver in ["llvm-ar", "ar"] {
+                match std::process::Command::new(archiver)
+                    .arg("t")
+                    .arg(&rt_a)
+                    .output()
+                {
+                    Ok(o) if o.status.success() => {
+                        found = Some(o);
+                        break;
+                    }
+                    Ok(_) => break,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            match found {
+                Some(o) => o,
+                None => panic!("no GNU archiver found to list archive: {last_err:?}"),
+            }
+        };
+        assert!(member_out.status.success(), "archive listing failed");
+        let members = String::from_utf8_lossy(&member_out.stdout);
         // Six modules, one object each (names include a per-call index).
         for m in ["memory", "strings", "collections", "json", "core", "math"] {
             assert!(
                 members
                     .lines()
-                    .any(|l| l.starts_with(m) && l.ends_with(".o")),
+                    .any(|l| l.starts_with(m) && l.ends_with(obj_suffix)),
                 "archive missing member for module {m}: {members}"
             );
         }
         // Exactly six members, no monolithic object.
-        let member_lines: Vec<&str> = members.lines().filter(|l| l.ends_with(".o")).collect();
+        let member_lines: Vec<&str> = members
+            .lines()
+            .filter(|l| l.ends_with(obj_suffix))
+            .collect();
         assert_eq!(
             member_lines.len(),
             6,

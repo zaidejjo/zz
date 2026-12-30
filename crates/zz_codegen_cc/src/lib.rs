@@ -1168,11 +1168,17 @@ fn push_link_inputs(
     // The AOT linker resolves zz_math_* symbols from this archive so calls
     // to stdlib math functions compile to direct C calls instead of being
     // interpreted. Built by `cargo run -p zz_stdlib_native --release`.
+    // Archive extension follows the target ABI: .lib on Windows/MSVC, .a otherwise.
+    let use_lib =
+        zz_codegen_ffi::target_os(target) == zz_codegen_ffi::TargetOs::Windows && !clang.zig;
+    let stdlib_ext = if use_lib { "lib" } else { "a" };
     if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
         let stdlib_a = Path::new(manifest_dir)
             .parent()
             .unwrap_or(Path::new(""))
-            .join("zz_codegen_runtime/src/runtime/lib/libzz_stdlib.a");
+            .join(format!(
+                "zz_codegen_runtime/src/runtime/lib/libzz_stdlib.{stdlib_ext}"
+            ));
         if stdlib_a.is_file() {
             cmd.arg(zz_paths::pathsafe::strip_verbatim(&stdlib_a));
             // libzz_stdlib.a duplicates runtime symbols from libzz_rt.a

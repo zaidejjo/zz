@@ -2025,12 +2025,18 @@ mod tests {
         std::fs::write(&src, "int zz_strip_probe_fn(void){return 41;}\n").unwrap();
         // No C toolchain here (minimal images): skip, don't fail —
         // the helper itself degrades gracefully by contract.
+        // ABI-aware object/archive extensions: MSVC → .obj/.lib, GNU → .o/.a.
+        let use_lib = cfg!(windows);
+        let obj_ext = if use_lib { "obj" } else { "o" };
+        let arch_ext = if use_lib { "lib" } else { "a" };
+        let obj_path = tmp.join(format!("tiny.{obj_ext}"));
+        let arch_path = tmp.join(format!("tiny.{arch_ext}"));
         let cc = std::process::Command::new("cc")
             .arg("-g")
             .arg("-c")
             .arg(&src)
             .arg("-o")
-            .arg(tmp.join("tiny.o"))
+            .arg(&obj_path)
             .output();
         let Ok(cc) = cc else {
             cleanup();
@@ -2040,20 +2046,57 @@ mod tests {
             cleanup();
             return;
         }
-        let ar = std::process::Command::new("ar")
-            .arg("rcs")
-            .arg(tmp.join("tiny.a"))
-            .arg(tmp.join("tiny.o"))
-            .output();
-        let Ok(ar) = ar else {
-            cleanup();
-            return;
+        // Create the archive with the platform-appropriate archiver.
+        let archived = if use_lib {
+            let mut last_err: Option<std::io::Error> = None;
+            let mut ok = false;
+            for archiver in ["lib.exe", "llvm-lib.exe", "llvm-lib"] {
+                match std::process::Command::new(archiver)
+                    .arg(format!("/out:{}", arch_path.display()))
+                    .arg(&obj_path)
+                    .status()
+                {
+                    Ok(status) if status.success() => {
+                        ok = true;
+                        break;
+                    }
+                    Ok(_) => break, // real failure, don't fall back
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if !ok {
+                eprintln!("warning: no MSVC archiver found (tried lib.exe, llvm-lib.exe, llvm-lib: {last_err:?})");
+            }
+            ok
+        } else {
+            let archivers: Vec<&str> = vec!["llvm-ar", "ar"];
+            let mut last_err: Option<std::io::Error> = None;
+            let mut ok = false;
+            for archiver in &archivers {
+                match std::process::Command::new(*archiver)
+                    .arg("rcs")
+                    .arg(&arch_path)
+                    .arg(&obj_path)
+                    .status()
+                {
+                    Ok(status) if status.success() => {
+                        ok = true;
+                        break;
+                    }
+                    Ok(_) => break,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if !ok {
+                eprintln!("warning: no GNU archiver found (tried llvm-ar, ar: {last_err:?})");
+            }
+            ok
         };
-        if !ar.status.success() {
+        if !archived {
             cleanup();
             return;
         }
-        let arch = tmp.join("tiny.a");
+        let arch = arch_path;
         let before = std::fs::metadata(&arch).unwrap().len();
         assert!(
             strip_debug_symbols(&arch),
@@ -2070,14 +2113,55 @@ mod tests {
         // Snapshot publishing (#548): the linker gets a stripped private
         // copy under a content-keyed name, the cargo archive is never
         // mutated, and a second call reuses the published snapshot.
-        let tiny2 = tmp.join("tiny2.a");
-        let ar2 = std::process::Command::new("ar")
-            .arg("rcs")
-            .arg(&tiny2)
-            .arg(tmp.join("tiny.o"))
-            .output()
-            .expect("run ar");
-        assert!(ar2.status.success());
+        let tiny2 = tmp.join(format!("tiny2.{arch_ext}"));
+        let ar2_ok = if use_lib {
+            let mut last_err: Option<std::io::Error> = None;
+            let mut ok = false;
+            for archiver in ["lib.exe", "llvm-lib.exe", "llvm-lib"] {
+                match std::process::Command::new(archiver)
+                    .arg(format!("/out:{}", tiny2.display()))
+                    .arg(&obj_path)
+                    .status()
+                {
+                    Ok(status) if status.success() => {
+                        ok = true;
+                        break;
+                    }
+                    Ok(_) => break,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if !ok {
+                eprintln!("warning: no MSVC archiver found for tiny2 (tried lib.exe, llvm-lib.exe, llvm-lib: {last_err:?})");
+            }
+            ok
+        } else {
+            let archivers: Vec<&str> = vec!["llvm-ar", "ar"];
+            let mut last_err: Option<std::io::Error> = None;
+            let mut ok = false;
+            for archiver in &archivers {
+                match std::process::Command::new(*archiver)
+                    .arg("rcs")
+                    .arg(&tiny2)
+                    .arg(&obj_path)
+                    .status()
+                {
+                    Ok(status) if status.success() => {
+                        ok = true;
+                        break;
+                    }
+                    Ok(_) => break,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if !ok {
+                eprintln!(
+                    "warning: no GNU archiver found for tiny2 (tried llvm-ar, ar: {last_err:?})"
+                );
+            }
+            ok
+        };
+        assert!(ar2_ok);
         let src_len = std::fs::metadata(&tiny2).unwrap().len();
         let snapshot = snapshot_staticlib(&tiny2, true).expect("snapshot");
         assert_ne!(snapshot, tiny2);

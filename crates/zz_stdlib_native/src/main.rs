@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use zz_checker::Type;
-use zz_codegen_cc::{clang_flags, detect_clang, BuildOptions};
+use zz_codegen_cc::{clang_flags, detect_clang, target_os, BuildOptions, TargetOs};
 use zz_codegen_ffi::ffi_impl;
 use zz_frontend::parse;
 use zz_hir::build_program;
@@ -265,21 +265,71 @@ fn build_archive(out_path: &Path, release: bool) -> Result<(), String> {
         module.object = o_path;
     }
 
-    // 5. Archive into libzz_stdlib.a
-    let archive = out_path.join("libzz_stdlib.a");
+    // 5. Archive into libzz_stdlib.a (or .lib on Windows/MSVC).
+    let use_lib = target_os(None) == TargetOs::Windows && !clang.zig;
+    let archive_ext = if use_lib { "lib" } else { "a" };
+    let archive = out_path.join(format!("libzz_stdlib.{archive_ext}"));
     // Start from a clean archive so stale members from a previous (differently
     // named) build can't linger and cause duplicate-symbol linkage.
     let _ = std::fs::remove_file(&archive);
-    let mut ar_cmd = Command::new("ar");
-    ar_cmd.arg("rcs").arg(&archive);
-    for module in &modules {
-        ar_cmd.arg(&module.object);
-    }
-    let status = ar_cmd
-        .status()
-        .map_err(|e| format!("ar spawn failed: {e}"))?;
-    if !status.success() {
-        return Err("ar failed".into());
+    // Select the archiver by ABI/provider, mirroring zz_codegen_cc::cache:
+    //   MSVC (clang on Windows): lib.exe / llvm-lib.exe / llvm-lib → COFF .lib
+    //   GNU (zig or system clang on any platform): llvm-ar / ar / zig ar → .a
+    let mut last_err: Option<std::io::Error> = None;
+    let mut archived = false;
+    if use_lib {
+        for archiver in ["lib.exe", "llvm-lib.exe", "llvm-lib"] {
+            let mut cmd = Command::new(archiver);
+            cmd.arg(format!("/out:{}", archive.display()));
+            for module in &modules {
+                cmd.arg(&module.object);
+            }
+            match cmd.status() {
+                Ok(status) if status.success() => {
+                    archived = true;
+                    break;
+                }
+                Ok(_) => return Err(format!("{archiver} failed to create archive")),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if !archived {
+            return Err(format!(
+                "no MSVC-compatible archiver found (tried lib.exe, llvm-lib.exe, llvm-lib): {last_err:?}"
+            ));
+        }
+    } else {
+        let mut archivers: Vec<&str> = vec!["llvm-ar", "ar"];
+        if clang.zig {
+            // zig ar: invoke the zig binary with the `ar` subcommand.
+            archivers.insert(0, "zig");
+        }
+        for archiver in &archivers {
+            let mut cmd = if *archiver == "zig" {
+                let mut c = Command::new(&clang.path);
+                c.arg("ar");
+                c
+            } else {
+                Command::new(*archiver)
+            };
+            cmd.arg("rcs").arg(&archive);
+            for module in &modules {
+                cmd.arg(&module.object);
+            }
+            match cmd.status() {
+                Ok(status) if status.success() => {
+                    archived = true;
+                    break;
+                }
+                Ok(_) => return Err(format!("{archiver} failed to create archive")),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if !archived {
+            return Err(format!(
+                "no GNU-compatible archiver found (tried {archivers:?}): {last_err:?}"
+            ));
+        }
     }
 
     // 6. Generate header file (+ content-hash manifest for `--check`)

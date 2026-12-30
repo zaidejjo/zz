@@ -1063,7 +1063,8 @@ pub fn build_native_deps(
                 let entry = entry.unwrap();
                 let path = entry.path();
                 if let Some(ext) = path.extension() {
-                    if ext == "o" || ext == "a" {
+                    if ext == "o" || ext == "a" || (cfg!(windows) && (ext == "obj" || ext == "lib"))
+                    {
                         artifacts.push(path);
                     }
                 }
@@ -1163,9 +1164,12 @@ fn collect_link_args(ldflags_path: &Path, link_args: &mut Vec<String>) {
 /// emitted, but the build continues — duplicate members may cause linker
 /// "multiple definition" errors which the user can then diagnose).
 fn thin_shadowed_archive_members(artifacts: &mut [PathBuf]) -> Result<(), String> {
+    // MSVC (Windows) produces .obj / .lib; GNU everywhere else produces .o / .a.
+    let obj_ext = if cfg!(windows) { "obj" } else { "o" };
+    let archive_ext = if cfg!(windows) { "lib" } else { "a" };
     let loose_stems: std::collections::HashSet<String> = artifacts
         .iter()
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("o"))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(obj_ext))
         .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(String::from))
         .collect();
     if loose_stems.is_empty() {
@@ -1174,32 +1178,79 @@ fn thin_shadowed_archive_members(artifacts: &mut [PathBuf]) -> Result<(), String
     // replacement per archive.
     let mut replacements: Vec<(usize, PathBuf)> = Vec::new();
     for (i, archive) in artifacts.iter().enumerate() {
-        if archive.extension().and_then(|e| e.to_str()) != Some("a") {
+        if archive.extension().and_then(|e| e.to_str()) != Some(archive_ext) {
             continue;
         }
-        let output = match std::process::Command::new("ar")
-            .arg("t")
-            .arg(archive)
-            .output()
-        {
-            Ok(o) if o.status.success() => o,
-            // `ar` unavailable: leave the archive as-is, warn loudly.
-            _ => {
-                eprintln!(
-                    "warning: `ar` not found; cannot thin archive {}, duplicate object members may cause linker errors",
-                    archive.display()
-                );
-                continue;
+        // List archive members; archiver selected by ABI.
+        let output = if cfg!(windows) {
+            // MSVC: lib.exe / llvm-lib.exe / llvm-lib with /list
+            let mut last_err: Option<std::io::Error> = None;
+            let mut found = None;
+            for archiver in ["lib.exe", "llvm-lib.exe", "llvm-lib"] {
+                match std::process::Command::new(archiver)
+                    .arg("/list")
+                    .arg(archive)
+                    .output()
+                {
+                    Ok(o) if o.status.success() => {
+                        found = Some(o);
+                        break;
+                    }
+                    Ok(_) => {
+                        return Err(format!("{archiver} failed to list archive"));
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            match found {
+                Some(o) => o,
+                None => {
+                    eprintln!(
+                        "warning: no MSVC archiver found (tried lib.exe, llvm-lib.exe, llvm-lib: {last_err:?}); cannot thin archive {}, duplicate object members may cause linker errors",
+                        archive.display()
+                    );
+                    continue;
+                }
+            }
+        } else {
+            // GNU: llvm-ar / ar with t
+            let mut last_err: Option<std::io::Error> = None;
+            let mut found = None;
+            for archiver in ["llvm-ar", "ar"] {
+                match std::process::Command::new(archiver)
+                    .arg("t")
+                    .arg(archive)
+                    .output()
+                {
+                    Ok(o) if o.status.success() => {
+                        found = Some(o);
+                        break;
+                    }
+                    Ok(_) => {
+                        return Err(format!("{archiver} failed to list archive"));
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            match found {
+                Some(o) => o,
+                None => {
+                    eprintln!(
+                        "warning: no GNU archiver found (tried llvm-ar, ar: {last_err:?}); cannot thin archive {}, duplicate object members may cause linker errors",
+                        archive.display()
+                    );
+                    continue;
+                }
             }
         };
         let mut shadowed: Vec<String> = Vec::new();
         for member in String::from_utf8_lossy(&output.stdout).lines() {
             let member = member.trim();
-            let Some(base) = member.strip_suffix(".o") else {
+            let Some(base) = member.strip_suffix(obj_ext) else {
                 continue;
             };
-            // Rust archive members are `<hash>-<file>.o`; plain objects
-            // are `<file>.o`. Match either the full stem or the suffix
+            // Rust archive members are `<hash>-<file>.<ext>`; plain objects
+            // are `<file>.<ext>`. Match either the full stem or the suffix
             // after the last `-`.
             let hit = loose_stems.contains(base)
                 || base
@@ -1216,8 +1267,8 @@ fn thin_shadowed_archive_members(artifacts: &mut [PathBuf]) -> Result<(), String
         let thin_name = archive
             .file_name()
             .and_then(|n| n.to_str())
-            .map(|n| format!("{n}.zz-thin.a"))
-            .unwrap_or_else(|| "zz-thin.a".to_string());
+            .map(|n| format!("{n}.zz-thin.{archive_ext}"))
+            .unwrap_or_else(|| format!("zz-thin.{archive_ext}"));
         let thin_path = archive.with_file_name(&thin_name);
         // Reuse a thin copy that is newer than the archive itself.
         let reuse = std::fs::metadata(&thin_path)
@@ -1233,12 +1284,59 @@ fn thin_shadowed_archive_members(artifacts: &mut [PathBuf]) -> Result<(), String
                     thin_path.display()
                 ));
             }
-            let mut cmd = std::process::Command::new("ar");
-            cmd.arg("d").arg(&thin_path);
-            for member in &shadowed {
-                cmd.arg(member);
-            }
-            if !cmd.output().is_ok_and(|o| o.status.success()) {
+            // Remove shadowed members from the thin copy.
+            let removed = if cfg!(windows) {
+                let mut last_err: Option<std::io::Error> = None;
+                let mut ok = false;
+                for archiver in ["lib.exe", "llvm-lib.exe", "llvm-lib"] {
+                    let mut cmd = std::process::Command::new(archiver);
+                    cmd.arg("/remove").arg(&thin_path);
+                    for member in &shadowed {
+                        cmd.arg(member);
+                    }
+                    match cmd.status() {
+                        Ok(status) if status.success() => {
+                            ok = true;
+                            break;
+                        }
+                        Ok(_) => break, // real failure, don't fall back
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                if !ok {
+                    eprintln!(
+                        "warning: failed to remove shadowed members from {} (tried lib.exe, llvm-lib.exe, llvm-lib: {last_err:?})",
+                        archive.display()
+                    );
+                }
+                ok
+            } else {
+                let mut last_err: Option<std::io::Error> = None;
+                let mut ok = false;
+                for archiver in ["llvm-ar", "ar"] {
+                    let mut cmd = std::process::Command::new(archiver);
+                    cmd.arg("d").arg(&thin_path);
+                    for member in &shadowed {
+                        cmd.arg(member);
+                    }
+                    match cmd.status() {
+                        Ok(status) if status.success() => {
+                            ok = true;
+                            break;
+                        }
+                        Ok(_) => break,
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                if !ok {
+                    eprintln!(
+                        "warning: failed to remove shadowed members from {} (tried llvm-ar, ar: {last_err:?})",
+                        archive.display()
+                    );
+                }
+                ok
+            };
+            if !removed {
                 let _ = std::fs::remove_file(&thin_path);
                 return Err(format!(
                     "cannot thin archive {}: failed to remove shadowed members",
@@ -3015,32 +3113,38 @@ mod tests {
         static FIX_COUNTER: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!("zz-transient-race-{}", std::process::id()));
         std::thread::scope(|s| {
-            let mut handles = Vec::new();
+            let mut handles: Vec<(usize, _)> = Vec::new();
             for i in 0..8usize {
                 let base = base.clone();
-                handles.push(s.spawn(move || {
-                    let n = FIX_COUNTER.fetch_add(1, Ordering::SeqCst);
-                    let dir = base.join(format!("case-{n}"));
-                    std::fs::create_dir_all(&dir).unwrap();
-                    let src = dir.join("t.zz");
-                    std::fs::write(&src, format!("func main() {{\n    println(\"t{i}\")\n}}\n"))
+                handles.push((
+                    i,
+                    s.spawn(move || {
+                        let n = FIX_COUNTER.fetch_add(1, Ordering::SeqCst);
+                        let dir = base.join(format!("case-{n}"));
+                        std::fs::create_dir_all(&dir).unwrap();
+                        let src = dir.join("t.zz");
+                        std::fs::write(
+                            &src,
+                            format!("func main() {{\n    println(\"t{i}\")\n}}\n"),
+                        )
                         .unwrap();
-                    let (bin, cleanup) = transient_build(&src).expect("transient build");
-                    let res = std::process::Command::new(&bin)
-                        .output()
-                        .expect("exec transient binary");
-                    cleanup();
-                    let _ = std::fs::remove_dir_all(&dir);
-                    (
-                        res.status.code().unwrap_or(-1),
-                        String::from_utf8_lossy(&res.stdout).into_owned(),
-                    )
-                }));
+                        let (bin, cleanup) = transient_build(&src).expect("transient build");
+                        let res = std::process::Command::new(&bin)
+                            .output()
+                            .expect("exec transient binary");
+                        cleanup();
+                        let _ = std::fs::remove_dir_all(&dir);
+                        (
+                            res.status.code().unwrap_or(-1),
+                            String::from_utf8_lossy(&res.stdout).into_owned(),
+                        )
+                    }),
+                ));
             }
-            for (k, h) in handles.into_iter().enumerate() {
+            for (i, h) in handles {
                 let (code, out) = h.join().unwrap();
-                assert_eq!(code, 0, "case {k} exit");
-                assert_eq!(out, format!("t{k}\n"), "case {k} ran its own binary");
+                assert_eq!(code, 0, "case {i} exit");
+                assert_eq!(out, format!("t{i}\n"), "case {i} ran its own binary");
             }
         });
         let _ = std::fs::remove_dir_all(&base);
