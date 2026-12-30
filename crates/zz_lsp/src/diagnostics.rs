@@ -40,6 +40,7 @@ pub fn r2_diagnostics(
         bindings: checked.bindings.clone(),
         funcs: checked.funcs.clone(),
         structs: checked.structs.clone(),
+        pub_structs: checked.pub_structs.clone(),
         enums: checked.enums.clone(),
         traits: checked.traits.clone(),
         trait_impls: checked.trait_impls.clone(),
