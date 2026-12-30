@@ -214,6 +214,7 @@ pub const PURE_ZZ: &[&str] = &[
     "Duration.cmp",
     "Duration.is_zero",
     "Duration.is_negative",
+    "Duration.to_str",
     "DateTime.to_map",
     "DateTime.format_rfc3339",
     "DateTime.add_days",

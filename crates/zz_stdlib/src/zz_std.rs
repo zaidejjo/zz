@@ -680,6 +680,7 @@ mod tests {
             "Duration.cmp",
             "Duration.is_zero",
             "Duration.is_negative",
+            "Duration.to_str",
         ] {
             assert!(
                 time_prog.funcs.contains_key(name),

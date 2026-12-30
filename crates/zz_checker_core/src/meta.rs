@@ -971,6 +971,15 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
     m.insert(
+        "Duration.to_str".to_string(),
+        meta(
+            Some("time"),
+            Some("format Duration as human-readable string (e.g. 1h30m, 1.5s)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
         "DateTime.to_map".to_string(),
         meta(
             Some("time"),

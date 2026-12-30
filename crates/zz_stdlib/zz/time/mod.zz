@@ -145,6 +145,147 @@ func time.__sat_abs(a: int) -> int {
     return a
 }
 
+// ── Fraction formatting helpers (trailing zeros trimmed) ────────────────
+// `__frac3(n)` formats n in [0, 999] as up to 3 digits with trailing zeros
+// removed. Used for the microsecond fraction. `__frac6`/`__frac9` likewise
+// for millisecond (6 digits) and second (9 digits) fractions.
+
+func time.__frac3(n: int) -> str {
+    if n == 0 {
+        return ""
+    }
+    d2 := n / 100
+    d1 := (n / 10) % 10
+    d0 := n % 10
+    // least significant non-zero digit position
+    last := if d0 != 0 {
+        0
+    } else if d1 != 0 {
+        1
+    } else {
+        2
+    }
+    out := ""
+    if last <= 2 {
+        out = out + str(d2)
+    }
+    if last <= 1 {
+        out = out + str(d1)
+    }
+    if last <= 0 {
+        out = out + str(d0)
+    }
+    return out
+}
+
+func time.__frac6(n: int) -> str {
+    if n == 0 {
+        return ""
+    }
+    d5 := n / 100000
+    d4 := (n / 10000) % 10
+    d3 := (n / 1000) % 10
+    d2 := (n / 100) % 10
+    d1 := (n / 10) % 10
+    d0 := n % 10
+    last := if d0 != 0 {
+        0
+    } else if d1 != 0 {
+        1
+    } else if d2 != 0 {
+        2
+    } else if d3 != 0 {
+        3
+    } else if d4 != 0 {
+        4
+    } else {
+        5
+    }
+    out := ""
+    if last <= 5 {
+        out = out + str(d5)
+    }
+    if last <= 4 {
+        out = out + str(d4)
+    }
+    if last <= 3 {
+        out = out + str(d3)
+    }
+    if last <= 2 {
+        out = out + str(d2)
+    }
+    if last <= 1 {
+        out = out + str(d1)
+    }
+    if last <= 0 {
+        out = out + str(d0)
+    }
+    return out
+}
+
+func time.__frac9(n: int) -> str {
+    if n == 0 {
+        return ""
+    }
+    d8 := n / 100000000
+    d7 := (n / 10000000) % 10
+    d6 := (n / 1000000) % 10
+    d5 := (n / 100000) % 10
+    d4 := (n / 10000) % 10
+    d3 := (n / 1000) % 10
+    d2 := (n / 100) % 10
+    d1 := (n / 10) % 10
+    d0 := n % 10
+    last := if d0 != 0 {
+        0
+    } else if d1 != 0 {
+        1
+    } else if d2 != 0 {
+        2
+    } else if d3 != 0 {
+        3
+    } else if d4 != 0 {
+        4
+    } else if d5 != 0 {
+        5
+    } else if d6 != 0 {
+        6
+    } else if d7 != 0 {
+        7
+    } else {
+        8
+    }
+    out := ""
+    if last <= 8 {
+        out = out + str(d8)
+    }
+    if last <= 7 {
+        out = out + str(d7)
+    }
+    if last <= 6 {
+        out = out + str(d6)
+    }
+    if last <= 5 {
+        out = out + str(d5)
+    }
+    if last <= 4 {
+        out = out + str(d4)
+    }
+    if last <= 3 {
+        out = out + str(d3)
+    }
+    if last <= 2 {
+        out = out + str(d2)
+    }
+    if last <= 1 {
+        out = out + str(d1)
+    }
+    if last <= 0 {
+        out = out + str(d0)
+    }
+    return out
+}
+
 // ── Duration constructors ───────────────────────────────────────────────
 // Compute into a local first so the int64 value is unboxed before
 // struct-literal initialization (ZZ function args/results are boxed
@@ -240,6 +381,92 @@ impl Duration {
     }
     func is_negative(self) -> bool {
         return self.ns < 0
+    }
+    func to_str(self) -> str {
+        n := self.ns
+        if n == 0 {
+            return "0s"
+        }
+        // nanoseconds: |n| < 1000
+        if n > -1000 && n < 1000 {
+            return str(n) + "ns"
+        }
+        // microseconds: |n| < 1_000_000, 3-digit fraction
+        if n > -1000000 && n < 1000000 {
+            us := n / 1000
+            rem := n % 1000
+            rem_mag := if rem < 0 {
+                -rem
+            } else {
+                rem
+            }
+            frac := time.__frac3(rem_mag)
+            if frac == "" {
+                return str(us) + "us"
+            }
+            return str(us) + "." + frac + "us"
+        }
+        // milliseconds: |n| < 1_000_000_000, 6-digit fraction
+        if n > -1000000000 && n < 1000000000 {
+            ms := n / 1000000
+            rem := n % 1000000
+            rem_mag := if rem < 0 {
+                -rem
+            } else {
+                rem
+            }
+            frac := time.__frac6(rem_mag)
+            if frac == "" {
+                return str(ms) + "ms"
+            }
+            return str(ms) + "." + frac + "ms"
+        }
+        // seconds: |n| < 60 seconds, 9-digit fraction
+        if n > -60000000000 && n < 60000000000 {
+            s := n / 1000000000
+            rem := n % 1000000000
+            rem_mag := if rem < 0 {
+                -rem
+            } else {
+                rem
+            }
+            frac := time.__frac9(rem_mag)
+            if frac == "" {
+                return str(s) + "s"
+            }
+            return str(s) + "." + frac + "s"
+        }
+        // Composite: |n| >= 60 seconds → minutes:seconds or hours:minutes:seconds
+        hour := 3600000000000
+        minute := 60000000000
+        abs_n := if n < 0 {
+            if n == -9223372036854775807 - 1 {
+                // i64::MIN: -n overflows; format manually
+                h := -(n / hour)
+                rem := n % hour
+                m := -(rem / minute)
+                s := -(rem % minute) / 1000000000
+                return "-" + str(h) + "h" + str(m) + "m" + str(s) + "s"
+            }
+            -n
+        } else {
+            n
+        }
+        sign := if n < 0 {
+            "-"
+        } else {
+            ""
+        }
+        if abs_n >= hour {
+            h := abs_n / hour
+            rem := abs_n % hour
+            m := rem / minute
+            s := (rem % minute) / 1000000000
+            return sign + str(h) + "h" + str(m) + "m" + str(s) + "s"
+        }
+        m := abs_n / minute
+        s := (abs_n % minute) / 1000000000
+        return sign + str(m) + "m" + str(s) + "s"
     }
 }
 

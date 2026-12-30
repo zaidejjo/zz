@@ -281,6 +281,9 @@ zz_value zz_fn_testing_property_stream(zz_value *args, size_t argc);
 // time
 zz_value zz_fn_time_____civil__from__days(zz_value *args, size_t argc);
 zz_value zz_fn_time_____days__from__civil(zz_value *args, size_t argc);
+zz_value zz_fn_time_____frac3(zz_value *args, size_t argc);
+zz_value zz_fn_time_____frac6(zz_value *args, size_t argc);
+zz_value zz_fn_time_____frac9(zz_value *args, size_t argc);
 zz_value zz_fn_time_____pad2(zz_value *args, size_t argc);
 zz_value zz_fn_time_____sat__abs(zz_value *args, size_t argc);
 zz_value zz_fn_time_____sat__add(zz_value *args, size_t argc);

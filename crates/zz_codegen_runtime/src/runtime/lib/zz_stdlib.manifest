@@ -14,9 +14,9 @@
 8b8207e981d77ada std:test.assert_is.zz
 8c2bb2894c92a3e6 std:math.log.zz
 8d9b8cf25069fab1 std:json.mod.zz
+9c6eace53f346850 std:time.mod.zz
 a0ae418900fc09e0 std:io.println.zz
 a1105a72834a1810 std:regexp.mod.zz
-ad7fd4cd378cd97c std:time.mod.zz
 b74b6adf0f864859 std:dec.mod.zz
 c54476f79ea3d2a3 std:collections.set.zz
 c555577c1ba31f04 std:io.print.zz
