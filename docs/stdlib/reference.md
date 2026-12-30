@@ -1,6 +1,6 @@
 # Stdlib reference — generated
 
-Exhaustive signature index: **655 entries across 43 groups**.
+Exhaustive signature index: **674 entries across 46 groups**.
 Generated from compiled `FuncSig` data (`crates/zz_stdlib/src/funcs.rs`
 via `dump_sigs`) — do not hand-edit. Regenerate with
 `python3 scripts/gen-stdlib-ref.py`. Semantics: per-module guides linked below.
@@ -32,7 +32,7 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 |---|---|
 | `ArgsParser.new` | `new() -> args` |
 
-## `builtins` — 21 entries ([guide](overview.md))
+## `builtins` — 22 entries ([guide](overview.md))
 
 | Function | Signature |
 |---|---|
@@ -44,6 +44,7 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `__zz_io_stdin_read_line` | `__zz_io_stdin_read_line<T>() -> Result<str, str>` |
 | `__zz_io_stdout_flush` | `__zz_io_stdout_flush<T>() -> unit` |
 | `__zz_io_stdout_write` | `__zz_io_stdout_write<T>(s: str) -> unit` |
+| `__zz_time_sleep_micros` | `__zz_time_sleep_micros(us: int) -> unit` |
 | `assert` | `assert(cond: bool) -> unit` |
 | `clone` | `clone<T>(v: T) -> T` |
 | `dbg` | `dbg<T>(v: T) -> T` |
@@ -172,6 +173,16 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `std.csv.to_json` | `to_json(rows: [[str]]) -> json` |
 | `std.csv.validate` | `validate(src: str) -> bool` |
 
+## `datetime` — 5 entries ([guide](overview.md))
+
+| Function | Signature |
+|---|---|
+| `DateTime.add_days` | `add_days(d: DateTime, n: int) -> DateTime` |
+| `DateTime.diff_days` | `diff_days(a: DateTime, b: DateTime) -> int` |
+| `DateTime.format_rfc3339` | `format_rfc3339(d: DateTime) -> str` |
+| `DateTime.to_epoch_days` | `to_epoch_days(d: DateTime) -> int` |
+| `DateTime.to_map` | `to_map(d: DateTime) -> {str: int}` |
+
 ## `dec` — 14 entries ([guide](dec.md))
 
 | Function | Signature |
@@ -190,6 +201,24 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `std.dec.sub` | `sub(a: str, b: str) -> str` |
 | `std.dec.to_scaled` | `to_scaled(s: str, scale: int) -> int` |
 | `std.dec.trim_zeros` | `trim_zeros(s: str) -> str` |
+
+## `duration` — 13 entries ([guide](overview.md))
+
+| Function | Signature |
+|---|---|
+| `Duration.abs` | `abs(d: Duration) -> Duration` |
+| `Duration.add` | `add(d: Duration, o: Duration) -> Duration` |
+| `Duration.as_micros` | `as_micros(d: Duration) -> int` |
+| `Duration.as_millis` | `as_millis(d: Duration) -> int` |
+| `Duration.as_nanos` | `as_nanos(d: Duration) -> int` |
+| `Duration.as_secs` | `as_secs(d: Duration) -> int` |
+| `Duration.cmp` | `cmp(d: Duration, o: Duration) -> int` |
+| `Duration.div` | `div(d: Duration, n: int) -> Duration` |
+| `Duration.is_negative` | `is_negative(d: Duration) -> bool` |
+| `Duration.is_zero` | `is_zero(d: Duration) -> bool` |
+| `Duration.mul` | `mul(d: Duration, n: int) -> Duration` |
+| `Duration.sub` | `sub(d: Duration, o: Duration) -> Duration` |
+| `Duration.to_str` | `to_str(d: Duration) -> str` |
 
 ## `encoding` — 7 entries ([guide](encoding.md))
 
@@ -325,6 +354,15 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `std.http.test_req` | `test_req(server: http.server, method: str, path: str, headers: {str: str}, body: str) -> http.response` |
 | `std.http.text` | `text(res: http.response) -> str` |
 | `std.http.with_headers` | `with_headers(res: http.response, extra: {str: str}) -> http.response` |
+
+## `instant` — 4 entries ([guide](overview.md))
+
+| Function | Signature |
+|---|---|
+| `Instant.add` | `add(i: Instant, d: Duration) -> Instant` |
+| `Instant.elapsed` | `elapsed(i: Instant) -> Duration` |
+| `Instant.remaining` | `remaining(i: Instant) -> Duration` |
+| `Instant.sub` | `sub(i: Instant, earlier: Instant) -> Duration` |
 
 ## `json` — 28 entries ([guide](json.md))
 
@@ -753,38 +791,34 @@ A `= …` param has a default and may be omitted. Bare names (`print`,
 | `std.testing.property.step` | `step(state: int) -> int` |
 | `std.testing.property.stream` | `stream(seed: int, i: int) -> int` |
 
-## `time` — 28 entries ([guide](time.md))
+## `time` — 24 entries ([guide](time.md))
 
 | Function | Signature |
 |---|---|
-| `std.time.add_days` | `add_days(d: {str: int}, n: int) -> {str: int}` |
-| `std.time.civil_from_days` | `civil_from_days(z: int) -> {str: int}` |
+| `std.time.add_secs` | `add_secs(d: DateTime, n: int) -> DateTime` |
 | `std.time.date_valid` | `date_valid(y: int, m: int, d: int) -> bool` |
-| `std.time.days_from_civil` | `days_from_civil(y: int, m: int, d: int) -> int` |
 | `std.time.days_in_month` | `days_in_month(y: int, m: int) -> int` |
-| `std.time.diff_days` | `diff_days(a: {str: int}, b: {str: int}) -> int` |
-| `std.time.epoch_fallback` | `epoch_fallback() -> {str: int}` |
-| `std.time.format_rfc3339` | `format_rfc3339(d: {str: int}) -> str` |
-| `std.time.from_epoch_days` | `from_epoch_days(z: int) -> {str: int}` |
+| `std.time.diff_secs` | `diff_secs(a: DateTime, b: DateTime) -> int` |
+| `std.time.from_unix_secs` | `from_unix_secs(s: int) -> DateTime` |
+| `std.time.instant` | `instant() -> Instant` |
 | `std.time.is_leap` | `is_leap(y: int) -> bool` |
-| `std.time.make_date` | `make_date(y: int, mo: int, d: int, h: int, mi: int, se: int) -> {str: int}` |
 | `std.time.monotonic_nanos` | `monotonic_nanos() -> int` |
 | `std.time.now_micros` | `now_micros() -> int` |
+| `std.time.now_millis` | `now_millis() -> int` |
 | `std.time.now_ms` | `now_ms() -> int` |
 | `std.time.now_nanos` | `now_nanos() -> int` |
-| `std.time.pad2` | `pad2(n: int) -> str` |
-| `std.time.parse_rfc3339` | `parse_rfc3339(s: str) -> {str: int}` |
-| `std.time.sleep_micros` | `sleep_micros(micros: int) -> unit` |
-| `std.time.sleep_ms` | `sleep_ms(ms: int) -> unit` |
-| `std.time.to_epoch_days` | `to_epoch_days(d: {str: int}) -> int` |
-| `time.micros` | `micros(us: int) -> int` |
-| `time.millis` | `millis(ms: int) -> int` |
-| `time.secs` | `secs(s: int) -> int` |
-| `time.sleep` | `sleep(d: int) -> unit` |
-| `time.to_micros` | `to_micros(d: int) -> int` |
-| `time.to_millis` | `to_millis(d: int) -> int` |
-| `time.to_nanos` | `to_nanos(d: int) -> int` |
-| `time.to_secs` | `to_secs(d: int) -> int` |
+| `std.time.now_secs` | `now_secs() -> int` |
+| `std.time.now_utc` | `now_utc() -> DateTime` |
+| `std.time.since` | `since(d: DateTime) -> Duration` |
+| `std.time.sleep` | `sleep(d: Duration) -> unit` |
+| `std.time.to_unix_secs` | `to_unix_secs(d: DateTime) -> int` |
+| `std.time.until` | `until(d: DateTime) -> Duration` |
+| `time.hours` | `hours(n: int) -> Duration` |
+| `time.micros` | `micros(n: int) -> Duration` |
+| `time.millis` | `millis(n: int) -> Duration` |
+| `time.minutes` | `minutes(n: int) -> Duration` |
+| `time.nanos` | `nanos(n: int) -> Duration` |
+| `time.secs` | `secs(n: int) -> Duration` |
 
 ## `tls` — 14 entries ([guide](overview.md))
 
