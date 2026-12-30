@@ -143,7 +143,10 @@ fn fixture_files() -> Vec<PathBuf> {
 
 /// Valid files that must check clean on both sides. Keep this list tiny
 /// and hand-verified: every entry asserts zero diagnostics everywhere.
-const CLEAN_FILES: &[&str] = &["tests/fixtures/syntax/declarations.zz"];
+const CLEAN_FILES: &[&str] = &[
+    "tests/fixtures/syntax/declarations.zz",
+    "tests/fixtures/stdlib/state_r2_state_ok.zz",
+];
 
 /// Check side: `zz check --format json <file>`, diagnostics attributed
 /// to the entry file only (multi-file closures attribute dep errors to
@@ -226,7 +229,7 @@ fn lsp_side(entry: &Path) -> Vec<String> {
     let uri =
         Url::from_file_path(&abs).unwrap_or_else(|_| panic!("non-file path {}", abs.display()));
     let state = GlobalState::new();
-    state.update_document(uri.clone(), 1, source);
+    state.update_document(uri.clone(), 1, source.clone());
     // Mirror `open_and_check` (server/tests.rs): seed from this
     // document's own imports, then check and absorb. Parse failures
     // leave no program — like `recheck_and_publish`, only parse errors
@@ -239,10 +242,34 @@ fn lsp_side(entry: &Path) -> Vec<String> {
         // Unknown `std` imports (same set `recheck_and_publish` sends).
         diags.extend(zz_lsp::import_seed::unknown_import_diags(&program));
         let doc_path = uri.to_file_path().ok();
+        let module_ns = zz_lsp::diagnostics::module_ns_for_path(doc_path.as_deref());
         let (ib, ifunc, is, ia, ie) = state.checker_seed_for_path(&program, doc_path.as_deref());
-        let cr = zz_checker::check_program(&program, ib, ifunc, is, ia, ie, &[]);
+        let (cr, span_types) = zz_checker::check_program_with_module_ns_typed(
+            &program,
+            ib,
+            ifunc,
+            is,
+            ia,
+            ie,
+            HashMap::new(),
+            HashMap::new(),
+            &module_ns,
+            &[],
+            zz_checker::LevelSet::default(),
+            zz_checker::CheckerConfig {
+                needs_span_types: true,
+                ..Default::default()
+            },
+        );
         state.absorb_result(&uri, &cr);
         diags.extend(cr.errors.clone());
+        diags.extend(zz_lsp::diagnostics::r2_diagnostics(
+            &source,
+            &program,
+            &cr,
+            &span_types,
+            &diags,
+        ));
     }
     normalize(&diags)
 }

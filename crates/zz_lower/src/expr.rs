@@ -825,7 +825,8 @@ impl Lowerer {
                                 return cid.to_string();
                             }
                             match ctype {
-                                "int64_t" | "double" | "bool" => cid.to_string(),
+                                "int64_t" | "double" => cid.to_string(),
+                                "bool" => format!("zz_bool({cid})"),
                                 // Raw C structs are Copy (not refcounted) — pass
                                 // through; cloning would also be a type error
                                 // (zz_clone takes zz_value).
@@ -2447,12 +2448,24 @@ impl Lowerer {
                             // Check if arr's length equals the loop bound.
                             // `array_len_exprs` tracks arrays created by
                             // `[x for _ in 0..limit]` list comprehensions.
+                            // Only arrays may skip the bounds check via
+                            // `zz_array_get_raw`: a `str` bounded by `len(t)`
+                            // must go through `zz_index_get` (→ `zz_str_get`),
+                            // otherwise `t[i]` reads `.arr` on a str `zz_value`.
                             if let Some(arr_name) = match obj.as_ref() {
                                 Expr::Ident { name, .. } => Some(name.clone()),
                                 _ => None,
                             } {
-                                if let Some(len_expr) = names.array_len_exprs.get(&arr_name) {
-                                    bound == len_expr
+                                let is_array = matches!(
+                                    names.checker_types.get(&arr_name),
+                                    Some(zz_checker::Type::Array(_))
+                                );
+                                if is_array {
+                                    if let Some(len_expr) = names.array_len_exprs.get(&arr_name) {
+                                        bound == len_expr
+                                    } else {
+                                        false
+                                    }
                                 } else {
                                     false
                                 }
@@ -2957,6 +2970,12 @@ impl Lowerer {
                         }
                         zz_frontend::ast::FmtPart::Expr(expr, spec) => {
                             let val = self.emit_expr(expr, names, out);
+                            // Box scalar interpolated values so `zz_to_str`/
+                            // `zz_to_str_fmt` receive a `zz_value`. Function
+                            // calls returning bool/int/float lower to raw
+                            // scalar statement expressions, which are not
+                            // valid `zz_value` arguments.
+                            let val = box_scalar_operand(expr, names, &val);
                             // Unboxed structs render through their generated
                             // `debug_string`. (`zz_to_str` needs a `zz_value`.)
                             let val = if spec.is_none() {
@@ -5268,7 +5287,15 @@ impl Lowerer {
         if is_one_arg_print_call {
             let is_println = cname == "println";
             let arg = &ordered_args[0];
+            // Save and clear void_context while emitting the argument — its
+            // return value is consumed by println/print, so an argument like
+            // vec.push must lower to the copy-on-write zz_vec_push (not the
+            // in-place zz_vec_append). Restore so println's own
+            // statement/expression decision below is unchanged.
+            let saved_void = *self.void_context.borrow();
+            *self.void_context.borrow_mut() = false;
             let emitted = self.emit_expr(arg, names, out);
+            *self.void_context.borrow_mut() = saved_void;
             let boxed = box_scalar_operand(arg, names, &emitted);
             // Box struct arguments to zz_value for the native call (structs
             // are not boxed by box_scalar_operand).
@@ -5448,6 +5475,23 @@ impl Lowerer {
             {
                 cname = format!("std.{name}.{cname}");
                 method_receiver = None;
+            }
+        }
+        // A method call on a value of a stdlib type whose receiver is not a
+        // namespace Ident (e.g. `"  x ".to_lower()`): resolve the method to
+        // the qualified std native (`std.str.to_lower`) so it uses the direct
+        // C twin (`zz_str_lower`) instead of the undefined `zz_fn_*` wrapper.
+        // The receiver is kept as the first argument.
+        if method_receiver.is_some() && !cname.contains('.') {
+            let recv_ns = method_receiver.as_ref().and_then(|e| match e {
+                Expr::Str { .. } => Some("str"),
+                _ => None,
+            });
+            if let Some(ns) = recv_ns {
+                let qualified = format!("std.{ns}.{cname}");
+                if native_impl(&qualified).is_some() {
+                    cname = qualified;
+                }
             }
         }
 
@@ -9120,7 +9164,7 @@ impl Lowerer {
     /// Only certain shapes are handled — a wrong answer would miscompile, so
     /// anything ambiguous returns `None` and the caller keeps its
     /// free-function fallback (never a guess).
-    fn infer_expr_type(&self, e: &Expr, names: &NameCtx) -> Option<zz_checker::Type> {
+    pub(crate) fn infer_expr_type(&self, e: &Expr, names: &NameCtx) -> Option<zz_checker::Type> {
         match e {
             Expr::Ident { name, .. } => names.checker_types.get(name).cloned(),
             Expr::Path { parts, .. } => names.checker_types.get(&parts.join(".")).cloned(),

@@ -4530,7 +4530,30 @@ pub(crate) fn box_scalar_operand(e: &Expr, names: &NameCtx, emitted: &str) -> St
 /// cast markers, then C-identifier scope scans. Split out of
 /// `box_scalar_operand` so the classified arms above stay a pure
 /// `raw_scalar_text` decision.
-pub(crate) fn raw_fallback_box(_e: &Expr, names: &NameCtx, emitted: &str) -> String {
+pub(crate) fn raw_fallback_box(e: &Expr, names: &NameCtx, emitted: &str) -> String {
+    // Box a bare string `Ident` (e.g. a local passed as `v0`) so that
+    // `zz_binop_cat`/native callees don't `zz_release` the live local's
+    // buffer and leave it dangling when the local is reused afterward
+    // (e.g. `fs.mkdir_all(base + "/sub")` followed by `base + "/sub"`).
+    // A `zz_clone(...)` temp (already boxed outside native call args) is
+    // left as-is to avoid double cloning.
+    if !emitted.starts_with("zz_clone(") {
+        if let Expr::Ident { name, .. } = e {
+            // Use the C storage type (lookup_type), not the checker type
+            // (checker_types). A float *parameter* is stored as a boxed
+            // "zz_value" (e.g. "zz_value v0 = args[0]"), so lookup_type
+            // returns "zz_value" and we must NOT re-box it as "zz_float(v0)".
+            // Only raw C scalars (int64_t/double/bool) need boxing.
+            if let Some(ctype) = names.lookup_type(name) {
+                match ctype {
+                    "int64_t" => return format!("zz_int({emitted})"),
+                    "double" => return format!("zz_float({emitted})"),
+                    "bool" => return format!("zz_bool({emitted})"),
+                    _ => {}
+                }
+            }
+        }
+    }
     // Not a recognized scalar shape directly, but the emitted
     // expression may still be a raw C scalar (e.g., a nested
     // binary op lowered to `(int64_t)(a * b)`).

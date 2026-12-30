@@ -5,10 +5,55 @@ use std::sync::Arc;
 
 use tower_lsp::lsp_types::{Diagnostic, Url};
 use tower_lsp::Client;
-use zz_checker::check_program_typed;
+use zz_checker::{
+    check_program_with_module_ns_typed, CheckResult, CheckerConfig, LevelSet, SpanKey, Type,
+};
+use zz_frontend::diag::{RawDiag, Severity};
 
 use crate::convert::{severity_to_lsp, span_to_range};
 use crate::state::{GlobalState, TypedCacheEntry};
+
+/// Module namespace used for checker import hygiene: the file stem, like
+/// the loader; ownerless buffers have no namespace.
+pub fn module_ns_for_path(path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Run the R2 task-vs-global check over an already checked document.
+/// Mirrors `zz check`: only files that spawn tasks, and only when the
+/// first check pass was error-free.
+pub fn r2_diagnostics(
+    source: &str,
+    program: &zz_frontend::ast::Program,
+    checked: &CheckResult,
+    span_types: &HashMap<SpanKey, Type>,
+    existing: &[RawDiag],
+) -> Vec<RawDiag> {
+    if !source.contains("task.spawn") || existing.iter().any(|d| d.severity == Severity::Error) {
+        return Vec::new();
+    }
+    let tp = zz_hir::TypedProgram {
+        program: program.clone(),
+        types: span_types.clone(),
+        bindings: checked.bindings.clone(),
+        funcs: checked.funcs.clone(),
+        structs: checked.structs.clone(),
+        enums: checked.enums.clone(),
+        traits: checked.traits.clone(),
+        trait_impls: checked.trait_impls.clone(),
+        try_converts: checked.try_converts.clone(),
+        resolutions: checked.resolutions.clone(),
+        module_origins: HashMap::new(),
+        symbol_map: checked.symbol_map.clone(),
+        source_locations: HashMap::new(),
+    };
+    let cg = zz_hir::callgraph::build_callgraph(&tp);
+    let mut diags = Vec::new();
+    zz_hir::callgraph::check_r2_globals_vs_tasks(&tp, &cg, &mut diags);
+    diags
+}
 
 /// Re-check a single file and publish diagnostics to the editor.
 ///
@@ -47,6 +92,7 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
     // still applies. Computed before the fast path so the typed-cache
     // lookup below can use it.
     let doc_path = uri.to_file_path().ok();
+    let module_ns = module_ns_for_path(doc_path.as_deref());
     // Incremental fast path: identical text over an identical seed —
     // republish the last result instead of re-running the checker
     // (save-without-changes, duplicate notifications, untouched
@@ -95,7 +141,7 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
         }
 
         let program = program?;
-        let (checked, span_types) = check_program_typed(
+        let (checked, span_types) = check_program_with_module_ns_typed(
             &program,
             init_bindings,
             init_funcs,
@@ -104,7 +150,13 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
             init_enums,
             HashMap::new(),
             HashMap::new(),
+            &module_ns,
             &[],
+            LevelSet::default(),
+            CheckerConfig {
+                needs_span_types: true,
+                ..Default::default()
+            },
         );
         Some((checked, span_types))
     })
@@ -134,6 +186,35 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
         return;
     };
 
+    // Combine parse errors + unknown-import errors + checker
+    // diagnostics. Unknown `std` imports never reach the checker (it
+    // checks seeded tables), so they are surfaced here to match
+    // `zz check` (#264: the server used to stay silent on them).
+    let mut all_errors = parse_errors;
+    let program = state
+        .documents
+        .get(&uri_clone)
+        .and_then(|doc| doc.program.clone());
+    if let Some(program) = &program {
+        all_errors.extend(crate::import_seed::unknown_import_diags(program));
+    }
+    all_errors.extend(checked.errors.clone());
+    if let Some(program) = &program {
+        all_errors.extend(r2_diagnostics(
+            &source,
+            program,
+            &checked,
+            &span_types,
+            &all_errors,
+        ));
+    }
+
+    let diagnostics: Vec<Diagnostic> = all_errors
+        .iter()
+        .filter(|e| e.span.is_some())
+        .map(|raw| convert_diagnostic(&source, raw))
+        .collect();
+
     // Persist a typed cache entry so the open-file fast path can restore
     // span_types without re-running the checker on unchanged saves.
     if let Some(path) = &doc_path {
@@ -145,7 +226,7 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
                 interface_hash: crate::state::interface_hash_from_check_result(&checked),
                 types: span_types.clone(),
                 resolutions: checked.resolutions.clone(),
-                diags: checked.errors.clone(),
+                diags: all_errors,
             },
         );
     }
@@ -160,26 +241,6 @@ pub async fn recheck_and_publish(state: Arc<GlobalState>, client: &Client, uri: 
 
     // Absorb new results into global seed.
     state.absorb_result(&uri, &checked);
-
-    // Combine parse errors + unknown-import errors + checker
-    // diagnostics. Unknown `std` imports never reach the checker (it
-    // checks seeded tables), so they are surfaced here to match
-    // `zz check` (#264: the server used to stay silent on them).
-    let mut all_errors = parse_errors;
-    if let Some(program) = state
-        .documents
-        .get(&uri_clone)
-        .and_then(|doc| doc.program.clone())
-    {
-        all_errors.extend(crate::import_seed::unknown_import_diags(&program));
-    }
-    all_errors.extend(checked.errors);
-
-    let diagnostics: Vec<Diagnostic> = all_errors
-        .iter()
-        .filter(|e| e.span.is_some())
-        .map(|raw| convert_diagnostic(&source, raw))
-        .collect();
 
     // Remember this result for skip decisions: identical text over an
     // identical seed republishes verbatim. Seed read post-absorb so any

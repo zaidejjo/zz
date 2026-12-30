@@ -7,3 +7,4 @@
 [[allow]]
 file = "parse_error.zz"
 reason = "intentional recovery difference: the server checks partial programs so editors see diagnostics mid-typing (unused-variable warning fires), while batch `zz check` stops after parse errors"
+
