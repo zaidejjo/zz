@@ -17,12 +17,12 @@ func main() {
         arr = arr.push(i)
     }
     sum := 0
-    t0 := time.now_ms()
+    t0 := time.now_micros()
     for i in 0..len(arr) {
         sum = sum + arr[i]
     }
-    t1 := time.now_ms()
+    t1 := time.now_micros()
     println("sum: " + str(sum))
-    println("array_traversal_ms: " + str(t1 - t0))
+    println("array_traversal_us: " + str(t1 - t0))
     println("bench_array_traversal_ok")
 }

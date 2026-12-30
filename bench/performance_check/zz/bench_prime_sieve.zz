@@ -13,12 +13,11 @@
 import std.time
 
 func main() {
-    const N = 2_000_000
+    const N = 2000000
     flags := [true for _ in range(N)]
     flags[0] = false
     flags[1] = false
-
-    t0 := time.now_ms()
+    t0 := time.now_micros()
     i := 2
     while i * i < N {
         if flags[i] {
@@ -30,7 +29,6 @@ func main() {
         }
         i = i + 1
     }
-
     count := 0
     k := 0
     while k < N {
@@ -39,9 +37,8 @@ func main() {
         }
         k = k + 1
     }
-    t1 := time.now_ms()
-
+    t1 := time.now_micros()
     println("primes: " + str(count))
-    println("sieve_ms: " + str(t1 - t0))
+    println("sieve_us: " + str(t1 - t0))
     println("bench_prime_sieve_ok")
 }
