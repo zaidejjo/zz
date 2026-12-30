@@ -758,7 +758,7 @@ fn vm_compound_index_store_takes_home_when_rhs_reads_base() {
     );
 }
 
-/// Compound stores keep tree-walker semantics: repeated updates, dict
+/// Compound stores keep expected VM semantics: repeated updates, dict
 /// counters, string accumulation, rhs from a variable, and the OOB error.
 #[test]
 fn vm_compound_index_store_take() {
@@ -857,7 +857,7 @@ fn vm_index_store_in_loop_emits_take() {
 /// evaluated before the take, so they observe the live container. A
 /// self-store (`a[0] = a`) still stores a copy (the value was cloned
 /// before the take, making the container shared at store time), exactly
-/// like the tree-walker — see `vm_index_store_take`.
+/// like `Interp` semantics — see `vm_index_store_take`.
 #[test]
 fn vm_index_store_takes_home_when_operands_read_base() {
     let chunk = compile_with_push_native("a := [1, 2]\na[0] = a[1] + 1\na[0]\n");
@@ -894,7 +894,7 @@ fn vm_index_store_keeps_generic_when_operand_rebinds_base() {
 
 /// Taking the home must be invisible: value semantics, in-place updates,
 /// index stores from variables, loop fills, dict growth, nested stores and
-/// the out-of-bounds error all match the tree-walker.
+/// the out-of-bounds error all match expected VM semantics.
 #[test]
 fn vm_index_store_take() {
     for src in [
@@ -942,8 +942,8 @@ fn vm_thread_call_emits_take_slot() {
 }
 
 /// Regression: tail `return x` / bare `x` moves the frame local out
-/// (NRVO-equivalent) instead of deep-cloning. Values must match the
-/// tree-walker, and outer bindings read through a tail closure must
+/// (NRVO-equivalent) instead of deep-cloning. Values must match expected
+/// VM semantics, and outer bindings read through a tail closure must
 /// survive the call (only params take).
 #[test]
 fn vm_tail_take_moves_param_and_spares_outer() {
@@ -1069,7 +1069,7 @@ fn run_vm_native(src: &str) -> Result<Value, EvalError> {
 
 /// Struct copy plus user-defined `push` method: the fused method op must
 /// take the generic (synchronous) call path with write-back, agreeing
-/// with the tree-walker. Guards the `VecPushMethod` fallback frame
+/// with expected VM semantics. Guards the `VecPushMethod` fallback frame
 /// discipline (a prior revision awaited an async frame push on the
 /// stack and panicked out of bounds).
 #[test]
@@ -1087,7 +1087,7 @@ fn vm_method_fallback_struct_copy() {
 /// `Op::CallMethod` probes fields with the non-erroring lookup and resolves
 /// the callee from the shared function table, so the observable semantics —
 /// field-before-method order, receiver passing, chained calls — must match
-/// the tree-walker.
+/// expected VM semantics.
 #[test]
 fn vm_method_call() {
     for src in [
@@ -1879,9 +1879,9 @@ fn vm_field_store_takes_home_when_rhs_reads_home() {
     );
 }
 
-/// Differential: Doc-shaped workloads agree between VM and tree-walker,
-/// including stores, indexed stores, concat accumulation, and indexed
-/// reads through struct fields (#242).
+/// Doc-shaped workloads agree with expected VM semantics, including stores,
+/// indexed stores, concat accumulation, and indexed reads through struct
+/// fields (#242).
 #[test]
 fn vm_doc_shapes() {
     for src in [
@@ -2239,7 +2239,7 @@ fn nested_loop_vartab_slots_follow_chunk_order() {
 /// value stack keeps `[range, idx, var]`, so a live iteration is a compare
 /// plus two writes). It must be indistinguishable from the generic
 /// truncate/pop/push path, including the exhausted edge's loop-frame pop and
-/// truncation — so every case is differential against the tree-walker.
+/// truncation — so every case matches expected VM semantics.
 #[test]
 fn range_loop_fast_path() {
     // Straight line.
@@ -2288,7 +2288,7 @@ fn range_loop_fast_path() {
 /// List comprehension `[expr for _ in 0..n]` must append in place via
 /// `VecPush`, not `LoadSlot + ArrayPush + StoreSlot` (which clones the
 /// whole accumulated array every iteration → O(n²)). Correctness is checked
-/// against the tree-walker, and the emitted chunk must contain `VecPush`.
+/// against expected VM semantics, and the emitted chunk must contain `VecPush`.
 #[test]
 fn list_comp_range_emits_in_place_vec_push() {
     assert_vm_ok("a := [true for _ in 0..8]\nlen(a)");
@@ -2547,7 +2547,7 @@ fn for_loop_codegen() {
 /// native (`option.unwrap_or`, `result.unwrap`, …) instead of the dynamic
 /// `CallMethod` op — the same function the VM's value-based dispatch picks,
 /// but visible to the AOT backends, which have no run-time method table
-/// (#508). The tree-walker resolves both spellings identically.
+/// (#508). Both spellings resolve identically under `Interp`.
 #[test]
 fn vm_variant_method_calls_resolve_statically() {
     // `main` returns its last expression, so the unwrapped value is used,
@@ -2751,7 +2751,7 @@ fn vm_statement_if_in_loop_emits_no_value_dance() {
 }
 
 /// The `if`-statement shapes that carry locals, loops or early exits must stay
-/// balanced: the VM and the tree-walker have to agree on all of them.
+/// balanced: they must all agree under `Interp`.
 #[test]
 fn statement_if_shapes() {
     for src in [
@@ -2875,7 +2875,7 @@ fn vm_module_scope_loop_capture() {
 }
 
 /// The `while` shapes whose value can be proven dead (6.8) must stay
-/// balanced against the tree-walker: statement position, value position
+/// balanced against expected VM semantics: statement position, value position
 /// (the loop is the tail of a function or the program), every body-tail
 /// kind, early exits, nesting and env-captured bodies.
 #[test]
@@ -3290,7 +3290,7 @@ fn vm_compare_conditions_fuse_literals_on_either_side() {
     assert_eq!(n, 2, "{less:#?}");
 }
 
-/// Every fused comparison must agree with the tree-walker, including the
+/// Every fused comparison must match expected VM semantics, including the
 /// non-`Int` fallbacks (a fused compare against a float keeps generic
 /// comparison semantics) and the boundary values.
 #[test]
@@ -3376,7 +3376,7 @@ fn vm_bool_operands_skip_truthy() {
     );
 }
 
-/// Every const-pool comparison must agree with the tree-walker.
+/// Every const-pool comparison must match expected VM semantics.
 #[test]
 fn vm_const_compares() {
     for src in [
@@ -3387,7 +3387,7 @@ fn vm_const_compares() {
         // Literal on the left of a non-`Int` comparison.
         "c := \"x\"\nn := 0\nif \"x\" == c { n = 1 }\nif 0.5 < 1.5 { n = n + 1 }\nn",
         // Mixed numeric operands fuse too; the handler falls back and the
-        // result must match the tree-walker exactly.
+        // result must match expected VM semantics exactly.
         "a: int = 3\nb: float = 1.5\nc := a < b\nd := b >= a\ne := a == b\nc || d || e",
         // Mixed types in `==`/`!=` are total and keep the generic result.
         "c := \"1\"\nn := 0\nif c != 1 { n = 1 }\nif c == 1 { n = 100 }\nn",
@@ -3613,8 +3613,7 @@ fn cache_recursive_small_vm() {
 
 /// A hot recursive site (`fib`) keeps hitting the memo and stays correct.
 ///
-/// The tree-walker runs out of native stack on recursive programs in this
-/// test binary (see `bench_fib_vm_vs_tree`), so this one is VM-only;
+/// Recursive workloads can exhaust native stack, so this one is VM-only;
 /// differential recursion coverage lives in `vm_fib_...`.
 #[test]
 fn cache_recursive_hot() {
