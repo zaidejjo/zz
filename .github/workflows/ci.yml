@@ -78,6 +78,10 @@ jobs:
         # declarative table in `zz_stdlib_meta`. Fails when a signature was
         # edited by hand without regenerating.
         run: cargo run -q -p zz_stdlib_meta --bin regen -- --check
+      - name: build stdlib archive
+        # `zz_stdlib_native --check` requires `libzz_stdlib.a` to exist;
+        # build it first so the drift check can compare against it.
+        run: cargo run -q -p zz_stdlib_native --release
       - name: pnsa archive drift (zz_stdlib_native --check)
         # `libzz_stdlib.a` and `zz_stdlib.manifest` must match the stdlib
         # sources on disk. Fails when a .zz file was edited without
