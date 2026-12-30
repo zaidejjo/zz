@@ -4539,8 +4539,14 @@ pub(crate) fn raw_fallback_box(e: &Expr, names: &NameCtx, emitted: &str) -> Stri
     // left as-is to avoid double cloning.
     if !emitted.starts_with("zz_clone(") {
         if let Expr::Ident { name, .. } = e {
-            if names.checker_types.get(name) == Some(&zz_checker::Type::Str) {
-                return format!("zz_clone({emitted})");
+            if let Some(ctype) = names.checker_types.get(name) {
+                match ctype {
+                    zz_checker::Type::Int => return format!("zz_int({emitted})"),
+                    zz_checker::Type::Float => return format!("zz_float({emitted})"),
+                    zz_checker::Type::Bool => return format!("zz_bool({emitted})"),
+                    zz_checker::Type::Str => return format!("zz_clone({emitted})"),
+                    _ => {}
+                }
             }
         }
     }
