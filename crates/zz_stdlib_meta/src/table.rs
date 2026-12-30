@@ -2980,6 +2980,70 @@ pub fn build() -> HashMap<String, FuncSig> {
         "std.time.sleep".into(),
         sig(vec![("d", duration.clone())], Type::Unit),
     );
+    // Duration methods (zz/time/mod.zz impl block).
+    m.insert(
+        "Duration.as_nanos".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_micros".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_millis".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.as_secs".into(),
+        sig(vec![("d", duration.clone())], Type::Int),
+    );
+    m.insert(
+        "Duration.add".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.sub".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.mul".into(),
+        sig(
+            vec![("d", duration.clone()), ("n", Type::Int)],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.div".into(),
+        sig(
+            vec![("d", duration.clone()), ("n", Type::Int)],
+            duration.clone(),
+        ),
+    );
+    m.insert(
+        "Duration.abs".into(),
+        sig(vec![("d", duration.clone())], duration.clone()),
+    );
+    m.insert(
+        "Duration.cmp".into(),
+        sig(
+            vec![("d", duration.clone()), ("o", duration.clone())],
+            Type::Int,
+        ),
+    );
+    m.insert(
+        "Duration.is_zero".into(),
+        sig(vec![("d", duration.clone())], Type::Bool),
+    );
+    m.insert(
+        "Duration.is_negative".into(),
+        sig(vec![("d", duration.clone())], Type::Bool),
+    );
     let datetime = Type::Struct("DateTime".to_string(), vec![]);
     m.insert("std.time.now_utc".into(), sig(vec![], datetime.clone()));
     m.insert(

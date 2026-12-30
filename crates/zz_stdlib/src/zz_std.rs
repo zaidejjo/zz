@@ -666,6 +666,26 @@ mod tests {
                 "{name} should be defined"
             );
         }
+        // Duration methods
+        for name in [
+            "Duration.as_nanos",
+            "Duration.as_micros",
+            "Duration.as_millis",
+            "Duration.as_secs",
+            "Duration.add",
+            "Duration.sub",
+            "Duration.mul",
+            "Duration.div",
+            "Duration.abs",
+            "Duration.cmp",
+            "Duration.is_zero",
+            "Duration.is_negative",
+        ] {
+            assert!(
+                time_prog.funcs.contains_key(name),
+                "{name} should be defined"
+            );
+        }
     }
 
     #[test]

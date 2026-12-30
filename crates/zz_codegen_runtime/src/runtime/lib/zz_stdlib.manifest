@@ -16,7 +16,7 @@
 8d9b8cf25069fab1 std:json.mod.zz
 a0ae418900fc09e0 std:io.println.zz
 a1105a72834a1810 std:regexp.mod.zz
-b147e7ee29cc1a64 std:time.mod.zz
+ad7fd4cd378cd97c std:time.mod.zz
 b74b6adf0f864859 std:dec.mod.zz
 c54476f79ea3d2a3 std:collections.set.zz
 c555577c1ba31f04 std:io.print.zz

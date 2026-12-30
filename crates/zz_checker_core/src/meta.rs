@@ -868,6 +868,109 @@ fn build_meta() -> HashMap<String, StdMeta> {
         ),
     );
     m.insert(
+        "Duration.as_nanos".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as nanoseconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.as_micros".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as microseconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.as_millis".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as milliseconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.as_secs".to_string(),
+        meta(
+            Some("time"),
+            Some("returns Duration as seconds, truncated toward zero"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.add".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Duration addition"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.sub".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Duration subtraction"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.mul".to_string(),
+        meta(
+            Some("time"),
+            Some("saturating Duration scaling by int"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.div".to_string(),
+        meta(
+            Some("time"),
+            Some("Duration divided by int (traps on zero)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.abs".to_string(),
+        meta(
+            Some("time"),
+            Some("absolute value of Duration (min saturates to max)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.cmp".to_string(),
+        meta(
+            Some("time"),
+            Some("compare two Durations (-1, 0, 1)"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
+        "Duration.is_zero".to_string(),
+        meta(Some("time"), Some("true when Duration is zero"), None, None),
+    );
+    m.insert(
+        "Duration.is_negative".to_string(),
+        meta(
+            Some("time"),
+            Some("true when Duration is negative"),
+            None,
+            None,
+        ),
+    );
+    m.insert(
         "DateTime.to_map".to_string(),
         meta(
             Some("time"),
