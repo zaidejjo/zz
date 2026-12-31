@@ -1963,6 +1963,21 @@ impl Lowerer {
                                             break;
                                         }
                                     }
+                                    // A boxed `int` from an `Option` payload
+                                    // (e.g. `int(y)` → `.some(ni)`) lowers to
+                                    // `zz_clone(v)` at codegen level, so its
+                                    // runtime representation is `zz_value` not
+                                    // `int64_t`. Unbox to `.i` for use as the
+                                    // int64_t loop bound. Without this the
+                                    // for-header becomes `int64_t < zz_value`,
+                                    // which clang rejects (e.g. `math.pow`'s
+                                    // negative-base integer-exponent branch).
+                                    if let Some(inner) = limit
+                                        .strip_prefix("zz_clone(")
+                                        .and_then(|s| s.strip_suffix(')'))
+                                    {
+                                        limit = format!("(zz_clone({inner})).i");
+                                    }
                                     // Use the existing C id for the loop var so the body
                                     // (which references that id) stays in sync with the
                                     // for-loop header. `k := 0` already assigned `v13`;
