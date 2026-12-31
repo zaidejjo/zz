@@ -1,4 +1,4 @@
-// features: func-call, imports, struct, print, std-time, string-literal
+// features: func-call, imports, structs, print, std-time, string-literal
 // E2E: std.time calendar dates (DateTime struct).
 import std.time
 

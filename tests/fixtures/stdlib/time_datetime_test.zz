@@ -1,4 +1,4 @@
-// features: imports, struct, print
+// features: imports, structs, print
 // E2E: std.time DateTime struct construction and field access
 import std.time
 
