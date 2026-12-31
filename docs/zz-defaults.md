@@ -35,7 +35,7 @@ when nothing is specified.
 | Output directory | `./bin` next to source | `-o` flag |
 | Entry point | `main` function | Must define `func main()` |
 | Clang path | System `clang` | `ZZ_CC` or `ZZ_CC_FORCE` |
-| Runtime archive | Embedded in binary | `ZZ_NATIVE_RT_DIR` for external |
+| Runtime archive | Prebuilt `lib/` archive when valid, else `~/.zz/cache`, else source compile | `ZZ_RT_DIR` (prebuilt), `ZZ_NATIVE_RT_DIR` (native runtime) |
 | Module cache | `$ZZ_HOME/cache` | `ZZ_HOME` (default `~/.zz`) |
 | Temp directory | `$ZZ_HOME/tmp` | `ZZ_TMPDIR` |
 | Error color | Auto (TTY) | `ZZ_NO_COLOR=1` to disable |
@@ -92,7 +92,7 @@ when nothing is specified.
 
 - Compiler flags: pass on the CLI or set `ZZ_*` environment variables
 - Language behavior: use explicit annotations (`mut`, `pub`, `float`, etc.)
-- Runtime tuning: set `ZZ_NATIVE_RT_DIR`, `ZZ_JOBS`, `ZZ_TMPDIR` before running
+- Runtime tuning: set `ZZ_NATIVE_RT_DIR`, `ZZ_RT_DIR`, `ZZ_JOBS`, `ZZ_TMPDIR` before running
 - Formatting: edit `.rustfmt.toml` for Rust side; ZZ formatter follows `syntax.md`
 
 ---

@@ -103,6 +103,12 @@ zz doctor    # audit binary, clang, shell, git, registry (add --fix)
 (`libzz_native_rt.a`, providing FFI natives like regexp, base64, float
 formatting, SQL, crypto) is linked into every AOT binary.
 
+`zz build` / `zz run --native` link a prebuilt C runtime archive
+(`libzz_rt.a` or `libzz_rt.lib` plus `.manifest`) shipped in `lib/` or from
+`ZZ_RT_DIR` when it matches the runtime sources; optimized host builds with
+default deps and no PGO/sanitizers/alloc-stats use it, otherwise they fall
+back to `~/.zz/cache` and then compiling from source.
+
 **Source checkout:** no setup needed. `zz build` finds the workspace
 root automatically and builds `libzz_native_rt.a` via cargo — no
 `ZZ_NATIVE_RT_DIR`, no system C library, no stub shell variables.

@@ -128,7 +128,9 @@ cargo clippy --all-targets -- -D warnings
 ## 6. AOT (native) builds on Windows
 
 ZZ's AOT backend emits C and compiles it with Clang (clang-cl on Windows).
-The generated binaries link against the embedded C runtime (`libzz_rt.a`).
+The generated binaries link against the C runtime (`libzz_rt.a`), shipped
+prebuilt for optimized host builds and otherwise cached or compiled from
+source (`ZZ_RT_DIR` overrides the prebuilt archive directory).
 
 ```powershell
 # Build and run natively
@@ -155,6 +157,7 @@ Or force a provider with `ZZ_CC_FORCE` (see CI workflow for values).
 | `ZZ_CC` | Path to clang/clang-cl | System `clang` |
 | `ZZ_CC_FORCE` | Force a specific C provider | Not set |
 | `ZZ_NATIVE_RT_DIR` | Path to native runtime directory | `~/.zz` |
+| `ZZ_RT_DIR` | Path to prebuilt C runtime archive directory | Shipped `lib/` |
 | `ZZ_HOME` | ZZ home directory (cache, tmp) | `~/.zz` |
 | `ZZ_TMPDIR` | Temporary directory | `$ZZ_HOME/tmp` |
 | `ZZ_JOBS` | Parallel build jobs | Number of CPUs |
