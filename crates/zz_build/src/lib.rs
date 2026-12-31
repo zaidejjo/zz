@@ -569,15 +569,100 @@ fn native_build_sig_for(source_path: &Path) -> String {
 /// archive from changed sources, busts entries linked against the older
 /// archive. Empty when no archive is found (stable slug).
 fn native_rt_archive_hash(provider: ClangProvider, target: Option<&str>) -> String {
-    if let Some(path) = zz_codegen::ffi::native_rt_archive_path(provider, target) {
-        if let Ok(contents) = std::fs::read(&path) {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            contents.hash(&mut h);
-            return format!("{:016x}", h.finish());
+    let Some(path) = zz_codegen::ffi::native_rt_archive_path(provider, target) else {
+        return String::new();
+    };
+    archive_hash_cached(&path, &zz_pm::paths::build_cache_dir().join("archive_id"))
+        .unwrap_or_default()
+}
+
+const ARCHIVE_STAMP_VERSION: &str = "a1";
+
+fn archive_metadata_sig(meta: &std::fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}:{}:{}:{}:{}:{}",
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            meta.ino()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("{}:{mtime}", meta.len())
+    }
+}
+
+fn archive_stamp_path(
+    stamp_dir: &std::path::Path,
+    archive: &std::path::Path,
+) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    archive.hash(&mut h);
+    stamp_dir.join(format!("{:016x}.stamp", h.finish()))
+}
+
+fn archive_hash_cached(archive: &std::path::Path, stamp_dir: &std::path::Path) -> Option<String> {
+    let meta = std::fs::metadata(archive).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let sig = archive_metadata_sig(&meta);
+    let path_line = archive.to_string_lossy().escape_default().to_string();
+    let stamp = archive_stamp_path(stamp_dir, archive);
+    if let Ok(text) = std::fs::read_to_string(&stamp) {
+        let mut lines = text.lines();
+        if lines.next() == Some(ARCHIVE_STAMP_VERSION)
+            && lines.next() == Some(path_line.as_str())
+            && lines.next() == Some(sig.as_str())
+        {
+            if let Some(hash) = lines.next() {
+                return Some(hash.to_string());
+            }
         }
     }
-    String::new()
+    // Hash from one open file descriptor and stamp its metadata so a
+    // concurrent replacement can never pair new bytes with an old sig.
+    let mut file = std::fs::File::open(archive).ok()?;
+    let read_meta = file.metadata().ok()?;
+    let mut contents = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut contents).ok()?;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    contents.hash(&mut h);
+    let hash = format!("{:016x}", h.finish());
+    let stamp_text = format!(
+        "{ARCHIVE_STAMP_VERSION}\n{path_line}\n{}\n{hash}\n",
+        archive_metadata_sig(&read_meta)
+    );
+    let _ = std::fs::create_dir_all(stamp_dir);
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STAMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let uniq = STAMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = stamp_dir.join(format!(
+        ".tmp-{}-{uniq}-{}",
+        std::process::id(),
+        stamp
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ));
+    if std::fs::write(&tmp, stamp_text).is_ok() {
+        let _ = std::fs::rename(&tmp, &stamp);
+    }
+    Some(hash)
 }
 
 /// Get modification time of every input that affects native output, for
@@ -3276,5 +3361,59 @@ mod tests {
         let err = resolve_entry(&cfg).expect_err("missing configured entry must fail");
         assert!(err.contains("does not exist"), "got:\n{err}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn archive_hash_caches_by_metadata_and_invalidates_on_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "zz-archive-hash-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let stamps = dir.join("stamps");
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("libzz_rt.a");
+        std::fs::write(&archive, b"first archive payload").unwrap();
+
+        let first = archive_hash_cached(&archive, &stamps).unwrap();
+        assert_eq!(first.len(), 16);
+        let stamp = archive_stamp_path(&stamps, &archive);
+        assert!(stamp.is_file());
+
+        // A matching stamp is returned without reading the archive: replace
+        // the stored hash with a sentinel while keeping the metadata line.
+        let text = std::fs::read_to_string(&stamp).unwrap();
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines[3] = "sentinel-served-from-stamp";
+        std::fs::write(&stamp, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            archive_hash_cached(&archive, &stamps).unwrap(),
+            "sentinel-served-from-stamp"
+        );
+
+        // Changing the archive bytes changes its metadata signature and hash.
+        std::fs::write(&archive, b"second archive payload").unwrap();
+        let second = archive_hash_cached(&archive, &stamps).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            std::fs::read_to_string(&stamp)
+                .unwrap()
+                .lines()
+                .nth(3)
+                .unwrap(),
+            second
+        );
+
+        // A truncated/corrupt stamp falls back to hashing the archive.
+        std::fs::write(&stamp, "garbage").unwrap();
+        assert_eq!(archive_hash_cached(&archive, &stamps).unwrap(), second);
+
+        // Missing archive yields None.
+        std::fs::remove_file(&archive).unwrap();
+        assert_eq!(archive_hash_cached(&archive, &stamps), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
