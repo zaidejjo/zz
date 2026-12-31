@@ -2246,6 +2246,19 @@ impl Lowerer {
                         }
                     }
                 }
+                // Pointer arithmetic fast path: if we're in a `for i in 0..len(arr)`
+                // loop with an active read-pointer binding for this (array, index)
+                // pair, emit `*ptr` instead of `arr[i]`. clang can vectorize pointer
+                // walks much better than indexed access with bounds checks.
+                if let Expr::Ident { name: idx_name, .. } = index.as_ref() {
+                    if let Expr::Ident { name: arr_name, .. } = obj.as_ref() {
+                        if let Some(arr_cid) = names.lookup(arr_name) {
+                            if let Some(ptr_name) = self.flat_read_ptr_for(arr_cid, idx_name) {
+                                return format!("*{}", ptr_name);
+                            }
+                        }
+                    }
+                }
                 // Flat scalar array index: `arr[k]` where `arr` is `[int]`/`[float]`/`[bool]`
                 // → direct `({cid})[{i}]` read, no `zz_index_get` bounds-check/clone.
                 // Handles both `arr[k]` (Ident) and `ns.arr[k]` (Path for namespaced globals).

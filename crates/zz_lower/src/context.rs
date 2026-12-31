@@ -764,6 +764,18 @@ impl NameCtx {
     }
 }
 
+/// One active pointer-arithmetic binding for a flat array read loop.
+/// `arr[i]` inside the loop emits `*ptr_name` instead of `({arr_cid})[i]`.
+/// Bindings are stacked so nested loops shadow outer ones correctly.
+#[derive(Clone, Debug)]
+pub(crate) struct FlatReadPtr {
+    pub arr_cid: String,
+    pub ptr_name: String,
+    pub idx_name: String,
+    #[allow(dead_code)]
+    pub elem_ctype: String,
+}
+
 /// The lowering context.
 pub struct Lowerer {
     pub(crate) reachable_funcs: std::collections::HashSet<String>,
@@ -809,6 +821,12 @@ pub struct Lowerer {
     /// native calls (e.g. str_cast_arena) inside loops. Forced to `None`
     /// inside green closures (stack arenas cannot survive a suspend).
     pub(crate) current_loop_arena: std::cell::RefCell<Option<String>>,
+    /// Active flat-array read pointer bindings for the current loop body.
+    /// Each entry maps `(arr_cid, idx_name)` to a C pointer name. A binding
+    /// is pushed before emitting a `for i in 0..len(arr) { arr[i] }` body
+    /// and popped after, so nested loops and post-loop code never see a
+    /// stale pointer.
+    pub(crate) flat_read_ptrs: std::cell::RefCell<Vec<FlatReadPtr>>,
     /// Nesting depth of the loop currently being lowered. Hoisting
     /// optimizations (closure hoisting, string-accumulator hoisting) only
     /// fire at depth 1 so code accumulated in a nested loop body never
@@ -1043,6 +1061,7 @@ impl Lowerer {
             closure_seq: std::cell::Cell::new(0),
             void_context: std::cell::RefCell::new(false),
             current_loop_arena: std::cell::RefCell::new(None),
+            flat_read_ptrs: std::cell::RefCell::new(Vec::new()),
             stmt_direct: std::cell::Cell::new(false),
             flat_comp_ok: std::cell::Cell::new(false),
             green: std::cell::RefCell::new(None),
@@ -2904,6 +2923,41 @@ impl Lowerer {
             return format!("({emitted}).i");
         }
         emitted
+    }
+
+    /// Push a flat-array read pointer binding for the current loop body.
+    /// `arr[idx_name]` inside the loop emits `*ptr_name` instead of an
+    /// indexed read. The binding is popped with [`pop_flat_read_ptr`].
+    pub(crate) fn push_flat_read_ptr(
+        &self,
+        arr_cid: &str,
+        ptr_name: &str,
+        idx_name: &str,
+        elem_ctype: &str,
+    ) {
+        self.flat_read_ptrs.borrow_mut().push(FlatReadPtr {
+            arr_cid: arr_cid.to_string(),
+            ptr_name: ptr_name.to_string(),
+            idx_name: idx_name.to_string(),
+            elem_ctype: elem_ctype.to_string(),
+        });
+    }
+
+    /// Pop the most recently pushed flat-array read pointer binding.
+    pub(crate) fn pop_flat_read_ptr(&self) {
+        self.flat_read_ptrs.borrow_mut().pop();
+    }
+
+    /// Returns the pointer name for `arr[idx_name]` if an active read-pointer
+    /// binding matches `(arr_cid, idx_name)`, otherwise `None`. Innermost
+    /// binding wins for nested loops.
+    pub(crate) fn flat_read_ptr_for(&self, arr_cid: &str, idx_name: &str) -> Option<String> {
+        self.flat_read_ptrs
+            .borrow()
+            .iter()
+            .rev()
+            .find(|b| b.arr_cid == arr_cid && b.idx_name == idx_name)
+            .map(|b| b.ptr_name.clone())
     }
 
     /// True when `e` is statically non-negative: a non-negative literal, a

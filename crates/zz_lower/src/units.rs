@@ -1804,6 +1804,155 @@ mod tests {
         );
     }
 
+    /// `for i in 0..len(arr) { total = total + arr[i] }` lowers to a pointer
+    /// walk: `int64_t *_ptrN = arr;` before the loop, `_ptrN += 1` in the
+    /// header, and `*_ptrN` reads in the body — no `zz_flat_index`.
+    #[test]
+    fn flat_array_read_loop_uses_pointer_walk() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                for i in 0..len(arr) { total = total + arr[i] }
+                println(total)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        // Pointer declared before the loop.
+        assert!(
+            code.contains("int64_t *_ptr"),
+            "expected pointer declaration:\n{code}"
+        );
+        // Pointer advances once per iteration in the loop header.
+        assert!(
+            code.lines()
+                .any(|l| l.contains("_ptr") && l.contains("+= 1")),
+            "expected pointer increment in loop header:\n{code}"
+        );
+        // Reads dereference the pointer directly.
+        assert!(
+            code.contains("*_ptr"),
+            "expected pointer deref read:\n{code}"
+        );
+        // No bounds-check call.
+        assert!(
+            !code.contains("zz_flat_index(") && !code.contains("zz_flat_index_nn("),
+            "arr[i] must use pointer walk, not zz_flat_index:\n{code}"
+        );
+    }
+
+    /// If the body mutates the array, the read-pointer optimization is
+    /// disabled (conservative).
+    #[test]
+    fn flat_array_read_loop_skips_on_array_mutation() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                for i in 0..len(arr) { arr[0] = total; total = total + arr[i] }
+                println(total)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        // No pointer walk when the body writes through the array.
+        assert!(
+            !code.contains("_ptr += 1"),
+            "must not emit pointer walk when array is mutated:\n{code}"
+        );
+        assert!(
+            !code.contains("int64_t *_ptr"),
+            "must not declare pointer when array is mutated:\n{code}"
+        );
+    }
+
+    /// If the index is not the loop variable, no pointer walk.
+    #[test]
+    fn flat_array_read_loop_skips_on_different_index() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                j := 0
+                for i in 0..len(arr) { total = total + arr[j] }
+                println(total)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        assert!(
+            !code.contains("_ptr += 1"),
+            "must not emit pointer walk for non-loop-var index:\n{code}"
+        );
+    }
+
+    /// If the end bound is not `len(arr)`, no pointer walk.
+    #[test]
+    fn flat_array_read_loop_skips_on_non_len_end() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                for i in 0..5 { total = total + arr[i] }
+                println(total)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        assert!(
+            !code.contains("_ptr += 1"),
+            "must not emit pointer walk when end is not len(arr):\n{code}"
+        );
+    }
+
+    /// Pointer binding does not leak past the loop.
+    #[test]
+    fn flat_array_read_loop_pointer_scoped_to_body() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                for i in 0..len(arr) { total = total + arr[i] }
+                x := total + arr[0]
+                println(x)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        // Pointer walk active exactly once (inside the loop).
+        // If the binding leaked, we'd see multiple `_ptrN += 1` headers.
+        let ptr_incrs = code
+            .lines()
+            .filter(|l| l.contains("_ptr") && l.contains("+= 1"))
+            .count();
+        assert_eq!(
+            ptr_incrs, 1,
+            "pointer binding should be scoped to one loop body, got {ptr_incrs}:\n{code}"
+        );
+        // `*_ptr` deref appears exactly once (inside the loop).
+        let ptr_derefs = code.matches("*_ptr").count() - 1; // minus the `int64_t *_ptrN` decl
+        assert_eq!(
+            ptr_derefs, 1,
+            "expected exactly one pointer deref inside the loop:\n{code}"
+        );
+    }
+
     /// A module-level `arr: [int] = []` used only through the flat-array
     /// operations lowers to a contiguous pointer plus length/capacity
     /// counters (not a boxed `zz_value`).
