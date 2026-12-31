@@ -1803,6 +1803,84 @@ mod tests {
     }
 
     #[test]
+    fn runtime_pch_prepare_returns_ready_when_cached() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base", None, &flags, false, false);
+        let dir = runtime_pch_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(format!("{key}.pch"));
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        let header = pch_header_path(&dest);
+        assert!(header.is_file());
+
+        let pch = prepare_runtime_pch(&opts, &clang, None, &flags, "rt-base", false)
+            .expect("prepare returns a handle");
+        assert!(pch.ready, "cached pch should be ready");
+        assert_eq!(pch.ready_path(), Some(dest.as_path()));
+        drop(pch);
+        // Drop-joins the (nonexistent) builder without removing the cache.
+        assert!(dest.is_file());
+        assert!(header.is_file());
+    }
+
+    #[test]
+    fn runtime_pch_prepare_builds_in_background_when_missing() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base-missing", None, &flags, false, false);
+        let dir = runtime_pch_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(format!("{key}.pch"));
+        // Start clean so prepare_runtime_pch takes the background path.
+        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_file(pch_header_path(&dest));
+        assert!(!dest.exists());
+
+        // prepare_runtime_pch must not block the current build: it returns
+        // immediately with ready=false and a joinable builder.
+        let pch = prepare_runtime_pch(&opts, &clang, None, &flags, "rt-base-missing", false)
+            .expect("prepare returns a handle");
+        assert!(!pch.ready, "missing pch is not ready yet");
+        assert_eq!(pch.ready_path(), None);
+        assert!(!dest.is_file());
+
+        // Dropping the handle joins the background builder, warming the
+        // cache for the next build.
+        drop(pch);
+        let len = std::fs::metadata(&dest)
+            .expect("background pch built")
+            .len();
+        assert!(len >= MIN_PCH_BYTES, "pch too small: {len}");
+        assert!(pch_header_path(&dest).is_file());
+    }
+
+    #[test]
+    fn runtime_pch_invalidation_removes_pch_and_header() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base-invalid", None, &flags, false, false);
+        let dir = tmp_dir("pch-invalid");
+        let dest = dir.join(format!("{key}.pch"));
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        assert!(dest.is_file());
+        assert!(pch_header_path(&dest).is_file());
+
+        invalidate_runtime_pch(&dest);
+        assert!(!dest.exists());
+        assert!(!pch_header_path(&dest).exists());
+    }
+
+    #[test]
     fn check_prebuilt_rt_archive_accepts_fresh_and_rejects_stale() {
         let clang = Clang {
             path: std::path::PathBuf::from("clang"),

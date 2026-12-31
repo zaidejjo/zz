@@ -16,6 +16,7 @@
 //! target triple, so unchanged files rebuild instantaneously.
 
 use std::collections::HashMap;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -576,20 +577,62 @@ fn native_rt_archive_hash(provider: ClangProvider, target: Option<&str>) -> Stri
         .unwrap_or_default()
 }
 
-const ARCHIVE_STAMP_VERSION: &str = "a1";
+const ARCHIVE_STAMP_VERSION: &str = "a2";
 
-fn archive_metadata_sig(meta: &std::fs::Metadata) -> String {
+/// A small bounded content sample used to bust the stamp when the archive
+/// bytes change without a metadata change (same size, pinned mtime — a
+/// realistic vector on non-unix hosts and reproducible builds). At most
+/// ~128 bytes are read, so a stamp hit still avoids the full-archive read.
+fn content_sample_sig(archive: &std::path::Path) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let mut file = std::fs::File::open(archive).ok()?;
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    let mut buf = Vec::with_capacity(256);
+    let mut prefix = [0u8; 64];
+    let n = file.read(&mut prefix).ok()?;
+    buf.extend_from_slice(&prefix[..n]);
+    if len > 64 {
+        let start = len.saturating_sub(64);
+        file.seek(std::io::SeekFrom::Start(start)).ok()?;
+        let mut suffix = [0u8; 64];
+        let n = file.read(&mut suffix).ok()?;
+        buf.extend_from_slice(&suffix[..n]);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    buf.hash(&mut h);
+    Some(format!("{:016x}", h.finish()))
+}
+
+/// Same bounded sample as [`content_sample_sig`] but for bytes already in
+/// memory (used when we read the whole archive anyway on a stamp miss).
+fn content_sample_sig_from_bytes(contents: &[u8]) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let mut buf = Vec::with_capacity(256);
+    let n = std::cmp::min(64, contents.len());
+    buf.extend_from_slice(&contents[..n]);
+    if contents.len() > 64 {
+        let start = contents.len() - 64;
+        buf.extend_from_slice(&contents[start..]);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    buf.hash(&mut h);
+    Some(format!("{:016x}", h.finish()))
+}
+
+fn archive_metadata_sig(meta: &std::fs::Metadata, content_sample: &str) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         format!(
-            "{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}",
             meta.len(),
             meta.mtime(),
             meta.mtime_nsec(),
             meta.ctime(),
             meta.ctime_nsec(),
-            meta.ino()
+            meta.ino(),
+            content_sample
         )
     }
     #[cfg(not(unix))]
@@ -600,7 +643,7 @@ fn archive_metadata_sig(meta: &std::fs::Metadata) -> String {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        format!("{}:{mtime}", meta.len())
+        format!("{}:{mtime}:{}", meta.len(), content_sample)
     }
 }
 
@@ -619,7 +662,8 @@ fn archive_hash_cached(archive: &std::path::Path, stamp_dir: &std::path::Path) -
     if !meta.is_file() {
         return None;
     }
-    let sig = archive_metadata_sig(&meta);
+    let content_sample = content_sample_sig(archive).unwrap_or_default();
+    let sig = archive_metadata_sig(&meta, &content_sample);
     let path_line = archive.to_string_lossy().escape_default().to_string();
     let stamp = archive_stamp_path(stamp_dir, archive);
     if let Ok(text) = std::fs::read_to_string(&stamp) {
@@ -643,9 +687,10 @@ fn archive_hash_cached(archive: &std::path::Path, stamp_dir: &std::path::Path) -
     let mut h = std::collections::hash_map::DefaultHasher::new();
     contents.hash(&mut h);
     let hash = format!("{:016x}", h.finish());
+    let content_sample = content_sample_sig_from_bytes(&contents).unwrap_or_default();
     let stamp_text = format!(
         "{ARCHIVE_STAMP_VERSION}\n{path_line}\n{}\n{hash}\n",
-        archive_metadata_sig(&read_meta)
+        archive_metadata_sig(&read_meta, &content_sample)
     );
     let _ = std::fs::create_dir_all(stamp_dir);
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2956,6 +3001,15 @@ fn windows_status_name(code: u32) -> &'static str {
 mod tests {
     use super::*;
 
+    /// Guarantees temp-dir removal even when an assertion panics.
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn opt_level_defaults_by_mode_and_honors_override() {
         assert_eq!(opt_level_for(BuildMode::Dev, None), OptLevel::None);
@@ -3373,6 +3427,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        let _guard = TempDirGuard(dir.clone());
         let stamps = dir.join("stamps");
         std::fs::create_dir_all(&dir).unwrap();
         let archive = dir.join("libzz_rt.a");
@@ -3393,6 +3448,14 @@ mod tests {
             archive_hash_cached(&archive, &stamps).unwrap(),
             "sentinel-served-from-stamp"
         );
+
+        // Same-length different bytes bust the stamp: the content sample
+        // feeds the signature even when length/mtime resolution is coarse.
+        std::fs::write(&archive, b"first archive xayload").unwrap();
+        let same_len = archive_hash_cached(&archive, &stamps).unwrap();
+        assert_ne!(first, same_len);
+        // Restore the original bytes for the remaining steps.
+        std::fs::write(&archive, b"first archive payload").unwrap();
 
         // Changing the archive bytes changes its metadata signature and hash.
         std::fs::write(&archive, b"second archive payload").unwrap();
