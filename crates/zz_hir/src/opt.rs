@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zz_frontend::ast::{Block, Expr, FmtPart, Pattern, Stmt};
+use zz_frontend::ast::{Block, Expr, FmtPart, Stmt};
 
 use crate::{ReachableSet, Resolution, Resolutions, TypedProgram};
 
