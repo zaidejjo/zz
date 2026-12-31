@@ -195,6 +195,71 @@ fn find_prebuilt_rt_a(opts: &BuildOptions, clang: &Clang, target: Option<&str>) 
     find_prebuilt_in_dirs(&prebuilt_rt_dirs(), name, &identity)
 }
 
+/// Generate the prebuilt runtime archive + manifest into `out_dir`.
+///
+/// Used by `zz_stdlib_native`: the archive is compiled from the current
+/// runtime sources with `opts`, then pinned by identity + archive hash so
+/// later builds reject it if the runtime sources or config drift.
+pub fn emit_prebuilt_rt_archive(
+    out_dir: &Path,
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+) -> Result<PathBuf, BuildError> {
+    let identity =
+        prebuilt_rt_identity(opts, clang, target).ok_or_else(|| BuildError::RuntimeArchive {
+            reason: "this build configuration does not use a prebuilt runtime archive".to_string(),
+        })?;
+    let name = rt_archive_file_name(target, clang);
+    std::fs::create_dir_all(out_dir).map_err(BuildError::Io)?;
+    let archive = out_dir.join(name);
+    let _ = std::fs::remove_file(&archive);
+    compile_rt_a(opts, clang, target, Some(&archive))?;
+    let hash = fnv1a64_file(&archive).ok_or_else(|| BuildError::RuntimeArchive {
+        reason: format!("cannot hash {}", archive.display()),
+    })?;
+    std::fs::write(
+        out_dir.join(format!("{name}.manifest")),
+        prebuilt_rt_manifest_text(&identity, hash),
+    )
+    .map_err(BuildError::Io)?;
+    Ok(archive)
+}
+
+/// `--check` counterpart of [`emit_prebuilt_rt_archive`]: verify the archive
+/// and manifest in `out_dir` are fresh for the current runtime sources/config.
+pub fn check_prebuilt_rt_archive(
+    out_dir: &Path,
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+) -> Result<(), String> {
+    let identity = prebuilt_rt_identity(opts, clang, target).ok_or_else(|| {
+        "this build configuration does not use a prebuilt runtime archive".to_string()
+    })?;
+    let name = rt_archive_file_name(target, clang);
+    let archive = out_dir.join(name);
+    if !archive.is_file() {
+        return Err(format!("archive missing: {}", archive.display()));
+    }
+    if prebuilt_rt_archive_valid(out_dir, name, &identity) {
+        return Ok(());
+    }
+    let manifest = out_dir.join(format!("{name}.manifest"));
+    let stored = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("cannot read manifest {}: {e}", manifest.display()))?;
+    if stored.lines().next() != Some(identity.as_str()) {
+        return Err(
+            "archive is stale (runtime sources or config drifted); re-run `cargo run -p zz_stdlib_native --release`"
+                .to_string(),
+        );
+    }
+    Err(format!(
+        "archive hash mismatch (corrupt or hand-edited): {}",
+        archive.display()
+    ))
+}
+
 /// SHA256-like fingerprint of the C runtime sources.
 ///
 /// Concatenates `RUNTIME_H` + `RUNTIME_C` and hashes them. This covers all
@@ -1387,5 +1452,40 @@ mod tests {
                 zz_release(&r3);
             "#,
         );
+    }
+
+    #[test]
+    fn check_prebuilt_rt_archive_accepts_fresh_and_rejects_stale() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let opts = BuildOptions::release();
+        let Some(identity) = prebuilt_rt_identity(&opts, &clang, None) else {
+            return; // sanitizer/alloc-stats env active; pure identity tests cover gate logic
+        };
+        let dir = tmp_dir("check");
+        let name = rt_archive_file_name(None, &clang);
+        let archive = write_prebuilt_fixture(&dir, &clang, &identity);
+        assert!(check_prebuilt_rt_archive(&dir, &opts, &clang, None).is_ok());
+        let hash = fnv1a64_file(&archive).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.manifest")),
+            prebuilt_rt_manifest_text("stale", hash),
+        )
+        .unwrap();
+        let stale = check_prebuilt_rt_archive(&dir, &opts, &clang, None).unwrap_err();
+        assert!(stale.contains("stale"), "{stale}");
+        std::fs::write(
+            dir.join(format!("{name}.manifest")),
+            prebuilt_rt_manifest_text(&identity, 0),
+        )
+        .unwrap();
+        let corrupt = check_prebuilt_rt_archive(&dir, &opts, &clang, None).unwrap_err();
+        assert!(corrupt.contains("hash mismatch"), "{corrupt}");
+        std::fs::remove_file(&archive).unwrap();
+        let missing = check_prebuilt_rt_archive(&dir, &opts, &clang, None).unwrap_err();
+        assert!(missing.contains("archive missing"), "{missing}");
     }
 }

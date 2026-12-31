@@ -9,9 +9,14 @@
 //! Usage:
 //!   cargo run -p zz_stdlib_native [--release] [--out <dir>] [--check]
 //!
-//! With `--check`, verifies that the archive is up to date (CI drift gate).
-//! Without it, writes `libzz_stdlib.a` and `zz_stdlib.h` to `--out`
-//! (default: `crates/zz_codegen_runtime/src/runtime/lib/`).
+//! Also emits the prebuilt C runtime archive (`libzz_rt.{a,lib}`) + its
+//! manifest (always optimized release, host target) so cold builds skip
+//! compiling the runtime from source.
+//!
+//! With `--check`, verifies both archives are up to date (CI drift gate).
+//! Without it, writes `libzz_stdlib.a`, `zz_stdlib.h`, the prebuilt runtime
+//! archive and both manifests to `--out` (default:
+//! `crates/zz_codegen_runtime/src/runtime/lib/`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -72,17 +77,37 @@ fn main() {
     let out_path = PathBuf::from(&out);
 
     if check_only {
-        if let Err(e) = check_archive(&out_path) {
+        if let Err(e) = check_archive(&out_path).and_then(|_| check_rt_archive(&out_path)) {
             eprintln!("pnsa: {e}");
             std::process::exit(1);
         }
         return;
     }
 
-    if let Err(e) = build_archive(&out_path, release) {
+    if let Err(e) = build_archive(&out_path, release).and_then(|_| build_rt_archive(&out_path)) {
         eprintln!("pnsa: {e}");
         std::process::exit(1);
     }
+}
+
+/// Emit the prebuilt C runtime archive + manifest. Always optimized release:
+/// dev builds compile the runtime per-key instead.
+fn build_rt_archive(out_path: &Path) -> Result<(), String> {
+    let clang = detect_clang().ok_or("no clang available".to_string())?;
+    let opts = BuildOptions::release();
+    let archive = zz_codegen_cc::cache::emit_prebuilt_rt_archive(out_path, &opts, &clang, None)
+        .map_err(|e| format!("rt archive: {e}"))?;
+    eprintln!("pnsa: wrote {}", archive.display());
+    Ok(())
+}
+
+fn check_rt_archive(out_path: &Path) -> Result<(), String> {
+    let clang = detect_clang().ok_or("no clang available".to_string())?;
+    let opts = BuildOptions::release();
+    zz_codegen_cc::cache::check_prebuilt_rt_archive(out_path, &opts, &clang, None)
+        .map_err(|e| format!("rt archive: {e}"))?;
+    eprintln!("pnsa: runtime archive up to date");
+    Ok(())
 }
 
 /// `--check`: verify the precompiled archive is fresh for the sources on disk.
