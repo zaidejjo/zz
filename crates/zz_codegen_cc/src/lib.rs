@@ -1573,11 +1573,13 @@ pub fn compile_units(
 
 /// Estimate how many clang `-c` jobs can run concurrently without OOM.
 ///
-/// clang `-O3` translation units are memory-heavy (~1-2 GB each). We read
-/// `MemAvailable` from `/proc/meminfo` (Linux), falling back to `MemTotal`,
-/// and divide by a per-job budget, clamped to a sane minimum so small boxes
-/// still get at least one job and huge boxes don't spawn more than cores
-/// can usefully run. Returns 1 when memory can't be probed.
+/// Measured clang `-O3` peak RSS on generated ZZ TUs (including the
+/// 165 KB runtime header and a 105 KB user body) is ~100-103 MB. Budget
+/// 512 MiB per job for headroom on much larger generated functions. We
+/// read `MemAvailable` from `/proc/meminfo` (Linux), falling back to
+/// `MemTotal`, and divide by the per-job budget, clamped to a sane minimum
+/// so small boxes still get one job and huge boxes stay bounded. Returns
+/// 1 when memory can't be probed.
 pub(crate) fn estimated_mem_for_clang_jobs() -> usize {
     match std::fs::read_to_string("/proc/meminfo") {
         Ok(text) => clang_jobs_for_meminfo(&text),
@@ -1588,7 +1590,7 @@ pub(crate) fn estimated_mem_for_clang_jobs() -> usize {
 // `MemTotal` overcounts when other processes/caches hold RAM; prefer
 // `MemAvailable` and fall back to total when the kernel lacks it.
 fn clang_jobs_for_meminfo(text: &str) -> usize {
-    const BYTES_PER_JOB: u64 = 1_500_000_000; // ~1.5 GB per clang -O3 TU
+    const BYTES_PER_JOB: u64 = 512 * 1024 * 1024; // 512 MiB per clang -O3 TU
     let kb_for = |prefix: &str| -> Option<u64> {
         text.lines()
             .find_map(|line| line.strip_prefix(prefix))
@@ -2611,12 +2613,15 @@ mod tests {
 
     #[test]
     fn clang_jobs_prefer_mem_available_and_safe_fallbacks() {
-        // 6 GiB available => 4 jobs (MemTotal 32 GiB would give 21).
+        // 6 GiB available => 12 jobs (MemTotal 32 GiB would give 64).
         let with_avail = "MemTotal:       33554432 kB\nMemAvailable:    6291456 kB\n";
-        assert_eq!(clang_jobs_for_meminfo(with_avail), 4);
-        // No MemAvailable => fall back to MemTotal (3 GiB => 2 jobs).
+        assert_eq!(clang_jobs_for_meminfo(with_avail), 12);
+        // No MemAvailable => fall back to MemTotal (3 GiB => 6 jobs).
         let total_only = "MemTotal:        3145728 kB\n";
-        assert_eq!(clang_jobs_for_meminfo(total_only), 2);
+        assert_eq!(clang_jobs_for_meminfo(total_only), 6);
+        // 1.3 GB available => 2 jobs at the 512 MiB budget.
+        let small_host = "MemTotal:        3800000 kB\nMemAvailable:    1331200 kB\n";
+        assert_eq!(clang_jobs_for_meminfo(small_host), 2);
         // Below one job budget clamps to 1, never 0.
         assert_eq!(
             clang_jobs_for_meminfo("MemTotal: 1024 kB\nMemAvailable: 1024 kB\n"),
