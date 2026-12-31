@@ -1914,11 +1914,80 @@ impl Lowerer {
                     self.loop_arenas.borrow_mut().push(name.clone());
                     *self.current_loop_arena.borrow_mut() = Some(name.clone());
                 }
-                // Capture the insertion point right before `while (1) {`
-                // so the pointer-arithmetic declaration can be inserted
-                // there after the loop bound is analyzed (below).
+                // Detect while -> for conversion: `while i < bound { ... i = i + 1 }`
+                // where i starts at 0. Converting to a for loop lets clang's loop
+                // vectorizer recognize the canonical induction-variable pattern.
+                let for_style: Option<(String, String)> = if !self.green_active() {
+                    if let Expr::Binary {
+                        op: BinOp::Lt,
+                        left,
+                        right,
+                        ..
+                    } = cond.as_ref()
+                    {
+                        if let Expr::Ident { name: idx_name, .. } = left.as_ref() {
+                            if self.zero_init_loop_vars.borrow().contains(idx_name)
+                                && !names.resolves_to_global(idx_name)
+                            {
+                                // Check body ends with idx = idx + 1 or idx += 1
+                                let last_is_incr = body.stmts.last().is_some_and(|stmt| {
+                                    match stmt {
+                                        Stmt::Assign { target, value, .. } => {
+                                            matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                                && matches!(value, Expr::Binary {
+                                                    op: BinOp::Add,
+                                                    left,
+                                                    right,
+                                                    ..
+                                                } if matches!(left.as_ref(), Expr::Ident { name, .. } if name == idx_name)
+                                                    && matches!(right.as_ref(), Expr::Int { value: 1, .. }))
+                                        }
+                                        Stmt::CompoundAssign { target, op, value, .. } => {
+                                            matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                                && matches!(op, BinOp::Add)
+                                                && matches!(value, Expr::Int { value: 1, .. })
+                                        }
+                                        _ => false,
+                                    }
+                                });
+                                if last_is_incr {
+                                    let mut scratch = String::new();
+                                    let mut limit = self.emit_expr(right, names, &mut scratch);
+                                    // Unbox `len(arr)` → `zz_int(N)` to raw `N` for the for-header
+                                    for prefix in ["zz_int(", "zz_float(", "zz_bool("] {
+                                        if let Some(inner) = limit
+                                            .strip_prefix(prefix)
+                                            .and_then(|s| s.strip_suffix(')'))
+                                        {
+                                            limit = inner.to_string();
+                                            break;
+                                        }
+                                    }
+                                    Some((idx_name.clone(), limit))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                // Capture the insertion point right before the loop header
                 let while_decl_at = out.len();
-                out.push_str("    while (1) {\n");
+                if let Some((ref idx_name, ref limit_text)) = for_style {
+                    out.push_str(&format!(
+                        "    for (int64_t {idx_name} = 0; {idx_name} < {limit_text}; {idx_name}++) {{\n"
+                    ));
+                } else {
+                    out.push_str("    while (1) {\n");
+                }
                 // Cooperative safepoint at the loop top (mirrors the VM's
                 // `Op::Safepoint`): budget-guarded `zz_safepoint()` yields
                 // the OS thread on quantum expiry so sibling AOT task
@@ -2052,32 +2121,38 @@ impl Lowerer {
                 // While conditions: if the condition is already a raw C scalar
                 // (comparison, flat bool read), test it directly without
                 // zz_truthy()/zz_bool() wrapping. Fall back to boxed path
-                // otherwise.
-                match crate::context::raw_scalar_text(cond, &c, names) {
-                    Some((raw, "bool")) => {
-                        out.push_str(&format!("        if (!{raw}) break;\n"));
-                    }
-                    Some((raw, "double")) => {
-                        out.push_str(&format!(
-                            "        if (!zz_truthy(zz_float({raw}))) break;\n"
-                        ));
-                    }
-                    Some((raw, _)) => {
-                        out.push_str(&format!("        if (!zz_truthy(zz_int({raw}))) break;\n"));
-                    }
-                    None => {
-                        let c = box_scalar_operand(cond, names, &c);
-                        // Flat bool array reads emit a raw C bool — use it
-                        // directly instead of boxing through zz_truthy().
-                        // Simple identifiers (_idxv10, etc.) hold boxed
-                        // zz_value and need zz_truthy(). emit_expr wraps
-                        // call results in parens, so strip leading '('
-                        // before checking for zz_ prefix.
-                        let c_trim = c.trim_start_matches('(');
-                        if c_trim.starts_with("zz_") || crate::context::is_simple_ident(c_trim) {
-                            out.push_str(&format!("        if (!zz_truthy({c})) break;\n"));
-                        } else {
-                            out.push_str(&format!("        if (!{c}) break;\n"));
+                // otherwise. Skipped when converted to a for loop (condition
+                // is in the header).
+                if for_style.is_none() {
+                    match crate::context::raw_scalar_text(cond, &c, names) {
+                        Some((raw, "bool")) => {
+                            out.push_str(&format!("        if (!{raw}) break;\n"));
+                        }
+                        Some((raw, "double")) => {
+                            out.push_str(&format!(
+                                "        if (!zz_truthy(zz_float({raw}))) break;\n"
+                            ));
+                        }
+                        Some((raw, _)) => {
+                            out.push_str(&format!(
+                                "        if (!zz_truthy(zz_int({raw}))) break;\n"
+                            ));
+                        }
+                        None => {
+                            let c = box_scalar_operand(cond, names, &c);
+                            // Flat bool array reads emit a raw C bool — use it
+                            // directly instead of boxing through zz_truthy().
+                            // Simple identifiers (_idxv10, etc.) hold boxed
+                            // zz_value and need zz_truthy(). emit_expr wraps
+                            // call results in parens, so strip leading '('
+                            // before checking for zz_ prefix.
+                            let c_trim = c.trim_start_matches('(');
+                            if c_trim.starts_with("zz_") || crate::context::is_simple_ident(c_trim)
+                            {
+                                out.push_str(&format!("        if (!zz_truthy({c})) break;\n"));
+                            } else {
+                                out.push_str(&format!("        if (!{c}) break;\n"));
+                            }
                         }
                     }
                 }
@@ -2104,11 +2179,41 @@ impl Lowerer {
                 self.accumulated_names.borrow_mut().clear();
                 // Loop body is never a function tail.
                 names.current_loop_depth += 1;
-                for bstmt in &body.stmts {
+                // When converted to a for loop, the increment (i = i + 1)
+                // is in the header, so skip it in the body.
+                let body_stmts: Vec<&Stmt> = if let Some((ref idx_name, _)) = for_style {
+                    let stmts: Vec<&Stmt> = body.stmts.iter().collect();
+                    if let Some(last) = stmts.last() {
+                        let _is_incr = match last {
+                            Stmt::Assign { target, value, .. } => {
+                                matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                    && matches!(value, Expr::Binary { op: BinOp::Add, left, right, .. }
+                                        if matches!(left.as_ref(), Expr::Ident { name, .. } if name == idx_name)
+                                        && matches!(right.as_ref(), Expr::Int { value: 1, .. }))
+                            }
+                            Stmt::CompoundAssign {
+                                target, op, value, ..
+                            } => {
+                                matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                    && matches!(op, BinOp::Add)
+                                    && matches!(value, Expr::Int { value: 1, .. })
+                            }
+                            _ => false,
+                        };
+                        if _is_incr {
+                            stmts[..stmts.len() - 1].to_vec()
+                        } else {
+                            stmts
+                        }
+                    } else {
+                        stmts
+                    }
+                } else {
+                    body.stmts.iter().collect()
+                };
+                for bstmt in &body_stmts {
                     self.emit_stmt(bstmt, names, out, false);
                 }
-                // Advance the read pointer once per iteration so it stays
-                // in sync with the loop induction variable.
                 // Advance the read pointer once per iteration so it stays
                 // in sync with the loop induction variable.
                 if let Some(last) = self.flat_read_ptrs.borrow().last() {
