@@ -1953,7 +1953,122 @@ mod tests {
         );
     }
 
-    /// A module-level `arr: [int] = []` used only through the flat-array
+    /// `while i < len(arr) { total = total + arr[i]; i = i + 1 }` lowers to
+    /// a pointer walk: `int64_t *restrict _ptrN = arr;` before the loop,
+    /// `*_ptrN` reads in the body, and `_ptrN += 1` at the loop bottom.
+    #[test]
+    fn flat_array_while_read_loop_uses_pointer_walk() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                i := 0
+                while i < len(arr) {
+                    total = total + arr[i]
+                    i = i + 1
+                }
+                println(total)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        // Pointer declared with restrict before the loop.
+        assert!(
+            code.contains("int64_t *restrict _ptr"),
+            "expected restrict pointer declaration:\n{code}"
+        );
+        // Pointer advances once per iteration at loop bottom.
+        assert!(
+            code.lines()
+                .any(|l| l.contains("_ptr") && l.contains("+= 1")),
+            "expected pointer increment at loop bottom:\n{code}"
+        );
+        // Reads dereference the pointer directly.
+        assert!(
+            code.contains("*_ptr"),
+            "expected pointer deref read:\n{code}"
+        );
+        // No bounds-check call.
+        assert!(
+            !code.contains("zz_flat_index(") && !code.contains("zz_flat_index_nn("),
+            "arr[i] must use pointer walk, not zz_flat_index:\n{code}"
+        );
+    }
+
+    /// `while i < N` with a const N (not len(arr)) does NOT trigger pointer walk.
+    #[test]
+    fn flat_array_while_read_loop_skips_on_const_bound() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                const N = 10
+                arr := []
+                for i in 0..N { arr = vec.push(arr, i) }
+                total := 0
+                i := 0
+                while i < N {
+                    total = total + arr[i]
+                    i = i + 1
+                }
+                println(total)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        // No pointer walk when bound is a const, not len(arr).
+        assert!(
+            !code.contains("int64_t *restrict _ptr"),
+            "must not emit pointer walk for const bound:\n{code}"
+        );
+        assert!(
+            !code
+                .lines()
+                .any(|l| l.contains("_ptr") && l.contains("+= 1")),
+            "must not emit pointer increment for const bound:\n{code}"
+        );
+    }
+
+    /// Pointer binding does not leak past the while loop.
+    #[test]
+    fn flat_array_while_read_loop_pointer_scoped_to_body() {
+        let units = lower_merged(
+            "import std.vec
+
+            func main() {
+                arr := []
+                for i in 0..10 { arr = vec.push(arr, i) }
+                total := 0
+                i := 0
+                while i < len(arr) {
+                    total = total + arr[i]
+                    i = i + 1
+                }
+                x := total + arr[0]
+                println(x)
+            }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        let code = &prelude.code;
+        // Pointer walk active exactly once (inside the loop).
+        let ptr_incrs = code
+            .lines()
+            .filter(|l| l.contains("_ptr") && l.contains("+= 1"))
+            .count();
+        assert_eq!(
+            ptr_incrs, 1,
+            "pointer binding should be scoped to one loop body, got {ptr_incrs}:\n{code}"
+        );
+        // `*_ptr` deref appears exactly once (inside the loop).
+        let ptr_derefs = code.matches("*_ptr").count();
+        assert_eq!(
+            ptr_derefs, 1,
+            "expected exactly one pointer deref inside the loop:\n{code}"
+        );
+    }
     /// operations lowers to a contiguous pointer plus length/capacity
     /// counters (not a boxed `zz_value`).
     #[test]
