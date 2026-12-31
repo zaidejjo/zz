@@ -187,6 +187,13 @@ jobs:
           export CARGO_PROFILE_RELEASE_DEBUG=false
           cargo build --release --locked -p zz_cli -p zz_lsp
           cargo build --release --locked -p zz_native_rt
+          # Prebuilt runtime archive shipped in lib/: system clang builds
+          # the MSVC .lib on Windows, and ZZ_CC_FORCE=zig also emits the
+          # GNU .a so the bundled Zig provider has a matching archive.
+          cargo run -q --release --locked -p zz_stdlib_native
+          if [ "${{ inputs.os }}" = "windows" ]; then
+            ZZ_CC_FORCE=zig cargo run -q --release --locked -p zz_stdlib_native
+          fi
 
           EXE=""
           if [ "${{ inputs.os }}" = "windows" ]; then EXE=".exe"; fi
@@ -256,6 +263,8 @@ jobs:
           /tmp/zz-zig-smoke
           cp target/release/zz target/release/zz-lsp dist/
           cp target/release/libzz_native_rt.a dist/lib/
+          cp crates/zz_codegen_runtime/src/runtime/lib/libzz_rt.a dist/lib/
+          cp crates/zz_codegen_runtime/src/runtime/lib/libzz_rt.a.manifest dist/lib/
           # Static libstd: `libstd-<hash>.rlib` on Unix. Release installs
           # resolve it with no Rust toolchain (ffi.rs::resolve_staticlib).
           LIBDIR="$(rustc --print target-libdir)"
@@ -275,7 +284,8 @@ jobs:
           # makes the writer take SIGPIPE the moment grep finds a match,
           # which `set -o pipefail` turns into "member missing".
           unzip -Z1 "$ZIP" > members.txt
-          for required in zz zz-lsp zig lib/libzz_native_rt.a lib/std/std.zig \
+          for required in zz zz-lsp zig lib/libzz_native_rt.a \
+                          lib/libzz_rt.a lib/libzz_rt.a.manifest lib/std/std.zig \
                           LICENSE README.md; do
             if ! grep -qxF "$required" members.txt; then
               echo "error: $ZIP is missing $required" >&2
@@ -331,6 +341,10 @@ jobs:
           # Ship both Windows ABI archives side by side: MSVC
           # (system clang provider) and GNU (bundled Zig provider).
           Copy-Item target/release/zz_native_rt.lib dist/lib/zz_native_rt.lib
+          Copy-Item crates/zz_codegen_runtime/src/runtime/lib/libzz_rt.lib dist/lib/libzz_rt.lib
+          Copy-Item crates/zz_codegen_runtime/src/runtime/lib/libzz_rt.lib.manifest dist/lib/libzz_rt.lib.manifest
+          Copy-Item crates/zz_codegen_runtime/src/runtime/lib/libzz_rt.a dist/lib/libzz_rt.a
+          Copy-Item crates/zz_codegen_runtime/src/runtime/lib/libzz_rt.a.manifest dist/lib/libzz_rt.a.manifest
           $gnuTarget = "${{ inputs.arch }}-pc-windows-gnu"
           $gnuLib = Get-ChildItem "target/$gnuTarget/release" -Filter "libzz_native_rt.a" |
             Select-Object -First 1
@@ -370,6 +384,8 @@ jobs:
           $members | ForEach-Object { Write-Host "  $_" }
           foreach ($required in @("zz.exe", "zz-lsp.exe", "zig.exe",
                                   "lib/zz_native_rt.lib", "lib/libzz_native_rt_gnu.a",
+                                  "lib/libzz_rt.lib", "lib/libzz_rt.lib.manifest",
+                                  "lib/libzz_rt.a", "lib/libzz_rt.a.manifest",
                                   "lib/std/std.zig", "LICENSE", "README.md")) {
             if ($members -notcontains $required) { throw "missing $required in $zip" }
           }
