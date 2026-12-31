@@ -1914,6 +1914,10 @@ impl Lowerer {
                     self.loop_arenas.borrow_mut().push(name.clone());
                     *self.current_loop_arena.borrow_mut() = Some(name.clone());
                 }
+                // Capture the insertion point right before `while (1) {`
+                // so the pointer-arithmetic declaration can be inserted
+                // there after the loop bound is analyzed (below).
+                let while_decl_at = out.len();
                 out.push_str("    while (1) {\n");
                 // Cooperative safepoint at the loop top (mirrors the VM's
                 // `Op::Safepoint`): budget-guarded `zz_safepoint()` yields
@@ -1959,6 +1963,69 @@ impl Lowerer {
                             // `while i < len(arr) { arr[i] ... }` → arr[i] is
                             // provably in bounds because i < len(arr).
                             Self::record_array_len_for_loop_bound(right, names, &limit);
+                            // Pointer arithmetic for `while` loops:
+                            // `while i < len(arr) { ... arr[i] ... }` →
+                            // `T *restrict ptr = arr; while (...) { *ptr; ptr += 1 }`.
+                            // Only fires when the array is a flat scalar buffer,
+                            // the loop var starts at 0, is not written/shadowed,
+                            // and the body does not mutate or alias the array.
+                            if !self.green_active()
+                                && self.zero_init_loop_vars.borrow().contains(name)
+                                && !names.resolves_to_global(name)
+                            {
+                                if let Expr::Call { callee, args, .. } = right.as_ref() {
+                                    if let Expr::Ident {
+                                        name: callee_name, ..
+                                    } = callee.as_ref()
+                                    {
+                                        if callee_name == "len" && args.len() == 1 {
+                                            #[allow(clippy::collapsible_if)]
+                                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                                if let Some(ctype) = names.lookup_type(arr_name) {
+                                                    if ctype == "bool *"
+                                                        || ctype == "int64_t *"
+                                                        || ctype == "double *"
+                                                    {
+                                                        if !names.resolves_to_global(arr_name)
+                                                            && !super::stmt::block_mutates_or_aliases_ident(
+                                                                body,
+                                                                arr_name,
+                                                            )
+                                                        {
+                                                            let arr_cid = names
+                                                                .lookup(arr_name)
+                                                                .map(str::to_string)
+                                                                .unwrap_or_else(|| arr_name.clone());
+                                                            let elem_ctype =
+                                                                ctype
+                                                                    .strip_suffix(" *")
+                                                                    .unwrap_or(ctype)
+                                                                    .to_string();
+                                                            let ptr_name =
+                                                                names.fresh("_ptr");
+                                                            out.insert_str(
+                                                                while_decl_at,
+                                                                &format!(
+                                                                    "    {elem_ctype} *restrict {ptr_name} = {arr_cid};\n"
+                                                                ),
+                                                            );
+                                                            self.push_flat_read_ptr(
+                                                                &arr_cid,
+                                                                ptr_name.as_str(),
+                                                                name.as_str(),
+                                                                elem_ctype.as_str(),
+                                                            );
+                                                            // Pop the binding after
+                                                            // the loop body is emitted.
+                                                            self.while_read_ptr_pop.set(true);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             (name.clone(), limit)
                         }
                         Expr::Binary {
@@ -2040,6 +2107,13 @@ impl Lowerer {
                 for bstmt in &body.stmts {
                     self.emit_stmt(bstmt, names, out, false);
                 }
+                // Advance the read pointer once per iteration so it stays
+                // in sync with the loop induction variable.
+                // Advance the read pointer once per iteration so it stays
+                // in sync with the loop induction variable.
+                if let Some(last) = self.flat_read_ptrs.borrow().last() {
+                    out.push_str(&format!("        {} += 1;\n", last.ptr_name));
+                }
                 names.current_loop_depth -= 1;
                 self.loop_scope_depth.set(self.loop_scope_depth.get() - 1);
                 self.loop_scope_end(names, out, while_scope);
@@ -2066,11 +2140,18 @@ impl Lowerer {
                     }
                 }
                 out.push_str("    }\n");
+                // Pop the read-pointer binding pushed before the loop body.
+                if self.while_read_ptr_pop.replace(false) {
+                    self.pop_flat_read_ptr();
+                }
                 if arena_used {
                     if let Some((name, _)) = &loop_arena {
                         out.push_str(&format!("    zz_arena_destroy(&{name});\n"));
                     }
                 }
+                // Clear zero-init tracking so stale entries don't leak
+                // into unrelated loops after this while loop ends.
+                self.zero_init_loop_vars.borrow_mut().clear();
                 "zz_unit()".to_string()
             }
             Expr::If {

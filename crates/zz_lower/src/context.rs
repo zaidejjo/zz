@@ -827,6 +827,14 @@ pub struct Lowerer {
     /// and popped after, so nested loops and post-loop code never see a
     /// stale pointer.
     pub(crate) flat_read_ptrs: std::cell::RefCell<Vec<FlatReadPtr>>,
+    /// Loop induction variables known to start at 0 (from `x := 0` /
+    /// `x = 0` before the loop). Used by `Expr::While` pointer-arithmetic
+    // emission to initialize `T *ptr = arr + 0` safely. Cleared at loop
+    /// boundaries so stale entries never leak into unrelated loops.
+    pub(crate) zero_init_loop_vars: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Flag set when a `while` read-pointer binding was pushed, so the
+    /// binding can be popped after the loop body is emitted.
+    pub(crate) while_read_ptr_pop: std::cell::Cell<bool>,
     /// Nesting depth of the loop currently being lowered. Hoisting
     /// optimizations (closure hoisting, string-accumulator hoisting) only
     /// fire at depth 1 so code accumulated in a nested loop body never
@@ -1062,6 +1070,8 @@ impl Lowerer {
             void_context: std::cell::RefCell::new(false),
             current_loop_arena: std::cell::RefCell::new(None),
             flat_read_ptrs: std::cell::RefCell::new(Vec::new()),
+            zero_init_loop_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
+            while_read_ptr_pop: std::cell::Cell::new(false),
             stmt_direct: std::cell::Cell::new(false),
             flat_comp_ok: std::cell::Cell::new(false),
             green: std::cell::RefCell::new(None),

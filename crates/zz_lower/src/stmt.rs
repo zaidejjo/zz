@@ -323,6 +323,16 @@ impl Lowerer {
             Stmt::Decl {
                 ty, name, value, ..
             } => {
+                // Track zero-initialized loop induction variables for
+                // while-loop pointer-arithmetic emission: `k := 0` before
+                // `while k < len(arr)` means `k` starts at 0, so
+                // `T *ptr = arr;` is safe. Entries are cleared at the end
+                // of each loop to avoid stale entries leaking across loops.
+                if matches!(value, Expr::Int { value: 0, .. }) {
+                    self.zero_init_loop_vars
+                        .borrow_mut()
+                        .insert(name.name.clone());
+                }
                 // Look up the type of the initializer expression.
                 // `ty_at` may return `None` for compound expressions
                 // (BinOp) that the checker doesn't type directly; fall
@@ -4110,6 +4120,7 @@ impl Lowerer {
                 out.push_str("    }\n");
             }
         }
+        self.zero_init_loop_vars.borrow_mut().clear();
     }
 
     /// Emit a function body block. `tail_value` says whether the final
@@ -4839,7 +4850,7 @@ fn block_declares_ident(block: &Block, name: &str) -> bool {
 ///
 /// Plain reads (`name[i]`, `len(name)`) do NOT trigger this — they are safe
 /// for the read-pointer walk.
-fn block_mutates_or_aliases_ident(block: &Block, name: &str) -> bool {
+pub(crate) fn block_mutates_or_aliases_ident(block: &Block, name: &str) -> bool {
     struct MutScan<'a> {
         name: &'a str,
         found: bool,
