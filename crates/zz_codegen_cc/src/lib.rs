@@ -1697,6 +1697,17 @@ pub fn compile_units_with_sink(
         .map_err(|e| BuildError::Io(std::io::Error::other(format!("{e}"))))?;
     let mut cflags = clang_flags_with(opts, target, !clang.zig);
     strip_unsupported_lto(&mut cflags, clang.zig, target);
+    // Precompiled `RUNTIME_H` header: every TU embeds the same ~166 KB
+    // header, so parsing it dominates frontend time. A cached PCH is used
+    // transparently (the header guard skips the embedded copy); a miss
+    // warms the cache in the background without delaying this build.
+    let pch =
+        crate::cache::prepare_runtime_pch(opts, clang, target, &cflags, &rt_base, cache_disabled);
+    let pch_path = pch
+        .as_ref()
+        .and_then(|p| p.ready_path())
+        .map(Path::to_path_buf);
+    let pch_failed = std::sync::atomic::AtomicBool::new(false);
     let cache_hits = staged
         .iter()
         .filter(|(s, _, _)| s.as_os_str().is_empty())
@@ -1718,6 +1729,7 @@ pub fn compile_units_with_sink(
         .filter(|(s, _, _)| !s.as_os_str().is_empty())
         .map(|(s, _, _)| s.clone())
         .collect();
+    let pch_path_ref = pch_path.as_deref();
     let results: Vec<Result<PathBuf, BuildError>> = pool.install(|| {
         use rayon::prelude::*;
         staged
@@ -1734,9 +1746,13 @@ pub fn compile_units_with_sink(
                 // many clang jobs at once) and abort with "unable to rename
                 // temporary ... : No such file or directory". A retry with
                 // a fresh temp file resolves it without failing the build.
+                // A PCH failure also retries immediately without the PCH.
                 let mut last_err: Option<String> = None;
                 let mut last_cmd = String::new();
-                for _ in 0..2 {
+                let mut use_pch = pch_path_ref.is_some();
+                let mut attempts_left = 2u8;
+                while attempts_left > 0 {
+                    attempts_left -= 1;
                     let mut cmd = Command::new(&clang.path);
                     if clang.zig {
                         cmd.arg("cc");
@@ -1750,6 +1766,11 @@ pub fn compile_units_with_sink(
                         }
                         cmd.arg(flag);
                     }
+                    if use_pch {
+                        if let Some(p) = pch_path_ref {
+                            cmd.arg("-include-pch").arg(p);
+                        }
+                    }
                     cmd.arg("-c")
                         .arg(src_path)
                         .arg("-o")
@@ -1761,6 +1782,11 @@ pub fn compile_units_with_sink(
                         Ok(o) => o,
                         Err(e) => {
                             last_err = Some(e.to_string());
+                            if use_pch {
+                                use_pch = false;
+                                pch_failed.store(true, Ordering::Relaxed);
+                                attempts_left = 2;
+                            }
                             continue;
                         }
                     };
@@ -1769,6 +1795,11 @@ pub fn compile_units_with_sink(
                         break;
                     }
                     last_err = Some(String::from_utf8_lossy(&out.stderr).into_owned());
+                    if use_pch {
+                        use_pch = false;
+                        pch_failed.store(true, Ordering::Relaxed);
+                        attempts_left = 2;
+                    }
                 }
                 if let Some(stderr) = last_err {
                     let saved = preserve_failed_c(&all_src_paths, &last_cmd, &stderr);
@@ -1784,6 +1815,11 @@ pub fn compile_units_with_sink(
             })
             .collect()
     });
+    if pch_failed.load(Ordering::Relaxed) {
+        if let Some(path) = &pch_path {
+            crate::cache::invalidate_runtime_pch(path);
+        }
+    }
     let mut objs: Vec<PathBuf> = Vec::with_capacity(results.len());
     for r in results {
         objs.push(r?);
