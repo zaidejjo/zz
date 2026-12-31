@@ -1,0 +1,14 @@
+// features: arrays, for-loop, indexing, int-arith, locals, print, ranges
+// E2E: `for i in 0..len(a) - 1` must build natively. The end bound is a
+// non-simple expression (`len(a) - 1`) that lowers to a raw int64_t; it
+// must be boxed as `zz_int(...)` into the `zz_value _e` loop slot, else AOT
+// fails with "initializing 'zz_value' ... incompatible type 'int64_t'".
+func main() -> Result<int, str> {
+    a := [10, 20, 30]
+    s := 0
+    for i in 0..len(a) - 1 {
+        s = s + a[i]
+    }
+    println(s)
+    return .ok(0)
+}
