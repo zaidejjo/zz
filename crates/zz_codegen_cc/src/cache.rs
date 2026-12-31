@@ -392,9 +392,15 @@ pub fn prepare_runtime_pch(
     let key = runtime_pch_key(rt_base, target, cflags, opts.curl_link, opts.sqlite_link);
     let dir = runtime_pch_dir();
     let path = dir.join(format!("{key}.pch"));
+    // clang's PCH records the header path; it must stay on disk alongside
+    // the PCH or every `-include-pch` compile fails validation.
+    let header = pch_header_path(&path);
     let ready = std::fs::metadata(&path)
         .map(|m| m.is_file() && m.len() >= MIN_PCH_BYTES)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && std::fs::metadata(&header)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
     if ready {
         return Some(RuntimePch {
             path,
@@ -435,6 +441,11 @@ pub fn prepare_runtime_pch(
 /// Remove a cached PCH after a compile failed while using it.
 pub fn invalidate_runtime_pch(path: &Path) {
     let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(pch_header_path(path));
+}
+
+fn pch_header_path(pch: &Path) -> PathBuf {
+    pch.with_extension("h")
 }
 
 fn build_runtime_pch(
@@ -454,10 +465,12 @@ fn build_runtime_pch(
     std::fs::create_dir_all(dir)?;
     let tmpdir = dir.join(format!(".tmp-{}-{uniq}", std::process::id()));
     std::fs::create_dir_all(&tmpdir)?;
-    let header = tmpdir.join("zz_runtime.h");
+    let header = pch_header_path(dest);
+    let tmp_header = tmpdir.join("zz_runtime.h");
     let tmp_pch = tmpdir.join("zz_runtime.pch");
     let result = (|| -> Result<(), BuildError> {
-        std::fs::write(&header, zz_codegen_runtime::RUNTIME_H)?;
+        std::fs::write(&tmp_header, zz_codegen_runtime::RUNTIME_H)?;
+        std::fs::rename(&tmp_header, &header)?;
         let mut cmd = Command::new(&clang.path);
         if clang.zig {
             cmd.arg("cc");
@@ -1742,6 +1755,42 @@ mod tests {
         build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
         let len = std::fs::metadata(&dest).expect("pch exists").len();
         assert!(len >= MIN_PCH_BYTES, "pch too small: {len}");
+        let header = pch_header_path(&dest);
+        assert!(header.is_file(), "pch header must remain beside the pch");
+        let probe = dir.join("probe.c");
+        std::fs::write(
+            &probe,
+            "#ifndef ZZ_RUNTIME_H\n#error runtime header guard missing from pch\n#endif\nint pch_probe(void) { return 0; }\n",
+        )
+        .unwrap();
+        let mut cmd = Command::new(&clang.path);
+        if clang.zig {
+            cmd.arg("cc");
+        }
+        for flag in &flags {
+            if flag == "-s"
+                || flag.starts_with("-Wl,")
+                || flag == "-static"
+                || flag.starts_with("-fuse-ld=")
+            {
+                continue;
+            }
+            cmd.arg(flag);
+        }
+        let out = cmd
+            .arg("-include-pch")
+            .arg(&dest)
+            .arg("-DZZ_HAS_CURL=0")
+            .arg("-DZZ_HAS_SQLITE3=0")
+            .arg("-fsyntax-only")
+            .arg(&probe)
+            .output()
+            .expect("clang runs");
+        assert!(
+            out.status.success(),
+            "pch compile failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         // A failed build must not leave a destination file behind.
         let missing = dir.join("missing.pch");
         let bad = Clang {
