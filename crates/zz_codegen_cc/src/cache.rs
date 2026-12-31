@@ -305,6 +305,15 @@ pub fn ensure_rt_a(
     clang: &Clang,
     target: Option<&str>,
 ) -> Result<PathBuf, BuildError> {
+    // Tier 1: a prebuilt archive shipped next to the compiler (or pointed at
+    // by ZZ_RT_DIR). Validated against the current runtime sources/config;
+    // any miss falls through to the per-key cache and source compile.
+    if let Some(path) = find_prebuilt_rt_a(opts, clang, target) {
+        if opts.verbose {
+            eprintln!("zz: prebuilt runtime archive {}", path.display());
+        }
+        return Ok(path);
+    }
     // PGO builds are non-reusable — skip the cache entirely.
     if opts.pgo != crate::PgoMode::None {
         return compile_rt_a(opts, clang, target, None);

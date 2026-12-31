@@ -473,3 +473,55 @@ fn full_pgo_flow_trains_and_optimizes() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "build_ok\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn prebuilt_runtime_archive_skips_runtime_compile() {
+    if support::native_unsupported() {
+        eprintln!("skip: native backend unsupported on this host");
+        return;
+    }
+    let lib_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("zz_codegen_runtime/src/runtime/lib");
+    let has_prebuilt = std::fs::read_dir(&lib_dir)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                (n == "libzz_rt.a" || n == "libzz_rt.lib")
+                    && lib_dir.join(format!("{n}.manifest")).is_file()
+            })
+        })
+        .unwrap_or(false);
+    if !has_prebuilt {
+        eprintln!(
+            "SKIP: no prebuilt libzz_rt archive (run `cargo run -p zz_stdlib_native --release`)"
+        );
+        return;
+    }
+    let dir = temp_project();
+    let home = dir.join("zz-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = Command::new(zz())
+        .args(["build", "--release", "--verbose", "hello.zz"])
+        .current_dir(&dir)
+        .env("ZZ_HOME", &home)
+        .env("ZZ_BUILD_CACHE", "0")
+        .env("ZZ_RT_DIR", &lib_dir)
+        .output()
+        .expect("exec zz");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "prebuilt build failed:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("prebuilt runtime archive"),
+        "expected tier-1 prebuilt line in verbose output:\n{stderr}"
+    );
+    let bin = support::exe_in(&dir, "hello");
+    let run = Command::new(&bin).output().expect("run built binary");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "build_ok\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
