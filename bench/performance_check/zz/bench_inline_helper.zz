@@ -1,0 +1,27 @@
+// Phase 1 baseline: inlining of a pure helper with a loop-carried arg.
+//
+// Exercises F2: `triple(i)` is called with a non-literal, loop-carried
+// argument. The current inliner does NOT inline it, so each iteration pays
+// a full zz_value call frame. The `sum` input defeats constant folding.
+//
+// After Phase 4 widens inlining, the call disappears (inlined into the
+// body) while the VM still pays the call-frame overhead.
+
+import std.time
+
+func triple(x: int) -> int {
+    return x * 3
+}
+
+func main() {
+    sum := 0
+    n := 10000000
+    t0 := time.now_ms()
+    for i in 0..n {
+        sum = sum + triple(sum % 100 + i)
+    }
+    t1 := time.now_ms()
+    println("sum: " + str(sum))
+    println("inline_helper_ms: " + str(t1 - t0))
+    println("bench_inline_helper_ok")
+}

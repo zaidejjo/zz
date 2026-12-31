@@ -14,6 +14,9 @@ use zz_frontend::ast::{Expr, ImportItem, Pattern, Stmt};
 
 use zz_codegen_types::{demangle, mangle};
 
+/// Max params for cross-function inlining at the codegen level.
+pub(crate) const MAX_INLINE_PARAMS: usize = 8;
+
 /// Extract the creation counter from a C identifier for scope tracking.
 /// Plain locals are `vN`; owner-cell derefs are `(*_cellN)`; green frame
 /// cells are `(*_gcellN)` (same counter discipline — the `_gcellN`
@@ -195,12 +198,14 @@ pub struct NameCtx {
     /// free `scalar_operand_type` classifier recognizes specialized calls
     /// (and their nested arithmetic) without a signature change. Never
     /// cleared by push/pop_scope: it is program-global.
-    /// zz var name → (C return type, arity, is_generic) for scalar-specialized
-    /// functions (`zz_fn_f_u` variants taking/returning raw C scalars).
-    /// `is_generic` is true for monomorphized generic calls (which need the
-    /// `_T_<types>` C suffix) and false for plain scalar functions
-    /// (which use the plain `zz_fn_<name>` C symbol).
-    pub(crate) scalar_fn_sigs: HashMap<String, (&'static str, usize, bool)>,
+    /// zz var name → (C return type, arity, is_generic, scalar_mask) for
+    /// scalar-specialized functions (`zz_fn_f_u` variants taking/returning
+    /// raw C scalars). `scalar_mask[i]` is true when param `i` is scalar
+    /// (raw C type), false when refcounted (`zz_value*`). `is_generic` is
+    /// true for monomorphized generic calls (which need the `_T_<types>`
+    /// C suffix) and false for plain scalar functions (which use the plain
+    /// `zz_fn_<name>` C symbol).
+    pub(crate) scalar_fn_sigs: HashMap<String, (&'static str, usize, bool, Vec<bool>)>,
     /// Maps flat struct loop var names to (array C id, index var name) for
     /// SROA: `p.x` in `for p in pts { sum += p.x }` rewrites to
     /// `({pts})[_idx].x` directly, eliminating the per-iteration struct copy.
@@ -759,6 +764,18 @@ impl NameCtx {
     }
 }
 
+/// One active pointer-arithmetic binding for a flat array read loop.
+/// `arr[i]` inside the loop emits `*ptr_name` instead of `({arr_cid})[i]`.
+/// Bindings are stacked so nested loops shadow outer ones correctly.
+#[derive(Clone, Debug)]
+pub(crate) struct FlatReadPtr {
+    pub arr_cid: String,
+    pub ptr_name: String,
+    pub idx_name: String,
+    #[allow(dead_code)]
+    pub elem_ctype: String,
+}
+
 /// The lowering context.
 pub struct Lowerer {
     pub(crate) reachable_funcs: std::collections::HashSet<String>,
@@ -804,6 +821,20 @@ pub struct Lowerer {
     /// native calls (e.g. str_cast_arena) inside loops. Forced to `None`
     /// inside green closures (stack arenas cannot survive a suspend).
     pub(crate) current_loop_arena: std::cell::RefCell<Option<String>>,
+    /// Active flat-array read pointer bindings for the current loop body.
+    /// Each entry maps `(arr_cid, idx_name)` to a C pointer name. A binding
+    /// is pushed before emitting a `for i in 0..len(arr) { arr[i] }` body
+    /// and popped after, so nested loops and post-loop code never see a
+    /// stale pointer.
+    pub(crate) flat_read_ptrs: std::cell::RefCell<Vec<FlatReadPtr>>,
+    /// Loop induction variables known to start at 0 (from `x := 0` /
+    /// `x = 0` before the loop). Used by `Expr::While` pointer-arithmetic
+    // emission to initialize `T *ptr = arr + 0` safely. Cleared at loop
+    /// boundaries so stale entries never leak into unrelated loops.
+    pub(crate) zero_init_loop_vars: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Flag set when a `while` read-pointer binding was pushed, so the
+    /// binding can be popped after the loop body is emitted.
+    pub(crate) while_read_ptr_pop: std::cell::Cell<bool>,
     /// Nesting depth of the loop currently being lowered. Hoisting
     /// optimizations (closure hoisting, string-accumulator hoisting) only
     /// fire at depth 1 so code accumulated in a nested loop body never
@@ -879,11 +910,13 @@ pub struct Lowerer {
     /// Module head aliases: `f` → `std.fs` from `import std.fs as f`, so
     /// `f.read_to_string(...)` lowers canonically.
     pub(crate) import_ns_aliases: std::collections::HashMap<String, String>,
-    /// Scalar-specialized user functions: ZZ names whose params and return
-    /// are all plain scalars (`int`/`float`/`bool`, no defaults/generics,
-    /// no captured params). Each gets an unboxed `zz_fn_<m>_u` C variant
-    /// taking/returning raw C scalars alongside the boxed entry point;
-    /// scalar-provable call sites route to it. Computed once in `new`.
+    /// Scalar-specialized user functions: ZZ names whose return is a plain
+    /// scalar (`int`/`float`/`bool`, no defaults/generics, no captured
+    /// params). Each gets an unboxed `zz_fn_<m>_u` C variant. Scalar params
+    /// are passed as raw C scalars; refcounted params pass as `zz_value*`.
+    /// `scalar_mask[i]` is true when param `i` is scalar (raw), false when
+    /// refcounted (`zz_value*`). Scalar-provable call sites route to `_u`.
+    /// Computed once in `new`.
     pub specialized: std::collections::HashSet<String>,
     /// Expected C return type while lowering a `_u` body (`None` in boxed
     /// functions). `Return` and tail-value emitters consult it to emit raw
@@ -905,9 +938,10 @@ pub struct Lowerer {
     /// once in `new`. Used to emit `static zz_value zz_state_<mangled>;`
     /// declarations and top-level initialization.
     pub(crate) state_list: Vec<(String, String)>,
-    /// Scalar-specialized callees as (name, C ret, arity), computed once
-    /// (was: refiltered from `specialized` per emitted function).
-    pub(crate) scalar_fn_list: Vec<(String, &'static str, usize)>,
+    /// Scalar-specialized callees as (name, C ret, arity, scalar_mask),
+    /// computed once (was: refiltered from `specialized` per emitted
+    /// function). `scalar_mask[i]` is true when param `i` is scalar.
+    pub(crate) scalar_fn_list: Vec<(String, &'static str, usize, Vec<bool>)>,
     /// Generic functions that need monomorphization for concrete scalar
     /// type arguments: (ZZ function name, concrete ZZ type args).
     /// Collected during `emit_call` when a generic function is called with
@@ -1035,6 +1069,9 @@ impl Lowerer {
             closure_seq: std::cell::Cell::new(0),
             void_context: std::cell::RefCell::new(false),
             current_loop_arena: std::cell::RefCell::new(None),
+            flat_read_ptrs: std::cell::RefCell::new(Vec::new()),
+            zero_init_loop_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
+            while_read_ptr_pop: std::cell::Cell::new(false),
             stmt_direct: std::cell::Cell::new(false),
             flat_comp_ok: std::cell::Cell::new(false),
             green: std::cell::RefCell::new(None),
@@ -1087,14 +1124,20 @@ impl Lowerer {
         lowerer
     }
 
-    /// (name, C ret, arity) for every specialized function. Pure function
-    /// of `specialized` + checker sigs; hoisted out of per-function seeding.
-    fn compute_scalar_fn_list(&self) -> Vec<(String, &'static str, usize)> {
+    /// (name, C ret, arity, scalar_mask) for every specialized function.
+    /// Pure function of `specialized` + checker sigs; hoisted out of
+    /// per-function seeding. `scalar_mask[i]` is true when param `i` is
+    /// scalar (raw C type), false when refcounted (`zz_value*`).
+    fn compute_scalar_fn_list(&self) -> Vec<(String, &'static str, usize, Vec<bool>)> {
         let mut out = Vec::new();
         for fname in &self.specialized {
             if let Some(sig) = self.tp.funcs.get(fname) {
                 if let Some(ret) = Self::scalar_ctype(&sig.ret) {
-                    out.push((fname.clone(), ret, sig.params.len()));
+                    let mut scalar_mask = Vec::with_capacity(sig.params.len());
+                    for (_, t) in &sig.params {
+                        scalar_mask.push(Self::scalar_ctype(t).is_some());
+                    }
+                    out.push((fname.clone(), ret, sig.params.len(), scalar_mask));
                 }
             }
         }
@@ -1584,10 +1627,11 @@ impl Lowerer {
     }
 
     /// Compute the scalar-specialized set: reachable user functions whose
-    /// params and return are all plain scalars, with no defaults/generics,
-    /// non-extern, non-method, and no params captured by nested closures
-    /// (captured params live in heap cells — the `_u` fast path needs
-    /// plain scalar locals).
+    /// return is a plain scalar (`int`/`float`/`bool`, no defaults/generics,
+    /// non-extern, non-method, no params captured by nested closures).
+    /// Scalar params are passed raw; refcounted params pass as `zz_value*`.
+    /// Captured params live in heap cells — the `_u` fast path needs plain
+    /// scalar locals.
     fn compute_specialized(&self) -> HashSet<String> {
         let mut out = HashSet::new();
         // Sort for deterministic behavior across runs/platforms.
@@ -1612,19 +1656,14 @@ impl Lowerer {
             if self.is_impl_method(fname) {
                 continue;
             }
-            let mut ctypes = Vec::with_capacity(sig.params.len());
-            let mut ok = true;
-            for (_, t) in &sig.params {
-                match Self::scalar_ctype(t) {
-                    Some(c) => ctypes.push(c),
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if !ok || Self::scalar_ctype(&sig.ret).is_none() {
+            // Return must be scalar; params may be mixed (scalar → raw,
+            // refcounted → zz_value*). Build the per-param scalar mask.
+            if Self::scalar_ctype(&sig.ret).is_none() {
                 continue;
+            }
+            let mut scalar_mask: Vec<bool> = Vec::with_capacity(sig.params.len());
+            for (_, t) in &sig.params {
+                scalar_mask.push(Self::scalar_ctype(t).is_some());
             }
             // Captured params would need heap cells: boxed path only.
             // (The set may also name the function itself on recursion or
@@ -1649,10 +1688,10 @@ impl Lowerer {
     /// `scalar_operand_type` recognizes specialized calls anywhere
     /// (function bodies, top-level code, closures).
     pub(crate) fn seed_scalar_fns(&self, names: &mut NameCtx) {
-        for (fname, ret, arity) in &self.scalar_fn_list {
+        for (fname, ret, arity, mask) in &self.scalar_fn_list {
             names
                 .scalar_fn_sigs
-                .insert(fname.clone(), (*ret, *arity, false));
+                .insert(fname.clone(), (*ret, *arity, false, mask.clone()));
         }
     }
 
@@ -2896,6 +2935,41 @@ impl Lowerer {
         emitted
     }
 
+    /// Push a flat-array read pointer binding for the current loop body.
+    /// `arr[idx_name]` inside the loop emits `*ptr_name` instead of an
+    /// indexed read. The binding is popped with [`pop_flat_read_ptr`].
+    pub(crate) fn push_flat_read_ptr(
+        &self,
+        arr_cid: &str,
+        ptr_name: &str,
+        idx_name: &str,
+        elem_ctype: &str,
+    ) {
+        self.flat_read_ptrs.borrow_mut().push(FlatReadPtr {
+            arr_cid: arr_cid.to_string(),
+            ptr_name: ptr_name.to_string(),
+            idx_name: idx_name.to_string(),
+            elem_ctype: elem_ctype.to_string(),
+        });
+    }
+
+    /// Pop the most recently pushed flat-array read pointer binding.
+    pub(crate) fn pop_flat_read_ptr(&self) {
+        self.flat_read_ptrs.borrow_mut().pop();
+    }
+
+    /// Returns the pointer name for `arr[idx_name]` if an active read-pointer
+    /// binding matches `(arr_cid, idx_name)`, otherwise `None`. Innermost
+    /// binding wins for nested loops.
+    pub(crate) fn flat_read_ptr_for(&self, arr_cid: &str, idx_name: &str) -> Option<String> {
+        self.flat_read_ptrs
+            .borrow()
+            .iter()
+            .rev()
+            .find(|b| b.arr_cid == arr_cid && b.idx_name == idx_name)
+            .map(|b| b.ptr_name.clone())
+    }
+
     /// True when `e` is statically non-negative: a non-negative literal, a
     /// name tracked in [`NameCtx::nonneg`], or a sum/product/rem of
     /// non-negative operands (C's `%` keeps the left operand's sign).
@@ -3836,7 +3910,7 @@ fn raw_call_ctype(emitted: &str, names: &NameCtx) -> Option<&'static str> {
     if start > 0 && !emitted[..start].chars().all(|c| c == '(') {
         return None;
     }
-    for (name, (ret, _arity, is_generic)) in names.scalar_fn_sigs.iter() {
+    for (name, (ret, _arity, is_generic, _mask)) in names.scalar_fn_sigs.iter() {
         let mangled = mangle(name);
         let hit = if *is_generic {
             callee.starts_with(&format!("{mangled}_T_"))
@@ -4048,7 +4122,7 @@ pub(crate) fn scalar_operand_type(e: &Expr, names: &NameCtx) -> Option<&'static 
             };
             let name = callee_name.as_str();
             if names.lookup(name).is_none() {
-                if let Some(&(ret, arity, _)) = names.scalar_fn_sigs.get(name) {
+                if let Some(&(ret, arity, _, _)) = names.scalar_fn_sigs.get(name) {
                     if arity == args.len() {
                         return Some(ret);
                     }
@@ -4392,7 +4466,8 @@ pub(crate) fn raw_scalar_text(
                 Expr::Path { parts, .. } => parts.join("."),
                 _ => return None,
             };
-            let &(ret_str, arity, is_generic) = names.scalar_fn_sigs.get(callee_name.as_str())?;
+            let &(ret_str, arity, is_generic, _) =
+                names.scalar_fn_sigs.get(callee_name.as_str())?;
             if names.lookup(callee_name.as_str()).is_some() || args.len() != arity {
                 return None;
             }

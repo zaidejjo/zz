@@ -33,7 +33,7 @@ pub enum OptLevel {
 
 /// Max expression nodes in a candidate body (and max params). Keeps
 /// inlining from bloating large straight-line expressions.
-const INLINE_THRESHOLD: usize = 16;
+const INLINE_THRESHOLD: usize = 32;
 
 /// Pre-computed info about an inlineable function.
 #[derive(Clone)]
@@ -87,16 +87,23 @@ fn compute_inlineable(tp: &TypedProgram, reach: &ReachableSet) -> HashMap<String
         };
         if params.len() > INLINE_THRESHOLD
             || params.iter().any(|p| p.default.is_some())
-            || body.stmts.len() != 1
+            || body.stmts.is_empty()
         {
             continue;
         }
-        let Some(ret) = (match &body.stmts[0] {
-            Stmt::Return { value: Some(v), .. } => Some(v),
-            _ => None,
-        }) else {
+        // The last statement must be `return <expr>`; all preceding
+        // statements must be pure (decl/assign of pure expressions, no
+        // calls with side effects, no control flow).
+        let Some(Stmt::Return {
+            value: Some(ret), ..
+        }) = body.stmts.last()
+        else {
             continue;
         };
+        let preceding_pure = body.stmts[..body.stmts.len() - 1].iter().all(is_pure_stmt);
+        if !preceding_pure {
+            continue;
+        }
         if !is_straight_line(ret) {
             continue;
         }
@@ -210,6 +217,93 @@ fn is_straight_line(e: &Expr) -> bool {
                 | Expr::Continue { .. }
         )
     })
+}
+
+/// True when an expression tree contains any `Expr::Call` (conservative:
+/// any call might have side effects).
+fn expr_has_call(e: &Expr) -> bool {
+    match e {
+        Expr::Call { .. } => true,
+        Expr::Block(b) => block_has_call(b),
+        Expr::If {
+            cond, then, els, ..
+        } => {
+            expr_has_call(cond)
+                || block_has_call(then)
+                || els.as_ref().is_some_and(|e| expr_has_call(e))
+        }
+        Expr::While { cond, body, .. } => expr_has_call(cond) || block_has_call(body),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_has_call(scrutinee)
+                || arms
+                    .iter()
+                    .any(|a| a.guard.as_ref().is_some_and(expr_has_call) || expr_has_call(&a.body))
+        }
+        Expr::IfLet {
+            value, then, els, ..
+        } => {
+            expr_has_call(value)
+                || block_has_call(then)
+                || els.as_ref().is_some_and(|e| expr_has_call(e))
+        }
+        Expr::Try { expr, .. } => expr_has_call(expr),
+        Expr::ListComp {
+            body, iter, filter, ..
+        } => {
+            expr_has_call(body)
+                || expr_has_call(iter)
+                || filter.as_ref().is_some_and(|f| expr_has_call(f))
+        }
+        Expr::Paren { expr, .. } => expr_has_call(expr),
+        Expr::Unary { expr, .. } => expr_has_call(expr),
+        Expr::Binary { left, right, .. } => expr_has_call(left) || expr_has_call(right),
+        Expr::Field { obj, .. } => expr_has_call(obj),
+        Expr::Index { obj, index, .. } => expr_has_call(obj) || expr_has_call(index),
+        Expr::Range { start, end, .. } => expr_has_call(start) || expr_has_call(end),
+        Expr::Slice {
+            obj, start, end, ..
+        } => {
+            expr_has_call(obj)
+                || start.as_ref().is_some_and(|s| expr_has_call(s))
+                || end.as_ref().is_some_and(|e| expr_has_call(e))
+        }
+        Expr::Tuple { items, .. } => items.iter().any(expr_has_call),
+        Expr::StructInit { fields, .. } => fields.iter().any(|(_, v)| expr_has_call(v)),
+        Expr::Variant { arg, .. } => arg.as_ref().is_some_and(|a| expr_has_call(a)),
+        Expr::Fmt { parts, .. } => parts.iter().any(|p| match p {
+            zz_frontend::ast::FmtPart::Expr(inner, _) => expr_has_call(inner),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// True when a block contains any call.
+fn block_has_call(b: &Block) -> bool {
+    b.stmts.iter().any(expr_has_call_stmt)
+}
+
+/// True when a statement contains any call.
+fn expr_has_call_stmt(s: &Stmt) -> bool {
+    match s {
+        Stmt::Decl { value, .. } => expr_has_call(value),
+        Stmt::Expr(e) => expr_has_call(e),
+        Stmt::Return { value: Some(v), .. } => expr_has_call(v),
+        Stmt::Assign { value, .. } | Stmt::CompoundAssign { value, .. } => expr_has_call(value),
+        Stmt::Destructure { value, .. } => expr_has_call(value),
+        Stmt::Defer { expr, .. } => expr_has_call(expr),
+        Stmt::For { body, .. } => block_has_call(body),
+        Stmt::Atomic { body, .. } => block_has_call(body),
+        _ => false,
+    }
+}
+
+/// True when a statement is pure: decl/assign of a pure expression with
+/// no calls at all (conservative — no side effects possible).
+fn is_pure_stmt(s: &Stmt) -> bool {
+    !expr_has_call_stmt(s)
 }
 
 /// True when any call in `e` targets a name in `names`.
@@ -420,8 +514,9 @@ fn inline_expr(
         }
         let mut subst = HashMap::new();
         for (param, arg) in info.params.iter().zip(args.iter()) {
-            // Only literals (no reordering, no side effects, no coercion).
-            if resolutions.contains_key(&arg.node_id()) || !is_literal(arg) {
+            // Args must be pure (no calls, no side effects) so duplicating
+            // them at each use site preserves semantics.
+            if resolutions.contains_key(&arg.node_id()) || expr_has_call(arg) {
                 return;
             }
             subst.insert(param.clone(), arg.clone());
@@ -431,13 +526,6 @@ fn inline_expr(
         ret
     };
     *expr = replacement;
-}
-
-fn is_literal(e: &Expr) -> bool {
-    matches!(
-        e,
-        Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::Str { .. }
-    )
 }
 
 fn recurse_expr_for_inline(
@@ -1251,22 +1339,56 @@ mod tests {
             "func double(x: int) -> int { return x * 2 }\nfunc main() { n := 3\n println(double(n)) }",
         );
         optimize(&mut tp, &reach(&["double", "main"]), OptLevel::Inline);
-        // The callee call must still be present (argument is an ident, not a
-        // literal: inlining it would move the read after any body side effect).
+        // Ident args are pure and now get inlined: double(n) → n * 2.
         let has_call = tp.program.stmts.iter().any(|s| match s {
             Stmt::Func { name, body, .. } if name.join(".") == "main" => {
                 body.stmts.iter().any(|stmt| {
-                    let Stmt::Expr(Expr::Call { args, .. }) = stmt else {
+                    let Stmt::Expr(Expr::Call { callee, .. }) = stmt else {
                         return false;
                     };
-                    expr_any(&args[0], &mut |e| {
-                        matches!(e, Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "double"))
-                    })
+                    matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "double")
                 })
             }
             _ => false,
         });
-        assert!(has_call, "non-literal call should not be inlined");
+        assert!(!has_call, "ident arg should be inlined");
+    }
+
+    #[test]
+    fn call_argument_is_not_inlined() {
+        // An arg that contains a call must NOT be inlined. Use a helper
+        // whose call survives folding (variable arg, non-inlineable helper).
+        let mut tp = tp_from(
+            "func helper(x: int) -> int { if x > 0 { return 1 } else { return 2 } }\nfunc double(x: int) -> int { return x * 2 }\nfunc main() { n := 1\n println(double(helper(n))) }",
+        );
+        optimize(
+            &mut tp,
+            &reach(&["helper", "double", "main"]),
+            OptLevel::Inline,
+        );
+        // `double(helper(n))` must remain because `helper(n)` contains a call.
+        let has_double_call = tp.program.stmts.iter().any(|s| match s {
+            Stmt::Func { name, body, .. } if name.join(".") == "main" => {
+                body.stmts.iter().any(|stmt| {
+                    if let Stmt::Expr(e) = stmt {
+                        expr_any(e, &mut |e| {
+                            matches!(
+                                e,
+                                Expr::Call { callee, .. }
+                                    if matches!(
+                                        callee.as_ref(),
+                                        Expr::Ident { name, .. } if name == "double"
+                                    )
+                            )
+                        })
+                    } else {
+                        false
+                    }
+                })
+            }
+            _ => false,
+        });
+        assert!(has_double_call, "call arg should not be inlined");
     }
 
     #[test]

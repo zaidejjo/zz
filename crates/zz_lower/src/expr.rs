@@ -1914,7 +1914,89 @@ impl Lowerer {
                     self.loop_arenas.borrow_mut().push(name.clone());
                     *self.current_loop_arena.borrow_mut() = Some(name.clone());
                 }
-                out.push_str("    while (1) {\n");
+                // Detect while -> for conversion: `while i < bound { ... i = i + 1 }`
+                // where i starts at 0. Converting to a for loop lets clang's loop
+                // vectorizer recognize the canonical induction-variable pattern.
+                let for_style: Option<(String, String, String)> = if !self.green_active() {
+                    if let Expr::Binary {
+                        op: BinOp::Lt,
+                        left,
+                        right,
+                        ..
+                    } = cond.as_ref()
+                    {
+                        if let Expr::Ident { name: idx_name, .. } = left.as_ref() {
+                            if self.zero_init_loop_vars.borrow().contains(idx_name)
+                                && !names.resolves_to_global(idx_name)
+                            {
+                                // Check body ends with idx = idx + 1 or idx += 1
+                                let last_is_incr = body.stmts.last().is_some_and(|stmt| {
+                                    match stmt {
+                                        Stmt::Assign { target, value, .. } => {
+                                            matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                                && matches!(value, Expr::Binary {
+                                                    op: BinOp::Add,
+                                                    left,
+                                                    right,
+                                                    ..
+                                                } if matches!(left.as_ref(), Expr::Ident { name, .. } if name == idx_name)
+                                                    && matches!(right.as_ref(), Expr::Int { value: 1, .. }))
+                                        }
+                                        Stmt::CompoundAssign { target, op, value, .. } => {
+                                            matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                                && matches!(op, BinOp::Add)
+                                                && matches!(value, Expr::Int { value: 1, .. })
+                                        }
+                                        _ => false,
+                                    }
+                                });
+                                if last_is_incr {
+                                    let mut scratch = String::new();
+                                    let mut limit = self.emit_expr(right, names, &mut scratch);
+                                    // Unbox `len(arr)` → `zz_int(N)` to raw `N` for the for-header
+                                    for prefix in ["zz_int(", "zz_float(", "zz_bool("] {
+                                        if let Some(inner) = limit
+                                            .strip_prefix(prefix)
+                                            .and_then(|s| s.strip_suffix(')'))
+                                        {
+                                            limit = inner.to_string();
+                                            break;
+                                        }
+                                    }
+                                    // Use the existing C id for the loop var so the body
+                                    // (which references that id) stays in sync with the
+                                    // for-loop header. `k := 0` already assigned `v13`;
+                                    // we must write `for (int64_t v13 = 0; ...)`, not
+                                    // `for (int64_t k = 0; ...)` with the body using `v13`.
+                                    let cid = names
+                                        .lookup(idx_name)
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| idx_name.clone());
+                                    Some((idx_name.clone(), cid, limit))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                // Capture the insertion point right before the loop header
+                let while_decl_at = out.len();
+                if let Some((_idx_name, ref cid, ref limit_text)) = &for_style {
+                    out.push_str(&format!(
+                        "    for (int64_t {cid} = 0; {cid} < {limit_text}; {cid}++) {{\n"
+                    ));
+                } else {
+                    out.push_str("    while (1) {\n");
+                }
                 // Cooperative safepoint at the loop top (mirrors the VM's
                 // `Op::Safepoint`): budget-guarded `zz_safepoint()` yields
                 // the OS thread on quantum expiry so sibling AOT task
@@ -1959,7 +2041,76 @@ impl Lowerer {
                             // `while i < len(arr) { arr[i] ... }` → arr[i] is
                             // provably in bounds because i < len(arr).
                             Self::record_array_len_for_loop_bound(right, names, &limit);
-                            (name.clone(), limit)
+                            // Pointer arithmetic for `while` loops:
+                            // `while i < len(arr) { ... arr[i] ... }` →
+                            // `T *restrict ptr = arr; while (...) { *ptr; ptr += 1 }`.
+                            // Only fires when the array is a flat scalar buffer,
+                            // the loop var starts at 0, is not written/shadowed,
+                            // and the body does not mutate or alias the array.
+                            if !self.green_active()
+                                && self.zero_init_loop_vars.borrow().contains(name)
+                                && !names.resolves_to_global(name)
+                            {
+                                if let Expr::Call { callee, args, .. } = right.as_ref() {
+                                    if let Expr::Ident {
+                                        name: callee_name, ..
+                                    } = callee.as_ref()
+                                    {
+                                        if callee_name == "len" && args.len() == 1 {
+                                            #[allow(clippy::collapsible_if)]
+                                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                                if let Some(ctype) = names.lookup_type(arr_name) {
+                                                    if ctype == "bool *"
+                                                        || ctype == "int64_t *"
+                                                        || ctype == "double *"
+                                                    {
+                                                        if !names.resolves_to_global(arr_name)
+                                                            && !super::stmt::block_mutates_or_aliases_ident(
+                                                                body,
+                                                                arr_name,
+                                                            )
+                                                        {
+                                                            let arr_cid = names
+                                                                .lookup(arr_name)
+                                                                .map(str::to_string)
+                                                                .unwrap_or_else(|| arr_name.clone());
+                                                            let elem_ctype =
+                                                                ctype
+                                                                    .strip_suffix(" *")
+                                                                    .unwrap_or(ctype)
+                                                                    .to_string();
+                                                            let ptr_name =
+                                                                names.fresh("_ptr");
+                                                            out.insert_str(
+                                                                while_decl_at,
+                                                                &format!(
+                                                                    "    {elem_ctype} *restrict {ptr_name} = {arr_cid};\n"
+                                                                ),
+                                                            );
+                                                            self.push_flat_read_ptr(
+                                                                &arr_cid,
+                                                                ptr_name.as_str(),
+                                                                name.as_str(),
+                                                                elem_ctype.as_str(),
+                                                            );
+                                                            // Pop the binding after
+                                                            // the loop body is emitted.
+                                                            self.while_read_ptr_pop.set(true);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let cid = names
+                                .lookup(name)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| name.clone());
+                            // `while i < len(arr)` also enables pointer-arithmetic
+                            // read optimization; `for_style` is set below.
+                            (cid.clone(), limit)
                         }
                         Expr::Binary {
                             op: zz_frontend::ast::BinOp::Mul,
@@ -1985,32 +2136,38 @@ impl Lowerer {
                 // While conditions: if the condition is already a raw C scalar
                 // (comparison, flat bool read), test it directly without
                 // zz_truthy()/zz_bool() wrapping. Fall back to boxed path
-                // otherwise.
-                match crate::context::raw_scalar_text(cond, &c, names) {
-                    Some((raw, "bool")) => {
-                        out.push_str(&format!("        if (!{raw}) break;\n"));
-                    }
-                    Some((raw, "double")) => {
-                        out.push_str(&format!(
-                            "        if (!zz_truthy(zz_float({raw}))) break;\n"
-                        ));
-                    }
-                    Some((raw, _)) => {
-                        out.push_str(&format!("        if (!zz_truthy(zz_int({raw}))) break;\n"));
-                    }
-                    None => {
-                        let c = box_scalar_operand(cond, names, &c);
-                        // Flat bool array reads emit a raw C bool — use it
-                        // directly instead of boxing through zz_truthy().
-                        // Simple identifiers (_idxv10, etc.) hold boxed
-                        // zz_value and need zz_truthy(). emit_expr wraps
-                        // call results in parens, so strip leading '('
-                        // before checking for zz_ prefix.
-                        let c_trim = c.trim_start_matches('(');
-                        if c_trim.starts_with("zz_") || crate::context::is_simple_ident(c_trim) {
-                            out.push_str(&format!("        if (!zz_truthy({c})) break;\n"));
-                        } else {
-                            out.push_str(&format!("        if (!{c}) break;\n"));
+                // otherwise. Skipped when converted to a for loop (condition
+                // is in the header).
+                if for_style.is_none() {
+                    match crate::context::raw_scalar_text(cond, &c, names) {
+                        Some((raw, "bool")) => {
+                            out.push_str(&format!("        if (!{raw}) break;\n"));
+                        }
+                        Some((raw, "double")) => {
+                            out.push_str(&format!(
+                                "        if (!zz_truthy(zz_float({raw}))) break;\n"
+                            ));
+                        }
+                        Some((raw, _)) => {
+                            out.push_str(&format!(
+                                "        if (!zz_truthy(zz_int({raw}))) break;\n"
+                            ));
+                        }
+                        None => {
+                            let c = box_scalar_operand(cond, names, &c);
+                            // Flat bool array reads emit a raw C bool — use it
+                            // directly instead of boxing through zz_truthy().
+                            // Simple identifiers (_idxv10, etc.) hold boxed
+                            // zz_value and need zz_truthy(). emit_expr wraps
+                            // call results in parens, so strip leading '('
+                            // before checking for zz_ prefix.
+                            let c_trim = c.trim_start_matches('(');
+                            if c_trim.starts_with("zz_") || crate::context::is_simple_ident(c_trim)
+                            {
+                                out.push_str(&format!("        if (!zz_truthy({c})) break;\n"));
+                            } else {
+                                out.push_str(&format!("        if (!{c}) break;\n"));
+                            }
                         }
                     }
                 }
@@ -2037,8 +2194,45 @@ impl Lowerer {
                 self.accumulated_names.borrow_mut().clear();
                 // Loop body is never a function tail.
                 names.current_loop_depth += 1;
-                for bstmt in &body.stmts {
+                // When converted to a for loop, the increment (i = i + 1)
+                // is in the header, so skip it in the body.
+                let body_stmts: Vec<&Stmt> = if let Some((ref idx_name, ..)) = &for_style {
+                    let stmts: Vec<&Stmt> = body.stmts.iter().collect();
+                    if let Some(last) = stmts.last() {
+                        let _is_incr = match last {
+                            Stmt::Assign { target, value, .. } => {
+                                matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                    && matches!(value, Expr::Binary { op: BinOp::Add, left, right, .. }
+                                        if matches!(left.as_ref(), Expr::Ident { name, .. } if name == idx_name)
+                                        && matches!(right.as_ref(), Expr::Int { value: 1, .. }))
+                            }
+                            Stmt::CompoundAssign {
+                                target, op, value, ..
+                            } => {
+                                matches!(target, Expr::Ident { name, .. } if name == idx_name)
+                                    && matches!(op, BinOp::Add)
+                                    && matches!(value, Expr::Int { value: 1, .. })
+                            }
+                            _ => false,
+                        };
+                        if _is_incr {
+                            stmts[..stmts.len() - 1].to_vec()
+                        } else {
+                            stmts
+                        }
+                    } else {
+                        stmts
+                    }
+                } else {
+                    body.stmts.iter().collect()
+                };
+                for bstmt in &body_stmts {
                     self.emit_stmt(bstmt, names, out, false);
+                }
+                // Advance the read pointer once per iteration so it stays
+                // in sync with the loop induction variable.
+                if let Some(last) = self.flat_read_ptrs.borrow().last() {
+                    out.push_str(&format!("        {} += 1;\n", last.ptr_name));
                 }
                 names.current_loop_depth -= 1;
                 self.loop_scope_depth.set(self.loop_scope_depth.get() - 1);
@@ -2066,11 +2260,18 @@ impl Lowerer {
                     }
                 }
                 out.push_str("    }\n");
+                // Pop the read-pointer binding pushed before the loop body.
+                if self.while_read_ptr_pop.replace(false) {
+                    self.pop_flat_read_ptr();
+                }
                 if arena_used {
                     if let Some((name, _)) = &loop_arena {
                         out.push_str(&format!("    zz_arena_destroy(&{name});\n"));
                     }
                 }
+                // Clear zero-init tracking so stale entries don't leak
+                // into unrelated loops after this while loop ends.
+                self.zero_init_loop_vars.borrow_mut().clear();
                 "zz_unit()".to_string()
             }
             Expr::If {
@@ -2243,6 +2444,19 @@ impl Lowerer {
                                 return raw;
                             }
                             return auto_box(&raw, Some(inner.as_str()));
+                        }
+                    }
+                }
+                // Pointer arithmetic fast path: if we're in a `for i in 0..len(arr)`
+                // loop with an active read-pointer binding for this (array, index)
+                // pair, emit `*ptr` instead of `arr[i]`. clang can vectorize pointer
+                // walks much better than indexed access with bounds checks.
+                if let Expr::Ident { name: idx_name, .. } = index.as_ref() {
+                    if let Expr::Ident { name: arr_name, .. } = obj.as_ref() {
+                        if let Some(arr_cid) = names.lookup(arr_name) {
+                            if let Some(ptr_name) = self.flat_read_ptr_for(arr_cid, idx_name) {
+                                return format!("*{}", ptr_name);
+                            }
                         }
                     }
                 }
@@ -6238,12 +6452,14 @@ impl Lowerer {
                         .strip_prefix("zz_clone(")
                         .and_then(|s| s.strip_suffix(')'))
                     {
-                        if !inner.is_empty()
-                            && inner
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && !inner.starts_with("zz_")
-                        {
+                        // Escape-analysis borrow: when the callee param is
+                        // proven read-only, strip the defensive clone and
+                        // pass the live expression directly. `zz_clone(x)`
+                        // only bumps the refcount; for readonly params the
+                        // callee never retains, so the bump is unnecessary.
+                        // Safe for any inner expression — the clone adds
+                        // refcount traffic only, no evaluation-order change.
+                        if !inner.is_empty() {
                             *item = inner.to_string();
                         }
                     }
@@ -6716,10 +6932,10 @@ impl Lowerer {
                 // fall through to the regular path defensively).
             }
             // Unboxed fast path: scalar-specialized callee, receiver-free,
-            // all args raw-provable. Emits `(ctype)cf_u(raw, ...)` with a
-            // cast marker so downstream classifiers (binary folds, return
-            // unboxing, tail temps) treat the result as a raw scalar.
-            // Anything else keeps the boxed convention below.
+            // scalar args raw-provable (refcounted params pass as zz_value).
+            // Emits `(ctype)cf_u(raw, ...)` with a cast marker so downstream
+            // classifiers treat the result as a raw scalar. Anything else
+            // keeps the boxed convention below.
             // Skip stdlib functions — their scalar variants (_u) are not
             // available in user programs and would be undefined symbols.
             let is_stdlib = is_stdlib_cname(&cname_for_native);
@@ -6732,18 +6948,34 @@ impl Lowerer {
                         .map(|sig| sig.params.len())
                         .unwrap_or(usize::MAX);
                     if ordered_args.len() == arity {
+                        // Per-param scalar mask: true = param is scalar (raw),
+                        // false = param is refcounted (pass as zz_value).
+                        let mask = names
+                            .scalar_fn_sigs
+                            .get(&cname_for_native)
+                            .map(|(_, _, _, m)| m.as_slice())
+                            .unwrap_or(&[]);
                         let mut raws: Vec<String> = Vec::with_capacity(ordered_args.len());
-                        let mut all_raw = true;
-                        for (a, emitted) in ordered_args.iter().zip(arg_items.iter()) {
-                            match crate::context::raw_scalar_text(a, emitted, names) {
-                                Some((raw, _)) => raws.push(raw),
-                                None => {
-                                    all_raw = false;
-                                    break;
+                        let mut all_ok = true;
+                        for (i, (a, emitted)) in
+                            ordered_args.iter().zip(arg_items.iter()).enumerate()
+                        {
+                            let is_scalar_param = mask.get(i).copied().unwrap_or(false);
+                            if is_scalar_param {
+                                // Scalar param: arg must be raw-provable.
+                                match crate::context::raw_scalar_text(a, emitted, names) {
+                                    Some((raw, _)) => raws.push(raw),
+                                    None => {
+                                        all_ok = false;
+                                        break;
+                                    }
                                 }
+                            } else {
+                                // Refcounted param: pass the boxed zz_value through.
+                                raws.push(emitted.clone());
                             }
                         }
-                        if all_raw {
+                        if all_ok {
                             let args_s = raws.join(", ");
                             let call = if raws.is_empty() {
                                 format!("{cf}_u()")
@@ -6880,9 +7112,15 @@ impl Lowerer {
                                 self.monomorphizations_needed
                                     .borrow_mut()
                                     .insert((cname_for_key.clone(), concrete_tys));
-                                names
-                                    .scalar_fn_sigs
-                                    .insert(cname_for_key, (ret_c, ordered_args.len(), true));
+                                names.scalar_fn_sigs.insert(
+                                    cname_for_key,
+                                    (
+                                        ret_c,
+                                        ordered_args.len(),
+                                        true,
+                                        vec![true; ordered_args.len()],
+                                    ),
+                                );
                                 let mcf = mono_name;
                                 let call = if raws.is_empty() {
                                     format!("{mcf}()")
@@ -6914,11 +7152,11 @@ impl Lowerer {
                 return format!("{cf}(NULL, 0)");
             }
             // Escape-analysis borrow (#383): arguments to proven read-only
-            // parameters pass the live local instead of a retained share.
+            // parameters pass the live expression instead of a retained
+            // share. `zz_clone(x)` only bumps the refcount; for readonly
+            // params the callee never retains, so the bump is unnecessary.
             // Same shape guard as the read-only-native fast path above:
-            // only exact `zz_clone(barecid)` locals (which outlive the
-            // synchronous call); complex temporaries keep owned form.
-            // Skipped under green (suspend/resume) and for method calls,
+            // skipped under green (suspend/resume) and for method calls,
             // and requires 1:1 arg alignment as a structural backstop.
             // Non-DB params have no cleanup attribute (caller-managed), so
             // borrowing is safe — the callee never releases them.
@@ -6935,12 +7173,14 @@ impl Lowerer {
                         .strip_prefix("zz_clone(")
                         .and_then(|s| s.strip_suffix(')'))
                     {
-                        if !inner.is_empty()
-                            && inner
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && !inner.starts_with("zz_")
-                        {
+                        // Escape-analysis borrow: when the callee param is
+                        // proven read-only, strip the defensive clone and
+                        // pass the live expression directly. `zz_clone(x)`
+                        // only bumps the refcount; for readonly params the
+                        // callee never retains, so the bump is unnecessary.
+                        // Safe for any inner expression — the clone adds
+                        // refcount traffic only, no evaluation-order change.
+                        if !inner.is_empty() {
                             *item = inner.to_string();
                         }
                     }
@@ -7100,8 +7340,8 @@ impl Lowerer {
         }
         // Find the function body (find_body matches dotted names).
         let (params, body) = self.find_body(&name)?;
-        // ≤ 3 params, arity must match.
-        if params.len() > 3 || params.len() != args.len() {
+        // ≤ MAX_INLINE_PARAMS params, arity must match.
+        if params.len() > super::context::MAX_INLINE_PARAMS || params.len() != args.len() {
             return None;
         }
         let stmts = &body.stmts;

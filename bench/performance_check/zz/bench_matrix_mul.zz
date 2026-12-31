@@ -18,7 +18,6 @@ func matmul(n: int) -> int {
     a := [0 for _ in range(n * n)]
     b := [0 for _ in range(n * n)]
     c := [0 for _ in range(n * n)]
-
     i := 0
     while i < n {
         j := 0
@@ -29,7 +28,6 @@ func matmul(n: int) -> int {
         }
         i = i + 1
     }
-
     i = 0
     while i < n {
         j := 0
@@ -45,7 +43,6 @@ func matmul(n: int) -> int {
         }
         i = i + 1
     }
-
     total := 0
     i = 0
     while i < n {
@@ -61,11 +58,10 @@ func matmul(n: int) -> int {
 
 func main() {
     n := 200
-    t0 := time.now_ms()
+    t0 := time.now_micros()
     result := matmul(n)
-    t1 := time.now_ms()
-
+    t1 := time.now_micros()
     println("result: " + str(result))
-    println("matmul_ms: " + str(t1 - t0))
+    println("matmul_us: " + str(t1 - t0))
     println("bench_matrix_mul_ok")
 }

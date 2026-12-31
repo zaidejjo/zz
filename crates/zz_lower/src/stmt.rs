@@ -7,6 +7,7 @@ use zz_frontend::ast::{Block, Expr, FmtPart, Pattern, Stmt, Ty, TyKind};
 use zz_frontend::visitor::{AstVisitor, VisitControl};
 
 use super::*;
+use crate::expr::mentions_ident;
 
 impl Lowerer {
     /// Lower a `return` value for the current function. Boxed-return
@@ -322,6 +323,16 @@ impl Lowerer {
             Stmt::Decl {
                 ty, name, value, ..
             } => {
+                // Track zero-initialized loop induction variables for
+                // while-loop pointer-arithmetic emission: `k := 0` before
+                // `while k < len(arr)` means `k` starts at 0, so
+                // `T *ptr = arr;` is safe. Entries are cleared at the end
+                // of each loop to avoid stale entries leaking across loops.
+                if matches!(value, Expr::Int { value: 0, .. }) {
+                    self.zero_init_loop_vars
+                        .borrow_mut()
+                        .insert(name.name.clone());
+                }
                 // Look up the type of the initializer expression.
                 // `ty_at` may return `None` for compound expressions
                 // (BinOp) that the checker doesn't type directly; fall
@@ -2992,6 +3003,26 @@ impl Lowerer {
                 // Literal bounds are scalar too — they lower to unboxed
                 // int64_t/float C values with no zz_value wrapping.
                 Expr::Int { .. } | Expr::Float { .. } => true,
+                // `len(arr)` where `arr` is a flat scalar array folds to the
+                // raw length counter (`zz_int({arr}_len)`), so it unboxes to
+                // a plain int64_t. Enables the unboxed loop path for
+                // `for i in 0..len(arr)`.
+                Expr::Call { callee, args, .. } => {
+                    let is_len = matches!(
+                        callee.as_ref(),
+                        Expr::Ident { name, .. } if name == "len"
+                    );
+                    is_len
+                        && args.len() == 1
+                        && match &args[0] {
+                            Expr::Ident { name: arr_name, .. } => {
+                                names.lookup_type(arr_name).is_some_and(|t| {
+                                    t == "int64_t *" || t == "double *" || t == "bool *"
+                                })
+                            }
+                            _ => false,
+                        }
+                }
                 _ => false,
             };
 
@@ -3073,6 +3104,67 @@ impl Lowerer {
             // below; otherwise a direct write must not drive the C counter.
             let loop_var_written = !names.capture_set.contains(v) && block_assigns_ident(body, v);
 
+            // Pointer arithmetic optimization for flat array READS:
+            // `for i in 0..len(arr) { ... arr[i] ... }` → `T *ptr = arr;
+            // for (...) { *ptr; ptr += 1 }`. Lets clang vectorize reads
+            // with SIMD. Only fires when the array is a flat scalar buffer,
+            // the loop var is not written or shadowed in the body, and the
+            // body does not mutate or alias the array.
+            let read_ptr: Option<(String, String, String, String)> = if !green
+                && !loop_var_written
+                && !block_declares_ident(body, v)
+                && !names.resolves_to_global(v)
+            {
+                if let Expr::Call { callee, args, .. } = &end_expr {
+                    if let Expr::Ident {
+                        name: callee_name, ..
+                    } = callee.as_ref()
+                    {
+                        if callee_name == "len" && args.len() == 1 {
+                            if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                if let Some(ctype) = names.lookup_type(arr_name) {
+                                    if ctype == "bool *"
+                                        || ctype == "int64_t *"
+                                        || ctype == "double *"
+                                    {
+                                        if !names.resolves_to_global(arr_name)
+                                            && !block_mutates_or_aliases_ident(body, arr_name)
+                                        {
+                                            let arr_cid = names
+                                                .lookup(arr_name)
+                                                .map(str::to_string)
+                                                .unwrap_or_else(|| arr_name.clone());
+                                            let elem_ctype = ctype
+                                                .strip_suffix(" *")
+                                                .unwrap_or(ctype)
+                                                .to_string();
+                                            let ptr_name = names.fresh("_ptr");
+                                            Some((arr_cid, ptr_name, elem_ctype, v.clone()))
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             // Captured upper bound of a scalar-terminated loop, recorded into
             // the body scope for bounds-check elimination (see
             // `set_loop_bound`). Stays `None` for boxed/non-scalar ends.
@@ -3127,6 +3219,24 @@ impl Lowerer {
                 };
                 if !green && !loop_var_written {
                     for_loop_bound = Some(ev_unboxed.clone());
+                    // Record array length for bounds-check elimination:
+                    // `for i in 0..len(arr)` means `arr[i]` is provably in
+                    // bounds because `i < len(arr)`. Record the loop end as
+                    // the static bound so `zz_flat_index` can be elided.
+                    if let Expr::Call { callee, args, .. } = &end_expr {
+                        if let Expr::Ident {
+                            name: callee_name, ..
+                        } = callee.as_ref()
+                        {
+                            if callee_name == "len" && args.len() == 1 {
+                                if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                    names
+                                        .array_len_exprs
+                                        .insert(arr_name.clone(), ev_unboxed.clone());
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // For start, similar logic: scalar-typed starts are already
@@ -3243,13 +3353,24 @@ impl Lowerer {
                     // the increment never touches `ptr`.
                     format!("for ({ind} = {sv_unboxed}; {ind} < {end_ref}; {ind}++) {{\n")
                 } else {
+                    let ptr_incr = if let Some((
+                        ref _arr_cid,
+                        ref _ptr_name,
+                        ref _elem_ctype,
+                        ref _idx_name,
+                    )) = read_ptr
+                    {
+                        format!(", {} += 1", _ptr_name)
+                    } else {
+                        String::new()
+                    };
                     if let Some((ref _arr_cid, ref _elem_ctype)) = ptr_store {
                         format!(
                             "for (int64_t {ind} = {sv_unboxed}; {ind} < {ev_unboxed}; {ind}++, ptr += 1) {{\n"
                         )
                     } else {
                         format!(
-                            "for (int64_t {ind} = {sv_unboxed}; {ind} < {ev_unboxed}; {ind}++) {{\n"
+                            "for (int64_t {ind} = {sv_unboxed}; {ind} < {ev_unboxed}; {ind}++{ptr_incr}) {{\n"
                         )
                     }
                 };
@@ -3257,9 +3378,16 @@ impl Lowerer {
                 // body scope opens (below), so it retires with the loop and
                 // outer bounds survive nested loops.
                 // Pointer setup for flat array store optimization:
-                // `T *ptr = arr;` before the loop lets clang vectorize stores.
+                // `T *restrict ptr = arr;` before the loop lets clang vectorize stores.
                 if let Some((ref arr_cid, ref elem_ctype)) = ptr_store {
-                    out.push_str(&format!("    {elem_ctype} *ptr = {arr_cid};\n"));
+                    out.push_str(&format!("    {elem_ctype} *restrict ptr = {arr_cid};\n"));
+                }
+                // Pointer setup for flat array READ optimization:
+                // `T *restrict ptr = arr;` before the loop lets clang vectorize reads.
+                if let Some((ref arr_cid, ref ptr_name, ref elem_ctype, ref _idx_name)) = read_ptr {
+                    out.push_str(&format!(
+                        "    {elem_ctype} *restrict {ptr_name} = {arr_cid};\n"
+                    ));
                 }
                 // Pre-reserve capacity for counted flat push loops:
                 // `for i in 0..N { arr.push(i) }` grows `arr` to capacity N
@@ -3351,6 +3479,11 @@ impl Lowerer {
                     }
                 }
                 out.push_str(&s);
+                // Activate the read-pointer binding for the loop body so
+                // `arr[i]` lowers to `*ptr` instead of an indexed read.
+                if let Some((ref arr_cid, ref ptr_name, ref elem_ctype, ref idx_name)) = read_ptr {
+                    self.push_flat_read_ptr(arr_cid, ptr_name, idx_name, elem_ctype);
+                }
                 // Per-iteration copy of the induction variable: the body sees
                 // a fresh binding, so its writes cannot rewind or stall the
                 // loop (matches the VM, and the boxed path below).
@@ -3430,6 +3563,24 @@ impl Lowerer {
                      {sp}"
                     );
                     out.push_str(&s);
+                    // Record array length for bounds-check elimination:
+                    // `for i in 0..len(arr)` means `arr[i]` is provably in
+                    // bounds because `i < len(arr)` (the loop condition).
+                    if let Expr::Call { callee, args, .. } = &end_expr {
+                        if let Expr::Ident {
+                            name: callee_name, ..
+                        } = callee.as_ref()
+                        {
+                            if callee_name == "len" && args.len() == 1 {
+                                if let Expr::Ident { name: arr_name, .. } = &args[0] {
+                                    names
+                                        .array_len_exprs
+                                        .insert(arr_name.clone(), format!("({ev_boxed}).i"));
+                                    names.set_loop_bound(v.clone(), format!("({ev_boxed}).i"));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             // Loop body is never a function tail.
@@ -3440,9 +3591,7 @@ impl Lowerer {
             // driver stays put while a fresh per-iteration copy cell shadows
             // it for the body (spawned closures dup at creation, so later
             // iterations cannot disturb them — same isolation as below).
-            let loop_cell: Option<String> = if names.capture_set.contains(v)
-                || vars.iter().any(|var| var.name.as_str() == v.as_str())
-            {
+            let loop_cell: Option<String> = if names.capture_set.contains(v) || loop_var_written {
                 if green {
                     let (ptr2, deref2, n2) = self.green_cell(names, "int64_t", true, out, None);
                     out.push_str(&format!("    {deref2} = {cid};\n"));
@@ -3519,6 +3668,11 @@ impl Lowerer {
                 for bstmt in &body.stmts {
                     self.emit_stmt(bstmt, names, out, false);
                 }
+            }
+            // Deactivate the read-pointer binding now that the loop body
+            // has been fully lowered.
+            if read_ptr.is_some() {
+                self.pop_flat_read_ptr();
             }
             self.loop_scope_end(names, out, body_scope);
             names.clear_array_lens();
@@ -3968,6 +4122,7 @@ impl Lowerer {
                 out.push_str("    }\n");
             }
         }
+        self.zero_init_loop_vars.borrow_mut().clear();
     }
 
     /// Emit a function body block. `tail_value` says whether the final
@@ -4658,6 +4813,132 @@ fn block_assigns_ident(block: &Block, name: &str) -> bool {
         }
     }
     let mut scan = AssignScan { name, found: false };
+    scan.walk_block(block);
+    scan.found
+}
+
+/// True when `block` declares a binding named `name` (`let name = ...` or
+/// `const name = ...`), including inside nested blocks and closures. Used to
+/// detect shadowing of the loop induction variable.
+fn block_declares_ident(block: &Block, name: &str) -> bool {
+    struct DeclScan<'a> {
+        name: &'a str,
+        found: bool,
+    }
+    impl AstVisitor for DeclScan<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) -> VisitControl {
+            if !self.found {
+                if let Stmt::Decl { name: ident, .. } = stmt {
+                    self.found = ident.name == self.name;
+                }
+            }
+            if self.found {
+                VisitControl::Skip
+            } else {
+                VisitControl::Recurse
+            }
+        }
+    }
+    let mut scan = DeclScan { name, found: false };
+    scan.walk_block(block);
+    scan.found
+}
+
+/// True when `block` mutates or may-aliases `name`:
+///   - `name` is the target of an assignment (`name = ...`, `name += ...`)
+///   - `name` is passed as an argument to any call (conservative: may mutate)
+///   - `name` is the receiver of a mutating method (`name.push(...)`)
+///   - `name` is indexed for store (`name[...] = ...`)
+///
+/// Plain reads (`name[i]`, `len(name)`) do NOT trigger this — they are safe
+/// for the read-pointer walk.
+pub(crate) fn block_mutates_or_aliases_ident(block: &Block, name: &str) -> bool {
+    struct MutScan<'a> {
+        name: &'a str,
+        found: bool,
+    }
+    impl AstVisitor for MutScan<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) -> VisitControl {
+            if self.found {
+                return VisitControl::Skip;
+            }
+            match stmt {
+                Stmt::Assign { target, .. } | Stmt::CompoundAssign { target, .. } => {
+                    if let Expr::Ident { name: n, .. } = target {
+                        if n == self.name {
+                            self.found = true;
+                            return VisitControl::Skip;
+                        }
+                    }
+                    // `arr[...] = ...` mutates `arr`.
+                    if let Expr::Index { obj, .. } = target {
+                        if let Expr::Ident { name: n, .. } = obj.as_ref() {
+                            if n == self.name {
+                                self.found = true;
+                                return VisitControl::Skip;
+                            }
+                        }
+                    }
+                }
+                Stmt::Expr(Expr::Call { callee, args, .. }) => {
+                    // `len(arr)` is a pure getter — does not mutate `arr`.
+                    let is_pure_len = matches!(
+                        callee.as_ref(),
+                        Expr::Ident { name, .. } if name == "len"
+                    ) && args.len() == 1
+                        && matches!(&args[0], Expr::Ident { name, .. } if name == self.name);
+                    if is_pure_len {
+                        return VisitControl::Recurse;
+                    }
+                    if mentions_ident(callee, self.name)
+                        || args.iter().any(|a| mentions_ident(a, self.name))
+                    {
+                        self.found = true;
+                        return VisitControl::Skip;
+                    }
+                    // Method-call receiver `name.push(...)`: callee is a
+                    // Field/Path, check its mentions.
+                    if let Expr::Field {
+                        obj, name: mname, ..
+                    } = callee.as_ref()
+                    {
+                        if mname == "push" {
+                            if let Expr::Ident { name: n, .. } = obj.as_ref() {
+                                if n == self.name {
+                                    self.found = true;
+                                    return VisitControl::Skip;
+                                }
+                            }
+                        }
+                    }
+                }
+                Stmt::Decl { name: ident, .. } if ident.name == self.name => {
+                    self.found = true;
+                    return VisitControl::Skip;
+                }
+                Stmt::Decl { .. } => {}
+                _ => {}
+            }
+            VisitControl::Recurse
+        }
+        fn visit_expr(&mut self, e: &Expr) -> VisitControl {
+            if self.found {
+                return VisitControl::Skip;
+            }
+            if let Expr::Index { obj, .. } = e {
+                if let Expr::Ident { name: n, .. } = obj.as_ref() {
+                    if n == self.name {
+                        // `name[i]` as a read is fine; as a store target it's
+                        // caught by Stmt::Assign above. A bare index expr in
+                        // statement position (e.g. `name[i];`) is a no-op read.
+                        return VisitControl::Recurse;
+                    }
+                }
+            }
+            VisitControl::Recurse
+        }
+    }
+    let mut scan = MutScan { name, found: false };
     scan.walk_block(block);
     scan.found
 }

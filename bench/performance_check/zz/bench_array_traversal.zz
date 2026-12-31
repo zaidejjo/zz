@@ -1,0 +1,28 @@
+// Phase 1 baseline: array traversal bounds checks (F7).
+//
+// `arr[i]` inside `for i in 0..len(arr)` used to pay a runtime bounds check
+// because record_array_len_for_loop_bound only fired for `while i < len(arr)`.
+// After Phase 7 records loop bounds for for-loop induction variables when the
+// end is `len(arr)`, `arr[i]` lowers to a raw pointer/offset read.
+//
+// Before Phase 7: both engines pay bounds checks.
+// After Phase 7: AOT eliminates them (raw flat read).
+
+import std.time
+
+func main() {
+    n := 1000000
+    arr := []
+    for i in 0..n {
+        arr = arr.push(i)
+    }
+    sum := 0
+    t0 := time.now_micros()
+    for i in 0..len(arr) {
+        sum = sum + arr[i]
+    }
+    t1 := time.now_micros()
+    println("sum: " + str(sum))
+    println("array_traversal_us: " + str(t1 - t0))
+    println("bench_array_traversal_ok")
+}

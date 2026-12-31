@@ -49,6 +49,11 @@ pub struct CallGraph {
     /// unresolved indirect calls so DCE never prunes a function that might
     /// be called through a function value.
     pub address_taken: HashSet<String>,
+    /// Index of `program_defined` by last name segment (`join` → [`std.path.join`]).
+    /// Lets bare selective-alias lookups resolve in O(1) instead of scanning
+    /// every program-defined name per alias (F4).
+    #[doc(hidden)]
+    pub(crate) defined_by_suffix: HashMap<String, Vec<String>>,
 }
 
 impl CallGraph {
@@ -369,7 +374,25 @@ pub fn build_callgraph(tp: &TypedProgram) -> CallGraph {
     for name in tp.structs.keys() {
         cg.defined_structs.insert(name.clone());
     }
+    // Index program-defined names by last segment so bare selective-alias
+    // resolution (`.join` → `std.path.join`) is O(1) instead of a full
+    // `program_defined` scan per alias. Built before `program_defined` is
+    // moved into `cg`.
+    let mut defined_by_suffix: HashMap<String, Vec<String>> = HashMap::new();
+    for pd in &program_defined {
+        let last = pd.rsplit('.').next().unwrap_or(pd);
+        defined_by_suffix
+            .entry(last.to_string())
+            .or_default()
+            .push(pd.clone());
+    }
+    for v in defined_by_suffix.values_mut() {
+        v.sort();
+        v.dedup();
+    }
+
     cg.program_defined = program_defined;
+    cg.defined_by_suffix = defined_by_suffix;
 
     // Collect the address-taken set (all functions whose value is taken
     // anywhere as a first-class value) before walking edges, so unresolved
@@ -714,16 +737,11 @@ fn walk_expr_for_graph(tp: &TypedProgram, e: &Expr, caller: &str, cg: &mut CallG
                     .or_default()
                     .push(name.clone());
                 if !name.contains('.') && !cg.program_defined.contains(name) {
-                    let suffix = format!(".{name}");
-                    let mut hits: Vec<String> = cg
-                        .program_defined
-                        .iter()
-                        .filter(|pd| pd.ends_with(suffix.as_str()))
-                        .cloned()
-                        .collect();
-                    hits.sort();
-                    for h in hits {
-                        cg.value_uses.entry(caller.to_string()).or_default().push(h);
+                    for h in cg.defined_by_suffix.get(name).into_iter().flatten() {
+                        cg.value_uses
+                            .entry(caller.to_string())
+                            .or_default()
+                            .push(h.clone());
                     }
                 }
             }
@@ -781,9 +799,8 @@ pub fn reachable_from(tp: &TypedProgram, cg: &CallGraph, roots: &[&str]) -> Reac
                 }
                 // Bare alias → queue canonical program-defined targets.
                 if !c.contains('.') && !cg.program_defined.contains(c) {
-                    let suffix = format!(".{c}");
-                    for pd in &cg.program_defined {
-                        if pd.ends_with(suffix.as_str()) && !reach.funcs.contains(pd) {
+                    for pd in cg.defined_by_suffix.get(c).into_iter().flatten() {
+                        if !reach.funcs.contains(pd) {
                             alias_extra.push(pd.clone());
                         }
                     }
@@ -1096,13 +1113,28 @@ pub fn check_r2_globals_vs_tasks(
         }
     }
 
+    // Index top-level function bodies by dotted name once, so each
+    // `collect_globals_in_func` lookup is O(1) instead of a linear scan
+    // over every statement (F3: was O(task_funcs × statements)).
+    let func_bodies: HashMap<String, &zz_span_ast::ast::Block> = tp
+        .stmts()
+        .iter()
+        .filter_map(|stmt| {
+            if let zz_span_ast::ast::Stmt::Func { name, body, .. } = stmt {
+                Some((name.join("."), body))
+            } else {
+                None
+            }
+        })
+        .collect();
+
     // Globals accessed (read or written) by any task-reachable function,
     // plus those textually inside spawn closures. Deep-scan includes
     // closures/nested functions because all code in a task-reachable
     // function runs inside the task.
     let mut task_globals: std::collections::HashSet<String> = spawn_globals.clone();
     for f in &task_funcs {
-        collect_globals_in_func(tp, f, &mut task_globals);
+        collect_globals_in_func(tp, f, &func_bodies, &mut task_globals);
     }
 
     // Report errors for plain mutable globals reachable from a task.
@@ -1217,18 +1249,18 @@ fn expr_contains_task_spawn(e: &zz_span_ast::ast::Expr) -> bool {
 /// `dotted_name` (a `cg.edges` / `tp.funcs` key such as `ns.func` or `func`),
 /// including code inside closures and nested functions, since all of it runs
 /// inside the task when the function is task-reachable.
+///
+/// `func_bodies` indexes top-level function bodies by dotted name (built once
+/// by [`check_r2_globals_vs_tasks`]) so the lookup is O(1) instead of a
+/// linear statement scan.
 fn collect_globals_in_func(
     tp: &TypedProgram,
     dotted_name: &str,
+    func_bodies: &HashMap<String, &zz_span_ast::ast::Block>,
     out: &mut std::collections::HashSet<String>,
 ) {
-    for stmt in &tp.program.stmts {
-        if let zz_span_ast::ast::Stmt::Func { name, body, .. } = stmt {
-            if name.join(".") == dotted_name {
-                collect_globals_from_block_deep(tp, body, out);
-                return;
-            }
-        }
+    if let Some(body) = func_bodies.get(dotted_name) {
+        collect_globals_from_block_deep(tp, body, out);
     }
 }
 
