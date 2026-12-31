@@ -1917,7 +1917,7 @@ impl Lowerer {
                 // Detect while -> for conversion: `while i < bound { ... i = i + 1 }`
                 // where i starts at 0. Converting to a for loop lets clang's loop
                 // vectorizer recognize the canonical induction-variable pattern.
-                let for_style: Option<(String, String)> = if !self.green_active() {
+                let for_style: Option<(String, String, String)> = if !self.green_active() {
                     if let Expr::Binary {
                         op: BinOp::Lt,
                         left,
@@ -1963,7 +1963,16 @@ impl Lowerer {
                                             break;
                                         }
                                     }
-                                    Some((idx_name.clone(), limit))
+                                    // Use the existing C id for the loop var so the body
+                                    // (which references that id) stays in sync with the
+                                    // for-loop header. `k := 0` already assigned `v13`;
+                                    // we must write `for (int64_t v13 = 0; ...)`, not
+                                    // `for (int64_t k = 0; ...)` with the body using `v13`.
+                                    let cid = names
+                                        .lookup(idx_name)
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| idx_name.clone());
+                                    Some((idx_name.clone(), cid, limit))
                                 } else {
                                     None
                                 }
@@ -1981,9 +1990,9 @@ impl Lowerer {
                 };
                 // Capture the insertion point right before the loop header
                 let while_decl_at = out.len();
-                if let Some((ref idx_name, ref limit_text)) = for_style {
+                if let Some((_idx_name, ref cid, ref limit_text)) = &for_style {
                     out.push_str(&format!(
-                        "    for (int64_t {idx_name} = 0; {idx_name} < {limit_text}; {idx_name}++) {{\n"
+                        "    for (int64_t {cid} = 0; {cid} < {limit_text}; {cid}++) {{\n"
                     ));
                 } else {
                     out.push_str("    while (1) {\n");
@@ -2095,7 +2104,13 @@ impl Lowerer {
                                     }
                                 }
                             }
-                            (name.clone(), limit)
+                            let cid = names
+                                .lookup(name)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| name.clone());
+                            // `while i < len(arr)` also enables pointer-arithmetic
+                            // read optimization; `for_style` is set below.
+                            (cid.clone(), limit)
                         }
                         Expr::Binary {
                             op: zz_frontend::ast::BinOp::Mul,
@@ -2181,7 +2196,7 @@ impl Lowerer {
                 names.current_loop_depth += 1;
                 // When converted to a for loop, the increment (i = i + 1)
                 // is in the header, so skip it in the body.
-                let body_stmts: Vec<&Stmt> = if let Some((ref idx_name, _)) = for_style {
+                let body_stmts: Vec<&Stmt> = if let Some((ref idx_name, ..)) = &for_style {
                     let stmts: Vec<&Stmt> = body.stmts.iter().collect();
                     if let Some(last) = stmts.last() {
                         let _is_incr = match last {
