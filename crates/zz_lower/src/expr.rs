@@ -1952,27 +1952,44 @@ impl Lowerer {
                                 });
                                 if last_is_incr {
                                     let mut scratch = String::new();
-                                    let mut limit = self.emit_expr(right, names, &mut scratch);
-                                    // Unbox `len(arr)` → `zz_int(N)` to raw `N` for the for-header
-                                    for prefix in ["zz_int(", "zz_float(", "zz_bool("] {
-                                        if let Some(inner) = limit
-                                            .strip_prefix(prefix)
-                                            .and_then(|s| s.strip_suffix(')'))
-                                        {
-                                            limit = inner.to_string();
-                                            break;
-                                        }
+                                    let limit = self.emit_expr(right, names, &mut scratch);
+                                    // Unbox `len(arr)` → `zz_int(N)` to raw `N` for the for-header.
+                                    // Only convert `while` → `for` when the bound unboxes to a raw
+                                    // scalar (`zz_int(N)`/`zz_float(N)`/`zz_bool(N)`). Complex boxed
+                                    // bounds (e.g. `len(rows) - 1` on a boxed array, emitted as
+                                    // `zz_binop(...)`) can't be compared to an `int64_t` loop var,
+                                    // so fall back to a plain while loop.
+                                    let limit = ["zz_int(", "zz_float(", "zz_bool("]
+                                        .iter()
+                                        .find_map(|prefix| {
+                                            limit
+                                                .strip_prefix(prefix)
+                                                .and_then(|s| s.strip_suffix(')'))
+                                                .map(|s| s.to_string())
+                                        })
+                                        .unwrap_or_else(|| {
+                                            if limit.starts_with("zz_") {
+                                                // Signal "skip conversion" via a sentinel:
+                                                // the caller checks `limit.is_empty()`.
+                                                String::new()
+                                            } else {
+                                                limit
+                                            }
+                                        });
+                                    if limit.is_empty() {
+                                        None
+                                    } else {
+                                        // Use the existing C id for the loop var so the body
+                                        // (which references that id) stays in sync with the
+                                        // for-loop header. `k := 0` already assigned `v13`;
+                                        // we must write `for (int64_t v13 = 0; ...)`, not
+                                        // `for (int64_t k = 0; ...)` with the body using `v13`.
+                                        let cid = names
+                                            .lookup(idx_name)
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| idx_name.clone());
+                                        Some((idx_name.clone(), cid, limit))
                                     }
-                                    // Use the existing C id for the loop var so the body
-                                    // (which references that id) stays in sync with the
-                                    // for-loop header. `k := 0` already assigned `v13`;
-                                    // we must write `for (int64_t v13 = 0; ...)`, not
-                                    // `for (int64_t k = 0; ...)` with the body using `v13`.
-                                    let cid = names
-                                        .lookup(idx_name)
-                                        .map(str::to_string)
-                                        .unwrap_or_else(|| idx_name.clone());
-                                    Some((idx_name.clone(), cid, limit))
                                 } else {
                                     None
                                 }

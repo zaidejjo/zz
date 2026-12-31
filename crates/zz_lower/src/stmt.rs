@@ -3593,8 +3593,18 @@ impl Lowerer {
                 // `int64_t`) are wrapped as `zz_int(...)` instead of being
                 // assigned raw to a `zz_value` slot.
                 let end_ctype = self.end_expr_scalar_ctype(&end_expr, names);
+                // Box the end bound: if `ev` is already a boxed zz_value
+                // (e.g. `len()` on a boxed array or arithmetic on boxed
+                // values, emitted as `zz_binop(...)`/`zz_call_native*`),
+                // use it directly as `_e`; wrapping it in `zz_int()` would
+                // be a type error (`zz_int` takes int64_t, not zz_value).
+                // Otherwise `ev` is a raw scalar and gets wrapped as usual.
+                let ev_boxed = if end_ctype.is_some() && ev.starts_with("zz_") {
+                    ev.clone()
+                } else {
+                    auto_box(&ev, end_ctype)
+                };
                 let sv_boxed = auto_box(&sv, start_ctype);
-                let ev_boxed = auto_box(&ev, end_ctype);
                 if green {
                     // Green: the end bound is re-read every iteration,
                     // including iterations after a resume jumped over its
