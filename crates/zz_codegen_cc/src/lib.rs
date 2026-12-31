@@ -1574,26 +1574,31 @@ pub fn compile_units(
 /// Estimate how many clang `-c` jobs can run concurrently without OOM.
 ///
 /// clang `-O3` translation units are memory-heavy (~1-2 GB each). We read
-/// `MemTotal` from `/proc/meminfo` (Linux) and divide by a per-job budget,
-/// clamped to a sane minimum so small boxes still get at least one job and
-/// huge boxes don't spawn more than cores can usefully run. Returns 1 when
-/// memory can't be probed.
+/// `MemAvailable` from `/proc/meminfo` (Linux), falling back to `MemTotal`,
+/// and divide by a per-job budget, clamped to a sane minimum so small boxes
+/// still get at least one job and huge boxes don't spawn more than cores
+/// can usefully run. Returns 1 when memory can't be probed.
 pub(crate) fn estimated_mem_for_clang_jobs() -> usize {
-    const BYTES_PER_JOB: u64 = 1_500_000_000; // ~1.5 GB per clang -O3 TU
-    let mem_total_kb: u64 = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|text| {
-            text.lines()
-                .find_map(|line| line.strip_prefix("MemTotal:"))
-                .and_then(|v| v.split_whitespace().next())
-                .and_then(|v| v.parse::<u64>().ok())
-        })
-        .unwrap_or(0);
-    if mem_total_kb == 0 {
-        return 1;
+    match std::fs::read_to_string("/proc/meminfo") {
+        Ok(text) => clang_jobs_for_meminfo(&text),
+        Err(_) => 1,
     }
-    let mem_bytes = mem_total_kb * 1024;
-    let jobs = mem_bytes / BYTES_PER_JOB;
+}
+
+// `MemTotal` overcounts when other processes/caches hold RAM; prefer
+// `MemAvailable` and fall back to total when the kernel lacks it.
+fn clang_jobs_for_meminfo(text: &str) -> usize {
+    const BYTES_PER_JOB: u64 = 1_500_000_000; // ~1.5 GB per clang -O3 TU
+    let kb_for = |prefix: &str| -> Option<u64> {
+        text.lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let Some(mem_kb) = kb_for("MemAvailable:").or_else(|| kb_for("MemTotal:")) else {
+        return 1;
+    };
+    let jobs = mem_kb.saturating_mul(1024) / BYTES_PER_JOB;
     jobs.clamp(1, 256) as usize
 }
 
@@ -2602,6 +2607,22 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn clang_jobs_prefer_mem_available_and_safe_fallbacks() {
+        // 6 GiB available => 4 jobs (MemTotal 32 GiB would give 21).
+        let with_avail = "MemTotal:       33554432 kB\nMemAvailable:    6291456 kB\n";
+        assert_eq!(clang_jobs_for_meminfo(with_avail), 4);
+        // No MemAvailable => fall back to MemTotal (3 GiB => 2 jobs).
+        let total_only = "MemTotal:        3145728 kB\n";
+        assert_eq!(clang_jobs_for_meminfo(total_only), 2);
+        // Below one job budget clamps to 1, never 0.
+        assert_eq!(
+            clang_jobs_for_meminfo("MemTotal: 1024 kB\nMemAvailable: 1024 kB\n"),
+            1
+        );
+        assert_eq!(clang_jobs_for_meminfo(""), 1);
     }
 }
 

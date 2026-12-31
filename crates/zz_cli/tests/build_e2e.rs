@@ -473,3 +473,81 @@ fn full_pgo_flow_trains_and_optimizes() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "build_ok\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn prebuilt_runtime_archive_skips_runtime_compile() {
+    if support::native_unsupported() {
+        eprintln!("skip: native backend unsupported on this host");
+        return;
+    }
+    let lib_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("zz_codegen_runtime/src/runtime/lib");
+    // Match the provider/ABI the resolver will pick on this host and skip if
+    // the local fixture is absent or stale (runtime sources edited without
+    // regenerating), rather than mistaking fallback for a resolver bug.
+    let (name, force) = if cfg!(windows) && lib_dir.join("libzz_rt.lib").is_file() {
+        ("libzz_rt.lib", Some("clang"))
+    } else {
+        ("libzz_rt.a", cfg!(windows).then_some("zig"))
+    };
+    let provider_ok = match force {
+        Some("clang") => zz_codegen::detect_clang_with(zz_codegen::ClangProvider::Clang).is_some(),
+        Some("zig") => zz_codegen::detect_clang_with(zz_codegen::ClangProvider::Zig).is_some(),
+        _ => zz_codegen::detect_clang().is_some(),
+    };
+    if !provider_ok {
+        eprintln!("SKIP: no C provider available for the prebuilt archive");
+        return;
+    }
+    let clang = zz_codegen::Clang {
+        path: PathBuf::from(if force == Some("zig") { "zig" } else { "clang" }),
+        zig: force == Some("zig"),
+        label: if force == Some("zig") {
+            "zig cc"
+        } else {
+            "clang"
+        },
+    };
+    let expected =
+        zz_codegen::cache::prebuilt_rt_identity(&zz_codegen::BuildOptions::release(), &clang, None);
+    let manifest =
+        std::fs::read_to_string(lib_dir.join(format!("{name}.manifest"))).unwrap_or_default();
+    let fresh = expected.is_some() && manifest.lines().next() == expected.as_deref();
+    if !fresh {
+        eprintln!(
+            "SKIP: no fresh prebuilt {name} matching this build (run `cargo run -p zz_stdlib_native --release`)"
+        );
+        return;
+    }
+    let dir = temp_project();
+    let home = dir.join("zz-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut cmd = Command::new(zz());
+    cmd.args(["build", "--release", "--verbose", "hello.zz"])
+        .current_dir(&dir)
+        .env("ZZ_HOME", &home)
+        .env("ZZ_BUILD_CACHE", "0")
+        .env("ZZ_RT_DIR", &lib_dir)
+        .env_remove("ZZ_SANITIZE")
+        .env_remove("ZZ_ALLOC_STATS");
+    if let Some(provider) = force {
+        cmd.env("ZZ_CC_FORCE", provider);
+    }
+    let out = cmd.output().expect("exec zz");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "prebuilt build failed:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("prebuilt runtime archive"),
+        "expected tier-1 prebuilt line in verbose output:\n{stderr}"
+    );
+    let bin = support::exe_in(&dir, "hello");
+    let run = Command::new(&bin).output().expect("run built binary");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "build_ok\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

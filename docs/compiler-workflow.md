@@ -159,6 +159,7 @@ See `invariants.md` for the stdlib tier classification (PureZz, FfiStaticlib, CR
 - `zz check <dir>` module blind spot: N errors usually share one root cause.
 - Arrays/structs are values — mutating a param mutates a copy.
 - Native builds outside a checkout need `ZZ_NATIVE_RT_DIR`.
+- `ZZ_RT_DIR` points at a directory containing a prebuilt C runtime archive (`libzz_rt.a`/`.lib` + `.manifest`); without a valid prebuilt archive the C runtime is cached in `~/.zz/cache` or compiled from source.
 
 ---
 

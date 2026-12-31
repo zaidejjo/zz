@@ -35,6 +35,259 @@ pub fn cache_dir_display() -> String {
     cache_dir().display().to_string()
 }
 
+/// A usable runtime archive is never tiny: parallel builds used to race on
+/// shared temp paths and publish corrupt (observed: 8-byte) archives.
+/// Treat those as missing so they rebuild instead of poisoning every later
+/// link with `undefined reference to main`.
+const MIN_ARCHIVE_BYTES: u64 = 1024;
+
+/// Build identity for a prebuilt runtime archive, or `None` when this build
+/// config must not use one. Prebuilt is limited to optimized host builds
+/// with no PGO/sanitizers/alloc-stats and the default optional-dep set;
+/// everything else falls through to the per-key cache/source compile.
+fn prebuilt_rt_identity_for(
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+    sanitizers: &[String],
+    alloc_stats: bool,
+) -> Option<String> {
+    if target.is_some_and(|t| t != crate::host_triple()) {
+        return None;
+    }
+    if !opts.optimize || opts.pgo != crate::PgoMode::None {
+        return None;
+    }
+    if !sanitizers.is_empty() || alloc_stats {
+        return None;
+    }
+    if opts.curl_link || opts.sqlite_link || links_pg(opts) || links_float_fmt(opts) {
+        return None;
+    }
+    let triple = target.map(str::to_owned).unwrap_or_else(crate::host_triple);
+    let abi = if target_os(target) == TargetOs::Windows {
+        if clang.zig {
+            "gnu"
+        } else {
+            "msvc"
+        }
+    } else {
+        "native"
+    };
+    Some(format!(
+        "zz-rt-prebuilt-v1 ver={RT_CACHE_VERSION} triple={triple} mode=rel deps=c0s0p0f0a0 abi={abi} runtime={}",
+        zz_codegen_runtime::RUNTIME_SRC_HASH
+    ))
+}
+
+/// Manifest identity the current environment would accept for the prebuilt
+/// runtime archive, or `None` when this config must fall through to the
+/// per-key cache / source compile.
+pub fn prebuilt_rt_identity(
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+) -> Option<String> {
+    let sanitizers = crate::sanitize_list();
+    prebuilt_rt_identity_for(
+        opts,
+        clang,
+        target,
+        &sanitizers,
+        crate::alloc_stats_enabled(),
+    )
+}
+
+/// Prebuilt archive file name: `.lib` for Windows MSVC (system clang),
+/// `.a` for everything else (Unix and Windows GNU/zig), matching
+/// `compile_rt_a`'s archive naming.
+fn rt_archive_file_name(target: Option<&str>, clang: &Clang) -> &'static str {
+    if target_os(target) == TargetOs::Windows && !clang.zig {
+        "libzz_rt.lib"
+    } else {
+        "libzz_rt.a"
+    }
+}
+
+/// FNV-1a 64 of a file's bytes, streamed in chunks. Used to reject
+/// truncated or hand-edited prebuilt archives without a new dependency.
+fn fnv1a64_file(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            return Some(hash);
+        }
+        for &b in &buf[..n] {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+}
+
+fn prebuilt_rt_manifest_text(identity: &str, archive_hash: u64) -> String {
+    format!("{identity}\narchive={archive_hash:016x}\n")
+}
+
+/// A valid manifest is ~150 bytes. Refuse anything larger so a hostile
+/// candidate dir cannot make the resolver read an unbounded file.
+const MAX_MANIFEST_BYTES: u64 = 4096;
+
+/// The archive hash is corruption detection (truncation, bad edits), not
+/// authenticity: candidates come from dirs the invoking user controls
+/// (`ZZ_RT_DIR`, the install tree, `/usr/lib/zz`).
+fn prebuilt_rt_archive_valid(dir: &Path, archive_name: &str, expected_identity: &str) -> bool {
+    let archive = dir.join(archive_name);
+    let Ok(meta) = std::fs::symlink_metadata(&archive) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() < MIN_ARCHIVE_BYTES {
+        return false;
+    }
+    let manifest_path = dir.join(format!("{archive_name}.manifest"));
+    let Ok(manifest_meta) = std::fs::symlink_metadata(&manifest_path) else {
+        return false;
+    };
+    if !manifest_meta.file_type().is_file() || manifest_meta.len() > MAX_MANIFEST_BYTES {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+        return false;
+    };
+    let mut lines = text.lines();
+    if lines.next() != Some(expected_identity) {
+        return false;
+    }
+    let Some(stored) = lines
+        .next()
+        .and_then(|line| line.strip_prefix("archive="))
+        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+    else {
+        return false;
+    };
+    fnv1a64_file(&archive) == Some(stored)
+}
+
+fn find_prebuilt_in_dirs(
+    dirs: &[PathBuf],
+    archive_name: &str,
+    expected_identity: &str,
+) -> Option<PathBuf> {
+    dirs.iter()
+        .find(|dir| prebuilt_rt_archive_valid(dir, archive_name, expected_identity))
+        .map(|dir| dir.join(archive_name))
+}
+
+/// Dev-checkout runtime/lib dir, only when `crates_dir`'s workspace root
+/// still has a Cargo.toml. A release binary baked with a stale checkout path
+/// on the build machine must not shadow its shipped `<exe>/lib` copy.
+fn checkout_prebuilt_dir(crates_dir: &Path) -> Option<PathBuf> {
+    crates_dir
+        .parent()
+        .filter(|root| root.join("Cargo.toml").is_file())
+        .map(|_| crates_dir.join("zz_codegen_runtime/src/runtime/lib"))
+}
+
+fn prebuilt_rt_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = zz_paths::paths::env_var_os("ZZ_RT_DIR") {
+        dirs.push(PathBuf::from(dir));
+    }
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        if let Some(crates_dir) = Path::new(manifest_dir).parent() {
+            dirs.extend(checkout_prebuilt_dir(crates_dir));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.join("lib"));
+            if let Some(parent) = dir.parent() {
+                dirs.push(parent.join("lib").join("zz"));
+            }
+        }
+    }
+    dirs.push(PathBuf::from("/usr/lib/zz"));
+    dirs
+}
+
+fn find_prebuilt_rt_a(opts: &BuildOptions, clang: &Clang, target: Option<&str>) -> Option<PathBuf> {
+    let identity = prebuilt_rt_identity(opts, clang, target)?;
+    let name = rt_archive_file_name(target, clang);
+    find_prebuilt_in_dirs(&prebuilt_rt_dirs(), name, &identity)
+}
+
+/// Generate the prebuilt runtime archive + manifest into `out_dir`.
+///
+/// Used by `zz_stdlib_native`: the archive is compiled from the current
+/// runtime sources with `opts`, then pinned by identity + archive hash so
+/// later builds reject it if the runtime sources or config drift.
+pub fn emit_prebuilt_rt_archive(
+    out_dir: &Path,
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+) -> Result<PathBuf, BuildError> {
+    let identity =
+        prebuilt_rt_identity(opts, clang, target).ok_or_else(|| BuildError::RuntimeArchive {
+            reason: "prebuilt runtime archive requires an optimized host build with \
+                     ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
+                .to_string(),
+        })?;
+    let name = rt_archive_file_name(target, clang);
+    std::fs::create_dir_all(out_dir).map_err(BuildError::Io)?;
+    let archive = out_dir.join(name);
+    let _ = std::fs::remove_file(&archive);
+    compile_rt_a(opts, clang, target, Some(&archive))?;
+    let hash = fnv1a64_file(&archive).ok_or_else(|| BuildError::RuntimeArchive {
+        reason: format!("cannot hash {}", archive.display()),
+    })?;
+    std::fs::write(
+        out_dir.join(format!("{name}.manifest")),
+        prebuilt_rt_manifest_text(&identity, hash),
+    )
+    .map_err(BuildError::Io)?;
+    Ok(archive)
+}
+
+/// `--check` counterpart of [`emit_prebuilt_rt_archive`]: verify the archive
+/// and manifest in `out_dir` are fresh for the current runtime sources/config.
+pub fn check_prebuilt_rt_archive(
+    out_dir: &Path,
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+) -> Result<(), String> {
+    let identity = prebuilt_rt_identity(opts, clang, target).ok_or_else(|| {
+        "prebuilt runtime archive requires an optimized host build with \
+         ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
+            .to_string()
+    })?;
+    let name = rt_archive_file_name(target, clang);
+    let archive = out_dir.join(name);
+    if !archive.is_file() {
+        return Err(format!("archive missing: {}", archive.display()));
+    }
+    if prebuilt_rt_archive_valid(out_dir, name, &identity) {
+        return Ok(());
+    }
+    let manifest = out_dir.join(format!("{name}.manifest"));
+    let stored = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("cannot read manifest {}: {e}", manifest.display()))?;
+    if stored.lines().next() != Some(identity.as_str()) {
+        return Err(
+            "archive is stale (runtime sources or config drifted); re-run `cargo run -p zz_stdlib_native --release`"
+                .to_string(),
+        );
+    }
+    Err(format!(
+        "archive hash mismatch (corrupt or hand-edited): {}",
+        archive.display()
+    ))
+}
+
 /// SHA256-like fingerprint of the C runtime sources.
 ///
 /// Concatenates `RUNTIME_H` + `RUNTIME_C` and hashes them. This covers all
@@ -145,6 +398,15 @@ pub fn ensure_rt_a(
     clang: &Clang,
     target: Option<&str>,
 ) -> Result<PathBuf, BuildError> {
+    // Tier 1: a prebuilt archive shipped next to the compiler (or pointed at
+    // by ZZ_RT_DIR). Validated against the current runtime sources/config;
+    // any miss falls through to the per-key cache and source compile.
+    if let Some(path) = find_prebuilt_rt_a(opts, clang, target) {
+        if opts.verbose {
+            eprintln!("zz: prebuilt runtime archive {}", path.display());
+        }
+        return Ok(path);
+    }
     // PGO builds are non-reusable — skip the cache entirely.
     if opts.pgo != crate::PgoMode::None {
         return compile_rt_a(opts, clang, target, None);
@@ -191,11 +453,6 @@ fn ensure_rt_a_once(
 
     let path = dir.join("libzz_rt.a");
 
-    // A usable archive is never tiny: parallel builds used to race on
-    // shared temp paths and publish corrupt (observed: 8-byte) archives.
-    // Treat those as missing so they rebuild instead of poisoning every
-    // later link with `undefined reference to main`.
-    const MIN_ARCHIVE_BYTES: u64 = 1024;
     if let Ok(meta) = std::fs::metadata(&path) {
         if meta.len() >= MIN_ARCHIVE_BYTES {
             return Ok(path);
@@ -703,6 +960,196 @@ mod tests {
         dir
     }
 
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("zz-rt-prebuilt-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_prebuilt_fixture(dir: &Path, clang: &Clang, identity: &str) -> std::path::PathBuf {
+        let name = rt_archive_file_name(None, clang);
+        let archive = dir.join(name);
+        std::fs::write(&archive, vec![0xAAu8; 2048]).unwrap();
+        let hash = fnv1a64_file(&archive).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.manifest")),
+            prebuilt_rt_manifest_text(identity, hash),
+        )
+        .unwrap();
+        archive
+    }
+
+    #[test]
+    fn prebuilt_identity_only_accepts_default_release_host_config() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let host = crate::host_triple();
+        let foreign = if host.starts_with("aarch64") {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            "aarch64-unknown-linux-gnu"
+        };
+        let identity = prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], false)
+            .expect("release host config must be eligible");
+        assert!(
+            identity.contains(&format!("ver={RT_CACHE_VERSION}")),
+            "identity must pin the flag-set version: {identity}"
+        );
+        assert!(
+            prebuilt_rt_identity_for(&BuildOptions::static_lto(), &clang, None, &[], false)
+                .is_some()
+        );
+        assert!(prebuilt_rt_identity_for(&BuildOptions::dev(), &clang, None, &[], false).is_none());
+        assert!(
+            prebuilt_rt_identity_for(&BuildOptions::pgo_use(), &clang, None, &[], false).is_none()
+        );
+        assert!(prebuilt_rt_identity_for(
+            &BuildOptions::release(),
+            &clang,
+            Some(foreign),
+            &[],
+            false
+        )
+        .is_none());
+        // Same triple explicitly requested is still host and accepted.
+        assert!(prebuilt_rt_identity_for(
+            &BuildOptions::release(),
+            &clang,
+            Some(&host),
+            &[],
+            false
+        )
+        .is_some());
+        let sanitizers = vec!["address".to_string()];
+        assert!(prebuilt_rt_identity_for(
+            &BuildOptions::release(),
+            &clang,
+            None,
+            &sanitizers,
+            false
+        )
+        .is_none());
+        assert!(
+            prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], true).is_none()
+        );
+        let mutates: [fn(&mut BuildOptions); 4] = [
+            |o| o.curl_link = true,
+            |o| o.sqlite_link = true,
+            |o| {
+                o.native_rt = true;
+                o.pg_link = true;
+            },
+            |o| o.float_link = true,
+        ];
+        for mutate in mutates {
+            let mut opts = BuildOptions::release();
+            mutate(&mut opts);
+            assert!(prebuilt_rt_identity_for(&opts, &clang, None, &[], false).is_none());
+        }
+    }
+
+    #[test]
+    fn prebuilt_archive_validation_rejects_missing_and_tampered_files() {
+        let dir = tmp_dir("validate");
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let identity = "zz-rt-prebuilt-v1 test";
+        let archive = write_prebuilt_fixture(&dir, &clang, identity);
+        assert!(prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+        assert!(!prebuilt_rt_archive_valid(
+            &dir,
+            "libzz_rt.a",
+            "other-identity"
+        ));
+        let mut bytes = std::fs::read(&archive).unwrap();
+        bytes[100] ^= 0xff;
+        std::fs::write(&archive, &bytes).unwrap();
+        assert!(!prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+        std::fs::remove_file(&archive).unwrap();
+        assert!(!prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+        std::fs::remove_file(dir.join("libzz_rt.a.manifest")).unwrap();
+        assert!(!prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+    }
+
+    #[test]
+    fn prebuilt_validation_rejects_oversized_manifest() {
+        let dir = tmp_dir("oversized");
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let identity = "zz-rt-prebuilt-v1 test";
+        write_prebuilt_fixture(&dir, &clang, identity);
+        assert!(prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+        let manifest = dir.join("libzz_rt.a.manifest");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(&"x".repeat(MAX_MANIFEST_BYTES as usize));
+        std::fs::write(&manifest, text).unwrap();
+        assert!(!prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+    }
+
+    #[test]
+    fn checkout_prebuilt_dir_requires_workspace_marker() {
+        let root = tmp_dir("checkout-root");
+        let crates = root.join("crates");
+        std::fs::create_dir_all(&crates).unwrap();
+        assert_eq!(checkout_prebuilt_dir(&crates), None);
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        assert_eq!(
+            checkout_prebuilt_dir(&crates),
+            Some(crates.join("zz_codegen_runtime/src/runtime/lib"))
+        );
+    }
+
+    #[test]
+    fn prebuilt_lookup_skips_invalid_dirs_and_uses_first_valid() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let identity = "zz-rt-prebuilt-v1 lookup";
+        let bad = tmp_dir("bad");
+        let good = tmp_dir("good");
+        let archive = write_prebuilt_fixture(&good, &clang, identity);
+        let name = rt_archive_file_name(None, &clang);
+        let dirs = vec![tmp_dir("empty"), bad.clone(), good.clone()];
+        assert_eq!(find_prebuilt_in_dirs(&dirs, name, identity), Some(archive));
+        assert!(find_prebuilt_in_dirs(&[bad], name, identity).is_none());
+    }
+
+    #[test]
+    fn prebuilt_archive_name_tracks_windows_abi() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let zig = Clang {
+            path: std::path::PathBuf::from("zig"),
+            zig: true,
+            label: "zig",
+        };
+        let win = Some("x86_64-pc-windows-msvc");
+        let linux = Some("x86_64-unknown-linux-gnu");
+        assert_eq!(rt_archive_file_name(win, &clang), "libzz_rt.lib");
+        assert_eq!(rt_archive_file_name(win, &zig), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(linux, &clang), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(linux, &zig), "libzz_rt.a");
+    }
+
     #[test]
     fn optional_backend_defines_follow_the_link_gates() {
         // Default/dev link: no staticlib, so the archive must carry zero
@@ -1067,5 +1514,40 @@ mod tests {
                 zz_release(&r3);
             "#,
         );
+    }
+
+    #[test]
+    fn check_prebuilt_rt_archive_accepts_fresh_and_rejects_stale() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let opts = BuildOptions::release();
+        let Some(identity) = prebuilt_rt_identity(&opts, &clang, None) else {
+            return; // sanitizer/alloc-stats env active; pure identity tests cover gate logic
+        };
+        let dir = tmp_dir("check");
+        let name = rt_archive_file_name(None, &clang);
+        let archive = write_prebuilt_fixture(&dir, &clang, &identity);
+        assert!(check_prebuilt_rt_archive(&dir, &opts, &clang, None).is_ok());
+        let hash = fnv1a64_file(&archive).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.manifest")),
+            prebuilt_rt_manifest_text("stale", hash),
+        )
+        .unwrap();
+        let stale = check_prebuilt_rt_archive(&dir, &opts, &clang, None).unwrap_err();
+        assert!(stale.contains("stale"), "{stale}");
+        std::fs::write(
+            dir.join(format!("{name}.manifest")),
+            prebuilt_rt_manifest_text(&identity, 0),
+        )
+        .unwrap();
+        let corrupt = check_prebuilt_rt_archive(&dir, &opts, &clang, None).unwrap_err();
+        assert!(corrupt.contains("hash mismatch"), "{corrupt}");
+        std::fs::remove_file(&archive).unwrap();
+        let missing = check_prebuilt_rt_archive(&dir, &opts, &clang, None).unwrap_err();
+        assert!(missing.contains("archive missing"), "{missing}");
     }
 }
