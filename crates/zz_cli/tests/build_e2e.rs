@@ -484,32 +484,38 @@ fn prebuilt_runtime_archive_skips_runtime_compile() {
         .parent()
         .unwrap()
         .join("zz_codegen_runtime/src/runtime/lib");
-    let has_prebuilt = std::fs::read_dir(&lib_dir)
-        .map(|rd| {
-            rd.flatten().any(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                (n == "libzz_rt.a" || n == "libzz_rt.lib")
-                    && lib_dir.join(format!("{n}.manifest")).is_file()
-            })
-        })
-        .unwrap_or(false);
-    if !has_prebuilt {
-        eprintln!(
-            "SKIP: no prebuilt libzz_rt archive (run `cargo run -p zz_stdlib_native --release`)"
-        );
+    // Match the provider/ABI the resolver will pick on this host and skip if
+    // the local fixture is absent or stale (runtime sources edited without
+    // regenerating), rather than mistaking fallback for a resolver bug.
+    let (name, force) = if cfg!(windows) && lib_dir.join("libzz_rt.lib").is_file() {
+        ("libzz_rt.lib", Some("clang"))
+    } else {
+        ("libzz_rt.a", cfg!(windows).then_some("zig"))
+    };
+    let manifest =
+        std::fs::read_to_string(lib_dir.join(format!("{name}.manifest"))).unwrap_or_default();
+    let fresh = manifest.lines().next().is_some_and(|line| {
+        line.contains("runtime=") && line.contains(zz_codegen_runtime::RUNTIME_SRC_HASH)
+    });
+    if !fresh {
+        eprintln!("SKIP: no fresh prebuilt {name} (run `cargo run -p zz_stdlib_native --release`)");
         return;
     }
     let dir = temp_project();
     let home = dir.join("zz-home");
     std::fs::create_dir_all(&home).unwrap();
-    let out = Command::new(zz())
-        .args(["build", "--release", "--verbose", "hello.zz"])
+    let mut cmd = Command::new(zz());
+    cmd.args(["build", "--release", "--verbose", "hello.zz"])
         .current_dir(&dir)
         .env("ZZ_HOME", &home)
         .env("ZZ_BUILD_CACHE", "0")
         .env("ZZ_RT_DIR", &lib_dir)
-        .output()
-        .expect("exec zz");
+        .env_remove("ZZ_SANITIZE")
+        .env_remove("ZZ_ALLOC_STATS");
+    if let Some(provider) = force {
+        cmd.env("ZZ_CC_FORCE", provider);
+    }
+    let out = cmd.output().expect("exec zz");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         out.status.code(),

@@ -190,9 +190,11 @@ jobs:
           # Prebuilt runtime archive shipped in lib/: system clang builds
           # the MSVC .lib on Windows, and ZZ_CC_FORCE=zig also emits the
           # GNU .a so the bundled Zig provider has a matching archive.
-          cargo run -q --release --locked -p zz_stdlib_native
           if [ "${{ inputs.os }}" = "windows" ]; then
+            ZZ_CC_FORCE=clang cargo run -q --release --locked -p zz_stdlib_native
             ZZ_CC_FORCE=zig cargo run -q --release --locked -p zz_stdlib_native
+          else
+            cargo run -q --release --locked -p zz_stdlib_native
           fi
 
           EXE=""
@@ -433,6 +435,7 @@ jobs:
           trap - EXIT
           cat build.log
           grep -q 'zig cc' build.log
+          grep -qE 'prebuilt runtime archive .*zipsmoke/lib/libzz_rt\.a' build.log
           out="$(./zipsmoke/hello)"
           expected="$(printf '1.5\nzip-ok')"
           [ "$out" = "$expected" ] || {
@@ -464,6 +467,7 @@ jobs:
           mv Cargo.toml.smoke-hidden Cargo.toml
           trap - EXIT
           cat build-clang.log
+          grep -qE 'prebuilt runtime archive .*zipsmoke-clang/lib/libzz_rt\.a' build-clang.log
           out="$(./zipsmoke-clang/hello)"
           expected="$(printf '2.5\nzip-clang-ok')"
           [ "$out" = "$expected" ] || {
@@ -545,8 +549,12 @@ jobs:
             mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
             trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
             $env:ZZ_CC_FORCE="zig"
-            & ./zz.exe build -p --verbose float.zz
+            $buildLog = (& ./zz.exe build -p --verbose float.zz 2>&1 | Out-String)
+            Write-Host $buildLog
             if ($LASTEXITCODE -ne 0) { throw "packaged zz build failed (zig)" }
+            if ($buildLog -notmatch 'prebuilt runtime archive .*zipsmoke-zig[\\/]+lib[\\/]+libzz_rt\.a') {
+              throw "packaged zig build did not use the shipped libzz_rt.a"
+            }
             $out = & ./float.exe
             if ($out -notcontains '1.5' -or $out -notcontains 'zip-zig-aot-ok') {
               throw "unexpected AOT output: $($out -join '|')"
@@ -580,8 +588,12 @@ jobs:
             mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
             trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
             $env:ZZ_CC_FORCE="clang"
-            & ./zz.exe build -p --verbose float.zz
+            $buildLog = (& ./zz.exe build -p --verbose float.zz 2>&1 | Out-String)
+            Write-Host $buildLog
             if ($LASTEXITCODE -ne 0) { throw "packaged zz build failed (clang)" }
+            if ($buildLog -notmatch 'prebuilt runtime archive .*zipsmoke-clang[\\/]+lib[\\/]+libzz_rt\.lib') {
+              throw "packaged clang build did not use the shipped libzz_rt.lib"
+            }
             $out = & ./float.exe
             if ($out -notcontains '2.5' -or $out -notcontains 'zip-clang-aot-ok') {
               throw "unexpected AOT output: $($out -join '|')"

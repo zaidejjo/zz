@@ -3984,6 +3984,7 @@ dependencies = [
  "zz_build",
  "zz_checker",
  "zz_codegen",
+ "zz_codegen_runtime",
  "zz_diag_core",
  "zz_fmt",
  "zz_frontend",

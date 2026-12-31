@@ -52,12 +52,13 @@ empty `sanitize_list()`, `alloc_stats_enabled() == false`, no
 Manifest is `<archive name>.manifest`, two lines:
 
 ```text
-zz-rt-prebuilt-v1 triple=<host-triple> mode=rel deps=c0s0p0f0a0 abi=<native|msvc|gnu> runtime=<RUNTIME_SRC_HASH>
+zz-rt-prebuilt-v1 ver=<RT_CACHE_VERSION> triple=<host-triple> mode=rel deps=c0s0p0f0a0 abi=<native|msvc|gnu> runtime=<RUNTIME_SRC_HASH>
 archive=<16 lowercase hex FNV-1a 64 of archive bytes>
 ```
 
 - `runtime`: `zz_codegen_runtime::RUNTIME_SRC_HASH`; any C/H edit rejects
-  stale archives and fails `--check`.
+  stale archives and fails `--check`. `ver` pins `RT_CACHE_VERSION` so
+  changing `build_compile_flags` invalidates prebuilt archives too.
 - `archive`: FNV-1a 64 of bytes; rejects truncated/corrupt/hand-edited
   files. Also require size >= `MIN_ARCHIVE_BYTES` (1024).
 - Arch names: `libzz_rt.a` (Unix and Windows GNU/zig), `libzz_rt.lib`
@@ -68,6 +69,7 @@ Candidate dirs, first valid match wins:
 
 1. `$ZZ_RT_DIR` (explicit override/test hook)
 2. Dev checkout `<CARGO_MANIFEST_DIR>/../zz_codegen_runtime/src/runtime/lib`
+   (only when the workspace root still has `Cargo.toml`)
 3. Release: `<exe_dir>/lib`, `<exe_dir>/../lib/zz`, `/usr/lib/zz`
 
 Invalid/missing candidates are ignored; resolution never fails the build by

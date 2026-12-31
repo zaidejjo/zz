@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use zz_checker::Type;
-use zz_codegen_cc::{clang_flags, detect_clang, target_os, BuildOptions, TargetOs};
+use zz_codegen_cc::{clang_flags, detect_clang, target_os, BuildOptions, Clang, TargetOs};
 use zz_codegen_ffi::ffi_impl;
 use zz_frontend::parse;
 use zz_hir::build_program;
@@ -102,7 +102,12 @@ fn build_rt_archive(out_path: &Path) -> Result<(), String> {
 }
 
 fn check_rt_archive(out_path: &Path) -> Result<(), String> {
-    let clang = detect_clang().ok_or("no clang available".to_string())?;
+    // `--check` only needs the ABI/archive name, not a real compiler.
+    let clang = detect_clang().unwrap_or_else(|| Clang {
+        path: PathBuf::from("clang"),
+        zig: false,
+        label: "clang",
+    });
     let opts = BuildOptions::release();
     zz_codegen_cc::cache::check_prebuilt_rt_archive(out_path, &opts, &clang, None)
         .map_err(|e| format!("rt archive: {e}"))?;

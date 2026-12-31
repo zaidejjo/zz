@@ -75,7 +75,7 @@ fn prebuilt_rt_identity_for(
         "native"
     };
     Some(format!(
-        "zz-rt-prebuilt-v1 triple={triple} mode=rel deps=c0s0p0f0a0 abi={abi} runtime={}",
+        "zz-rt-prebuilt-v1 ver={RT_CACHE_VERSION} triple={triple} mode=rel deps=c0s0p0f0a0 abi={abi} runtime={}",
         zz_codegen_runtime::RUNTIME_SRC_HASH
     ))
 }
@@ -129,15 +129,29 @@ fn prebuilt_rt_manifest_text(identity: &str, archive_hash: u64) -> String {
     format!("{identity}\narchive={archive_hash:016x}\n")
 }
 
+/// A valid manifest is ~150 bytes. Refuse anything larger so a hostile
+/// candidate dir cannot make the resolver read an unbounded file.
+const MAX_MANIFEST_BYTES: u64 = 4096;
+
+/// The archive hash is corruption detection (truncation, bad edits), not
+/// authenticity: candidates come from dirs the invoking user controls
+/// (`ZZ_RT_DIR`, the install tree, `/usr/lib/zz`).
 fn prebuilt_rt_archive_valid(dir: &Path, archive_name: &str, expected_identity: &str) -> bool {
     let archive = dir.join(archive_name);
-    let Ok(meta) = std::fs::metadata(&archive) else {
+    let Ok(meta) = std::fs::symlink_metadata(&archive) else {
         return false;
     };
-    if meta.len() < MIN_ARCHIVE_BYTES {
+    if !meta.file_type().is_file() || meta.len() < MIN_ARCHIVE_BYTES {
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(dir.join(format!("{archive_name}.manifest"))) else {
+    let manifest_path = dir.join(format!("{archive_name}.manifest"));
+    let Ok(manifest_meta) = std::fs::symlink_metadata(&manifest_path) else {
+        return false;
+    };
+    if !manifest_meta.file_type().is_file() || manifest_meta.len() > MAX_MANIFEST_BYTES {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
         return false;
     };
     let mut lines = text.lines();
@@ -164,18 +178,25 @@ fn find_prebuilt_in_dirs(
         .map(|dir| dir.join(archive_name))
 }
 
+/// Dev-checkout runtime/lib dir, only when `crates_dir`'s workspace root
+/// still has a Cargo.toml. A release binary baked with a stale checkout path
+/// on the build machine must not shadow its shipped `<exe>/lib` copy.
+fn checkout_prebuilt_dir(crates_dir: &Path) -> Option<PathBuf> {
+    crates_dir
+        .parent()
+        .filter(|root| root.join("Cargo.toml").is_file())
+        .map(|_| crates_dir.join("zz_codegen_runtime/src/runtime/lib"))
+}
+
 fn prebuilt_rt_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = zz_paths::paths::env_var_os("ZZ_RT_DIR") {
         dirs.push(PathBuf::from(dir));
     }
     if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
-        dirs.push(
-            Path::new(manifest_dir)
-                .parent()
-                .unwrap_or(Path::new(""))
-                .join("zz_codegen_runtime/src/runtime/lib"),
-        );
+        if let Some(crates_dir) = Path::new(manifest_dir).parent() {
+            dirs.extend(checkout_prebuilt_dir(crates_dir));
+        }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -208,7 +229,9 @@ pub fn emit_prebuilt_rt_archive(
 ) -> Result<PathBuf, BuildError> {
     let identity =
         prebuilt_rt_identity(opts, clang, target).ok_or_else(|| BuildError::RuntimeArchive {
-            reason: "this build configuration does not use a prebuilt runtime archive".to_string(),
+            reason: "prebuilt runtime archive requires an optimized host build with \
+                     ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
+                .to_string(),
         })?;
     let name = rt_archive_file_name(target, clang);
     std::fs::create_dir_all(out_dir).map_err(BuildError::Io)?;
@@ -235,7 +258,9 @@ pub fn check_prebuilt_rt_archive(
     target: Option<&str>,
 ) -> Result<(), String> {
     let identity = prebuilt_rt_identity(opts, clang, target).ok_or_else(|| {
-        "this build configuration does not use a prebuilt runtime archive".to_string()
+        "prebuilt runtime archive requires an optimized host build with \
+         ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
+            .to_string()
     })?;
     let name = rt_archive_file_name(target, clang);
     let archive = out_dir.join(name);
@@ -969,8 +994,11 @@ mod tests {
         } else {
             "aarch64-unknown-linux-gnu"
         };
+        let identity = prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], false)
+            .expect("release host config must be eligible");
         assert!(
-            prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], false).is_some()
+            identity.contains(&format!("ver={RT_CACHE_VERSION}")),
+            "identity must pin the flag-set version: {identity}"
         );
         assert!(
             prebuilt_rt_identity_for(&BuildOptions::static_lto(), &clang, None, &[], false)
@@ -1049,6 +1077,37 @@ mod tests {
         assert!(!prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
         std::fs::remove_file(dir.join("libzz_rt.a.manifest")).unwrap();
         assert!(!prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+    }
+
+    #[test]
+    fn prebuilt_validation_rejects_oversized_manifest() {
+        let dir = tmp_dir("oversized");
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let identity = "zz-rt-prebuilt-v1 test";
+        write_prebuilt_fixture(&dir, &clang, identity);
+        assert!(prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+        let manifest = dir.join("libzz_rt.a.manifest");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(&"x".repeat(MAX_MANIFEST_BYTES as usize));
+        std::fs::write(&manifest, text).unwrap();
+        assert!(!prebuilt_rt_archive_valid(&dir, "libzz_rt.a", identity));
+    }
+
+    #[test]
+    fn checkout_prebuilt_dir_requires_workspace_marker() {
+        let root = tmp_dir("checkout-root");
+        let crates = root.join("crates");
+        std::fs::create_dir_all(&crates).unwrap();
+        assert_eq!(checkout_prebuilt_dir(&crates), None);
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        assert_eq!(
+            checkout_prebuilt_dir(&crates),
+            Some(crates.join("zz_codegen_runtime/src/runtime/lib"))
+        );
     }
 
     #[test]
