@@ -32,6 +32,16 @@ impl Lowerer {
         let is_impl_method = self.is_impl_method(fname);
         let cname = format!("zz_fn_{}", mangle(fname));
         let mut o = String::new();
+        // Pure-ZZ stdlib functions are declared non-static in `zz_stdlib.h`
+        // (embedded via RUNTIME_H in every TU). Emitting their bodies as
+        // `static` here would conflict ("static declaration follows non-static
+        // declaration"), so use empty linkage to match the header. Non-stdlib
+        // functions keep `static` linkage (or weak/unit mode from link_kw).
+        let linkage = if stdlib_func_names().contains(fname) {
+            ""
+        } else {
+            self.link_kw()
+        };
         let first_struct_type = if is_impl_method {
             self.tp
                 .funcs
@@ -45,12 +55,12 @@ impl Lowerer {
         let signature = if let Some(ref sct) = first_struct_type {
             format!(
                 "{} zz_value {cname}({sct} *self, zz_value *args, size_t argc) {{\n",
-                self.link_kw()
+                linkage
             )
         } else {
             format!(
                 "{} zz_value {cname}(zz_value *args, size_t argc) {{\n",
-                self.link_kw()
+                linkage
             )
         };
         o.push_str(&signature);
@@ -347,10 +357,12 @@ impl Lowerer {
         } else {
             pdecls.join(", ")
         };
-        o.push_str(&format!(
-            "{} {ret_c} {cname}_u({psig}) {{\n",
+        let linkage = if stdlib_func_names().contains(fname) {
+            ""
+        } else {
             self.link_kw()
-        ));
+        };
+        o.push_str(&format!("{} {ret_c} {cname}_u({psig}) {{\n", linkage));
         // Per-function bump arena for the `_u` variant — same rationale as
         // the boxed entry point: NonEscaping allocations are bump-allocated
         // here and reclaimed in O(1) at return via cleanup attribute.
@@ -387,7 +399,7 @@ impl Lowerer {
         // --- Boxed entry point: unbox args, delegate, box result. ---
         o.push_str(&format!(
             "{} zz_value {cname}(zz_value *args, size_t argc) {{\n",
-            self.link_kw()
+            linkage
         ));
         o.push_str("    (void)argc;\n");
         let unboxes: Vec<String> = ptypes
