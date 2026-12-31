@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zz_frontend::ast::{Block, Expr, FmtPart, Stmt};
+use zz_frontend::ast::{Block, Expr, FmtPart, Pattern, Stmt};
 
 use crate::{ReachableSet, Resolution, Resolutions, TypedProgram};
 
@@ -65,6 +65,21 @@ pub fn optimize(tp: &mut TypedProgram, reach: &ReachableSet, level: OptLevel) {
     }
 }
 
+/// Collect all variable names declared in a pattern (for destructuring
+/// declarations like `(a, b) := expr`).
+fn collect_decl_names(pat: &zz_frontend::ast::Pattern, out: &mut Vec<String>) {
+    use zz_frontend::ast::Pattern;
+    match pat {
+        Pattern::Binding { name, .. } => out.push(name.name.clone()),
+        Pattern::Tuple { pats, .. } => {
+            for p in pats {
+                collect_decl_names(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Returns the set of user functions safe to inline: reachable, defined in
 /// this program (not stdlib), non-generic, body is a single
 /// `return <straight-line expr>`, no closures/control flow, and not part of
@@ -102,6 +117,35 @@ fn compute_inlineable(tp: &TypedProgram, reach: &ReachableSet) -> HashMap<String
         };
         let preceding_pure = body.stmts[..body.stmts.len() - 1].iter().all(is_pure_stmt);
         if !preceding_pure {
+            continue;
+        }
+        // Variables declared in preceding statements would be dropped by
+        // inlining (only the return expression is kept), so reject any
+        // function whose return references a locally declared variable.
+        // e.g. `r := v; if v < lo { r = lo }; return r` cannot be inlined
+        // because `r` is undefined at the call site.
+        let mut declared: HashSet<String> = HashSet::new();
+        for s in &body.stmts[..body.stmts.len() - 1] {
+            match s {
+                Stmt::Decl { name, .. } => {
+                    declared.insert(name.name.clone());
+                }
+                Stmt::Destructure { pat, .. } => {
+                    let mut names: Vec<String> = Vec::new();
+                    collect_decl_names(pat, &mut names);
+                    for n in names {
+                        declared.insert(n);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !declared.is_empty()
+            && expr_any(
+                ret,
+                &mut |x| matches!(x, Expr::Ident { name, .. } if declared.contains(name)),
+            )
+        {
             continue;
         }
         if !is_straight_line(ret) {
