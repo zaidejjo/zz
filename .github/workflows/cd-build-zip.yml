@@ -543,11 +543,12 @@ jobs:
             '}'
           ) -join "`n"
           Set-Content -Path zipsmoke-zig/float.zz -Value $float -Encoding ascii
+          # Hide the workspace-root checkout marker *before* Push-Location
+          # so the binary uses its bundled lib/ archive, not the workspace one.
+          mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
+          trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
           Push-Location zipsmoke-zig
           try {
-            # Hide the checkout marker so the binary uses its bundled lib/.
-            mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
-            trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
             $env:ZZ_CC_FORCE="zig"
             $buildLog = (& ./zz.exe build -p --verbose float.zz 2>&1 | Out-String)
             Write-Host $buildLog
@@ -583,10 +584,12 @@ jobs:
             '}'
           ) -join "`n"
           Set-Content -Path zipsmoke-clang/float.zz -Value $float -Encoding ascii
+          # Hide the workspace-root checkout marker *before* Push-Location
+          # so the binary uses its bundled lib/ archive, not the workspace one.
+          mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
+          trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
           Push-Location zipsmoke-clang
           try {
-            mv Cargo.toml Cargo.toml.smoke-hidden -ErrorAction SilentlyContinue
-            trap { mv Cargo.toml.smoke-hidden Cargo.toml -ErrorAction SilentlyContinue } EXIT
             $env:ZZ_CC_FORCE="clang"
             $buildLog = (& ./zz.exe build -p --verbose float.zz 2>&1 | Out-String)
             Write-Host $buildLog

@@ -80,7 +80,10 @@ fn prebuilt_rt_identity_for(
     ))
 }
 
-fn prebuilt_rt_identity(
+/// Manifest identity the current environment would accept for the prebuilt
+/// runtime archive, or `None` when this config must fall through to the
+/// per-key cache / source compile.
+pub fn prebuilt_rt_identity(
     opts: &BuildOptions,
     clang: &Clang,
     target: Option<&str>,

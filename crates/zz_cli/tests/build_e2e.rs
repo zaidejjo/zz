@@ -492,13 +492,33 @@ fn prebuilt_runtime_archive_skips_runtime_compile() {
     } else {
         ("libzz_rt.a", cfg!(windows).then_some("zig"))
     };
+    let provider_ok = match force {
+        Some("clang") => zz_codegen::detect_clang_with(zz_codegen::ClangProvider::Clang).is_some(),
+        Some("zig") => zz_codegen::detect_clang_with(zz_codegen::ClangProvider::Zig).is_some(),
+        _ => zz_codegen::detect_clang().is_some(),
+    };
+    if !provider_ok {
+        eprintln!("SKIP: no C provider available for the prebuilt archive");
+        return;
+    }
+    let clang = zz_codegen::Clang {
+        path: PathBuf::from(if force == Some("zig") { "zig" } else { "clang" }),
+        zig: force == Some("zig"),
+        label: if force == Some("zig") {
+            "zig cc"
+        } else {
+            "clang"
+        },
+    };
+    let expected =
+        zz_codegen::cache::prebuilt_rt_identity(&zz_codegen::BuildOptions::release(), &clang, None);
     let manifest =
         std::fs::read_to_string(lib_dir.join(format!("{name}.manifest"))).unwrap_or_default();
-    let fresh = manifest.lines().next().is_some_and(|line| {
-        line.contains("runtime=") && line.contains(zz_codegen_runtime::RUNTIME_SRC_HASH)
-    });
+    let fresh = expected.is_some() && manifest.lines().next() == expected.as_deref();
     if !fresh {
-        eprintln!("SKIP: no fresh prebuilt {name} (run `cargo run -p zz_stdlib_native --release`)");
+        eprintln!(
+            "SKIP: no fresh prebuilt {name} matching this build (run `cargo run -p zz_stdlib_native --release`)"
+        );
         return;
     }
     let dir = temp_project();
