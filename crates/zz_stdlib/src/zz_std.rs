@@ -211,6 +211,36 @@ pub fn zz_stdlib_program_count() -> usize {
     ZZ_SOURCES.len()
 }
 
+/// Function names declared by the embedded pure-ZZ stdlib (`name.join(".")`),
+/// including `impl` methods. Parsed without type-checking so codegen can
+/// classify standard-library symbols without compiling every stdlib program.
+pub fn zz_stdlib_declared_func_names() -> &'static std::collections::HashSet<String> {
+    static NAMES: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names = std::collections::HashSet::new();
+        for (_, source) in ZZ_SOURCES {
+            let parsed = zz_frontend::parse(source);
+            for stmt in &parsed.program.stmts {
+                match stmt {
+                    zz_frontend::ast::Stmt::Func { name, .. } => {
+                        names.insert(name.join("."));
+                    }
+                    zz_frontend::ast::Stmt::Impl { name, methods, .. } => {
+                        let owner = name.join(".");
+                        for method in methods {
+                            if let zz_frontend::ast::Stmt::Func { name: mname, .. } = method {
+                                names.insert(format!("{owner}.{}", mname.join(".")));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        names
+    })
+}
+
 /// Direct runtime dependencies between pure-ZZ stdlib programs, by index
 /// into [`ZZ_SOURCES`]: `PROGRAM_DEPS[P]` lists programs whose runtime
 /// definitions P may call (e.g. `bytes` defines `str.*` helpers on top of
@@ -409,6 +439,30 @@ mod tests {
                 "module {i} should have resolved types"
             );
         }
+    }
+
+    #[test]
+    fn declared_func_names_match_compiled_programs() {
+        let mut expected = std::collections::HashSet::new();
+        for program in zz_stdlib_programs().iter().flatten() {
+            for stmt in &program.program.stmts {
+                match stmt {
+                    zz_frontend::ast::Stmt::Func { name, .. } => {
+                        expected.insert(name.join("."));
+                    }
+                    zz_frontend::ast::Stmt::Impl { name, methods, .. } => {
+                        let owner = name.join(".");
+                        for method in methods {
+                            if let zz_frontend::ast::Stmt::Func { name: mname, .. } = method {
+                                expected.insert(format!("{owner}.{}", mname.join(".")));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(zz_stdlib_declared_func_names(), &expected);
     }
 
     #[test]

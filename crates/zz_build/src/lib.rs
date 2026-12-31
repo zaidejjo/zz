@@ -1477,12 +1477,13 @@ pub fn typed_program_for_phased(
         }
     }
 
-    // Collect pre-compiled stdlib TypedPrograms (cached via OnceLock in
-    // zz_stdlib_programs). Their bodies are already type-checked; merging
-    // at HIR level avoids re-checking them on every build.
+    // Collect the pre-compiled stdlib TypedPrograms in the imported closure
+    // (lazy slots in zz_stdlib, so unused stdlib sources are never compiled).
+    // Their bodies are already type-checked; merging at HIR level avoids
+    // re-checking them on every build.
     let mut stdlib_tps: Vec<TypedProgram> = Vec::new();
-    for zz_prog in zz_stdlib::zz_stdlib_programs() {
-        match zz_prog {
+    for idx in zz_stdlib::stdlib_program_closure(&loaded.stdlib_modules) {
+        match zz_stdlib::zz_stdlib_program_at(idx) {
             Ok(p) => stdlib_tps.push(p.clone()),
             Err(e) => {
                 let msg = format!("stdlib init error: {e:?}");
