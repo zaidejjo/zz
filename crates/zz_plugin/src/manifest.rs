@@ -82,10 +82,18 @@ pub fn load_manifest(path: &Path) -> Result<PluginManifest, ManifestError> {
 
     // Parse the full file using the ZZ parser
     let parsed = parse(&source);
-    if !parsed.errors.is_empty() {
+    let has_errors = parsed
+        .errors
+        .iter()
+        .any(|d| d.severity == zz_frontend::diag::Severity::Error);
+    if has_errors {
         return Err(ManifestError::Parse {
             path: path_str,
-            count: parsed.errors.len(),
+            count: parsed
+                .errors
+                .iter()
+                .filter(|d| d.severity == zz_frontend::diag::Severity::Error)
+                .count(),
         });
     }
 
