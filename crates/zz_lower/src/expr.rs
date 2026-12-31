@@ -8391,7 +8391,7 @@ impl Lowerer {
                 // instead of being re-wrapped (C type error).
                 let boxed_fval =
                     if let Some((_, field_type)) = sig.fields.iter().find(|(n, _)| n == fname) {
-                        Self::box_struct_field_expr(fexpr, fval, field_type, names)
+                        self.box_struct_field_expr(fexpr, fval, field_type, names)
                     } else {
                         fval
                     };
@@ -8465,7 +8465,7 @@ impl Lowerer {
             // `zz_object_set_field` retains the value.
             self.fmt_borrow.set(true);
             let fval = self.emit_expr(&access, names, out);
-            let boxed = Self::box_struct_field_expr(&access, fval, fty, names);
+            let boxed = self.box_struct_field_expr(&access, fval, fty, names);
             out.push_str(&format!(
                 "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {boxed});\n",
             ));
@@ -8565,7 +8565,7 @@ impl Lowerer {
                     // `zz_object_set_field` retains the value.
                     self.fmt_borrow.set(true);
                     let fval = self.emit_expr(fexpr, names, out);
-                    let boxed_fval = Self::box_struct_field_expr(fexpr, fval, fty, names);
+                    let boxed_fval = self.box_struct_field_expr(fexpr, fval, fty, names);
                     out.push_str(&format!(
                         "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {boxed_fval});\n",
                     ));
@@ -8964,7 +8964,8 @@ impl Lowerer {
     /// string-sniffing boxer re-wrapped boxed values (`zz_bool(zz_clone(v))`
     /// — a C type error) whenever the value wasn't literally prefixed.
     fn box_struct_field_expr(
-        _fexpr: &Expr,
+        &self,
+        fexpr: &Expr,
         fval: String,
         fty: &zz_checker::Type,
         _names: &NameCtx,
@@ -8972,11 +8973,17 @@ impl Lowerer {
         // If emit_expr already produced a boxed zz_value (e.g.
         // zz_object_get_field for a field on a boxed object, or
         // zz_float/zz_int for a raw scalar), pass it through to avoid
-        // double boxing. Otherwise the emitted text is a raw C field
-        // access (e.g. ((v0).x)) that needs wrapping based on the field's
-        // checker type.
+        // double boxing.
         if fval.starts_with("zz_") {
             return fval;
+        }
+        // A state binding read always produces a zz_value (e.g. temp `_s2`);
+        // its emitted text doesn't start with `zz_`, so sniff the source.
+        // Wrapping a zz_value in `zz_int()` is a C type error.
+        if let Expr::Ident { name, .. } = fexpr {
+            if self.state_set.contains(name) {
+                return fval;
+            }
         }
         match fty {
             zz_checker::Type::Int => format!("zz_int({fval})"),
