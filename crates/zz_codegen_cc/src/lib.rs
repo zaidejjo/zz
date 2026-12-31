@@ -1701,8 +1701,13 @@ pub fn compile_units_with_sink(
     // header, so parsing it dominates frontend time. A cached PCH is used
     // transparently (the header guard skips the embedded copy); a miss
     // warms the cache in the background without delaying this build.
-    let pch =
-        crate::cache::prepare_runtime_pch(opts, clang, target, &cflags, &rt_base, cache_disabled);
+    let need_compile = staged
+        .iter()
+        .any(|(src_path, _, _)| !src_path.as_os_str().is_empty());
+    let pch = need_compile.then(|| {
+        crate::cache::prepare_runtime_pch(opts, clang, target, &cflags, &rt_base, cache_disabled)
+    });
+    let pch = pch.flatten();
     let pch_path = pch
         .as_ref()
         .and_then(|p| p.ready_path())
