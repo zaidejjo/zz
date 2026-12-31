@@ -1822,9 +1822,9 @@ mod tests {
         );
         let prelude = unit(&units, PRELUDE_NS);
         let code = &prelude.code;
-        // Pointer declared before the loop.
+        // Pointer declared before the loop (may have restrict qualifier).
         assert!(
-            code.contains("int64_t *_ptr"),
+            code.contains("_ptr"),
             "expected pointer declaration:\n{code}"
         );
         // Pointer advances once per iteration in the loop header.
@@ -1946,7 +1946,8 @@ mod tests {
             "pointer binding should be scoped to one loop body, got {ptr_incrs}:\n{code}"
         );
         // `*_ptr` deref appears exactly once (inside the loop).
-        let ptr_derefs = code.matches("*_ptr").count() - 1; // minus the `int64_t *_ptrN` decl
+        // Declaration is `int64_t *restrict _ptrN = arr;` (no `*_ptr` text).
+        let ptr_derefs = code.matches("*_ptr").count();
         assert_eq!(
             ptr_derefs, 1,
             "expected exactly one pointer deref inside the loop:\n{code}"

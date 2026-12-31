@@ -3378,14 +3378,16 @@ impl Lowerer {
                 // body scope opens (below), so it retires with the loop and
                 // outer bounds survive nested loops.
                 // Pointer setup for flat array store optimization:
-                // `T *ptr = arr;` before the loop lets clang vectorize stores.
+                // `T *restrict ptr = arr;` before the loop lets clang vectorize stores.
                 if let Some((ref arr_cid, ref elem_ctype)) = ptr_store {
-                    out.push_str(&format!("    {elem_ctype} *ptr = {arr_cid};\n"));
+                    out.push_str(&format!("    {elem_ctype} *restrict ptr = {arr_cid};\n"));
                 }
                 // Pointer setup for flat array READ optimization:
-                // `T *ptr = arr;` before the loop lets clang vectorize reads.
+                // `T *restrict ptr = arr;` before the loop lets clang vectorize reads.
                 if let Some((ref arr_cid, ref ptr_name, ref elem_ctype, ref _idx_name)) = read_ptr {
-                    out.push_str(&format!("    {elem_ctype} *{ptr_name} = {arr_cid};\n"));
+                    out.push_str(&format!(
+                        "    {elem_ctype} *restrict {ptr_name} = {arr_cid};\n"
+                    ));
                 }
                 // Pre-reserve capacity for counted flat push loops:
                 // `for i in 0..N { arr.push(i) }` grows `arr` to capacity N
