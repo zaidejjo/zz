@@ -31,7 +31,7 @@ Date: 2026-12-04 · Branch: `perf/stdlib-purezz-perf`
 - `crates/zz_runtime/src/vm/op.rs` — `Op::VecInsert` variant
 - `crates/zz_runtime/src/vm/compiler.rs` — `try_emit_move_insert_ident`, `move_insert_native`, `insert_args`
 - `crates/zz_runtime/src/vm/runtime.rs` — `Op::VecInsert` execution (take → insert → store)
-- `crates/zz_runtime/src/eval/move_fuse.rs` — `fuse_vec_insert` for tree-walker interpreter
+- `crates/zz_runtime/src/eval/move_fuse.rs` — `fuse_vec_insert` for the `Interp`/VM move-fusion path
 - `crates/zz_runtime/src/env.rs` — frozen-chain assign/take/try_assign preserve intermediate frozen vars
 - `crates/zz_ir/src/op.rs` — `Op::ArrayInsert` IR variant
 - `crates/zz_ir/src/codec.rs` — `ArrayInsert` encode/decode (tag 107)

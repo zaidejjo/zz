@@ -25,7 +25,7 @@
 ## How is ZZ different from Rust?
 
 ZZ is not syntactic sugar on top of Rust. It is an independent language
-with its own frontend, type checker, tree-walk VM, and AOT backend
+with its own frontend, type checker, bytecode VM, and AOT backend
 (ZZ → C → native binary), plus its own standard library.
 
 - **Memory without a borrow checker.** ZZ has value semantics: functions

@@ -75,7 +75,7 @@ This is the developer-friendly entry point. Pick a path below.
 
 - [Architecture](compiler/architecture.md) — frontend → checker → HIR → IR → VM / AOT.
 - [Checker](compiler/checker.md) — unification, inference, errors, suggestions.
-- [Runtime and codegen](compiler/runtime-codegen.md) — tree-walker, bytecode VM, HIR→C, CoW, DCE.
+- [Runtime and codegen](compiler/runtime-codegen.md) — bytecode VM, HIR→C, CoW, DCE.
 - Specs: [IR draft](ir-spec-draft.md)
 
 ## Guides

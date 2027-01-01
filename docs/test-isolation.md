@@ -10,11 +10,11 @@ Production determinants for `zz test`. Resolved before P1; P2-P5 build on these.
 
 **Honest limitation (documented):** A true Rust segfault, stack overflow, or hung native loop (e.g. blocking `std.net`/`std.http` call) still kills the whole runner process — `catch_unwind` cannot recover those. Mitigation is the reserved v2 flag `--isolate` (per-test child process `zz test --run-one`, kill on crash, collect report over pipe). v1 documents this gap; CI-hardening should use `--isolate` when available, or run `zz test` under a supervisor that re-invokes the remaining shards.
 
-**Guaranteed cleanup:** Both VM (`vm/runtime.rs` defer stack) and tree-walker defer stacks drain even when the test returns `EvalError` or unwinds. `@teardown` is invoked in the same `catch_unwind` scope so teardown failures are reported as test errors, not lost. A teardown panic is caught separately and attached as a secondary note under the primary result.
+**Guaranteed cleanup:** The VM (`vm/runtime.rs` defer stack) drains even when the test returns `EvalError` or unwinds. `@teardown` is invoked in the same `catch_unwind` scope so teardown failures are reported as test errors, not lost. A teardown panic is caught separately and attached as a secondary note under the primary result.
 
 ## 2. Timeout — Cooperative Budget (v1)
 
-**Design:** VM main loop (`vm/runtime.rs`) + tree-walker per-call counter checks `Instant::now()` every N ops (default 1024) against the test's deadline (`@test(timeout = ms)` or `[test] timeout` or CLI flag). Exceeding the budget aborts with `EvalError::timeout`, drains defers/teardown, marks `FAIL (timeout)`.
+**Design:** VM main loop (`vm/runtime.rs`) plus the per-call counter in `Interp` (`eval/mod.rs`) checks `Instant::now()` every N ops (default 1024) against the test's deadline (`@test(timeout = ms)` or `[test] timeout` or CLI flag). Exceeding the budget aborts with `EvalError::timeout`, drains defers/teardown, marks `FAIL (timeout)`.
 
 **Why cooperative:** No thread-abandon (leaks threads, nondeterministic resource use), no `kill` (needs subprocess). Deterministic, cheap, reproducible under `--seed`. Every run with the same seed and load exhibits the same timeout outcome for the same ZZ source.
 

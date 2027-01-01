@@ -240,7 +240,7 @@ pub fn interp_depth() -> usize {
     INTERP_DEPTH.with(|c| c.get())
 }
 
-/// Run `f` with the interpreter depth bumped (tree-walker frames above any
+/// Run `f` with the interpreter depth bumped (`Interp` frames above any
 /// blocking native make yielding unsound — the thread parks instead).
 pub fn with_interp_depth<R>(f: impl FnOnce() -> R) -> R {
     INTERP_DEPTH.with(|c| c.set(c.get() + 1));
@@ -1439,7 +1439,7 @@ pub struct FuncValue {
     /// paths freeze envs before crossing thread boundaries.
     pub env: EnvLink,
     /// Pre-compiled bytecode body, when the function was defined through the
-    /// Phase 6 compiler. `None` for tree-walker-created closures.
+    /// Phase 6 compiler. `None` for `Interp`-created closures.
     pub chunk: Option<std::sync::Arc<crate::vm::Chunk>>,
     /// Pre-compiled default-argument bodies, parallel to `params`. `Some`
     /// entries come from `.zzc` loads (which carry no AST to evaluate);
@@ -1506,7 +1506,7 @@ impl Value {
     /// `FuncValue` clone (`params`, `defaults`) that `Value::clone` costs.
     ///
     /// `None` for everything else, including closures that exist only as
-    /// AST and must run through the tree-walker.
+    /// AST and must run through `Interp`.
     pub fn callable_parts(&self) -> Option<(Arc<Chunk>, EnvLink, usize)> {
         match self {
             Value::Func(fv) => fv
