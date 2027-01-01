@@ -539,6 +539,13 @@ struct zz_array {
 // but skips free(header) since the header stays on the arena.
 #define ZZ_ARRAY_ARENA_MAGIC ((size_t)0xB3B4B5B6B7B8B9B0ULL)
 
+// Sentinel for arena-allocated variant boxes (`zz_vbox`) holding a scalar
+// payload. The box is bump-allocated on the function arena (O(1), reclaimed
+// by arena reset) and its scalar inner owns no refcount, so release is a
+// no-op: skip the atomic decrement and the free. Only emitted when the
+// variant is provably non-escaping; escaping variants keep the heap box.
+#define ZZ_VBOX_ARENA_MAGIC ((int64_t)0xF1F2F3F4F5F6F7F8ULL)
+
 // Dicts switch from a linear scan to a key index once they outgrow this
 // many entries — the VM's `DICT_INDEX_THRESHOLD` (`DictData` in
 // `zz_runtime::value`), so both engines index at the same size.
@@ -1012,9 +1019,26 @@ static inline zz_value *zz_vbox_new(zz_value inner) {
     return &b->inner;
 }
 
+// Allocate a scalar-payload box from the function arena: O(1) bump, no
+// per-box free (reclaimed when the arena resets). The arena sentinel makes
+// zz_vbox_retain/zz_vbox_release no-ops — a scalar inner needs no refcount.
+// (`zz_arena_alloc` lives in memory.h, which is concatenated after this
+// header, so the prototype is repeated here.)
+void *zz_arena_alloc(zz_arena *a, size_t size, size_t align);
+static inline zz_value *zz_vbox_new_arena(zz_value inner, zz_arena *a) {
+    zz_vbox *b = (zz_vbox *)zz_arena_alloc(a, sizeof(zz_vbox), 8);
+    if (!b) {
+        return NULL;
+    }
+    b->refs = ZZ_VBOX_ARENA_MAGIC;
+    b->inner = inner;
+    return &b->inner;
+}
+
 static inline void zz_vbox_retain(zz_value *payload) {
     if (payload) {
         zz_vbox *b = zz_vbox_of(payload);
+        if (b->refs == ZZ_VBOX_ARENA_MAGIC) return;
         if (zz_arc_relaxed_enabled()) b->refs += 1;
         else __atomic_add_fetch(&b->refs, 1, __ATOMIC_RELAXED);
     }
@@ -1243,6 +1267,11 @@ static inline void zz_assign(zz_value *dst, zz_value src) {
         src = zz_heal_for_move(src);
         healed = 1;
     } else if (src.tag == ZZ_DICT && src.dict && zz_dict_is_arena(src.dict)) {
+        src = zz_heal_for_move(src);
+        healed = 1;
+    } else if ((src.tag == ZZ_OPTION_SOME || src.tag == ZZ_RESULT_OK ||
+                src.tag == ZZ_RESULT_ERR || src.tag == ZZ_JSON) &&
+               src.payload && zz_vbox_of(src.payload)->refs == ZZ_VBOX_ARENA_MAGIC) {
         src = zz_heal_for_move(src);
         healed = 1;
     }

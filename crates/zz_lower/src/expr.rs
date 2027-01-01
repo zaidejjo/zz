@@ -3212,18 +3212,36 @@ impl Lowerer {
                 }
                 fvar
             }
-            Expr::Variant { name, arg, .. } => {
+            Expr::Variant {
+                name, arg, span, ..
+            } => {
                 // `.ok(x)`, `.err(e)`, `.some(x)`, `.none`
                 // Payloads arrive as `zz_value`: box raw-scalar args
                 // (unboxed int/float/bool locals, literals, scalar
                 // arithmetic) so `zz_variant_ok(v1)` never receives a
                 // bare `int64_t`.
+                // A scalar payload on a provably non-escaping variant uses
+                // the arena box (bump-alloc, no per-box malloc/free) instead
+                // of the heap box; everything else keeps the heap path.
+                let arena = self.arena_for(*span);
+                let ctor = |heap: &str, ar: &str, boxed: &str| -> String {
+                    match &arena {
+                        Some(a) => format!("{ar}({boxed}, &{a})"),
+                        None => format!("{heap}({boxed})"),
+                    }
+                };
+                let scalar_payload =
+                    |a: &Expr, names: &NameCtx| scalar_operand_type(a, names).is_some();
                 match name.as_str() {
                     "some" => {
                         if let Some(a) = arg {
                             let inner = self.emit_expr(a, names, out);
                             let boxed = box_scalar_operand(a, names, &inner);
-                            format!("zz_variant_some({boxed})")
+                            if scalar_payload(a, names) {
+                                ctor("zz_variant_some", "zz_variant_some_arena", &boxed)
+                            } else {
+                                format!("zz_variant_some({boxed})")
+                            }
                         } else {
                             "(zz_value){ZZ_OPTION_NONE, {0}}".to_string()
                         }
@@ -3233,7 +3251,11 @@ impl Lowerer {
                         if let Some(a) = arg {
                             let inner = self.emit_expr(a, names, out);
                             let boxed = box_scalar_operand(a, names, &inner);
-                            format!("zz_variant_ok({boxed})")
+                            if scalar_payload(a, names) {
+                                ctor("zz_variant_ok", "zz_variant_ok_arena", &boxed)
+                            } else {
+                                format!("zz_variant_ok({boxed})")
+                            }
                         } else {
                             "(zz_value){ZZ_RESULT_OK, {0}}".to_string()
                         }
@@ -3242,7 +3264,11 @@ impl Lowerer {
                         if let Some(a) = arg {
                             let inner = self.emit_expr(a, names, out);
                             let boxed = box_scalar_operand(a, names, &inner);
-                            format!("zz_variant_err({boxed})")
+                            if scalar_payload(a, names) {
+                                ctor("zz_variant_err", "zz_variant_err_arena", &boxed)
+                            } else {
+                                format!("zz_variant_err({boxed})")
+                            }
                         } else {
                             "(zz_value){ZZ_RESULT_ERR, {0}}".to_string()
                         }

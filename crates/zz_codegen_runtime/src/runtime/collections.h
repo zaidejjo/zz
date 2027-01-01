@@ -577,6 +577,10 @@ zz_value zz_dict_has(zz_value d, zz_value key, int *err);
 zz_value zz_variant_some(zz_value inner);
 zz_value zz_variant_ok(zz_value inner);
 zz_value zz_variant_err(zz_value inner);
+// Arena-allocated variants for scalar payloads (no per-box malloc/free).
+zz_value zz_variant_some_arena(zz_value inner, zz_arena *a);
+zz_value zz_variant_ok_arena(zz_value inner, zz_arena *a);
+zz_value zz_variant_err_arena(zz_value inner, zz_arena *a);
 
 // Release helper for variant payloads (called by the ARC dispatcher).
 void zz_release_variant(zz_value *v);

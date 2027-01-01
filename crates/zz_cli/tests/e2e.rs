@@ -884,6 +884,11 @@ e2e_success_test!(
     "vec_push_statement_mut.zz"
 );
 e2e_success_test!(
+    e2e_regression_variant_arena_scalar,
+    "regression",
+    "variant_arena_scalar.zz"
+);
+e2e_success_test!(
     e2e_syntax_method_shadow_free,
     "syntax",
     "method_shadow_free.zz"

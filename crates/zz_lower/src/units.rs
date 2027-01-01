@@ -2612,4 +2612,42 @@ mod tests {
             "state lock must be kept when an extern plugin is linked"
         );
     }
+
+    /// A scalar-payload `Option`/`Result` in a loop that the escape analysis
+    /// proved non-escaping uses the arena variant constructor (no per-variant
+    /// malloc/free) instead of the heap box.
+    #[test]
+    fn scalar_some_in_loop_uses_arena_variant() {
+        let units = lower_merged(
+            "func main() {
+                 total := 0
+                 for i in 0..100 { o := .some(i); total = total + 1 }
+                 println(total)
+             }",
+        );
+        let all: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        assert!(
+            all.contains("zz_variant_some_arena"),
+            "expected arena variant ctor in generated C:\n{all}"
+        );
+    }
+
+    /// A scalar `Some` that escapes the function (returned) must keep the
+    /// heap box — an arena box would dangle after the arena resets.
+    #[test]
+    fn returned_some_uses_heap_variant() {
+        let units = lower_merged(
+            "func mk() -> Option<int> { return .some(7) }
+             func main() { println(mk()) }",
+        );
+        let all: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        assert!(
+            all.contains("zz_variant_some("),
+            "returned variant must use the heap ctor:\n{all}"
+        );
+        assert!(
+            !all.contains("zz_variant_some_arena"),
+            "returned variant must not use the arena ctor:\n{all}"
+        );
+    }
 }

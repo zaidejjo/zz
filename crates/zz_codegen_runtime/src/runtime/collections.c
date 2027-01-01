@@ -118,6 +118,9 @@ static int value_needs_heal(zz_value v, int depth) {
     case ZZ_RESULT_OK:
     case ZZ_RESULT_ERR:
     case ZZ_JSON:
+        // An arena-allocated variant box (scalar payload) dies with the
+        // arena; a stored alias must be rebuilt on the heap.
+        if (v.payload && zz_vbox_of(v.payload)->refs == ZZ_VBOX_ARENA_MAGIC) return 1;
         return v.payload && value_needs_heal(*v.payload, depth + 1);
     default:
         return 0;
@@ -175,9 +178,11 @@ static zz_value heal_deep_copy(zz_value v, int depth) {
     case ZZ_RESULT_ERR:
     case ZZ_JSON: {
         if (!v.payload) return v;
+        int box_arena = zz_vbox_of(v.payload)->refs == ZZ_VBOX_ARENA_MAGIC;
         // Clean payloads stay shared (no rebuild churn); only
-        // arena-containing payloads get a fresh box + healed inner.
-        if (!value_needs_heal(*v.payload, depth + 1)) return zz_clone(v);
+        // arena-containing payloads (or an arena box itself) get a fresh
+        // heap box + healed inner.
+        if (!box_arena && !value_needs_heal(*v.payload, depth + 1)) return zz_clone(v);
         zz_value *slot = zz_vbox_new(heal_deep_copy(*v.payload, depth + 1));
         if (!slot) return zz_clone(v);
         zz_value out = v;
@@ -1007,6 +1012,20 @@ zz_value zz_variant_err(zz_value inner) {
     return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new(inner)}};
 }
 
+// Arena-allocated variants for scalar payloads: no malloc, no free (the
+// box dies with the arena). Emitted only for non-escaping variants.
+zz_value zz_variant_some_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_OPTION_SOME, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
+zz_value zz_variant_ok_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_RESULT_OK, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
+zz_value zz_variant_err_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
 // Drop one owner of a variant payload: the box releases the inner it owns
 // and is freed once the last owner goes away. `zz_vbox_release` lives out
 // of line (next to this function) because it needs `zz_release`.
@@ -1015,6 +1034,11 @@ void zz_vbox_release(zz_value *payload) {
         return;
     }
     zz_vbox *b = zz_vbox_of(payload);
+    // Arena-owned box with a scalar payload: reclaimed by arena reset, and
+    // its inner owns no refcount. Skip the decrement and free.
+    if (b->refs == ZZ_VBOX_ARENA_MAGIC) {
+        return;
+    }
     if (__atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         zz_release(&b->inner);
         free(b);
