@@ -945,7 +945,114 @@ void zz_retain_func(zz_func *f);
 void zz_release_func(zz_func *f);
 void zz_release_variant(zz_value *v);
 void zz_release_object(zz_value *v);
-void zz_str_header_free(zz_str *s);
+// ---- string header slab (inlined so generated code can build short
+// strings without an out-of-line call) ------------------------------------
+// A thread-local free-list of fixed-size zz_str headers, allocated in
+// 4096-header blocks (blocks are never freed; process exit reclaims).
+// Heap payload buffers (s->heap) still use malloc/realloc/free.
+#define ZZ_STR_BLOCK_SIZE 4096
+static __thread zz_str *zz_str_slab = NULL;
+static __thread size_t zz_str_slab_len = 0;
+
+static inline zz_str *zz_str_header_alloc(void) {
+    if (zz_str_slab) {
+        zz_str *s = zz_str_slab;
+        zz_str_slab = *(zz_str **)s->sso;
+        zz_str_slab_len--;
+        s->front = 0;
+        s->front_cap = 0;
+        return s;
+    }
+    ZZ_STAT_INC(heap_headers);
+    zz_str *start = (zz_str *)malloc(ZZ_STR_BLOCK_SIZE * sizeof(zz_str));
+    if (!start) {
+        fprintf(stderr, "zz: out of memory\n");
+        exit(1);
+    }
+    for (size_t i = 1; i < ZZ_STR_BLOCK_SIZE; i++) {
+        *(zz_str **)(start[i].sso) = (i + 1 < ZZ_STR_BLOCK_SIZE)
+            ? (zz_str *)&start[i + 1]
+            : NULL;
+    }
+    zz_str_slab = start + 1;
+    zz_str_slab_len = ZZ_STR_BLOCK_SIZE - 1;
+    start->front = 0;
+    start->front_cap = 0;
+    return start;
+}
+
+static inline void zz_str_header_free(zz_str *s) {
+    *(zz_str **)s->sso = zz_str_slab;
+    zz_str_slab = s;
+    zz_str_slab_len++;
+}
+
+// Fast int64 → decimal, writing backwards from `end`. Mirrors zz_fmt_i64
+// in strings.c (two-digit lookup table halves the divisions).
+static inline const char *zz_inl_fmt_i64(char *end, int64_t n, size_t *len) {
+    static const char pairs[] =
+        "00010203040506070809"
+        "10111213141516171819"
+        "20212223242526272829"
+        "30313233343536373839"
+        "40414243444546474849"
+        "50515253545556575859"
+        "60616263646566676869"
+        "70717273747576777879"
+        "80818283848586878889"
+        "90919293949596979899";
+    uint64_t u;
+    int neg = 0;
+    if (n < 0) {
+        neg = 1;
+        u = 0u - (uint64_t)n;
+    } else {
+        u = (uint64_t)n;
+    }
+    char *p = end;
+    while (u >= 100) {
+        unsigned r = (unsigned)(u % 100);
+        u /= 100;
+        *--p = pairs[r * 2 + 1];
+        *--p = pairs[r * 2];
+    }
+    unsigned last = (unsigned)u;
+    *--p = pairs[last * 2 + 1];
+    if (last >= 10) {
+        *--p = pairs[last * 2];
+    }
+    if (neg) {
+        *--p = '-';
+    }
+    *len = (size_t)(end - p);
+    return p;
+}
+
+// Inline str(int) fast path: format + header from the slab, no calls.
+static inline zz_value zz_str_from_int_inl(int64_t n) {
+    char buf[24];
+    size_t len;
+    const char *p = zz_inl_fmt_i64(buf + sizeof buf, n, &len);
+    zz_str *s = zz_str_header_alloc();
+    if (!s) {
+        fprintf(stderr, "zz: out of memory\n");
+        exit(1);
+    }
+    s->refs = 1;
+    s->interned = 0;
+    s->mutable = 0;
+    s->front = 0;
+    s->front_cap = 0;
+    s->len = len;
+    s->charlen = ZZ_STR_CHARLEN_UNKNOWN;
+    s->cap = 0;
+    s->sso[len] = '\0';
+    memcpy(s->sso, p, len);
+    zz_value v;
+    v.tag = ZZ_STR;
+    v.s = s;
+    return v;
+}
 void zz_vbox_release(zz_value *payload);
 
 // Retain one reference on a boxed struct object (mirrors the release in

@@ -6416,6 +6416,17 @@ impl Lowerer {
             // when the result is escape-classified non-escaping; an escaping
             // cast (e.g. `vec.push(arr, str(i))`) would only be copied to the
             // heap again by the store's heal, so allocate on the heap directly.
+            // Inline int→string fast path: `str(int_expr)` with a raw int
+            // operand builds the SSO string directly, without an out-of-line
+            // cast call (hot in `for i in .. { arr.push(str(i)) }` loops).
+            if effective_name == "zz_str_cast"
+                && args.len() == 1
+                && scalar_operand_type(&args[0], names) == Some("int64_t")
+            {
+                if let Some(raw) = scalar_operand_c(&args[0], names) {
+                    return format!("zz_str_from_int_inl({raw})");
+                }
+            }
             if effective_name == "zz_str_cast" {
                 if let Some(ref arena) = *self.current_loop_arena.borrow() {
                     if self.arena_for(call_span).is_some() {

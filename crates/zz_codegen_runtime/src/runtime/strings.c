@@ -138,62 +138,6 @@ static zz_str *intern_lookup_or_create(const char *src, size_t len) {
     return found;
 }
 
-// ---- string helpers ----------------------------------------------------
-// Fast header pool (mimalloc-lite): zz_str headers are a fixed 56 bytes
-// and churn heavily in string/alloc benchmarks. A thread-local free-list
-// recycles them with O(1) push/pop and zero syscalls on the hot path.
-// Heap payload buffers (s->heap) still use malloc/realloc/free.
-#define ZZ_STR_SLAB_MAX 256
-static __thread zz_str *zz_str_slab = NULL;
-static __thread size_t zz_str_slab_len = 0;
-
-// When the slab is empty, allocate headers in blocks to amortize malloc cost.
-// Blocks are intentionally leaked (process exit reclaims them) since headers
-// adopted into arrays live until array release; recycling them mid-loop isn't
-// possible without breaking array ownership.
-#define ZZ_STR_BLOCK_SIZE 4096
-
-zz_str *zz_str_header_alloc(void) {
-    if (zz_str_slab) {
-        zz_str *s = zz_str_slab;
-        zz_str_slab = *(zz_str **)s->sso;  // next pointer stashed in sso
-        zz_str_slab_len--;
-        // Slab-recycled headers may carry stale front/front_cap; reset them.
-        s->front = 0;
-        s->front_cap = 0;
-        return s;
-    }
-    // Slab empty: allocate a block and chain all but the first into the slab.
-    ZZ_STAT_INC(heap_headers);
-    zz_str *start = (zz_str *)malloc(ZZ_STR_BLOCK_SIZE * sizeof(zz_str));
-    if (!start) {
-        fprintf(stderr, "zz: out of memory\n");
-        exit(1);
-    }
-    for (size_t i = 1; i < ZZ_STR_BLOCK_SIZE; i++) {
-        *(zz_str **)(start[i].sso) = (i + 1 < ZZ_STR_BLOCK_SIZE)
-            ? (zz_str *)&start[i + 1]
-            : NULL;
-    }
-    zz_str_slab = start + 1;
-    zz_str_slab_len = ZZ_STR_BLOCK_SIZE - 1;
-    // First header's sso was not used for chaining; reset its front fields.
-    start->front = 0;
-    start->front_cap = 0;
-    return start;
-}
-
-void zz_str_header_free(zz_str *s) {
-    // Always return to the slab (unlimited). Block-allocated headers must
-    // never be individually free()d — they're part of a malloc'd block that
-    // is reclaimed at process exit. Individually-malloc'd headers accumulate
-    // in the slab but are reused on subsequent allocs, keeping steady-state
-    // malloc count low.
-    *(zz_str **)s->sso = zz_str_slab;
-    zz_str_slab = s;
-    zz_str_slab_len++;
-}
-
 // Allocate a string with at least `need` bytes of payload capacity.
 // SSO: if need <= ZZ_SSO_MAX, store inline in s->sso — zero extra alloc.
 // Heap: allocate a separate buffer, store pointer in s->heap.
