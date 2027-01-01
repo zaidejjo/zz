@@ -852,9 +852,25 @@ pub fn compile_frontend_once(
     } else {
         load_program_with_plugins_and_features(path, &plugin_funcs, features)
     }
-    .map_err(|e| BuildError::Frontend(FrontendError::Hir(e)))?;
+    .map_err(|e| BuildError::Frontend(FrontendError::Hir(e)))
+    .inspect_err(|e| obs.failed(STEP_CHECKING, &e.to_string()))?;
 
-    let has_errors = render_load_errors(&loaded);
+    // Close the step before rendering diagnostics: on a TTY the animated
+    // step line must be cleared before multi-line error output lands on it.
+    let has_errors = loaded.errors.iter().any(|e| {
+        e.diags
+            .iter()
+            .any(|d| d.severity == zz_frontend::diag::Severity::Error)
+    });
+    if has_errors {
+        obs.failed(STEP_CHECKING, "program failed to type-check");
+    }
+    let _ = render_load_errors(&loaded);
+    if has_errors {
+        return Err(BuildError::Frontend(FrontendError::Check(
+            "program failed to type-check".into(),
+        )));
+    }
     obs.done(
         STEP_CHECKING,
         StepDetail::Checked {
@@ -862,12 +878,6 @@ pub fn compile_frontend_once(
             cached: loaded.stats.cache_hits,
         },
     );
-    if has_errors {
-        obs.failed(STEP_CHECKING, "program failed to type-check");
-        return Err(BuildError::Frontend(FrontendError::Check(
-            "program failed to type-check".into(),
-        )));
-    }
 
     let (tp, reach, main_key, user_float) = build_typed_from_loaded(&loaded, entry_ns, obs)?;
 
