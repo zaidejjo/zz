@@ -1429,7 +1429,56 @@ zz_value zz_unimplemented_native(const char *name);
 zz_value zz_neg(zz_value a);
 zz_value zz_not(zz_value a);
 zz_value zz_bitnot(zz_value a);
-bool zz_truthy(zz_value v);
+// Truthiness inlined into generated code: every `if`/`while` condition calls
+// this, so the out-of-line call used to sit on the hottest path of every loop.
+static inline bool zz_truthy(zz_value v) {
+    switch (v.tag) {
+    case ZZ_BOOL:
+        return v.b;
+    case ZZ_INT:
+        return v.i != 0;
+    case ZZ_FLOAT:
+        return v.f != 0.0;
+    case ZZ_STR:
+        return v.s->len > 0;
+    case ZZ_UNIT:
+        return false;
+    case ZZ_JSON:
+        return v.payload && zz_truthy(*v.payload);
+    default:
+        return true;
+    }
+}
+
+// Variant payload extraction inlined: match arms call these once per arm.
+static inline zz_value zz_match_ok(zz_value v) {
+    if (v.tag == ZZ_RESULT_OK && v.payload) return zz_clone(*v.payload);
+    return zz_unit();
+}
+
+static inline zz_value zz_match_err(zz_value v) {
+    if (v.tag == ZZ_RESULT_ERR && v.payload) return zz_clone(*v.payload);
+    return zz_unit();
+}
+
+static inline zz_value zz_match_some(zz_value v) {
+    if (v.tag == ZZ_OPTION_SOME && v.payload) return zz_clone(*v.payload);
+    return zz_unit();
+}
+
+// Arena variant constructors inlined: every non-escaping `.some(x)`/`.ok(x)`
+// in a loop calls these, so the call overhead is the whole cost.
+static inline zz_value zz_variant_some_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_OPTION_SOME, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
+static inline zz_value zz_variant_ok_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_RESULT_OK, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
+static inline zz_value zz_variant_err_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new_arena(inner, a)}};
+}
 
 // ---- calls --------------------------------------------------------------// Closure entry point: args, argc, then the captured environment (array of
 // shared heap-cell pointers, one per free variable at the creation site).
@@ -1498,14 +1547,59 @@ void zz_task_join_complete(zz_task_join *join, zz_value result);
 
 zz_value zz_call(zz_value fn, zz_value *args, size_t argc, int *err);
 
-// Codegen helper shims.
-zz_value zz_call_native1(zz_value (*f)(zz_value, int *), zz_value a);
-zz_value zz_call_native0(zz_value (*f)(zz_value, int *));
-zz_value zz_call_native2(zz_value (*f)(zz_value, zz_value, int *), zz_value a, zz_value b);
-zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c);
-zz_value zz_call_native4(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d);
-zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e);
-zz_value zz_call_native6(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e, zz_value g);
+// Codegen helper shims. Inline in the header so every generated call site
+// inlines the trampoline (these are on the hot path of every native call).
+// Same err discipline as before: a native signals arg violations via `*err`
+// and the wrap aborts like the VM does.
+static inline void zz_native_err_from_code(zz_value r, int err) {
+    if (err) {
+        zz_release(&r);
+        fprintf(stderr, "zz error: native call failed\n");
+        exit(1);
+    }
+}
+static inline zz_value zz_call_native1(zz_value (*f)(zz_value, int *), zz_value a) {
+    int err = 0;
+    zz_value r = f(a, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native0(zz_value (*f)(zz_value, int *)) {
+    int err = 0;
+    zz_value r = f(zz_unit(), &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native2(zz_value (*f)(zz_value, zz_value, int *), zz_value a, zz_value b) {
+    int err = 0;
+    zz_value r = f(a, b, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c) {
+    int err = 0;
+    zz_value r = f(a, b, c, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native4(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d) {
+    int err = 0;
+    zz_value r = f(a, b, c, d, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e) {
+    int err = 0;
+    zz_value r = f(a, b, c, d, e, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native6(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e, zz_value g) {
+    int err = 0;
+    zz_value r = f(a, b, c, d, e, g, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
 zz_value zz_call_native_spawn(zz_dispatch_fn fn, void **cells,
                               const unsigned char *kinds, const size_t *sizes,
                               size_t nenv, int is_green);

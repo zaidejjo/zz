@@ -11150,6 +11150,15 @@ impl Lowerer {
                     } else {
                         None
                     };
+                    // Scalar payloads unbox into a raw C local so arithmetic
+                    // on the binding stays raw (no zz_binop per use).
+                    let payload_scalar: Option<(&'static str, &'static str)> = match &arm_payload_ty
+                    {
+                        Some(zz_checker::Type::Int) => Some(("int64_t", ".i")),
+                        Some(zz_checker::Type::Float) => Some(("double", ".f")),
+                        Some(zz_checker::Type::Bool) => Some(("bool", ".b")),
+                        _ => None,
+                    };
                     for (bname, pexpr) in &fp.binds {
                         if let Some(pty) = arm_payload_ty.clone() {
                             names.checker_types.insert(bname.clone(), pty);
@@ -11164,6 +11173,9 @@ impl Lowerer {
                             );
                             out.push_str(&format!("        {deref} = {pexpr};\n"));
                             names.enter_cell(bname, &ptr, &deref, "zz_value", n);
+                        } else if let Some((ctype, field)) = payload_scalar {
+                            let cid = names.enter_with_type(bname, ctype);
+                            out.push_str(&format!("        {ctype} {cid} = ({pexpr}){field};\n"));
                         } else {
                             let cid = names.enter(bname);
                             out.push_str(&format!("        zz_value {cid} = {pexpr};\n"));

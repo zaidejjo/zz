@@ -1015,19 +1015,8 @@ zz_value zz_variant_err(zz_value inner) {
     return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new(inner)}};
 }
 
-// Arena-allocated variants for scalar payloads: no malloc, no free (the
-// box dies with the arena). Emitted only for non-escaping variants.
-zz_value zz_variant_some_arena(zz_value inner, zz_arena *a) {
-    return (zz_value){ZZ_OPTION_SOME, {.payload = zz_vbox_new_arena(inner, a)}};
-}
-
-zz_value zz_variant_ok_arena(zz_value inner, zz_arena *a) {
-    return (zz_value){ZZ_RESULT_OK, {.payload = zz_vbox_new_arena(inner, a)}};
-}
-
-zz_value zz_variant_err_arena(zz_value inner, zz_arena *a) {
-    return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new_arena(inner, a)}};
-}
+// Arena-allocated variant constructors are static inline in core.h so
+// generated code inlines them (called once per loop iteration).
 
 // Drop one owner of a variant payload: the box releases the inner it owns
 // and is freed once the last owner goes away. `zz_vbox_release` lives out
@@ -1371,22 +1360,7 @@ void zz_release_object(zz_value *v) {
 }
 
 // ---- match extraction helpers ------------------------------------------
-// Returns the payload of a variant, or unit if tag doesn't match.
-
-zz_value zz_match_ok(zz_value v) {
-    if (v.tag == ZZ_RESULT_OK && v.payload) return zz_clone(*v.payload);
-    return zz_unit();
-}
-
-zz_value zz_match_err(zz_value v) {
-    if (v.tag == ZZ_RESULT_ERR && v.payload) return zz_clone(*v.payload);
-    return zz_unit();
-}
-
-zz_value zz_match_some(zz_value v) {
-    if (v.tag == ZZ_OPTION_SOME && v.payload) return zz_clone(*v.payload);
-    return zz_unit();
-}
+// Defined static inline in core.h (inlined into generated code).
 
 // User-enum tag test for generated `match` guards: true only for boxed
 // objects whose qualified type name matches exactly (`Token.IntLit`).

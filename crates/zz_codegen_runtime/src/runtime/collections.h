@@ -577,10 +577,8 @@ zz_value zz_dict_has(zz_value d, zz_value key, int *err);
 zz_value zz_variant_some(zz_value inner);
 zz_value zz_variant_ok(zz_value inner);
 zz_value zz_variant_err(zz_value inner);
-// Arena-allocated variants for scalar payloads (no per-box malloc/free).
-zz_value zz_variant_some_arena(zz_value inner, zz_arena *a);
-zz_value zz_variant_ok_arena(zz_value inner, zz_arena *a);
-zz_value zz_variant_err_arena(zz_value inner, zz_arena *a);
+// Arena-allocated variants: defined static inline in core.h (inlined into
+// generated code — see zz_variant_some_arena there).
 
 // Release helper for variant payloads (called by the ARC dispatcher).
 void zz_release_variant(zz_value *v);
@@ -617,9 +615,7 @@ zz_value zz_trait_missing_impl(const char *trait, const char *method, zz_value r
 
 // ---- match extraction helpers ------------------------------------------
 // Returns the payload of a variant, or unit if tag doesn't match.
-zz_value zz_match_ok(zz_value v);
-zz_value zz_match_err(zz_value v);
-zz_value zz_match_some(zz_value v);
+// Defined static inline in core.h (inlined into generated code).
 
 // ---- codegen shims -----------------------------------------------------
 zz_value zz_range_build(zz_value start, zz_value end);
