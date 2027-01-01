@@ -421,7 +421,7 @@ fn vm_matches_on_basics() {
 
 #[test]
 fn vm_interpolation_unwraps_option_parity() {
-    // VM and tree-walker must render interpolated Options identically:
+    // VM renders interpolated Options identically:
     // `.some(v)` unwraps to `v`, `.none` renders as `none`, while `:?`
     // preserves the debug wrappers.
     for src in [
@@ -593,7 +593,7 @@ fn vm_compiles_expected_opcodes() {
 
 #[test]
 fn vm_bitwise() {
-    // Differential: VM and tree-walker must agree on values and errors.
+    // Differential: VM values and errors.
     for src in [
         "6 & 3",
         "6 | 3",

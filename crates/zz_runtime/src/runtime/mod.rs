@@ -1,8 +1,8 @@
-//! Shared runtime types extracted from the tree-walker interpreter.
+//! Shared runtime types extracted from the `Interp`/VM runtime.
 //!
 //! Contains the error type, control-flow enum, native function registry
 //! types, and the [`RuntimeState`] struct that holds all mutable
-//! interpreter state. Both the tree-walker and the bytecode VM operate
+//! interpreter state. The bytecode VM operates
 //! on this shared state.
 
 pub mod format;
@@ -118,8 +118,7 @@ pub fn is_variadic_native(_name: &str) -> bool {
 }
 
 /// Shared mutable state for the ZZ runtime. Extracted from `Interp` so
-/// both the tree-walker and the bytecode VM can operate on the same
-/// underlying state.
+/// the bytecode VM can operate on the same underlying state.
 pub struct RuntimeState {
     pub env: crate::env::EnvLink,
     /// Named functions, kept separate from the environment so recursive

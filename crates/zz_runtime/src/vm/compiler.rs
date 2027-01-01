@@ -312,7 +312,7 @@ impl Compiler {
     }
 
     /// Compile a whole program. The top level runs in the interpreter's root
-    /// scope (no `EnterScope`), matching the tree-walker.
+    /// scope (no `EnterScope`), matching `Interp`.
     pub fn compile_program(program: &Program) -> Chunk {
         Self::compile_program_opt(program, None)
     }
@@ -4280,7 +4280,7 @@ impl Compiler {
                     if self.try_emit_set_index_take(obj, index, value, *span, Some(*op)) {
                         return self.stmt_unit(value_discarded);
                     }
-                    // Receiver first (same order as the tree-walker),
+                    // Receiver first (same order as `Interp`),
                     // each evaluated exactly once.
                     self.compile_expr(obj);
                     self.compile_expr(index);
@@ -4526,7 +4526,7 @@ impl Compiler {
                     // as a bare statement: the result (new array) must be
                     // written back to `arr` so the mutation is visible.
                     // Mirrors the AOT void-context flat-push fast path and
-                    // the tree-walker write-back. `vec.push`/`std.vec.push`
+                    // the `Interp` write-back. `vec.push`/`std.vec.push`
                     // are stdlib natives, so they bypass the method write-back
                     // guard above (which skips stdlib natives).
                     if let Expr::Path { parts, .. } = callee.as_ref() {
@@ -5548,7 +5548,7 @@ impl Compiler {
                             // of that enum (locals holding enum-typed
                             // closures are invisible here; they keep the
                             // runtime CallPath fallback below). Mirrors
-                            // the checker's and tree-walker's miss-only
+                            // the checker's and `Interp`'s miss-only
                             // rules.
                             let variant = parts.last().cloned().unwrap_or_default();
                             let known_func = self.func_info_contains(&func_name)

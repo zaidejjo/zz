@@ -1,4 +1,4 @@
-//! Shared operations on runtime values, used by both the tree-walker
+//! Shared operations on runtime values, used by both `Interp`/VM
 //! interpreter and the bytecode VM.
 //!
 //! All functions here are `pub(crate)` standalone functions — they do NOT

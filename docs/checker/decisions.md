@@ -4,7 +4,7 @@
 
 **Decision:** Closures capture variables **by reference** — the closure shares the captured variable with its enclosing scope and reads/writes its current value at call time. Mutations to a captured variable are visible both inside the closure and in the enclosing scope (and vice versa).
 
-**Status:** Decided & implemented in the VM (tree-walker) engine. Remaining: confirm the AOT/native engine matches; document; add dual-engine parity fixtures.
+**Status:** Decided & implemented in the VM (`Interp` session) engine. Remaining: confirm the AOT/native engine matches; document; add dual-engine parity fixtures.
 
 ## Evidence (VM behavior, verified by direct execution)
 
@@ -27,7 +27,7 @@ Source tests confirming this model: `vm_module_scope_loop_capture` ("Per-iterati
 
 All four must implement capture-by-reference identically:
 - **Checker** (`zz_checker` / `zz_type_check`): infer closure param/return types, type captured-variable uses, report errors; mark captured bindings so lowering keeps them addressable.
-- **ZVM** (`zz_runtime` tree-walker): already reference — closure reads/writes the shared env cell.
+- **ZVM** (`zz_runtime` VM + `Interp` env cell): already reference — closure reads/writes the shared env cell.
 - **Native/AOT** (`zz_lower` → C): captured vars must live in a shared heap/stack cell reachable by both the outer frame and the closure frame, not copied by value.
 - **Docs** (`docs/language/variables-functions.md`): state capture-by-reference, with read/write-visibility example.
 

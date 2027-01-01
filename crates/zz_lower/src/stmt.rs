@@ -2166,7 +2166,7 @@ impl Lowerer {
                     // leaf tails skipped (no side effect)
                 } else if matches!(e, Expr::Call { .. }) {
                     // Mutating-method write-back (mirrors the VM compiler and
-                    // tree-walker): `arr.sort()` as a statement must store
+                    // `Interp`): `arr.sort()` as a statement must store
                     // the returned array back, since AOT natives take the
                     // array by value and return a new one. `push`/`append`
                     // are already in-place (`zz_vec_append`) and excluded.

@@ -1649,8 +1649,7 @@ impl Vm {
                             // Not an array: restore first (no transient
                             // during user code), then the generic method
                             // call with write-back. The call runs
-                            // synchronously via `Interp::call` (same path
-                            // the tree-walker uses): `Vm::call_value`
+                            // synchronously via `Interp::call` (same path `Interp` uses): `Vm::call_value`
                             // only *pushes* a callee frame for user funcs
                             // and returns, so awaiting a result on the
                             // stack here would read a live frame's slots.
@@ -2290,7 +2289,7 @@ impl Vm {
                     self.stack.push(Value::Unit);
                 }
                 Op::RegisterStruct { name, fields } => {
-                    // Copy-on-write (see tree-walker `Stmt::Struct`).
+                    // Copy-on-write (see `Interp`/`Env` struct handling).
                     Arc::make_mut(&mut interp.structs).insert(name.clone(), fields.clone());
                     self.stack.push(Value::Unit);
                 }
@@ -4214,7 +4213,7 @@ impl Vm {
                         // resolves to no value — build the variant object
                         // directly instead of failing the path lookup.
                         // Miss-only: a shadowing value keeps its
-                        // meaning (mirrors the checker and tree-walker).
+                        // meaning (matches `Interp` semantics).
                         // `head` is built once and reused below (it was
                         // joined three times per call before).
                         let head: Option<String> = if parts.len() >= 2 {
@@ -4947,7 +4946,7 @@ impl Vm {
         }
     }
 
-    /// Receiver key for `try` conversion lookup (mirrors tree-walker).
+    /// Receiver key for `try` conversion lookup (matches `Interp`).
     fn convert_recv_key(recv: &Value) -> Option<String> {
         match recv {
             Value::Str(_) => Some("str".to_string()),
@@ -5131,7 +5130,7 @@ impl Vm {
             .or_else(|| {
                 // Selective-import alias (miss-only): resolve
                 // `ns.sym` like a qualified path. See
-                // tree-walker Ident eval for the full note.
+                // `Interp` Ident eval for the full note.
                 let qualified = interp.import_aliases.get(name).cloned();
                 qualified.and_then(|q| {
                     let parts: Vec<String> = q.split('.').map(str::to_string).collect();

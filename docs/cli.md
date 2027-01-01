@@ -194,7 +194,7 @@ the project entry inside a project.
 
 | Flag | Effect |
 |------|--------|
-| `--bytecode` | Compile to IR and execute the chunk VM, never the tree walker; also accepts a `.zzc` file to load directly |
+| `--bytecode` | Compile to IR and execute the chunk VM; also accepts a `.zzc` file to load directly |
 | `--embed <dir>` | Expose a static asset directory to the program (`fs.embedfs()`) |
 | `-o, --output <name>` | Name the published binary (`--native` only) |
 | `--watch` | Hot reload (see below; VM only) |

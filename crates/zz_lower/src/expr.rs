@@ -7660,7 +7660,7 @@ impl Lowerer {
     /// Lower a user-enum construction (`Token.IntLit(1)`).
     ///
     /// Fixed mode (`enum Token { ... }`): a boxed runtime `ObjectValue`,
-    /// identical to the VM/tree-walker representation — all engines agree.
+    /// identical to the VM/`Interp` representation — all engines agree.
     /// Variable mode (`enum Name.. { ... }`): a flat tagged-union C struct
     /// `{ tag, payload }` sized to the active variant, with no heap object
     /// and no padding to the largest variant. The flat expression is used
