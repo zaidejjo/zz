@@ -2698,4 +2698,31 @@ mod tests {
             "pre-reserve must precede the for loop:\n{all}"
         );
     }
+
+    /// Pure-reader string predicates/counters borrow their argument (no
+    /// defensive `zz_clone`), avoiding a leaked refcount share per call.
+    #[test]
+    fn pure_reader_native_borrows_argument() {
+        let units = lower_merged(
+            "func main() {
+                 s := \"hello\"
+                 n := 0
+                 for i in 0..10 { n = n + s.length() }
+                 println(n)
+             }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        assert!(
+            prelude.code.contains("zz_str_length"),
+            "expected the string length native:\n{}",
+            prelude.code
+        );
+        assert!(
+            !prelude
+                .code
+                .contains("zz_call_native1(zz_str_length, zz_clone("),
+            "pure-reader native must borrow its argument:\n{}",
+            prelude.code
+        );
+    }
 }

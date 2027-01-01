@@ -6473,6 +6473,16 @@ impl Lowerer {
                     | "zz_db_query"
                     | "zz_db_exec"
                     | "zz_db_close"
+                    // Pure-reader string predicates/counters: they only read
+                    // the argument bytes and return a scalar, never retain.
+                    | "zz_str_length"
+                    | "zz_str_byte_len"
+                    | "zz_str_contains"
+                    | "zz_str_startswith"
+                    | "zz_str_endswith"
+                    | "zz_str_count"
+                    | "zz_str_find"
+                    | "zz_str_rfind"
             ) {
                 for item in arg_items.iter_mut() {
                     if let Some(inner) = item
