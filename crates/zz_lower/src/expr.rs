@@ -6648,6 +6648,19 @@ impl Lowerer {
             // `zz_call_native1(zz_float_cast, ...)`). `int(X) ?? default`
             // with scalar X is handled in the Elvis arm; `int()` as a
             // binary-op operand is folded separately in `scalar_operand_c`.
+            // Inline the pure-reader string predicates: the per-call native
+            // shim was the dominant cost in str-heavy loops, and these
+            // helpers are tiny, error-free, allocation-free.
+            let inl_str_fn = match effective_name {
+                "zz_str_contains" if arg_items.len() == 2 => Some("zz_str_contains_inl"),
+                "zz_str_startswith" if arg_items.len() == 2 => Some("zz_str_startswith_inl"),
+                "zz_str_endswith" if arg_items.len() == 2 => Some("zz_str_endswith_inl"),
+                "zz_str_byte_len" if arg_items.len() == 1 => Some("zz_str_byte_len_inl"),
+                _ => None,
+            };
+            if let Some(f) = inl_str_fn {
+                return format!("{f}({})", arg_items.join(", "));
+            }
             return match arg_items.len() {
                 1 => {
                     let a = &arg_items[0];

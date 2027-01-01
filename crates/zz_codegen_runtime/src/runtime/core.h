@@ -1480,6 +1480,45 @@ static inline zz_value zz_variant_err_arena(zz_value inner, zz_arena *a) {
     return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new_arena(inner, a)}};
 }
 
+// Inline pure-reader string predicates: emitted directly by the lowerer in
+// place of the out-of-line native call (see the native-call path in
+// zz_lower). They mirror the C runtime versions byte for byte.
+static inline const char *zz_inl_scan_skip(const char *h, const char *hend, char first) {
+    const char *hit = (const char *)memchr(h, first, (size_t)(hend - h));
+    return hit ? hit : hend;
+}
+static inline zz_value zz_str_contains_inl(zz_value s, zz_value sub) {
+    if (s.tag != ZZ_STR || sub.tag != ZZ_STR) return (zz_value){ZZ_BOOL, {.b = false}};
+    const char *src = zz_str_ptr(s.s);
+    size_t src_len = s.s->len;
+    const char *needle = zz_str_ptr(sub.s);
+    size_t needle_len = sub.s->len;
+    if (needle_len == 0) return (zz_value){ZZ_BOOL, {.b = true}};
+    const char *end = src + src_len;
+    const char *p = src;
+    while (p + needle_len <= end) {
+        p = zz_inl_scan_skip(p, end, needle[0]);
+        if (p + needle_len > end) break;
+        if (memcmp(p, needle, needle_len) == 0) return (zz_value){ZZ_BOOL, {.b = true}};
+        p++;
+    }
+    return (zz_value){ZZ_BOOL, {.b = false}};
+}
+static inline zz_value zz_str_startswith_inl(zz_value s, zz_value prefix) {
+    if (s.tag != ZZ_STR || prefix.tag != ZZ_STR) return (zz_value){ZZ_BOOL, {.b = false}};
+    if (prefix.s->len > s.s->len) return (zz_value){ZZ_BOOL, {.b = false}};
+    return (zz_value){ZZ_BOOL, {.b = memcmp(zz_str_ptr(s.s), zz_str_ptr(prefix.s), prefix.s->len) == 0}};
+}
+static inline zz_value zz_str_endswith_inl(zz_value s, zz_value suffix) {
+    if (s.tag != ZZ_STR || suffix.tag != ZZ_STR) return (zz_value){ZZ_BOOL, {.b = false}};
+    if (suffix.s->len > s.s->len) return (zz_value){ZZ_BOOL, {.b = false}};
+    return (zz_value){ZZ_BOOL, {.b = memcmp(zz_str_ptr(s.s) + s.s->len - suffix.s->len, zz_str_ptr(suffix.s), suffix.s->len) == 0}};
+}
+static inline zz_value zz_str_byte_len_inl(zz_value s) {
+    if (s.tag != ZZ_STR || !s.s) return (zz_value){ZZ_INT, {.i = 0}};
+    return (zz_value){ZZ_INT, {.i = (int64_t)s.s->len}};
+}
+
 // ---- calls --------------------------------------------------------------// Closure entry point: args, argc, then the captured environment (array of
 // shared heap-cell pointers, one per free variable at the creation site).
 typedef zz_value (*zz_dispatch_fn)(zz_value *args, size_t argc, void **env, size_t nenv);
