@@ -450,6 +450,7 @@ pub fn prepare_runtime_pch(
     let flags = cflags.to_vec();
     let curl = opts.curl_link;
     let sqlite = opts.sqlite_link;
+    let verbose = opts.verbose;
     let builder = std::thread::Builder::new()
         .name("zz-runtime-pch".to_string())
         .spawn(move || {
@@ -461,7 +462,16 @@ pub fn prepare_runtime_pch(
                 sqlite,
                 &path_clone,
             ) {
-                if std::env::var("ZZ_VERBOSE").is_ok() {
+                // The PCH is only a compile-speed optimization, so a failure
+                // never fails the build — but it used to vanish silently
+                // (the guard checked an env var nothing sets). Always keep a
+                // trace in `~/.zz/errors/runtime_pch.log`, and say so under
+                // `--verbose`.
+                let root = zz_paths::paths::zz_home().join("errors");
+                if std::fs::create_dir_all(&root).is_ok() {
+                    let _ = std::fs::write(root.join("runtime_pch.log"), format!("{err}\n"));
+                }
+                if verbose {
                     eprintln!("zz: runtime pch unavailable: {err}");
                 }
             }
@@ -811,6 +821,17 @@ fn compile_rt_a(
         links_pg(opts),
         links_float_fmt(opts),
     );
+
+    // Cold runtime archive: ~6s for the dev profile, minutes for -O3. It is
+    // a one-time cost per machine (cached under `~/.zz/cache`), and it lands
+    // inside the link step, so say what the stall is. Terminal-only: a
+    // captured stderr (parity tests, CI) must stay byte-identical.
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        eprintln!(
+            "zz: building {} runtime archive (one-time, cached)",
+            if opts.optimize { "optimized" } else { "dev" }
+        );
+    }
 
     // Assemble each runtime module as its own TU: `RUNTIME_H` + that module's
     // `.c` source, with quoted includes stripped (the headers are already

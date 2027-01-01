@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde = { workspace = true }
 zz_frontend = { path = "../zz_frontend" }
 zz_checker = { path = "../zz_checker" }
 zz_arena = { path = "../zz_arena" }

@@ -5,7 +5,7 @@ use crate::ast::types::Ty;
 use crate::span::Span;
 
 /// One piece of an interpolated string.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FmtPart {
     /// Literal text (escapes already processed).
     Text(String),
@@ -14,7 +14,7 @@ pub enum FmtPart {
     Expr(Box<Expr>, Option<String>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MatchArm {
     pub pat: Pattern,
     pub guard: Option<Expr>,
@@ -23,7 +23,7 @@ pub struct MatchArm {
     pub node_id: NodeId,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Pattern {
     Wildcard {
         span: Span,
@@ -56,7 +56,7 @@ pub enum Pattern {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Lit {
     Int(i64),
     Float(f64),
@@ -65,14 +65,14 @@ pub enum Lit {
 }
 
 /// An identifier with its source span.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ident {
     pub name: String,
     pub span: Span,
 }
 
 /// Expression AST.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Int {
         value: i64,

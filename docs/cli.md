@@ -97,6 +97,7 @@ zz build -p --full main.zz
 zz build -p --full main.zz -- fast representative workload
 zz build --static main.zz        # self-contained, explicit (not on macOS)
 zz build --dynamic main.zz       # fast dynamic debug build -O0 -g
+                                 # (first run builds the dev C runtime archive once, cached)
 zz build -o server main.zz       # name the output binary (project bin/server or ./server)
 zz build --pgo main.zz           # profile-guided, native host only
 zz build --target aarch64-unknown-linux-gnu main.zz   # cross (implies -p)

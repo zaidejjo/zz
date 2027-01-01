@@ -6,7 +6,7 @@ use crate::ast::types::{BinOp, Ty};
 use crate::span::Span;
 
 /// A parameter in a function signature or closure.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Param {
     pub name: Ident,
     pub ty: Option<Ty>,
@@ -57,7 +57,7 @@ impl TraitBound {
 ///
 /// `params[0]` is always the `self` receiver (the parser rejects a
 /// signature without it). Bodies live in `impl Trait for Type` blocks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TraitMethod {
     pub name: String,
     pub params: Vec<Param>,
@@ -67,7 +67,7 @@ pub struct TraitMethod {
 
 /// A generic parameter declaration with its trait bounds:
 /// `T` in `func id<T>` or `T: Num + Ord` in `func min<T: Num + Ord>`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TypeParam {
     pub name: Ident,
     pub bounds: Vec<TraitBound>,
@@ -75,7 +75,7 @@ pub struct TypeParam {
 }
 
 /// A `{ ... }` block. Its value is the last expression statement, or unit.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub span: Span,
@@ -83,7 +83,7 @@ pub struct Block {
 }
 
 /// Top-level program.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     pub stmts: Vec<Stmt>,
     /// Covers the entire source buffer, so printing a program reproduces the
@@ -92,7 +92,7 @@ pub struct Program {
 }
 
 /// A single item in a selective import list: `PI`, `PI as pi`, or `*`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ImportItem {
     /// Wildcard: `import module(*)`
     Wildcard { span: Span },
@@ -111,7 +111,7 @@ pub enum ImportItem {
 /// (closest to `func` applies first), matching Python semantics without any
 /// runtime reflection: the desugar pass rewrites the decorated function
 /// into an `__inner` function plus a wrapper with the original name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Decorator {
     /// Dotted decorator path, e.g. `["auth", "login_required"]`.
     pub path: Vec<String>,
@@ -129,7 +129,7 @@ pub struct Decorator {
 /// (e.g. `zimg.resize`). `c_symbol` is the underlying C symbol; `None`
 /// means "derive from the ZZ name by replacing `.` with `_`"
 /// (`zimg.resize` → `zimg_resize`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExternFunc {
     pub name: Ident,
     pub params: Vec<Param>,
@@ -139,7 +139,7 @@ pub struct ExternFunc {
 }
 
 /// Statement AST.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Stmt {
     /// A variable declaration. `ty == None` is the short form (`x := 10`);
     /// `ty == Some(t)` is the explicit form (`x: int = 10`). `is_const`

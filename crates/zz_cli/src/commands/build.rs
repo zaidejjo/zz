@@ -279,7 +279,7 @@ pub(crate) fn build_cmd(args: &[String]) -> Result<(), String> {
         crate::build_progress::Style::Top,
     ));
     if use_daemon {
-        let dest = crate::daemon::daemon_build(p)?;
+        let dest = crate::daemon::daemon_build(p, mode)?;
         crate::ui::ok(&format!("built {} (daemon)", dest.display()));
         println!("built {}", dest.display());
         return Ok(());

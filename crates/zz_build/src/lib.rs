@@ -35,7 +35,7 @@ use zz_plugin::load_manifest;
 use zz_pm::manifest::FeatureSelection;
 
 pub mod backend;
-pub use backend::compile_frontend_once;
+pub use backend::{compile_frontend_for_aot, compile_frontend_once};
 
 /// Build mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,7 +462,7 @@ fn cache_key(
     features: &FeatureSelection,
     opt_level: OptLevel,
     source_digest: Option<[u8; 32]>,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let runtime_mtime = runtime_mtime();
     let build_fingerprint = build_options_fingerprint_with(opts, target);
 
@@ -499,7 +499,9 @@ fn cache_key(
     if opt_level != OptLevel::None {
         key.artifact_flags = format!("{}+hir_opt=inline", key.artifact_flags);
     }
-    Ok(key.to_slug())
+    // Second element: the option-independent content fingerprint, reused by
+    // the frontend disk cache so it does not walk the project tree again.
+    Ok((key.to_slug(), key.content_fingerprint()))
 }
 
 /// Native audit signature for the cache key: one [`native_sig`] per
@@ -1827,6 +1829,7 @@ pub fn build_release(
 ) -> Result<PathBuf, String> {
     let obs = rel.observer.sink();
     obs.plan(&STEP_LABELS);
+    let t_build = std::time::Instant::now();
     // `ZZ_BUILD_CACHE=0` forces a real build: no probe, no reuse. Mirrors
     // `ZZ_RUN_CACHE=0` / `ZZ_CHECK_CACHE=0`; the CLI tests that hide the
     // toolchain need it so a warm entry from an earlier test cannot make a
@@ -1945,7 +1948,11 @@ pub fn build_release(
     // is rebuildable on demand (`zz cache clean` does exactly this), so this
     // keeps the cache from pushing a quota-limited host over the edge during
     // publishing.
+    let t_reap = std::time::Instant::now();
     let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
+    if rel.verbose {
+        eprintln!("zz: timing reap_scan={}ms", t_reap.elapsed().as_millis());
+    }
     let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
 
     // Cache probe BEFORE the frontend (#629): a warm cache must not pay for
@@ -1954,8 +1961,9 @@ pub fn build_release(
     // the probe key equals the final key only for programs that need
     // neither. `alias_cache_entry` below keeps both names on the same
     // inode whenever they do match, so the next probe hits too.
+    let t_probe = std::time::Instant::now();
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(
+    let (probe_key, content_fp) = cache_key(
         path,
         &source,
         &opts,
@@ -1965,6 +1973,9 @@ pub fn build_release(
         opt_level,
         source_digest,
     )?;
+    if rel.verbose {
+        eprintln!("zz: timing probe_key={}ms", t_probe.elapsed().as_millis());
+    }
     let probe_entry = cache_path(&probe_key, &kind_slug, target, &embed_slug);
     if !cache_disabled && is_usable_cache_binary(&probe_entry) {
         // `--verbose` still names what was reused: the clang line below is
@@ -1977,6 +1988,9 @@ pub fn build_release(
         obs.cached(&label);
         return publish_to_bin(&probe_entry, path, target, output.as_deref());
     }
+    if rel.verbose && !cache_disabled {
+        eprintln!("zz: cache miss {}", probe_entry.display());
+    }
 
     // Project-owned sources publish under `<root>/bin/` — make sure the
     // root ignores it even when the project predates the redesign (new
@@ -1988,22 +2002,26 @@ pub fn build_release(
     }
 
     let t_front = std::time::Instant::now();
-    let (pruned, reach, main_key, user_float) = typed_program_for_phased(
+    let prog = compile_frontend_for_aot(
         path,
         &entry_ns,
         &rel.features,
-        opt_level,
+        &content_fp,
+        rel.verbose,
         obs,
-        Some(std::sync::Arc::new(StepLoadSink {
-            slot: rel.observer.clone(),
-        })),
-    )?;
+    )
+    .map_err(|e| format!("{e}"))?;
+    let (mut pruned, reach, main_key, user_float) =
+        (prog.tp, prog.reach, prog.main_key.clone(), prog.user_float);
     if rel.verbose {
-        eprintln!(
-            "zz: timing load_check_hir_dce={}ms",
-            t_front.elapsed().as_millis()
-        );
+        eprintln!("zz: timing frontend={}ms", t_front.elapsed().as_millis());
     }
+    // HIR middle-end (inline + constant fold), matching the legacy
+    // `typed_program_for_phased` path this frontend call replaced. Runs
+    // after the frontend so the mode-independent disk-cache entry stays
+    // pre-optimization; dev levels are a no-op.
+    optimize(&mut pruned, &reach, opt_level);
+    obs.start(STEP_OPTIMIZING);
 
     // D5 R2: plain globals reachable from a `task.spawn` closure must be
     // `state`. Mirror the VM's whole-program check (main.rs:1329-1343) so
@@ -2126,6 +2144,7 @@ pub fn build_release(
             opt_level,
             source_digest,
         )?
+        .0
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
@@ -2223,7 +2242,11 @@ pub fn build_release(
         obs.failed(STEP_PUBLISHING, &msg);
         return Err(msg);
     }
+    if rel.verbose {
+        eprintln!("zz: cache write {}", cached.display());
+    }
     alias(&cached);
+    let t_pub = std::time::Instant::now();
     let published = match publish_to_bin(&cached, path, target, output.as_deref()) {
         Ok(p) => p,
         Err(e) => {
@@ -2231,6 +2254,9 @@ pub fn build_release(
             return Err(e);
         }
     };
+    if rel.verbose {
+        eprintln!("zz: timing publish={}ms", t_pub.elapsed().as_millis());
+    }
     let bytes = std::fs::metadata(&published).map(|m| m.len()).unwrap_or(0);
     obs.done(
         STEP_PUBLISHING,
@@ -2239,6 +2265,10 @@ pub fn build_release(
             bytes,
         },
     );
+    if rel.verbose {
+        eprintln!("zz: timing build_total={}ms", t_build.elapsed().as_millis());
+    }
+    crate::backend::flush_frontend_cache_writes();
     Ok(published)
 }
 
@@ -2339,7 +2369,7 @@ pub fn build_release_prechecked(
     let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
     let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(
+    let (probe_key, _) = cache_key(
         path,
         &source,
         &opts,
@@ -2505,6 +2535,7 @@ pub fn build_release_prechecked(
             opt_level,
             source_digest,
         )?
+        .0
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
@@ -2579,6 +2610,9 @@ pub fn build_release_prechecked(
         obs.failed(STEP_PUBLISHING, &msg);
         return Err(msg);
     }
+    if rel.verbose {
+        eprintln!("zz: cache write {}", cached.display());
+    }
     alias(&cached);
     let published = match publish_to_bin(&cached, path, target, output.as_deref()) {
         Ok(p) => p,
@@ -2595,6 +2629,7 @@ pub fn build_release_prechecked(
             bytes,
         },
     );
+    crate::backend::flush_frontend_cache_writes();
     Ok(published)
 }
 
@@ -2731,14 +2766,20 @@ fn publish_to_bin(
         PUBLISH_COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
     let res: Result<(), String> = (|| {
-        std::fs::copy(cached, &tmp).map_err(|e| format!("cannot write binary: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::metadata(&tmp) {
-                let mut perms = meta.permissions();
-                perms.set_mode(perms.mode() | 0o111);
-                let _ = std::fs::set_permissions(&tmp, perms);
+        // Hardlink the cache entry instead of copying the executable: no
+        // bytes moved and the published binary shares the cache entry's
+        // pages. Falls back to a copy where hardlinks are unavailable
+        // (different filesystems, some Windows setups).
+        if std::fs::hard_link(cached, &tmp).is_err() {
+            std::fs::copy(cached, &tmp).map_err(|e| format!("cannot write binary: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(&tmp) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(perms.mode() | 0o111);
+                    let _ = std::fs::set_permissions(&tmp, perms);
+                }
             }
         }
         // Windows `rename` cannot replace an existing file — drop the old
