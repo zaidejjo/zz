@@ -1886,7 +1886,16 @@ impl Lowerer {
                 if let Some(inlined) = self.try_inline_user_func(callee, args, named, names, out) {
                     return inlined;
                 }
-                self.emit_call(callee, args, named, *node_id, names, out, stmt_direct)
+                self.emit_call(
+                    callee,
+                    args,
+                    named,
+                    *node_id,
+                    *span,
+                    names,
+                    out,
+                    stmt_direct,
+                )
             }
             Expr::While {
                 cond, body, span, ..
@@ -4538,6 +4547,7 @@ impl Lowerer {
         args: &[Expr],
         named: &[(Ident, Expr)],
         call_node: zz_frontend::ast::NodeId,
+        call_span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
         stmt_direct: bool,
@@ -6402,11 +6412,16 @@ impl Lowerer {
                 return inline;
             }
             // Arena-aware str_cast inside loops: allocate result on arena
-            // to avoid heap malloc for intermediate string conversions.
+            // to avoid heap malloc for intermediate string conversions. Only
+            // when the result is escape-classified non-escaping; an escaping
+            // cast (e.g. `vec.push(arr, str(i))`) would only be copied to the
+            // heap again by the store's heal, so allocate on the heap directly.
             if effective_name == "zz_str_cast" {
                 if let Some(ref arena) = *self.current_loop_arena.borrow() {
-                    let a = &arg_items[0];
-                    return format!("zz_str_cast_arena({a}, &(int){{0}}, &{arena})");
+                    if self.arena_for(call_span).is_some() {
+                        let a = &arg_items[0];
+                        return format!("zz_str_cast_arena({a}, &(int){{0}}, &{arena})");
+                    }
                 }
             }
             // `http.get/post/put/delete/respond/post_json` accept an omitted
