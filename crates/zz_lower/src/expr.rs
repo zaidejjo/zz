@@ -5651,38 +5651,26 @@ impl Lowerer {
                     return "zz_unit()".to_string();
                 };
                 // Bind the closure parameter (e.g. `tx`) to the db handle.
-                if let Some(param) = params.first() {
-                    let param_c = names.enter(&param.name.name);
-                    out.push_str(&format!("    zz_value {param_c} = {db_val};\n"));
-                }
+                // The body is emitted as a standalone wrapper function (via
+                // emit_closure_parts) so that `return` inside it returns from
+                // the wrapper, not from the enclosing function.  The body used
+                // to be textually inlined, which made `return` escape to the
+                // caller and silently skip the COMMIT/ROLLBACK below.
+                let (fname, cap_arr, _kind_arr, _size_arr, ncaps, _green) =
+                    self.emit_closure_parts(params, body, names, out, false);
                 // BEGIN.
                 out.push_str(&format!(
                     "    zz_tx_reset_error();\n\
                      {{ int _txerr = 0; \
                      zz_db_exec_raw({db_val}, \"BEGIN\", NULL, 0, &_txerr); }}\n"
                 ));
-                // Inline the closure body.  Use emit_func_block for Block
-                // bodies so that __tail is preserved (emit_block truncates it).
-                let mut body_out = String::new();
-                let body_val = if let Expr::Block(b) = body.as_ref() {
-                    self.emit_func_block(b, names, &mut body_out, true);
-                    if let Some((tmp, _)) = names.stack.get("__tail").and_then(|s| s.last()) {
-                        tmp.clone()
-                    } else {
-                        // Leaf tail (string literal, ident, etc.) — emit_expr
-                        // was skipped by emit_func_block; evaluate it directly.
-                        if let Some(Stmt::Expr(e)) = b.stmts.last() {
-                            let v = self.emit_expr(e, names, &mut body_out);
-                            box_scalar_operand(e, names, &v)
-                        } else {
-                            "zz_unit()".to_string()
-                        }
-                    }
-                } else {
-                    self.emit_expr(body, names, &mut body_out)
-                };
-                out.push_str(&body_out);
-                let body_val = box_scalar_operand(body, names, &body_val);
+                // Run the closure body: args[0] is the db handle bound to `tx`.
+                let tx_args = names.fresh("_tx_args");
+                out.push_str(&format!("    zz_value {tx_args}[] = {{{db_val}}};\n"));
+                let body_result = names.fresh("_tx_body");
+                out.push_str(&format!(
+                    "    zz_value {body_result} = {fname}({tx_args}, 1, {cap_arr}, {ncaps});\n"
+                ));
                 // COMMIT or ROLLBACK based on the error flag.
                 let tx_result = names.fresh("_tx_result");
                 out.push_str(&format!(
@@ -5694,7 +5682,7 @@ impl Lowerer {
                      }} else {{\n\
                      {{ int _txerr = 0; \
                      zz_db_exec_raw({db_val}, \"COMMIT\", NULL, 0, &_txerr); }}\n\
-                     {tx_result} = zz_variant_ok({body_val});\n\
+                     {tx_result} = zz_variant_ok({body_result});\n\
                      }}\n"
                 ));
                 return tx_result;
