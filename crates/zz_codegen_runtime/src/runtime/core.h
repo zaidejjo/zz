@@ -1359,6 +1359,13 @@ static inline zz_value zz_clone(zz_value v) {
     case ZZ_RESULT_OK:
     case ZZ_RESULT_ERR:
     case ZZ_JSON:
+        // An arena-allocated scalar box must not be aliased by a clone: the
+        // clone can outlive the arena (e.g. `b := a` then `return b`).
+        // Heal it into an independent heap box instead of bumping the arena
+        // sentinel (which zz_vbox_retain skips as a no-op).
+        if (v.payload && zz_vbox_of(v.payload)->refs == ZZ_VBOX_ARENA_MAGIC) {
+            return zz_heal_for_move(v);
+        }
         zz_vbox_retain(v.payload);
         break;
     case ZZ_DB:

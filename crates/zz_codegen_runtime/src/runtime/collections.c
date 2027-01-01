@@ -114,6 +114,9 @@ static int value_needs_heal(zz_value v, int depth) {
         return 0;
     }
     case ZZ_TUPLE:
+        // Tuple payloads are a bare malloc'd zz_value slot, NOT a zz_vbox:
+        // never read a box header before them.
+        return v.payload && value_needs_heal(*v.payload, depth + 1);
     case ZZ_OPTION_SOME:
     case ZZ_RESULT_OK:
     case ZZ_RESULT_ERR:

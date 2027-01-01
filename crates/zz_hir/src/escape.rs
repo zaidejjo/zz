@@ -370,7 +370,8 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
                         | Expr::Array { .. }
                         | Expr::Dict { .. }
                         | Expr::StructInit { .. }
-                        | Expr::Fmt { .. } => AllocClass::Static,
+                        | Expr::Fmt { .. }
+                        | Expr::Variant { .. } => AllocClass::Static,
                         _ => cls,
                     },
                     other => other,

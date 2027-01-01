@@ -4715,7 +4715,8 @@ fn boxed_push_receiver(callee: &Expr, args: &[Expr], names: &NameCtx) -> Option<
         if args.len() == 1 && is_boxed_arr(&recv) {
             return Some(recv);
         }
-        return None;
+        // Fall through: a 2-part path like `vec.push(arr, x)` also looks
+        // like the method form (receiver `vec`), and is caught below.
     }
     // Function form: `vec.push(arr, x)` / `std.vec.push(arr, x)`.
     if let Expr::Path { parts, .. } = callee {
