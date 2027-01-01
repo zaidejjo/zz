@@ -29,7 +29,7 @@ use zz_loader::{
 use zz_run_cache::StdlibSelectives;
 use zz_runtime::vm::{Chunk, Compiler};
 use zz_runtime::{Interp, NativeEntry, Value};
-use zz_stdlib::{stdlib_consts, zz_stdlib_programs};
+use zz_stdlib::{stdlib_consts, stdlib_program_closure, zz_stdlib_program_at};
 
 use zz_pm::manifest::FeatureSelection;
 
@@ -549,8 +549,8 @@ fn build_typed_from_loaded(
             }
         }
     }
-    for zz_prog in zz_stdlib_programs() {
-        match zz_prog {
+    for idx in stdlib_program_closure(&loaded.stdlib_modules) {
+        match zz_stdlib_program_at(idx) {
             Ok(p) => stdlib_tps.push(p.clone()),
             Err(e) => {
                 let msg = format!("stdlib init error: {e:?}");

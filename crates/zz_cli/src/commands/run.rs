@@ -888,6 +888,10 @@ fn run_file(
                 log_miss(&slug);
             }
         }
+        // Fail fast on an unsatisfied `[package] zz` compiler requirement
+        // before compiling from scratch on a cache miss (the hit path
+        // already enforces this above).
+        enforce_project_zz(entry_path)?;
         // Miss: full pipeline via the shared frontend + VM backend, then
         // store the compiled IR for next time.
         let obs = NoopObserver;
@@ -895,8 +899,14 @@ fn run_file(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let prog = compile_frontend_once(entry_path, &entry_ns, features, &obs)
+        let mut prog = compile_frontend_once(entry_path, &entry_ns, features, &obs)
             .map_err(|e| e.to_string())?;
+        // Register plugin natives (from .so files loaded via dlsym) so the
+        // VM can call plugin functions. The AOT path links them via the
+        // native runtime archive; the VM path resolves them at runtime.
+        let project_root = find_project_root(entry_path)
+            .unwrap_or_else(|| entry_path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        let _ = zz_test_runner::load_vm_plugins(&project_root, &mut prog.natives, &plugin_funcs);
         let vm = VmBackend;
         // `vm.compile` lowers VM ops to IR for caching. VM-only ops such as
         // `VecInsert` have no IR twin (zz_ir/src/lower.rs) and fail here, but

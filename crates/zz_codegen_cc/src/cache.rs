@@ -321,6 +321,207 @@ fn clang_id(clang: &Clang) -> String {
 /// change to `build_compile_flags` (the key does not hash flags).
 const RT_CACHE_VERSION: &str = "rt8";
 
+/// PCH cache key version. Bump when the header build/usage flags change.
+const PCH_CACHE_VERSION: &str = "pch1";
+const MIN_PCH_BYTES: u64 = 1024;
+
+fn runtime_pch_dir() -> PathBuf {
+    cache_dir().join("pch")
+}
+
+fn runtime_pch_key(
+    rt_base: &str,
+    target: Option<&str>,
+    cflags: &[String],
+    curl: bool,
+    sqlite: bool,
+) -> String {
+    let mut h = DefaultHasher::new();
+    PCH_CACHE_VERSION.hash(&mut h);
+    rt_base.hash(&mut h);
+    target.hash(&mut h);
+    cflags.hash(&mut h);
+    curl.hash(&mut h);
+    sqlite.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// A cached precompiled header for the shared `RUNTIME_H` prefix.
+///
+/// Generation runs on a background thread so a cache miss never adds the
+/// PCH build time to the current build. The handle joins that thread on
+/// drop, including early error returns.
+pub struct RuntimePch {
+    path: PathBuf,
+    ready: bool,
+    builder: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RuntimePch {
+    /// Path to use with `-include-pch` when a usable cached PCH exists.
+    pub fn ready_path(&self) -> Option<&Path> {
+        self.ready.then_some(self.path.as_path())
+    }
+}
+
+impl Drop for RuntimePch {
+    fn drop(&mut self) {
+        if let Some(handle) = self.builder.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Prepare the cached runtime-header PCH.
+///
+/// Returns `None` when the build cache is disabled or the PCH directory is
+/// unusable. When a valid cache file exists it is exposed via
+/// [`RuntimePch::ready_path`]; otherwise it is built in the background for
+/// the next build.
+pub fn prepare_runtime_pch(
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+    cflags: &[String],
+    rt_base: &str,
+    cache_disabled: bool,
+) -> Option<RuntimePch> {
+    if cache_disabled {
+        return None;
+    }
+    let key = runtime_pch_key(rt_base, target, cflags, opts.curl_link, opts.sqlite_link);
+    let dir = runtime_pch_dir();
+    let path = dir.join(format!("{key}.pch"));
+    // clang's PCH records the header path; it must stay on disk alongside
+    // the PCH or every `-include-pch` compile fails validation.
+    let header = pch_header_path(&path);
+    let ready = std::fs::metadata(&path)
+        .map(|m| m.is_file() && m.len() >= MIN_PCH_BYTES)
+        .unwrap_or(false)
+        && std::fs::metadata(&header)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
+    if ready {
+        return Some(RuntimePch {
+            path,
+            ready: true,
+            builder: None,
+        });
+    }
+    let path_clone = path.clone();
+    let clang_clone = clang.clone();
+    let target_owned = target.map(str::to_owned);
+    let flags = cflags.to_vec();
+    let curl = opts.curl_link;
+    let sqlite = opts.sqlite_link;
+    let builder = std::thread::Builder::new()
+        .name("zz-runtime-pch".to_string())
+        .spawn(move || {
+            if let Err(err) = build_runtime_pch(
+                &clang_clone,
+                target_owned.as_deref(),
+                &flags,
+                curl,
+                sqlite,
+                &path_clone,
+            ) {
+                if std::env::var("ZZ_VERBOSE").is_ok() {
+                    eprintln!("zz: runtime pch unavailable: {err}");
+                }
+            }
+        })
+        .ok();
+    Some(RuntimePch {
+        path,
+        ready: false,
+        builder,
+    })
+}
+
+/// Remove a cached PCH after a compile failed while using it.
+pub fn invalidate_runtime_pch(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(pch_header_path(path));
+}
+
+fn pch_header_path(pch: &Path) -> PathBuf {
+    pch.with_extension("h")
+}
+
+fn build_runtime_pch(
+    clang: &Clang,
+    target: Option<&str>,
+    cflags: &[String],
+    curl: bool,
+    sqlite: bool,
+    dest: &Path,
+) -> Result<(), BuildError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PCH_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let uniq = PCH_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = dest
+        .parent()
+        .ok_or_else(|| BuildError::Io(std::io::Error::other("PCH path has no parent")))?;
+    std::fs::create_dir_all(dir)?;
+    let tmpdir = dir.join(format!(".tmp-{}-{uniq}", std::process::id()));
+    std::fs::create_dir_all(&tmpdir)?;
+    let header = pch_header_path(dest);
+    let tmp_header = tmpdir.join("zz_runtime.h");
+    let tmp_pch = tmpdir.join("zz_runtime.pch");
+    let result = (|| -> Result<(), BuildError> {
+        std::fs::write(&tmp_header, zz_codegen_runtime::RUNTIME_H)?;
+        std::fs::rename(&tmp_header, &header)?;
+        let mut cmd = Command::new(&clang.path);
+        if clang.zig {
+            cmd.arg("cc");
+            if let Some(t) = target {
+                cmd.arg("-target").arg(t);
+            }
+        }
+        for flag in cflags {
+            if flag == "-s"
+                || flag.starts_with("-Wl,")
+                || flag == "-static"
+                || flag.starts_with("-fuse-ld=")
+            {
+                continue;
+            }
+            cmd.arg(flag);
+        }
+        cmd.arg(format!("-DZZ_HAS_CURL={}", u8::from(curl)))
+            .arg(format!("-DZZ_HAS_SQLITE3={}", u8::from(sqlite)))
+            .arg("-x")
+            .arg("c-header")
+            .arg(&header)
+            .arg("-o")
+            .arg(&tmp_pch);
+        let out = cmd.output().map_err(BuildError::Io)?;
+        if !out.status.success() {
+            return Err(BuildError::RuntimeArchive {
+                reason: format!(
+                    "runtime PCH build failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            });
+        }
+        if std::fs::rename(&tmp_pch, dest).is_err() {
+            // Another process may have published the same key first.
+            if std::fs::metadata(dest)
+                .map(|m| m.is_file() && m.len() >= MIN_PCH_BYTES)
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+            return Err(BuildError::Io(std::io::Error::other(
+                "could not publish runtime PCH",
+            )));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&tmpdir);
+    result
+}
+
 /// Assemble the 9-field cache key.
 ///
 /// Format: `{target}-{mode}-{provider_bit}-{src_hash}-{clang_id}-{pin}-{rt_version}-{san}-{deps}`
@@ -1514,6 +1715,169 @@ mod tests {
                 zz_release(&r3);
             "#,
         );
+    }
+
+    #[test]
+    fn runtime_pch_key_tracks_every_compile_input() {
+        let flags = vec!["-O3".to_string()];
+        let base = runtime_pch_key("rt-base", None, &flags, false, false);
+        assert_eq!(base, runtime_pch_key("rt-base", None, &flags, false, false));
+        assert_ne!(
+            base,
+            runtime_pch_key("rt-base2", None, &flags, false, false)
+        );
+        assert_ne!(
+            base,
+            runtime_pch_key(
+                "rt-base",
+                Some("aarch64-unknown-linux-gnu"),
+                &flags,
+                false,
+                false
+            )
+        );
+        assert_ne!(
+            base,
+            runtime_pch_key("rt-base", None, &["-O2".to_string()], false, false)
+        );
+        assert_ne!(base, runtime_pch_key("rt-base", None, &flags, true, false));
+        assert_ne!(base, runtime_pch_key("rt-base", None, &flags, false, true));
+    }
+
+    #[test]
+    fn runtime_pch_builds_atomically_and_fails_cleanly() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let dir = tmp_dir("pch");
+        let dest = dir.join("runtime.pch");
+        let flags = build_compile_flags(&BuildOptions::release(), None);
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        let len = std::fs::metadata(&dest).expect("pch exists").len();
+        assert!(len >= MIN_PCH_BYTES, "pch too small: {len}");
+        let header = pch_header_path(&dest);
+        assert!(header.is_file(), "pch header must remain beside the pch");
+        let probe = dir.join("probe.c");
+        std::fs::write(
+            &probe,
+            "#ifndef ZZ_RUNTIME_H\n#error runtime header guard missing from pch\n#endif\nint pch_probe(void) { return 0; }\n",
+        )
+        .unwrap();
+        let mut cmd = Command::new(&clang.path);
+        if clang.zig {
+            cmd.arg("cc");
+        }
+        for flag in &flags {
+            if flag == "-s"
+                || flag.starts_with("-Wl,")
+                || flag == "-static"
+                || flag.starts_with("-fuse-ld=")
+            {
+                continue;
+            }
+            cmd.arg(flag);
+        }
+        let out = cmd
+            .arg("-include-pch")
+            .arg(&dest)
+            .arg("-DZZ_HAS_CURL=0")
+            .arg("-DZZ_HAS_SQLITE3=0")
+            .arg("-fsyntax-only")
+            .arg(&probe)
+            .output()
+            .expect("clang runs");
+        assert!(
+            out.status.success(),
+            "pch compile failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // A failed build must not leave a destination file behind.
+        let missing = dir.join("missing.pch");
+        let bad = Clang {
+            path: dir.join("no-such-clang"),
+            zig: false,
+            label: "clang",
+        };
+        assert!(build_runtime_pch(&bad, None, &flags, false, false, &missing).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn runtime_pch_prepare_returns_ready_when_cached() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base", None, &flags, false, false);
+        let dir = runtime_pch_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(format!("{key}.pch"));
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        let header = pch_header_path(&dest);
+        assert!(header.is_file());
+
+        let pch = prepare_runtime_pch(&opts, &clang, None, &flags, "rt-base", false)
+            .expect("prepare returns a handle");
+        assert!(pch.ready, "cached pch should be ready");
+        assert_eq!(pch.ready_path(), Some(dest.as_path()));
+        drop(pch);
+        // Drop-joins the (nonexistent) builder without removing the cache.
+        assert!(dest.is_file());
+        assert!(header.is_file());
+    }
+
+    #[test]
+    fn runtime_pch_prepare_builds_in_background_when_missing() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base-missing", None, &flags, false, false);
+        let dir = runtime_pch_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(format!("{key}.pch"));
+        // Start clean so prepare_runtime_pch takes the background path.
+        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_file(pch_header_path(&dest));
+        assert!(!dest.exists());
+
+        // prepare_runtime_pch must not block the current build: it returns
+        // immediately with ready=false and a joinable builder.
+        let pch = prepare_runtime_pch(&opts, &clang, None, &flags, "rt-base-missing", false)
+            .expect("prepare returns a handle");
+        assert!(!pch.ready, "missing pch is not ready yet");
+        assert_eq!(pch.ready_path(), None);
+        assert!(!dest.is_file());
+
+        // Dropping the handle joins the background builder, warming the
+        // cache for the next build.
+        drop(pch);
+        let len = std::fs::metadata(&dest)
+            .expect("background pch built")
+            .len();
+        assert!(len >= MIN_PCH_BYTES, "pch too small: {len}");
+        assert!(pch_header_path(&dest).is_file());
+    }
+
+    #[test]
+    fn runtime_pch_invalidation_removes_pch_and_header() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base-invalid", None, &flags, false, false);
+        let dir = tmp_dir("pch-invalid");
+        let dest = dir.join(format!("{key}.pch"));
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        assert!(dest.is_file());
+        assert!(pch_header_path(&dest).is_file());
+
+        invalidate_runtime_pch(&dest);
+        assert!(!dest.exists());
+        assert!(!pch_header_path(&dest).exists());
     }
 
     #[test]

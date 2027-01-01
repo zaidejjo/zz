@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn stdlib_import_alias() {
         let mut s = Session::new("<test>");
-        let out = s.eval("import std.str as s\ns.length(\"abc\")");
+        let out = s.eval("import std.str as s\ns.byte_len(\"abc\")");
         assert!(out.errors.is_none(), "errors: {:?}", out.errors);
         assert_eq!(out.output, "3");
     }

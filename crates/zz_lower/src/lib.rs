@@ -1312,30 +1312,7 @@ pub(crate) fn native_arity(name: &str) -> Option<usize> {
 /// instead of re-declaring them `static` (a second `static` declaration of the
 /// same short name would conflict with `zz_stdlib.h`'s non-static one).
 fn stdlib_func_names() -> &'static std::collections::HashSet<String> {
-    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
-        std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        let mut names = std::collections::HashSet::new();
-        for program in zz_stdlib::zz_stdlib_programs().iter().flatten() {
-            for stmt in &program.program.stmts {
-                match stmt {
-                    zz_frontend::ast::Stmt::Func { name, .. } => {
-                        names.insert(name.join("."));
-                    }
-                    zz_frontend::ast::Stmt::Impl { name, methods, .. } => {
-                        let owner = name.join(".");
-                        for method in methods {
-                            if let zz_frontend::ast::Stmt::Func { name: mname, .. } = method {
-                                names.insert(format!("{owner}.{}", mname.join(".")));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        names
-    })
+    zz_stdlib::zz_stdlib_declared_func_names()
 }
 
 /// Choose a method namespace from an ordered candidate list, preferring
