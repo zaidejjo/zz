@@ -34,6 +34,7 @@ pub const ELIGIBLE: &[(&str, &str, bool)] = &[
     ("syntax", "top_level_elif.zz", false),
     ("syntax", "chained_calls.zz", true),
     ("syntax", "range_var_bounds.zz", false),
+    ("syntax", "for_range_len_minus_one.zz", false),
     ("syntax", "hex_escape_bounds.zz", false),
     ("syntax", "struct_scalar_fields.zz", true),
     ("syntax", "method_free_fn.zz", true),

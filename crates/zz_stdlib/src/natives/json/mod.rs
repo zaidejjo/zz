@@ -403,7 +403,16 @@ pub(crate) fn value_to_json(v: &Value) -> Result<JsonValue, EvalError> {
         Value::TcpListener(_) => Err(err("a tcp listener")),
         Value::Response(_) => Err(err("an http response")),
         Value::HttpRequest(_) => Err(err("an http request")),
-        Value::Object { .. } => Err(err("a struct instance")),
+        Value::Object(obj) => {
+            // Serialize a struct instance as a JSON object: field name →
+            // serialized field value. Mirrors the C twin in
+            // crates/zz_codegen_runtime/src/runtime/json.c.
+            let mut out = Vec::with_capacity(obj.fields.len());
+            for (k, val) in &obj.fields {
+                out.push((k.as_ref().to_string(), value_to_json(val)?));
+            }
+            Ok(JsonValue::Obj(JsonObject::from_entries(out)))
+        }
         Value::Range(..) => Err(err("a range")),
         Value::Tuple(vs) => {
             let mut items = Vec::with_capacity(vs.len());

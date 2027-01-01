@@ -174,6 +174,26 @@ fn compute_inlineable(tp: &TypedProgram, reach: &ReachableSet) -> HashMap<String
         }) {
             continue;
         }
+        // Local variables declared in preceding statements won't exist in the
+        // caller's scope after inlining. If the return expression references
+        // any such local (that isn't a parameter), inlining would produce
+        // references to undeclared identifiers — reject.
+        let preceding: &[Stmt] = &body.stmts[..body.stmts.len() - 1];
+        let declared_locals: HashSet<String> = preceding
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Decl { name, .. } => Some(name.name.clone()),
+                _ => None,
+            })
+            .collect();
+        let locals_not_params: HashSet<String> = declared_locals
+            .iter()
+            .filter(|n| !param_names.contains(&n.as_str()))
+            .cloned()
+            .collect();
+        if !locals_not_params.is_empty() && expr_mentions_ident(ret, &locals_not_params) {
+            continue;
+        }
         out.insert(
             fname.clone(),
             InlineableFn {
@@ -348,6 +368,17 @@ fn expr_has_call_stmt(s: &Stmt) -> bool {
 /// no calls at all (conservative — no side effects possible).
 fn is_pure_stmt(s: &Stmt) -> bool {
     !expr_has_call_stmt(s)
+}
+
+/// True when `e` contains an `Expr::Ident` whose name is in `names`.
+fn expr_mentions_ident(e: &Expr, names: &HashSet<String>) -> bool {
+    expr_any(e, &mut |x| {
+        if let Expr::Ident { name, .. } = x {
+            names.contains(name)
+        } else {
+            false
+        }
+    })
 }
 
 /// True when any call in `e` targets a name in `names`.

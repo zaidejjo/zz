@@ -241,6 +241,14 @@ fn check_stmt_decl(
         };
         // Re-resolve after unification may have bound vt.
         let vt = checker.unifier.resolve(&vt);
+        // Record the span type so `type_of` can resolve it — needed e.g. by
+        // `sqlz.query`'s `__struct:` row-mapping marker (recorded only for
+        // annotated decls; unannotated decls use `check_expr` above which
+        // already records span types).
+        if checker.needs_span_types {
+            let key = checker.scope_key(value.span());
+            checker.span_types.insert(key, vt.clone());
+        }
         // Warn about shadowing - value has been checked, probe should be marked
         checker.warn_if_shadowed_decl(probe, value, ty.is_some(), is_const);
         if let Err(mut e) = checker.unifier.unify(&vt, &at) {

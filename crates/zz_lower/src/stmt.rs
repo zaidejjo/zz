@@ -2875,6 +2875,76 @@ impl Lowerer {
         }
     }
 
+    /// C scalar type ("int64_t"/"double"/"bool") when `expr` lowers to a raw
+    /// unboxed scalar value (no `zz_*` boxing). `None` for boxed/composite
+    /// values. Used so a non-simple loop end bound like `len(a) - 1` gets
+    /// boxed as `zz_int(...)` instead of being assigned raw to a `zz_value`
+    /// slot (which breaks C compilation for `for i in 0..len(a) - 1`).
+    fn end_expr_scalar_ctype(&self, expr: &Expr, names: &NameCtx) -> Option<&'static str> {
+        match expr {
+            Expr::Int { .. } => Some("int64_t"),
+            Expr::Float { .. } => Some("double"),
+            Expr::Bool { .. } => Some("bool"),
+            Expr::Ident { name, .. } => names.lookup_type(name).and_then(|t| match t {
+                "int64_t" => Some("int64_t"),
+                "double" => Some("double"),
+                "bool" => Some("bool"),
+                _ => None,
+            }),
+            Expr::Path { parts, .. } => {
+                let joined = parts.join(".");
+                names.lookup_type(&joined).and_then(|t| match t {
+                    "int64_t" => Some("int64_t"),
+                    "double" => Some("double"),
+                    "bool" => Some("bool"),
+                    _ => None,
+                })
+            }
+            Expr::Call { callee, args, .. } => {
+                // `len(X)` always yields `int` regardless of `X`'s element
+                // type, so it is a scalar `int64_t` end bound (covers
+                // `for i in 0..len(a) - 1` where `a` is any array/vec).
+                let is_len = matches!(
+                    callee.as_ref(),
+                    Expr::Ident { name, .. } if name == "len"
+                );
+                if is_len && args.len() == 1 {
+                    Some("int64_t")
+                } else {
+                    None
+                }
+            }
+            Expr::Unary {
+                op: zz_frontend::ast::UnOp::Neg | zz_frontend::ast::UnOp::Pos,
+                expr,
+                ..
+            } => self.end_expr_scalar_ctype(expr, names),
+            Expr::Binary {
+                left, right, op, ..
+            } => {
+                let l = self.end_expr_scalar_ctype(left, names)?;
+                let r = self.end_expr_scalar_ctype(right, names)?;
+                match op {
+                    zz_frontend::ast::BinOp::Add
+                    | zz_frontend::ast::BinOp::Sub
+                    | zz_frontend::ast::BinOp::Mul
+                    | zz_frontend::ast::BinOp::Div
+                    | zz_frontend::ast::BinOp::Rem => {
+                        if l == "int64_t" && r == "int64_t" {
+                            Some("int64_t")
+                        } else if l == "double" || r == "double" {
+                            Some("double")
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn emit_for(
         &self,
         vars: &[zz_frontend::ast::Ident],
@@ -3518,8 +3588,23 @@ impl Lowerer {
                         "bool" => Some("bool"),
                         _ => None,
                     });
+                // Box the end bound with its real scalar ctype so non-simple
+                // end expressions (e.g. `len(a) - 1`, which lowers to a raw
+                // `int64_t`) are wrapped as `zz_int(...)` instead of being
+                // assigned raw to a `zz_value` slot.
+                let end_ctype = self.end_expr_scalar_ctype(&end_expr, names);
+                // Box the end bound: if `ev` is already a boxed zz_value
+                // (e.g. `len()` on a boxed array or arithmetic on boxed
+                // values, emitted as `zz_binop(...)`/`zz_call_native*`),
+                // use it directly as `_e`; wrapping it in `zz_int()` would
+                // be a type error (`zz_int` takes int64_t, not zz_value).
+                // Otherwise `ev` is a raw scalar and gets wrapped as usual.
+                let ev_boxed = if end_ctype.is_some() && ev.starts_with("zz_") {
+                    ev.clone()
+                } else {
+                    auto_box(&ev, end_ctype)
+                };
                 let sv_boxed = auto_box(&sv, start_ctype);
-                let ev_boxed = auto_box(&ev, if end_is_scalar { Some("int64_t") } else { None });
                 if green {
                     // Green: the end bound is re-read every iteration,
                     // including iterations after a resume jumped over its
