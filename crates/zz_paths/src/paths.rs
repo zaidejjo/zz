@@ -267,6 +267,26 @@ pub fn reap_cache_if_large(max_bytes: u64) -> u64 {
     if !cache.exists() {
         return 0;
     }
+    // The walk stats every cached file, so a warm hit used to pay it on
+    // every build. Checking once per interval (a stamp file, not process
+    // state, so it holds across invocations) keeps the limit enforced while
+    // taking the scan off the hot path; a build adds megabytes, not
+    // gigabytes, between checks.
+    const REAP_INTERVAL_SECS: u64 = 3600;
+    let stamp = cache.join(".last_reap");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let last = std::fs::read_to_string(&stamp)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    if let Some(last) = last {
+        if now.saturating_sub(last) < REAP_INTERVAL_SECS {
+            return 0;
+        }
+    }
+    let _ = std::fs::write(&stamp, now.to_string());
     let (_entries, mut bytes) = dir_usage(&cache);
     if bytes <= max_bytes {
         return 0;
@@ -276,6 +296,9 @@ pub fn reap_cache_if_large(max_bytes: u64) -> u64 {
     if let Ok(read_dir) = std::fs::read_dir(&cache) {
         for entry in read_dir.flatten() {
             let path = entry.path();
+            if path == stamp {
+                continue;
+            }
             if let Ok(meta) = entry.metadata() {
                 if let Ok(mtime) = meta.modified() {
                     entries.push((path, mtime));
@@ -289,8 +312,17 @@ pub fn reap_cache_if_large(max_bytes: u64) -> u64 {
         if bytes <= max_bytes {
             break;
         }
-        let entry_bytes = dir_usage(&path).1;
-        let removed = if path.is_dir() {
+        // Cache entries are both files (cached binaries) and directories
+        // (unit objects, frontend entries); `dir_usage` on a file is (0, 0),
+        // so a removed binary used to free 0 counted bytes and the loop
+        // kept deleting entries.
+        let is_dir = path.is_dir();
+        let entry_bytes = if is_dir {
+            dir_usage(&path).1
+        } else {
+            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        };
+        let removed = if is_dir {
             std::fs::remove_dir_all(&path).is_ok()
         } else {
             std::fs::remove_file(&path).is_ok()
@@ -403,6 +435,30 @@ mod tests {
         std::fs::hard_link(tmp.join("a"), tmp.join("b")).unwrap();
         assert_eq!(dir_usage(&tmp), (2, 8));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reap_cache_runs_at_most_once_per_interval() {
+        let home = std::env::temp_dir().join(format!("zz_paths_test_reap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let _scope = env_scope(&[("ZZ_HOME", Some(home.clone().into_os_string()))]);
+        let cache = home.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let entry = cache.join("blob");
+        std::fs::write(&entry, [0u8; 64]).unwrap();
+        // Over-limit: the first check reaps and stamps.
+        assert_eq!(reap_cache_if_large(0), 64);
+        assert!(!entry.exists());
+        // A fresh entry within the interval is left alone, so the full
+        // stat-walk stays off the warm-build path.
+        std::fs::write(&entry, [0u8; 64]).unwrap();
+        assert_eq!(reap_cache_if_large(0), 0);
+        assert!(entry.exists());
+        // Once the stamp is stale the next check reaps again.
+        std::fs::write(cache.join(".last_reap"), "0").unwrap();
+        assert_eq!(reap_cache_if_large(0), 64);
+        assert!(!entry.exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
