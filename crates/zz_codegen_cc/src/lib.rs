@@ -310,6 +310,39 @@ fn static_syslibs_probe(clang: &Clang, need_curl: bool, need_sqlite: bool) -> bo
     }
 }
 
+/// Probe whether `sqlite3.h` compiles — the only thing the sqlite runtime
+/// archive variants need at emit time (they are compiled + archived, never
+/// linked). At link time the `sqlite3_*` symbols resolve from the Rust
+/// staticlib's bundled sqlite, so no system libsqlite3 is required.
+/// Fail-closed: without the header the variant cannot be compiled.
+pub fn sqlite_header_available(clang: &Clang) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let uniq = PROBE_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = zz_paths::paths::zz_temp_dir().join(format!(
+        "zz-sqlite-probe-{}-{}",
+        std::process::id(),
+        uniq
+    ));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let mut cmd = Command::new(&clang.path);
+    if clang.zig {
+        cmd.arg("cc");
+    }
+    let r = cmd
+        .arg("-fsyntax-only")
+        .arg("-include")
+        .arg("sqlite3.h")
+        .arg("-x")
+        .arg("c")
+        .arg("/dev/null")
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+    matches!(r, Ok(o) if o.status.success())
+}
+
 /// Managed Zig toolchain root: `~/.zz/toolchain` (override with
 /// `ZZ_TOOLCHAIN_ROOT`, used by hermetic tests). Layout:
 /// `versions/<semver>/` holds one extracted Zig release (the `zig`
