@@ -1959,7 +1959,7 @@ impl Lowerer {
                                     // bounds (e.g. `len(rows) - 1` on a boxed array, emitted as
                                     // `zz_binop(...)`) can't be compared to an `int64_t` loop var,
                                     // so fall back to a plain while loop.
-                                    let limit = ["zz_int(", "zz_float(", "zz_bool("]
+                                    let mut limit = ["zz_int(", "zz_float(", "zz_bool("]
                                         .iter()
                                         .find_map(|prefix| {
                                             limit
@@ -1967,16 +1967,27 @@ impl Lowerer {
                                                 .and_then(|s| s.strip_suffix(')'))
                                                 .map(|s| s.to_string())
                                         })
-                                        .unwrap_or_else(|| {
-                                            if limit.starts_with("zz_") {
-                                                // Signal "skip conversion" via a sentinel:
-                                                // the caller checks `limit.is_empty()`.
-                                                String::new()
-                                            } else {
-                                                limit
-                                            }
-                                        });
-                                    if limit.is_empty() {
+                                        .unwrap_or_else(|| limit.clone());
+                                    // Unbox a boxed `int` from an `Option` payload
+                                    // (e.g. `int(y)` → `.some(ni)`). At codegen
+                                    // level it lowers to `zz_clone(v)`, whose
+                                    // runtime representation is `zz_value` not
+                                    // `int64_t`. Unbox to `.i` for use as the
+                                    // int64_t loop bound. Without this the
+                                    // for-header becomes `int64_t < zz_value`,
+                                    // which clang rejects (e.g. `math.pow`'s
+                                    // negative-base integer-exponent branch).
+                                    if let Some(inner) = limit
+                                        .strip_prefix("zz_clone(")
+                                        .and_then(|s| s.strip_suffix(')'))
+                                    {
+                                        limit = format!("(zz_clone({inner})).i");
+                                    }
+                                    // Complex boxed bounds (e.g. `len(rows) - 1`
+                                    // on a boxed array, emitted as `zz_binop(...)`)
+                                    // can't be compared to an `int64_t` loop var,
+                                    // so fall back to a plain while loop.
+                                    if limit.starts_with("zz_") {
                                         None
                                     } else {
                                         // Use the existing C id for the loop var so the body
