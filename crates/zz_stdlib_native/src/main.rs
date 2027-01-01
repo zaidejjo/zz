@@ -9,14 +9,15 @@
 //! Usage:
 //!   cargo run -p zz_stdlib_native [--release] [--out <dir>] [--check]
 //!
-//! Also emits the prebuilt C runtime archive (`libzz_rt.{a,lib}`) + its
-//! manifest (always optimized release, host target) so cold builds skip
-//! compiling the runtime from source.
+//! Also emits the prebuilt C runtime archives (`libzz_rt.{a,lib}` base +
+//! `libzz_rt_float.{a,lib}` float-link variant) + their manifests (always
+//! optimized release, host target) so cold builds skip compiling the runtime
+//! from source.
 //!
-//! With `--check`, verifies both archives are up to date (CI drift gate).
-//! Without it, writes `libzz_stdlib.a`, `zz_stdlib.h`, the prebuilt runtime
-//! archive and both manifests to `--out` (default:
-//! `crates/zz_codegen_runtime/src/runtime/lib/`).
+//! With `--check`, verifies the stdlib archive and both runtime variants are
+//! up to date (CI drift gate). Without it, writes `libzz_stdlib.a`,
+//! `zz_stdlib.h`, both prebuilt runtime archives and their manifests to
+//! `--out` (default: `crates/zz_codegen_runtime/src/runtime/lib/`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -90,14 +91,30 @@ fn main() {
     }
 }
 
-/// Emit the prebuilt C runtime archive + manifest. Always optimized release:
-/// dev builds compile the runtime per-key instead.
+/// Emit the prebuilt C runtime archives + manifests. Always optimized
+/// release: dev builds compile the runtime per-key instead.
+///
+/// Two variants ship side by side:
+/// - base (`libzz_rt.a`, gates `c0s0p0f0`): programs with no optional deps;
+/// - float (`libzz_rt_float.a`, gates `c0s0p0f1`): any program that prints
+///   floats or stringifies JSON containing floats. Without it, those builds
+///   compiled the whole runtime from source on the link critical path
+///   (~10 s cold; core.c alone is ~7 s at -O3). The float formatter needs no
+///   system headers (Rust staticlib behind a weak ref), so this variant can
+///   ship everywhere the base one does. curl/sqlite/pg stay unshipped: their
+///   variants need dev headers a packaging machine may lack.
 fn build_rt_archive(out_path: &Path) -> Result<(), String> {
     let clang = detect_clang().ok_or("no clang available".to_string())?;
     let opts = BuildOptions::release();
     let archive = zz_codegen_cc::cache::emit_prebuilt_rt_archive(out_path, &opts, &clang, None)
         .map_err(|e| format!("rt archive: {e}"))?;
     eprintln!("pnsa: wrote {}", archive.display());
+    let mut float_opts = BuildOptions::release();
+    float_opts.float_link = true;
+    let float_archive =
+        zz_codegen_cc::cache::emit_prebuilt_rt_archive(out_path, &float_opts, &clang, None)
+            .map_err(|e| format!("rt float archive: {e}"))?;
+    eprintln!("pnsa: wrote {}", float_archive.display());
     Ok(())
 }
 
@@ -111,6 +128,10 @@ fn check_rt_archive(out_path: &Path) -> Result<(), String> {
     let opts = BuildOptions::release();
     zz_codegen_cc::cache::check_prebuilt_rt_archive(out_path, &opts, &clang, None)
         .map_err(|e| format!("rt archive: {e}"))?;
+    let mut float_opts = BuildOptions::release();
+    float_opts.float_link = true;
+    zz_codegen_cc::cache::check_prebuilt_rt_archive(out_path, &float_opts, &clang, None)
+        .map_err(|e| format!("rt float archive: {e}"))?;
     eprintln!("pnsa: runtime archive up to date");
     Ok(())
 }
