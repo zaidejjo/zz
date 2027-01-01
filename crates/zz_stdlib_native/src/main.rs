@@ -9,14 +9,15 @@
 //! Usage:
 //!   cargo run -p zz_stdlib_native [--release] [--out <dir>] [--check]
 //!
-//! Also emits the prebuilt C runtime archives (`libzz_rt.{a,lib}` base +
-//! `libzz_rt_float.{a,lib}` float-link variant) + their manifests (always
-//! optimized release, host target) so cold builds skip compiling the runtime
-//! from source.
+//! Also emits the prebuilt C runtime archives (`libzz_rt.{a,lib}` base,
+//! `libzz_rt_float.{a,lib}` float-link variant, and — when a static
+//! libsqlite3 probe passes — `libzz_rt_sqlite_pg{,_float}.{a,lib}` for sqlz
+//! programs) + their manifests (always optimized release, host target) so
+//! cold builds skip compiling the runtime from source.
 //!
-//! With `--check`, verifies the stdlib archive and both runtime variants are
-//! up to date (CI drift gate). Without it, writes `libzz_stdlib.a`,
-//! `zz_stdlib.h`, both prebuilt runtime archives and their manifests to
+//! With `--check`, verifies the stdlib archive and every emitted runtime
+//! variant is up to date (CI drift gate). Without it, writes `libzz_stdlib.a`,
+//! `zz_stdlib.h`, the prebuilt runtime archives and their manifests to
 //! `--out` (default: `crates/zz_codegen_runtime/src/runtime/lib/`).
 
 use std::collections::{HashMap, HashSet};
@@ -94,15 +95,19 @@ fn main() {
 /// Emit the prebuilt C runtime archives + manifests. Always optimized
 /// release: dev builds compile the runtime per-key instead.
 ///
-/// Two variants ship side by side:
-/// - base (`libzz_rt.a`, gates `c0s0p0f0`): programs with no optional deps;
-/// - float (`libzz_rt_float.a`, gates `c0s0p0f1`): any program that prints
-///   floats or stringifies JSON containing floats. Without it, those builds
-///   compiled the whole runtime from source on the link critical path
-///   (~10 s cold; core.c alone is ~7 s at -O3). The float formatter needs no
-///   system headers (Rust staticlib behind a weak ref), so this variant can
-///   ship everywhere the base one does. curl/sqlite/pg stay unshipped: their
-///   variants need dev headers a packaging machine may lack.
+/// Variants ship side by side, keyed by their optional-dep gates (each
+/// without its variant cost a fresh ~10 s whole-runtime compile on the link
+/// critical path):
+/// - base (`libzz_rt.a`, `c0s0p0f0`): programs with no optional deps;
+/// - float (`libzz_rt_float.a`, `c0s0p0f1`): any program that prints floats
+///   or stringifies JSON containing floats. Needs no system headers (the
+///   formatter lives in the Rust staticlib behind a weak ref).
+/// - sqlite (`libzz_rt_sqlite_pg.a`, `c0s1p1f0`) and its float combo
+///   (`libzz_rt_sqlite_pg_float.a`, `c0s1p1f1`): sqlz programs. These need
+///   `sqlite3.h` (the pg weak-refs come along with any sqlz program), so
+///   they are emitted only when a static libsqlite3 probe passes.
+///
+/// curl stays unshipped: its variant needs libcurl dev headers.
 fn build_rt_archive(out_path: &Path) -> Result<(), String> {
     let clang = detect_clang().ok_or("no clang available".to_string())?;
     let opts = BuildOptions::release();
@@ -115,6 +120,30 @@ fn build_rt_archive(out_path: &Path) -> Result<(), String> {
         zz_codegen_cc::cache::emit_prebuilt_rt_archive(out_path, &float_opts, &clang, None)
             .map_err(|e| format!("rt float archive: {e}"))?;
     eprintln!("pnsa: wrote {}", float_archive.display());
+    // sqlz variants need sqlite3.h + libsqlite3; probe before emitting so
+    // packaging machines without the dev package still get base + float.
+    if zz_codegen_cc::static_syslibs_available_for(&clang, false, true) {
+        let mut sqlz_opts = BuildOptions::release();
+        sqlz_opts.native_rt = true;
+        sqlz_opts.sqlite_link = true;
+        sqlz_opts.pg_link = true;
+        let sqlz_archive =
+            zz_codegen_cc::cache::emit_prebuilt_rt_archive(out_path, &sqlz_opts, &clang, None)
+                .map_err(|e| format!("rt sqlite archive: {e}"))?;
+        eprintln!("pnsa: wrote {}", sqlz_archive.display());
+        let mut sqlz_float_opts = sqlz_opts;
+        sqlz_float_opts.float_link = true;
+        let sqlz_float_archive = zz_codegen_cc::cache::emit_prebuilt_rt_archive(
+            out_path,
+            &sqlz_float_opts,
+            &clang,
+            None,
+        )
+        .map_err(|e| format!("rt sqlite float archive: {e}"))?;
+        eprintln!("pnsa: wrote {}", sqlz_float_archive.display());
+    } else {
+        eprintln!("pnsa: skipping sqlite runtime variants (no static libsqlite3)");
+    }
     Ok(())
 }
 
@@ -132,6 +161,20 @@ fn check_rt_archive(out_path: &Path) -> Result<(), String> {
     float_opts.float_link = true;
     zz_codegen_cc::cache::check_prebuilt_rt_archive(out_path, &float_opts, &clang, None)
         .map_err(|e| format!("rt float archive: {e}"))?;
+    // Same probe as the generator: only expect the sqlite variants when the
+    // machine could have emitted them.
+    if zz_codegen_cc::static_syslibs_available_for(&clang, false, true) {
+        let mut sqlz_opts = BuildOptions::release();
+        sqlz_opts.native_rt = true;
+        sqlz_opts.sqlite_link = true;
+        sqlz_opts.pg_link = true;
+        zz_codegen_cc::cache::check_prebuilt_rt_archive(out_path, &sqlz_opts, &clang, None)
+            .map_err(|e| format!("rt sqlite archive: {e}"))?;
+        let mut sqlz_float_opts = sqlz_opts;
+        sqlz_float_opts.float_link = true;
+        zz_codegen_cc::cache::check_prebuilt_rt_archive(out_path, &sqlz_float_opts, &clang, None)
+            .map_err(|e| format!("rt sqlite float archive: {e}"))?;
+    }
     eprintln!("pnsa: runtime archive up to date");
     Ok(())
 }
