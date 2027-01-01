@@ -43,8 +43,11 @@ const MIN_ARCHIVE_BYTES: u64 = 1024;
 
 /// Build identity for a prebuilt runtime archive, or `None` when this build
 /// config must not use one. Prebuilt is limited to optimized host builds
-/// with no PGO/sanitizers/alloc-stats and the default optional-dep set;
-/// everything else falls through to the per-key cache/source compile.
+/// with no PGO/sanitizers/alloc-stats. The float gate needs no system
+/// headers (the formatter lives in the Rust staticlib behind a weak ref);
+/// the sqlite gate needs `sqlite3.h` (probe at generation time) and drags
+/// the pg weak-refs along (any sqlz program links them). curl stays
+/// refused: its variants need libcurl dev headers.
 fn prebuilt_rt_identity_for(
     opts: &BuildOptions,
     clang: &Clang,
@@ -61,7 +64,7 @@ fn prebuilt_rt_identity_for(
     if !sanitizers.is_empty() || alloc_stats {
         return None;
     }
-    if opts.curl_link || opts.sqlite_link || links_pg(opts) || links_float_fmt(opts) {
+    if opts.curl_link {
         return None;
     }
     let triple = target.map(str::to_owned).unwrap_or_else(crate::host_triple);
@@ -74,10 +77,41 @@ fn prebuilt_rt_identity_for(
     } else {
         "native"
     };
+    // The deps field must match `cache_key`'s spelling so a prebuilt
+    // manifest can never satisfy a program with different link gates.
+    let deps = format!(
+        "c0s{}p{}f{}a0",
+        u8::from(opts.sqlite_link),
+        u8::from(links_pg(opts)),
+        u8::from(links_float_fmt(opts)),
+    );
     Some(format!(
-        "zz-rt-prebuilt-v1 ver={RT_CACHE_VERSION} triple={triple} mode=rel deps=c0s0p0f0a0 abi={abi} runtime={}",
+        "zz-rt-prebuilt-v1 ver={RT_CACHE_VERSION} triple={triple} mode=rel deps={deps} abi={abi} runtime={}",
         zz_codegen_runtime::RUNTIME_SRC_HASH
     ))
+}
+
+/// File-name suffix distinguishing prebuilt variants that share one
+/// directory: the enabled optional gates beyond the base set, joined by
+/// `_` (`_float`, `_sqlite_pg`, `_sqlite_pg_float`, ...). The manifest
+/// identity pins the exact gate set; the suffix only keeps the files from
+/// colliding on disk.
+fn prebuilt_variant_suffix(opts: &BuildOptions) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if opts.sqlite_link {
+        parts.push("sqlite");
+    }
+    if links_pg(opts) {
+        parts.push("pg");
+    }
+    if links_float_fmt(opts) {
+        parts.push("float");
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("_{}", parts.join("_"))
+    }
 }
 
 /// Manifest identity the current environment would accept for the prebuilt
@@ -100,12 +134,14 @@ pub fn prebuilt_rt_identity(
 
 /// Prebuilt archive file name: `.lib` for Windows MSVC (system clang),
 /// `.a` for everything else (Unix and Windows GNU/zig), matching
-/// `compile_rt_a`'s archive naming.
-fn rt_archive_file_name(target: Option<&str>, clang: &Clang) -> &'static str {
+/// `compile_rt_a`'s archive naming. `variant` (`""` for the base archive,
+/// `_float` / `_sqlite_pg` / ... otherwise) lets multiple prebuilt variants
+/// share one directory; the manifest identity pins the dep gates either way.
+fn rt_archive_file_name(target: Option<&str>, clang: &Clang, variant: &str) -> String {
     if target_os(target) == TargetOs::Windows && !clang.zig {
-        "libzz_rt.lib"
+        format!("libzz_rt{variant}.lib")
     } else {
-        "libzz_rt.a"
+        format!("libzz_rt{variant}.a")
     }
 }
 
@@ -215,8 +251,8 @@ fn prebuilt_rt_dirs() -> Vec<PathBuf> {
 
 fn find_prebuilt_rt_a(opts: &BuildOptions, clang: &Clang, target: Option<&str>) -> Option<PathBuf> {
     let identity = prebuilt_rt_identity(opts, clang, target)?;
-    let name = rt_archive_file_name(target, clang);
-    find_prebuilt_in_dirs(&prebuilt_rt_dirs(), name, &identity)
+    let name = rt_archive_file_name(target, clang, &prebuilt_variant_suffix(opts));
+    find_prebuilt_in_dirs(&prebuilt_rt_dirs(), &name, &identity)
 }
 
 /// Generate the prebuilt runtime archive + manifest into `out_dir`.
@@ -236,9 +272,9 @@ pub fn emit_prebuilt_rt_archive(
                      ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
                 .to_string(),
         })?;
-    let name = rt_archive_file_name(target, clang);
+    let name = rt_archive_file_name(target, clang, &prebuilt_variant_suffix(opts));
     std::fs::create_dir_all(out_dir).map_err(BuildError::Io)?;
-    let archive = out_dir.join(name);
+    let archive = out_dir.join(&name);
     let _ = std::fs::remove_file(&archive);
     compile_rt_a(opts, clang, target, Some(&archive))?;
     let hash = fnv1a64_file(&archive).ok_or_else(|| BuildError::RuntimeArchive {
@@ -265,12 +301,12 @@ pub fn check_prebuilt_rt_archive(
          ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
             .to_string()
     })?;
-    let name = rt_archive_file_name(target, clang);
-    let archive = out_dir.join(name);
+    let name = rt_archive_file_name(target, clang, &prebuilt_variant_suffix(opts));
+    let archive = out_dir.join(&name);
     if !archive.is_file() {
         return Err(format!("archive missing: {}", archive.display()));
     }
-    if prebuilt_rt_archive_valid(out_dir, name, &identity) {
+    if prebuilt_rt_archive_valid(out_dir, &name, &identity) {
         return Ok(());
     }
     let manifest = out_dir.join(format!("{name}.manifest"));
@@ -1173,8 +1209,8 @@ mod tests {
     }
 
     fn write_prebuilt_fixture(dir: &Path, clang: &Clang, identity: &str) -> std::path::PathBuf {
-        let name = rt_archive_file_name(None, clang);
-        let archive = dir.join(name);
+        let name = rt_archive_file_name(None, clang, "");
+        let archive = dir.join(&name);
         std::fs::write(&archive, vec![0xAAu8; 2048]).unwrap();
         let hash = fnv1a64_file(&archive).unwrap();
         std::fs::write(
@@ -1241,20 +1277,50 @@ mod tests {
         assert!(
             prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], true).is_none()
         );
-        let mutates: [fn(&mut BuildOptions); 4] = [
-            |o| o.curl_link = true,
-            |o| o.sqlite_link = true,
-            |o| {
-                o.native_rt = true;
-                o.pg_link = true;
-            },
-            |o| o.float_link = true,
-        ];
-        for mutate in mutates {
-            let mut opts = BuildOptions::release();
-            mutate(&mut opts);
-            assert!(prebuilt_rt_identity_for(&opts, &clang, None, &[], false).is_none());
-        }
+        // Only curl stays refused: its variant needs libcurl dev headers.
+        let mut curl = BuildOptions::release();
+        curl.curl_link = true;
+        assert!(prebuilt_rt_identity_for(&curl, &clang, None, &[], false).is_none());
+
+        // The float gate switches the identity's deps field: a float-link
+        // program must never satisfy the base (f0) manifest.
+        let mut float_only = BuildOptions::release();
+        float_only.float_link = true;
+        let identity = prebuilt_rt_identity_for(&float_only, &clang, None, &[], false)
+            .expect("float-link release host config must be eligible");
+        assert!(
+            identity.contains("deps=c0s0p0f1a0"),
+            "float identity must pin f1: {identity}"
+        );
+        let base = prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], false)
+            .expect("base release host config must be eligible");
+        assert!(
+            base.contains("deps=c0s0p0f0a0"),
+            "base identity must pin f0: {base}"
+        );
+        assert_ne!(identity, base, "variants must have distinct identities");
+
+        // The sqlite gate (with the pg weak-refs any sqlz program drags in)
+        // is allowed too: its variant needs sqlite3.h, probed at generation.
+        let mut sqlz = BuildOptions::release();
+        sqlz.native_rt = true;
+        sqlz.sqlite_link = true;
+        sqlz.pg_link = true;
+        let sqlz_identity = prebuilt_rt_identity_for(&sqlz, &clang, None, &[], false)
+            .expect("sqlite program release host config must be eligible");
+        assert!(
+            sqlz_identity.contains("deps=c0s1p1f0a0"),
+            "sqlite identity must pin s1p1f0: {sqlz_identity}"
+        );
+        assert_ne!(sqlz_identity, base);
+        // The variant suffix mirrors the enabled gates.
+        assert_eq!(prebuilt_variant_suffix(&base_opts()), "");
+        assert_eq!(prebuilt_variant_suffix(&float_only), "_float");
+        assert_eq!(prebuilt_variant_suffix(&sqlz), "_sqlite_pg");
+    }
+
+    fn base_opts() -> BuildOptions {
+        BuildOptions::release()
     }
 
     #[test]
@@ -1325,10 +1391,53 @@ mod tests {
         let bad = tmp_dir("bad");
         let good = tmp_dir("good");
         let archive = write_prebuilt_fixture(&good, &clang, identity);
-        let name = rt_archive_file_name(None, &clang);
+        let name = rt_archive_file_name(None, &clang, "");
         let dirs = vec![tmp_dir("empty"), bad.clone(), good.clone()];
-        assert_eq!(find_prebuilt_in_dirs(&dirs, name, identity), Some(archive));
-        assert!(find_prebuilt_in_dirs(&[bad], name, identity).is_none());
+        assert_eq!(find_prebuilt_in_dirs(&dirs, &name, identity), Some(archive));
+        assert!(find_prebuilt_in_dirs(&[bad], &name, identity).is_none());
+    }
+
+    /// The float and base prebuilt variants are distinct artifacts: a float
+    /// manifest must never satisfy a non-float program (it would weakly
+    /// reference `zz_float_format_raw` in a link that does not provide the
+    /// staticlib — a hard error on Darwin), and vice versa.
+    #[test]
+    fn prebuilt_float_variant_does_not_satisfy_base_identity() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let mut float_opts = BuildOptions::release();
+        float_opts.float_link = true;
+        let (Some(float_identity), Some(base_identity)) = (
+            prebuilt_rt_identity(&float_opts, &clang, None),
+            prebuilt_rt_identity(&BuildOptions::release(), &clang, None),
+        ) else {
+            return; // sanitizer/alloc-stats env active; identity tests cover gate logic
+        };
+        assert_ne!(float_identity, base_identity);
+
+        // A float archive in a lookup dir never matches the base identity,
+        // even though both files may sit side by side.
+        let dir = tmp_dir("float-variant");
+        let float_name = rt_archive_file_name(None, &clang, "_float");
+        let float_archive = dir.join(&float_name);
+        std::fs::write(&float_archive, vec![0xAAu8; 2048]).unwrap();
+        let hash = fnv1a64_file(&float_archive).unwrap();
+        std::fs::write(
+            dir.join(format!("{float_name}.manifest")),
+            prebuilt_rt_manifest_text(&float_identity, hash),
+        )
+        .unwrap();
+
+        let base_name = rt_archive_file_name(None, &clang, "");
+        let found = find_prebuilt_in_dirs(std::slice::from_ref(&dir), &base_name, &base_identity);
+        assert!(found.is_none(), "base lookup must skip the float archive");
+
+        // ...and the float lookup finds exactly the float archive.
+        let found = find_prebuilt_in_dirs(std::slice::from_ref(&dir), &float_name, &float_identity);
+        assert_eq!(found, Some(float_archive));
     }
 
     #[test]
@@ -1345,10 +1454,23 @@ mod tests {
         };
         let win = Some("x86_64-pc-windows-msvc");
         let linux = Some("x86_64-unknown-linux-gnu");
-        assert_eq!(rt_archive_file_name(win, &clang), "libzz_rt.lib");
-        assert_eq!(rt_archive_file_name(win, &zig), "libzz_rt.a");
-        assert_eq!(rt_archive_file_name(linux, &clang), "libzz_rt.a");
-        assert_eq!(rt_archive_file_name(linux, &zig), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(win, &clang, ""), "libzz_rt.lib");
+        assert_eq!(rt_archive_file_name(win, &zig, ""), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(linux, &clang, ""), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(linux, &zig, ""), "libzz_rt.a");
+        // Variants coexist with the base archive in one directory.
+        assert_eq!(
+            rt_archive_file_name(linux, &clang, "_float"),
+            "libzz_rt_float.a"
+        );
+        assert_eq!(
+            rt_archive_file_name(win, &clang, "_float"),
+            "libzz_rt_float.lib"
+        );
+        assert_eq!(
+            rt_archive_file_name(linux, &zig, "_sqlite_pg"),
+            "libzz_rt_sqlite_pg.a"
+        );
     }
 
     #[test]
@@ -1892,7 +2014,7 @@ mod tests {
             return; // sanitizer/alloc-stats env active; pure identity tests cover gate logic
         };
         let dir = tmp_dir("check");
-        let name = rt_archive_file_name(None, &clang);
+        let name = rt_archive_file_name(None, &clang, "");
         let archive = write_prebuilt_fixture(&dir, &clang, &identity);
         assert!(check_prebuilt_rt_archive(&dir, &opts, &clang, None).is_ok());
         let hash = fnv1a64_file(&archive).unwrap();
