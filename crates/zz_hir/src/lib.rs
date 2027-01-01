@@ -62,7 +62,7 @@ pub use opt::{optimize, OptLevel};
 /// a future field with interior mutability (e.g. `Rc`, `RefCell`, `Cell`,
 /// `Arc<Mutex<_>>`) is added, this impl must be removed or that field wrapped
 /// in a `Send + Sync` type before the code compiles.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TypedProgram {
     pub program: Program,
     /// Resolved type keyed by scope-qualified expression key.
@@ -109,7 +109,7 @@ pub struct TypedProgram {
 }
 
 /// Source file display name and 1-based line for a statement node.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceLoc {
     pub file: String,
     pub line: u32,

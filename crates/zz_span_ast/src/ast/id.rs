@@ -20,7 +20,9 @@ static NEXT_NODE_ID: AtomicU32 = AtomicU32::new(1);
 /// Unique within one parsed program. Re-interning across merged programs is
 /// handled by `zz_hir` if needed; within a single compile `NodeId` is enough
 /// to key a `Resolution` without span ambiguity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub struct NodeId(pub u32);
 
 impl fmt::Display for NodeId {

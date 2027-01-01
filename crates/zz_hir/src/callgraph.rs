@@ -67,7 +67,7 @@ impl CallGraph {
 
 /// A reachable set after DCE: only the transitively-reachable program items
 /// and stdlib natives.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReachableSet {
     /// Reachable function/method names (program-defined + stdlib).
     pub funcs: HashSet<String>,

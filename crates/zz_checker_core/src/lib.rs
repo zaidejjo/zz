@@ -317,7 +317,7 @@ pub struct ShadowProbe {
 
 /// One decision the checker made for an AST node, carried to consumers so
 /// they never re-resolve it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Resolution {
     /// Direct call or qualified path call resolved to `target`.
     CallTarget {
