@@ -929,6 +929,9 @@ pub fn compile_frontend_for_aot(
             );
             return Ok(prog);
         }
+        if verbose {
+            eprintln!("zz: cache miss {}", key.entry_path().display());
+        }
     }
     let prog = compile_frontend_once(path, entry_ns, features, obs)?;
     if cache_enabled {

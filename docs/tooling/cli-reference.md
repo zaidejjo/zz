@@ -41,7 +41,7 @@ zz build [-p|--release|-O3|--static|--dynamic|--full|--pgo]
 ```
 
 - `-p` release `-O3 -flto=thin` cached `~/.zz/cache`; `--full` max LTO (+ PGO training with `-- <args>`).
-- `--static` self-contained (not macOS), `--dynamic` fast `-O0 -g`.
+- `--static` self-contained (not macOS), `--dynamic` fast `-O0 -g` (the first `--dynamic` builds the dev C runtime archive once, ~6s, cached under `~/.zz/cache`).
 - `--target` cross (implies `-p`, safe baseline CPU, `-fuse-ld=lld`, `-lws2_32` on Windows).
 - `--cc zig|clang`, `--verbose` prints clang line, `--embed <dir>` bakes assets.
 - `--pgo` native-host only; `--allow-source-builds` / `--allow-hooks` gate source builds.

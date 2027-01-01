@@ -1829,6 +1829,7 @@ pub fn build_release(
 ) -> Result<PathBuf, String> {
     let obs = rel.observer.sink();
     obs.plan(&STEP_LABELS);
+    let t_build = std::time::Instant::now();
     // `ZZ_BUILD_CACHE=0` forces a real build: no probe, no reuse. Mirrors
     // `ZZ_RUN_CACHE=0` / `ZZ_CHECK_CACHE=0`; the CLI tests that hide the
     // toolchain need it so a warm entry from an earlier test cannot make a
@@ -1947,7 +1948,11 @@ pub fn build_release(
     // is rebuildable on demand (`zz cache clean` does exactly this), so this
     // keeps the cache from pushing a quota-limited host over the edge during
     // publishing.
+    let t_reap = std::time::Instant::now();
     let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
+    if rel.verbose {
+        eprintln!("zz: timing reap_scan={}ms", t_reap.elapsed().as_millis());
+    }
     let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
 
     // Cache probe BEFORE the frontend (#629): a warm cache must not pay for
@@ -1956,6 +1961,7 @@ pub fn build_release(
     // the probe key equals the final key only for programs that need
     // neither. `alias_cache_entry` below keeps both names on the same
     // inode whenever they do match, so the next probe hits too.
+    let t_probe = std::time::Instant::now();
     let probe_fp = build_options_fingerprint_with(&opts, target);
     let (probe_key, content_fp) = cache_key(
         path,
@@ -1967,6 +1973,9 @@ pub fn build_release(
         opt_level,
         source_digest,
     )?;
+    if rel.verbose {
+        eprintln!("zz: timing probe_key={}ms", t_probe.elapsed().as_millis());
+    }
     let probe_entry = cache_path(&probe_key, &kind_slug, target, &embed_slug);
     if !cache_disabled && is_usable_cache_binary(&probe_entry) {
         // `--verbose` still names what was reused: the clang line below is
@@ -1978,6 +1987,9 @@ pub fn build_release(
         let label = build_target(path).label();
         obs.cached(&label);
         return publish_to_bin(&probe_entry, path, target, output.as_deref());
+    }
+    if rel.verbose && !cache_disabled {
+        eprintln!("zz: cache miss {}", probe_entry.display());
     }
 
     // Project-owned sources publish under `<root>/bin/` — make sure the
@@ -2001,18 +2013,15 @@ pub fn build_release(
     .map_err(|e| format!("{e}"))?;
     let (mut pruned, reach, main_key, user_float) =
         (prog.tp, prog.reach, prog.main_key.clone(), prog.user_float);
+    if rel.verbose {
+        eprintln!("zz: timing frontend={}ms", t_front.elapsed().as_millis());
+    }
     // HIR middle-end (inline + constant fold), matching the legacy
     // `typed_program_for_phased` path this frontend call replaced. Runs
     // after the frontend so the mode-independent disk-cache entry stays
     // pre-optimization; dev levels are a no-op.
     optimize(&mut pruned, &reach, opt_level);
     obs.start(STEP_OPTIMIZING);
-    if rel.verbose {
-        eprintln!(
-            "zz: timing load_check_hir_dce={}ms",
-            t_front.elapsed().as_millis()
-        );
-    }
 
     // D5 R2: plain globals reachable from a `task.spawn` closure must be
     // `state`. Mirror the VM's whole-program check (main.rs:1329-1343) so
@@ -2234,6 +2243,7 @@ pub fn build_release(
         return Err(msg);
     }
     alias(&cached);
+    let t_pub = std::time::Instant::now();
     let published = match publish_to_bin(&cached, path, target, output.as_deref()) {
         Ok(p) => p,
         Err(e) => {
@@ -2241,6 +2251,9 @@ pub fn build_release(
             return Err(e);
         }
     };
+    if rel.verbose {
+        eprintln!("zz: timing publish={}ms", t_pub.elapsed().as_millis());
+    }
     let bytes = std::fs::metadata(&published).map(|m| m.len()).unwrap_or(0);
     obs.done(
         STEP_PUBLISHING,
@@ -2249,6 +2262,9 @@ pub fn build_release(
             bytes,
         },
     );
+    if rel.verbose {
+        eprintln!("zz: timing build_total={}ms", t_build.elapsed().as_millis());
+    }
     Ok(published)
 }
 
