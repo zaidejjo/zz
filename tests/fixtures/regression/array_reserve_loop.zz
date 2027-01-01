@@ -1,0 +1,18 @@
+// features: arrays, for-loop, int-arith, locals, print, std-str, string-literal, vec-push
+// A counted loop pushing into a boxed array pre-reserves capacity once
+// before the loop. Results must match the VM.
+
+func main() {
+    arr:[str] = []
+    for i in 0..1000 {
+        arr.push(str(i))
+    }
+    n := 0
+    for s in arr {
+        n = n + len(s)
+    }
+    println(len(arr))
+    println(n)
+    println(arr[0])
+    println(arr[999])
+}

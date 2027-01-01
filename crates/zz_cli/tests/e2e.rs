@@ -894,6 +894,11 @@ e2e_success_test!(
     "raw_scalar_cmp.zz"
 );
 e2e_success_test!(
+    e2e_regression_array_reserve_loop,
+    "regression",
+    "array_reserve_loop.zz"
+);
+e2e_success_test!(
     e2e_syntax_method_shadow_free,
     "syntax",
     "method_shadow_free.zz"

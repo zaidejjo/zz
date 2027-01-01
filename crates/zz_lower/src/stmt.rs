@@ -3445,6 +3445,21 @@ impl Lowerer {
                                         };
                                         out.push_str(&pre_reserve);
                                         self.skip_flat_push_grow.set(true);
+                                    } else if let Some(arr_name) =
+                                        boxed_push_receiver(callee, args, names)
+                                    {
+                                        // Boxed (`zz_value`) array pushed once per
+                                        // iteration: reserve N slots up front so the
+                                        // per-iteration realloc in zz_array_push
+                                        // never fires (a no-op when the array is
+                                        // not uniquely owned — err is ignored).
+                                        if let Some(cid) =
+                                            names.lookup(&arr_name).map(str::to_string)
+                                        {
+                                            out.push_str(&format!(
+                                                "    {{ int _res_err = 0; zz_array_reserve({cid}, (size_t){n}, &_res_err); }}\n"
+                                            ));
+                                        }
                                     }
                                 }
                             }
@@ -4679,6 +4694,42 @@ fn stmt_call_needs_release(lowerer: &Lowerer, e: &Expr, names: &NameCtx) -> bool
 
 /// Detect `arr.push(loop_var)` where `arr` is a flat (unboxed) array and
 /// `loop_var` is the loop variable. Returns `(array_name, element_ctype)`.
+/// Receiver of a boxed (`zz_value`) array pushed once per loop iteration —
+/// the method form `arr.push(x)` or the function form `vec.push(arr, x)`.
+/// Returns the ZZ variable name so the counted-loop pre-reserve can emit
+/// `zz_array_reserve` for it.
+fn boxed_push_receiver(callee: &Expr, args: &[Expr], names: &NameCtx) -> Option<String> {
+    let is_boxed_arr = |name: &str| names.lookup_type(name) == Some("zz_value");
+    // Method form: `arr.push(x)` (parsed as a 2-part path or a Field).
+    let method_recv = match callee {
+        Expr::Path { parts, .. } if parts.len() == 2 && parts[1] == "push" => {
+            Some(parts[0].clone())
+        }
+        Expr::Field { obj, name, .. } if name == "push" => match obj.as_ref() {
+            Expr::Ident { name, .. } => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(recv) = method_recv {
+        if args.len() == 1 && is_boxed_arr(&recv) {
+            return Some(recv);
+        }
+        return None;
+    }
+    // Function form: `vec.push(arr, x)` / `std.vec.push(arr, x)`.
+    if let Expr::Path { parts, .. } = callee {
+        if parts.last().is_some_and(|p| p == "push") && args.len() == 2 {
+            if let Expr::Ident { name, .. } = &args[0] {
+                if is_boxed_arr(name) {
+                    return Some(name.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn flat_push_receiver(
     callee: &Expr,
     args: &[Expr],

@@ -2675,4 +2675,27 @@ mod tests {
             prelude.code
         );
     }
+
+    /// A counted loop pushing into a boxed (`zz_value`) array pre-reserves
+    /// capacity once before the loop, so the per-iteration realloc in
+    /// `zz_array_push` never fires.
+    #[test]
+    fn counted_boxed_push_loop_reserves_once() {
+        let units = lower_merged(
+            "func main() {
+                 arr: [str] = []
+                 for i in 0..2000 { arr.push(str(i)) }
+                 println(len(arr))
+             }",
+        );
+        let all: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        let reserve_idx = all
+            .find("zz_array_reserve")
+            .expect("expected zz_array_reserve pre-reserve") as i64;
+        let for_idx = all.find("for (").expect("expected for loop") as i64;
+        assert!(
+            reserve_idx < for_idx,
+            "pre-reserve must precede the for loop:\n{all}"
+        );
+    }
 }
