@@ -187,7 +187,12 @@ pub(crate) fn run_cmd(rest: &[String]) -> ExitCode {
                 }
             };
             let p = Path::new(&resolved);
-            match crate::daemon::daemon_build(p) {
+            let mode = if std::env::var("ZZ_NATIVE_DEV").is_ok() {
+                BuildMode::Dev
+            } else {
+                BuildMode::Release
+            };
+            match crate::daemon::daemon_build(p, mode) {
                 Ok(bin) => {
                     let code = match zz_build::exec_binary(&bin, &script_args) {
                         Ok(c) => c,

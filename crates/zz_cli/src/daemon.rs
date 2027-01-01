@@ -64,6 +64,23 @@ struct DaemonState {
 struct Request {
     cmd: String,
     path: Option<String>,
+    /// Requested [`BuildMode`] (`Dev`, `Release`, `Static`); absent = Static.
+    mode: Option<String>,
+}
+
+/// Decode the `mode` field of a build request. The daemon only supports
+/// the three plain modes; `--pgo` / `--full` / `--optimize-max` need the
+/// direct build path and are rejected instead of silently downgrading.
+fn parse_build_mode(mode: Option<&str>) -> Result<BuildMode, String> {
+    match mode {
+        None | Some("Static") | Some("static") => Ok(BuildMode::Static),
+        Some("Release") | Some("release") => Ok(BuildMode::Release),
+        Some("Dev") | Some("dev") => Ok(BuildMode::Dev),
+        Some(other) => Err(format!(
+            "daemon does not support build mode `{other}`\n\
+             hint: run the build without `--daemon` for this mode"
+        )),
+    }
 }
 
 /// Resolve the project root for an entry file: nearest ancestor containing
@@ -174,7 +191,11 @@ fn read_request(stream: &mut UnixStream) -> Result<Request, String> {
         .get("path")
         .and_then(|p| p.as_str())
         .map(|s| s.to_string());
-    Ok(Request { cmd, path })
+    let mode = v
+        .get("mode")
+        .and_then(|m| m.as_str())
+        .map(|s| s.to_string());
+    Ok(Request { cmd, path, mode })
 }
 
 /// Write one JSON response line to a stream.
@@ -226,7 +247,7 @@ fn cmd_check(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
 }
 
 /// Run the `build` command: incremental or from-scratch, then codegen.
-fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
+fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path, mode: BuildMode) -> Value {
     let entry_ns = entry
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -249,7 +270,7 @@ fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
             let p = existing.as_ref().unwrap();
             return match build_release_prechecked(
                 entry,
-                BuildMode::Static,
+                mode,
                 &rel,
                 Some((
                     p.pruned.as_ref().unwrap().clone(),
@@ -283,7 +304,7 @@ fn cmd_build(state: &mut DaemonState, root: &Path, entry: &Path) -> Value {
 
     match build_release_prechecked(
         entry,
-        BuildMode::Static,
+        mode,
         &rel,
         Some((pruned.clone(), reach.clone(), main_key.clone(), user_float)),
         None,
@@ -329,7 +350,10 @@ fn handle(state: &mut DaemonState, req: &Request, sock: &Path) -> Value {
     let entry = Path::new(path);
     let root = project_root_for(entry);
     match req.cmd.as_str() {
-        "build" => cmd_build(state, &root, entry),
+        "build" => match parse_build_mode(req.mode.as_deref()) {
+            Ok(mode) => cmd_build(state, &root, entry, mode),
+            Err(e) => json_err(&e),
+        },
         "check" => cmd_check(state, &root, entry),
         "status" => cmd_status(state, &root, sock),
         "shutdown" => serde_json::json!({"ok": true}),
@@ -458,10 +482,10 @@ fn is_listener_up(sock: &Path) -> bool {
     UnixStream::connect(sock).is_ok()
 }
 
-/// Send `{"cmd":"build","path":<entry>}` to the project's daemon socket,
-/// starting the daemon if it is not reachable. Returns the published binary
-/// path on success.
-pub(crate) fn daemon_build(entry: &Path) -> Result<PathBuf, String> {
+/// Send `{"cmd":"build","path":<entry>,"mode":<mode>}` to the project's
+/// daemon socket, starting the daemon if it is not reachable. Returns the
+/// published binary path on success.
+pub(crate) fn daemon_build(entry: &Path, mode: BuildMode) -> Result<PathBuf, String> {
     let root = project_root_for(entry);
     let sock = sock_path(&root);
 
@@ -489,7 +513,11 @@ pub(crate) fn daemon_build(entry: &Path) -> Result<PathBuf, String> {
 
     let mut stream = UnixStream::connect(&sock)
         .map_err(|e| format!("cannot connect to daemon socket {}: {e}", sock.display()))?;
-    let req = serde_json::json!({"cmd": "build", "path": entry.display().to_string()});
+    let req = serde_json::json!({
+        "cmd": "build",
+        "path": entry.display().to_string(),
+        "mode": format!("{mode:?}"),
+    });
     let mut line =
         serde_json::to_string(&req).map_err(|e| format!("cannot encode request: {e}"))?;
     line.push('\n');
@@ -539,6 +567,18 @@ mod tests {
         std::fs::write(&f, "fn main() {}\n").unwrap();
         let root = project_root_for(&f);
         assert_eq!(root, tmp.path());
+    }
+
+    #[test]
+    fn build_mode_parses_and_rejects_unsupported() {
+        assert_eq!(parse_build_mode(None).unwrap(), BuildMode::Static);
+        assert_eq!(parse_build_mode(Some("Dev")).unwrap(), BuildMode::Dev);
+        assert_eq!(
+            parse_build_mode(Some("Release")).unwrap(),
+            BuildMode::Release
+        );
+        let err = parse_build_mode(Some("Full")).unwrap_err();
+        assert!(err.contains("Full"), "{err}");
     }
 
     #[test]
