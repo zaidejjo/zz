@@ -13,16 +13,26 @@
 extern "C" {
 #endif
 
+// Pure-reader markers: these read their argument bytes only (they never
+// write through `*err` and never allocate), so clang may hoist loop-invariant
+// calls out of generated loops. `zz_str_static` returns the same interned
+// singleton for a given literal pointer, so its result is a loop invariant.
+#if defined(__GNUC__)
+#define ZZ_RT_PURE __attribute__((pure))
+#define ZZ_RT_CONST __attribute__((const))
+#else
+#define ZZ_RT_PURE
+#define ZZ_RT_CONST
+#endif
+
 // ---- internal helpers (shared across runtime modules) ------------------
 // Allocate a heap string with at least `need` bytes of payload capacity.
 zz_str *str_alloc(size_t need);
 // Grow an existing heap string's buffer to hold at least `new_len` bytes.
 zz_str *str_grow(zz_str *s, size_t new_len);
-// Fast header pool (mimalloc-lite): thread-local free-list of zz_str
-// headers. Short-lived strings in tight loops recycle headers without
-// touching the system allocator. Arena headers never enter the pool.
-zz_str *zz_str_header_alloc(void);
-void zz_str_header_free(zz_str *s);
+// Header pool: thread-local free-list of zz_str headers, now defined
+// static inline in core.h so generated code can allocate short strings
+// without an out-of-line call.
 
 // Small growable byte-buffer builder (malloc'd, caller frees via sb_take).
 typedef struct { char *buf; size_t len; size_t cap; } SB;
@@ -47,7 +57,7 @@ char *json_to_cstr(zz_value v);
 // ---- string constructors ------------------------------------------------
 zz_value zz_str_new(const char *s, size_t len);
 zz_value zz_str_owned(char *s);            // takes ownership
-zz_value zz_str_static(const char *s);     // copy of a C literal
+ZZ_RT_CONST zz_value zz_str_static(const char *s);     // copy of a C literal
 zz_value zz_str_new_arena(const char *s, size_t len, zz_arena *arena);
 zz_value zz_str_cast_arena(zz_value v, int *err, zz_arena *arena); // arena str cast
 // Mutable string: always exclusively owned (refs==1), in-place append.
@@ -186,9 +196,9 @@ zz_value zz_str_lower(zz_value s, int *err);
 zz_value zz_str_upper(zz_value s, int *err);
 zz_value zz_str_replace(zz_value s, zz_value old_s, zz_value new_s, int *err);
 zz_value zz_str_count(zz_value s, zz_value sub, int *err);
-zz_value zz_str_contains(zz_value s, zz_value sub, int *err);
-zz_value zz_str_startswith(zz_value s, zz_value prefix, int *err);
-zz_value zz_str_endswith(zz_value s, zz_value suffix, int *err);
+ZZ_RT_PURE zz_value zz_str_contains(zz_value s, zz_value sub, int *err);
+ZZ_RT_PURE zz_value zz_str_startswith(zz_value s, zz_value prefix, int *err);
+ZZ_RT_PURE zz_value zz_str_endswith(zz_value s, zz_value suffix, int *err);
 zz_value zz_str_trim(zz_value s, int *err);
 zz_value zz_str_trim_start(zz_value s, int *err);
 zz_value zz_str_trim_end(zz_value s, int *err);
@@ -200,7 +210,7 @@ zz_value zz_str_starts_with_at(zz_value s, zz_value sub, zz_value pos, int *err)
 zz_value zz_str_ends_with_at(zz_value s, zz_value sub, zz_value pos, int *err);
 zz_value zz_str_classify(zz_value text, zz_value markers, zz_value bstart, zz_value bend, zz_value nested, zz_value whole, int *err);
 zz_value zz_str_bytes(zz_value s, int *err);
-zz_value zz_str_byte_len(zz_value s, int *err);
+ZZ_RT_PURE zz_value zz_str_byte_len(zz_value s, int *err);
 // Strict UTF-8 validity (shared by bytes.to_str and fs.scan_counts).
 int zz_utf8_valid(const unsigned char *buf, size_t n);
 zz_value zz_ord(zz_value ch, int *err);

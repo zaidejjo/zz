@@ -1762,19 +1762,20 @@ impl Lowerer {
                             // `Pt{...} == p`, `p == q`) which box to
                             // runtime objects for `zz_binop`.
                             //
-                            // `_u` fast path: numeric comparisons with
-                            // verifiably-raw operands emit raw C directly
-                            // (`(bool)(a < b)`). IEEE semantics match the
-                            // runtime (`zz_binop` compares doubles the
-                            // same way); strings/structs never classify
-                            // raw, so content equality keeps the boxed
-                            // path. Gated to `_u` bodies so existing
-                            // generated C stays byte-identical.
-                            if self.unboxed_ret.borrow().is_some() {
-                                if let Some(raw) = self.emit_raw_cmp(op, left, right, &l, &r, names)
-                                {
+                            // Numeric comparisons with verifiably-raw operands
+                            // emit raw C directly (`(bool)(a < b)`), avoiding
+                            // the zz_binop call + tag dispatch + box/unbox per
+                            // comparison. IEEE semantics match the runtime
+                            // (`zz_binop` compares doubles the same way);
+                            // strings/structs never classify raw, so content
+                            // equality keeps the boxed path. Inside a `_u`
+                            // body the result is already the raw C bool;
+                            // elsewhere it is boxed for the value consumer.
+                            if let Some(raw) = self.emit_raw_cmp(op, left, right, &l, &r, names) {
+                                if self.unboxed_ret.borrow().is_some() {
                                     return raw;
                                 }
+                                return format!("zz_bool({raw})");
                             }
                             // Box flat variable-mode enum operands for zz_binop,
                             // which expects zz_value arguments. Flat enums are
@@ -1885,7 +1886,16 @@ impl Lowerer {
                 if let Some(inlined) = self.try_inline_user_func(callee, args, named, names, out) {
                     return inlined;
                 }
-                self.emit_call(callee, args, named, *node_id, names, out, stmt_direct)
+                self.emit_call(
+                    callee,
+                    args,
+                    named,
+                    *node_id,
+                    *span,
+                    names,
+                    out,
+                    stmt_direct,
+                )
             }
             Expr::While {
                 cond, body, span, ..
@@ -3240,18 +3250,36 @@ impl Lowerer {
                 }
                 fvar
             }
-            Expr::Variant { name, arg, .. } => {
+            Expr::Variant {
+                name, arg, span, ..
+            } => {
                 // `.ok(x)`, `.err(e)`, `.some(x)`, `.none`
                 // Payloads arrive as `zz_value`: box raw-scalar args
                 // (unboxed int/float/bool locals, literals, scalar
                 // arithmetic) so `zz_variant_ok(v1)` never receives a
                 // bare `int64_t`.
+                // A scalar payload on a provably non-escaping variant uses
+                // the arena box (bump-alloc, no per-box malloc/free) instead
+                // of the heap box; everything else keeps the heap path.
+                let arena = self.arena_for(*span);
+                let ctor = |heap: &str, ar: &str, boxed: &str| -> String {
+                    match &arena {
+                        Some(a) => format!("{ar}({boxed}, &{a})"),
+                        None => format!("{heap}({boxed})"),
+                    }
+                };
+                let scalar_payload =
+                    |a: &Expr, names: &NameCtx| scalar_operand_type(a, names).is_some();
                 match name.as_str() {
                     "some" => {
                         if let Some(a) = arg {
                             let inner = self.emit_expr(a, names, out);
                             let boxed = box_scalar_operand(a, names, &inner);
-                            format!("zz_variant_some({boxed})")
+                            if scalar_payload(a, names) {
+                                ctor("zz_variant_some", "zz_variant_some_arena", &boxed)
+                            } else {
+                                format!("zz_variant_some({boxed})")
+                            }
                         } else {
                             "(zz_value){ZZ_OPTION_NONE, {0}}".to_string()
                         }
@@ -3261,7 +3289,11 @@ impl Lowerer {
                         if let Some(a) = arg {
                             let inner = self.emit_expr(a, names, out);
                             let boxed = box_scalar_operand(a, names, &inner);
-                            format!("zz_variant_ok({boxed})")
+                            if scalar_payload(a, names) {
+                                ctor("zz_variant_ok", "zz_variant_ok_arena", &boxed)
+                            } else {
+                                format!("zz_variant_ok({boxed})")
+                            }
                         } else {
                             "(zz_value){ZZ_RESULT_OK, {0}}".to_string()
                         }
@@ -3270,7 +3302,11 @@ impl Lowerer {
                         if let Some(a) = arg {
                             let inner = self.emit_expr(a, names, out);
                             let boxed = box_scalar_operand(a, names, &inner);
-                            format!("zz_variant_err({boxed})")
+                            if scalar_payload(a, names) {
+                                ctor("zz_variant_err", "zz_variant_err_arena", &boxed)
+                            } else {
+                                format!("zz_variant_err({boxed})")
+                            }
                         } else {
                             "(zz_value){ZZ_RESULT_ERR, {0}}".to_string()
                         }
@@ -4539,6 +4575,7 @@ impl Lowerer {
         args: &[Expr],
         named: &[(Ident, Expr)],
         call_node: zz_frontend::ast::NodeId,
+        call_span: zz_frontend::span::Span,
         names: &mut NameCtx,
         out: &mut String,
         stmt_direct: bool,
@@ -6391,11 +6428,27 @@ impl Lowerer {
                 return inline;
             }
             // Arena-aware str_cast inside loops: allocate result on arena
-            // to avoid heap malloc for intermediate string conversions.
+            // to avoid heap malloc for intermediate string conversions. Only
+            // when the result is escape-classified non-escaping; an escaping
+            // cast (e.g. `vec.push(arr, str(i))`) would only be copied to the
+            // heap again by the store's heal, so allocate on the heap directly.
+            // Inline int→string fast path: `str(int_expr)` with a raw int
+            // operand builds the SSO string directly, without an out-of-line
+            // cast call (hot in `for i in .. { arr.push(str(i)) }` loops).
+            if effective_name == "zz_str_cast"
+                && args.len() == 1
+                && scalar_operand_type(&args[0], names) == Some("int64_t")
+            {
+                if let Some(raw) = scalar_operand_c(&args[0], names) {
+                    return format!("zz_str_from_int_inl({raw})");
+                }
+            }
             if effective_name == "zz_str_cast" {
                 if let Some(ref arena) = *self.current_loop_arena.borrow() {
-                    let a = &arg_items[0];
-                    return format!("zz_str_cast_arena({a}, &(int){{0}}, &{arena})");
+                    if self.arena_for(call_span).is_some() {
+                        let a = &arg_items[0];
+                        return format!("zz_str_cast_arena({a}, &(int){{0}}, &{arena})");
+                    }
                 }
             }
             // `http.get/post/put/delete/respond/post_json` accept an omitted
@@ -6462,6 +6515,16 @@ impl Lowerer {
                     | "zz_db_query"
                     | "zz_db_exec"
                     | "zz_db_close"
+                    // Pure-reader string predicates/counters: they only read
+                    // the argument bytes and return a scalar, never retain.
+                    | "zz_str_length"
+                    | "zz_str_byte_len"
+                    | "zz_str_contains"
+                    | "zz_str_startswith"
+                    | "zz_str_endswith"
+                    | "zz_str_count"
+                    | "zz_str_find"
+                    | "zz_str_rfind"
             ) {
                 for item in arg_items.iter_mut() {
                     if let Some(inner) = item
@@ -6627,6 +6690,19 @@ impl Lowerer {
             // `zz_call_native1(zz_float_cast, ...)`). `int(X) ?? default`
             // with scalar X is handled in the Elvis arm; `int()` as a
             // binary-op operand is folded separately in `scalar_operand_c`.
+            // Inline the pure-reader string predicates: the per-call native
+            // shim was the dominant cost in str-heavy loops, and these
+            // helpers are tiny, error-free, allocation-free.
+            let inl_str_fn = match effective_name {
+                "zz_str_contains" if arg_items.len() == 2 => Some("zz_str_contains_inl"),
+                "zz_str_startswith" if arg_items.len() == 2 => Some("zz_str_startswith_inl"),
+                "zz_str_endswith" if arg_items.len() == 2 => Some("zz_str_endswith_inl"),
+                "zz_str_byte_len" if arg_items.len() == 1 => Some("zz_str_byte_len_inl"),
+                _ => None,
+            };
+            if let Some(f) = inl_str_fn {
+                return format!("{f}({})", arg_items.join(", "));
+            }
             return match arg_items.len() {
                 1 => {
                     let a = &arg_items[0];
@@ -10751,7 +10827,13 @@ impl Lowerer {
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
-        let scrut_val = self.emit_expr(scrutinee, names, out);
+        let (scrut_val, scrut_borrowed) = match scrutinee {
+            Expr::Ident { name, .. } if !self.green_active() => match names.lookup(name) {
+                Some(cid) => (cid.to_string(), true),
+                None => (self.emit_expr(scrutinee, names, out), false),
+            },
+            _ => (self.emit_expr(scrutinee, names, out), false),
+        };
         // Green: scrutinee/result cross arm yields (resume may land
         // inside an arm); plain path keeps stack temps.
         let green_match = self.green_active();
@@ -10813,15 +10895,20 @@ impl Lowerer {
                     scrut_tmp
                 }
                 None => {
-                    // Boxed scrutinee: zz_value, released on every exit path.
-                    out.push_str(&format!(
-                        "    zz_value {scrut_tmp} __attribute__((cleanup(zz_release))) = zz_unit();\n"
-                    ));
+                    if scrut_borrowed {
+                        // Borrowed from a local ident: no cleanup needed — we
+                        // don't own a share, the original binding releases it.
+                        out.push_str(&format!("    zz_value {scrut_tmp} = zz_unit();\n"));
+                    } else {
+                        // Owned temp: release on every exit path.
+                        out.push_str(&format!(
+                            "    zz_value {scrut_tmp} __attribute__((cleanup(zz_release))) = zz_unit();\n"
+                        ));
+                    }
                     scrut_tmp
                 }
             }
         };
-        // Flat enums are already their final C value — do not box into zz_value.
         let boxed = flat_enum
             .as_ref()
             .map(|_| scrut_val.clone())
@@ -11125,6 +11212,15 @@ impl Lowerer {
                     } else {
                         None
                     };
+                    // Scalar payloads unbox into a raw C local so arithmetic
+                    // on the binding stays raw (no zz_binop per use).
+                    let payload_scalar: Option<(&'static str, &'static str)> = match &arm_payload_ty
+                    {
+                        Some(zz_checker::Type::Int) => Some(("int64_t", ".i")),
+                        Some(zz_checker::Type::Float) => Some(("double", ".f")),
+                        Some(zz_checker::Type::Bool) => Some(("bool", ".b")),
+                        _ => None,
+                    };
                     for (bname, pexpr) in &fp.binds {
                         if let Some(pty) = arm_payload_ty.clone() {
                             names.checker_types.insert(bname.clone(), pty);
@@ -11139,6 +11235,9 @@ impl Lowerer {
                             );
                             out.push_str(&format!("        {deref} = {pexpr};\n"));
                             names.enter_cell(bname, &ptr, &deref, "zz_value", n);
+                        } else if let Some((ctype, field)) = payload_scalar {
+                            let cid = names.enter_with_type(bname, ctype);
+                            out.push_str(&format!("        {ctype} {cid} = ({pexpr}){field};\n"));
                         } else {
                             let cid = names.enter(bname);
                             out.push_str(&format!("        zz_value {cid} = {pexpr};\n"));

@@ -114,10 +114,16 @@ static int value_needs_heal(zz_value v, int depth) {
         return 0;
     }
     case ZZ_TUPLE:
+        // Tuple payloads are a bare malloc'd zz_value slot, NOT a zz_vbox:
+        // never read a box header before them.
+        return v.payload && value_needs_heal(*v.payload, depth + 1);
     case ZZ_OPTION_SOME:
     case ZZ_RESULT_OK:
     case ZZ_RESULT_ERR:
     case ZZ_JSON:
+        // An arena-allocated variant box (scalar payload) dies with the
+        // arena; a stored alias must be rebuilt on the heap.
+        if (v.payload && zz_vbox_of(v.payload)->refs == ZZ_VBOX_ARENA_MAGIC) return 1;
         return v.payload && value_needs_heal(*v.payload, depth + 1);
     default:
         return 0;
@@ -175,9 +181,11 @@ static zz_value heal_deep_copy(zz_value v, int depth) {
     case ZZ_RESULT_ERR:
     case ZZ_JSON: {
         if (!v.payload) return v;
+        int box_arena = zz_vbox_of(v.payload)->refs == ZZ_VBOX_ARENA_MAGIC;
         // Clean payloads stay shared (no rebuild churn); only
-        // arena-containing payloads get a fresh box + healed inner.
-        if (!value_needs_heal(*v.payload, depth + 1)) return zz_clone(v);
+        // arena-containing payloads (or an arena box itself) get a fresh
+        // heap box + healed inner.
+        if (!box_arena && !value_needs_heal(*v.payload, depth + 1)) return zz_clone(v);
         zz_value *slot = zz_vbox_new(heal_deep_copy(*v.payload, depth + 1));
         if (!slot) return zz_clone(v);
         zz_value out = v;
@@ -220,7 +228,9 @@ zz_value zz_heal_for_move(zz_value v) {
 // values (strings, arrays, dicts, arena-containing structs/wrappers)
 // are healed to independent heap copies (else the loop-arena reset
 // corrupts the stored element); every other value is shared via zz_clone.
-zz_value zz_clone_for_store(zz_value v) {
+// Out-of-line slow path for `zz_clone_for_store`: the inline version in
+// collections.h handles strings; this one walks every other tag.
+zz_value zz_clone_for_store_slow(zz_value v) {
     if (value_needs_heal(v, 0)) return heal_deep_copy(v, 0);
     return zz_clone(v);
 }
@@ -1007,6 +1017,9 @@ zz_value zz_variant_err(zz_value inner) {
     return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new(inner)}};
 }
 
+// Arena-allocated variant constructors are static inline in core.h so
+// generated code inlines them (called once per loop iteration).
+
 // Drop one owner of a variant payload: the box releases the inner it owns
 // and is freed once the last owner goes away. `zz_vbox_release` lives out
 // of line (next to this function) because it needs `zz_release`.
@@ -1015,6 +1028,11 @@ void zz_vbox_release(zz_value *payload) {
         return;
     }
     zz_vbox *b = zz_vbox_of(payload);
+    // Arena-owned box with a scalar payload: reclaimed by arena reset, and
+    // its inner owns no refcount. Skip the decrement and free.
+    if (b->refs == ZZ_VBOX_ARENA_MAGIC) {
+        return;
+    }
     if (__atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         zz_release(&b->inner);
         free(b);
@@ -1344,22 +1362,7 @@ void zz_release_object(zz_value *v) {
 }
 
 // ---- match extraction helpers ------------------------------------------
-// Returns the payload of a variant, or unit if tag doesn't match.
-
-zz_value zz_match_ok(zz_value v) {
-    if (v.tag == ZZ_RESULT_OK && v.payload) return zz_clone(*v.payload);
-    return zz_unit();
-}
-
-zz_value zz_match_err(zz_value v) {
-    if (v.tag == ZZ_RESULT_ERR && v.payload) return zz_clone(*v.payload);
-    return zz_unit();
-}
-
-zz_value zz_match_some(zz_value v) {
-    if (v.tag == ZZ_OPTION_SOME && v.payload) return zz_clone(*v.payload);
-    return zz_unit();
-}
+// Defined static inline in core.h (inlined into generated code).
 
 // User-enum tag test for generated `match` guards: true only for boxed
 // objects whose qualified type name matches exactly (`Token.IntLit`).

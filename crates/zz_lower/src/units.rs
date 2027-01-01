@@ -2590,4 +2590,117 @@ mod tests {
             "state lock must be kept when an extern plugin is linked"
         );
     }
+
+    /// A scalar-payload `Option`/`Result` in a loop that the escape analysis
+    /// proved non-escaping uses the arena variant constructor (no per-variant
+    /// malloc/free) instead of the heap box.
+    #[test]
+    fn scalar_some_in_loop_uses_arena_variant() {
+        let units = lower_merged(
+            "func main() {
+                 total := 0
+                 for i in 0..100 { o := .some(i); total = total + 1 }
+                 println(total)
+             }",
+        );
+        let all: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        assert!(
+            all.contains("zz_variant_some_arena"),
+            "expected arena variant ctor in generated C:\n{all}"
+        );
+    }
+
+    /// A scalar `Some` that escapes the function (returned) must keep the
+    /// heap box — an arena box would dangle after the arena resets.
+    #[test]
+    fn returned_some_uses_heap_variant() {
+        let units = lower_merged(
+            "func mk() -> Option<int> { return .some(7) }
+             func main() { println(mk()) }",
+        );
+        let all: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        assert!(
+            all.contains("zz_variant_some("),
+            "returned variant must use the heap ctor:\n{all}"
+        );
+        assert!(
+            !all.contains("zz_variant_some_arena"),
+            "returned variant must not use the arena ctor:\n{all}"
+        );
+    }
+
+    /// A numeric comparison on raw scalar locals/loop counters emits a raw C
+    /// comparison (boxed for the value consumer) instead of calling
+    /// `zz_binop`, outside any `_u` body too.
+    #[test]
+    fn scalar_comparison_avoids_boxed_binop() {
+        let units = lower_merged(
+            "func main() {
+                 n := 0
+                 for i in 0..10 { if i < 5 { n = n + 1 } }
+                 println(n)
+             }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        assert!(
+            !prelude.code.contains("zz_binop(ZZOP_LT"),
+            "scalar comparison must not box through zz_binop:\n{}",
+            prelude.code
+        );
+        assert!(
+            prelude.code.contains("(bool)("),
+            "expected a raw C comparison in generated C:\n{}",
+            prelude.code
+        );
+    }
+
+    /// A counted loop pushing into a boxed (`zz_value`) array pre-reserves
+    /// capacity once before the loop, so the per-iteration realloc in
+    /// `zz_array_push` never fires.
+    #[test]
+    fn counted_boxed_push_loop_reserves_once() {
+        let units = lower_merged(
+            "func main() {
+                 arr: [str] = []
+                 for i in 0..2000 { arr.push(str(i)) }
+                 println(len(arr))
+             }",
+        );
+        let all: String = units.units.iter().map(|u| u.code.as_str()).collect();
+        let reserve_idx = all
+            .find("zz_array_reserve")
+            .expect("expected zz_array_reserve pre-reserve") as i64;
+        let for_idx = all.find("for (").expect("expected for loop") as i64;
+        assert!(
+            reserve_idx < for_idx,
+            "pre-reserve must precede the for loop:\n{all}"
+        );
+    }
+
+    /// Pure-reader string predicates/counters borrow their argument (no
+    /// defensive `zz_clone`), avoiding a leaked refcount share per call.
+    #[test]
+    fn pure_reader_native_borrows_argument() {
+        let units = lower_merged(
+            "func main() {
+                 s := \"hello\"
+                 n := 0
+                 for i in 0..10 { n = n + s.length() }
+                 println(n)
+             }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        assert!(
+            prelude.code.contains("zz_str_length"),
+            "expected the string length native:\n{}",
+            prelude.code
+        );
+        assert!(
+            !prelude
+                .code
+                .contains("zz_call_native1(zz_str_length, zz_clone("),
+            "pure-reader native must borrow its argument:\n{}",
+            prelude.code
+        );
+    }
 }

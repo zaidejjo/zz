@@ -889,6 +889,26 @@ e2e_success_test!(
     "vec_push_statement_mut.zz"
 );
 e2e_success_test!(
+    e2e_regression_variant_arena_scalar,
+    "regression",
+    "variant_arena_scalar.zz"
+);
+e2e_success_test!(
+    e2e_regression_variant_arena_alias_return,
+    "regression",
+    "variant_arena_alias_return.zz"
+);
+e2e_success_test!(
+    e2e_regression_raw_scalar_cmp,
+    "regression",
+    "raw_scalar_cmp.zz"
+);
+e2e_success_test!(
+    e2e_regression_array_reserve_loop,
+    "regression",
+    "array_reserve_loop.zz"
+);
+e2e_success_test!(
     e2e_syntax_method_shadow_free,
     "syntax",
     "method_shadow_free.zz"

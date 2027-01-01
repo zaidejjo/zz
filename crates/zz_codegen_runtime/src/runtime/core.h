@@ -539,6 +539,13 @@ struct zz_array {
 // but skips free(header) since the header stays on the arena.
 #define ZZ_ARRAY_ARENA_MAGIC ((size_t)0xB3B4B5B6B7B8B9B0ULL)
 
+// Sentinel for arena-allocated variant boxes (`zz_vbox`) holding a scalar
+// payload. The box is bump-allocated on the function arena (O(1), reclaimed
+// by arena reset) and its scalar inner owns no refcount, so release is a
+// no-op: skip the atomic decrement and the free. Only emitted when the
+// variant is provably non-escaping; escaping variants keep the heap box.
+#define ZZ_VBOX_ARENA_MAGIC ((int64_t)0xF1F2F3F4F5F6F7F8ULL)
+
 // Dicts switch from a linear scan to a key index once they outgrow this
 // many entries — the VM's `DICT_INDEX_THRESHOLD` (`DictData` in
 // `zz_runtime::value`), so both engines index at the same size.
@@ -938,7 +945,114 @@ void zz_retain_func(zz_func *f);
 void zz_release_func(zz_func *f);
 void zz_release_variant(zz_value *v);
 void zz_release_object(zz_value *v);
-void zz_str_header_free(zz_str *s);
+// ---- string header slab (inlined so generated code can build short
+// strings without an out-of-line call) ------------------------------------
+// A thread-local free-list of fixed-size zz_str headers, allocated in
+// 4096-header blocks (blocks are never freed; process exit reclaims).
+// Heap payload buffers (s->heap) still use malloc/realloc/free.
+#define ZZ_STR_BLOCK_SIZE 4096
+static __thread zz_str *zz_str_slab = NULL;
+static __thread size_t zz_str_slab_len = 0;
+
+static inline zz_str *zz_str_header_alloc(void) {
+    if (zz_str_slab) {
+        zz_str *s = zz_str_slab;
+        zz_str_slab = *(zz_str **)s->sso;
+        zz_str_slab_len--;
+        s->front = 0;
+        s->front_cap = 0;
+        return s;
+    }
+    ZZ_STAT_INC(heap_headers);
+    zz_str *start = (zz_str *)malloc(ZZ_STR_BLOCK_SIZE * sizeof(zz_str));
+    if (!start) {
+        fprintf(stderr, "zz: out of memory\n");
+        exit(1);
+    }
+    for (size_t i = 1; i < ZZ_STR_BLOCK_SIZE; i++) {
+        *(zz_str **)(start[i].sso) = (i + 1 < ZZ_STR_BLOCK_SIZE)
+            ? (zz_str *)&start[i + 1]
+            : NULL;
+    }
+    zz_str_slab = start + 1;
+    zz_str_slab_len = ZZ_STR_BLOCK_SIZE - 1;
+    start->front = 0;
+    start->front_cap = 0;
+    return start;
+}
+
+static inline void zz_str_header_free(zz_str *s) {
+    *(zz_str **)s->sso = zz_str_slab;
+    zz_str_slab = s;
+    zz_str_slab_len++;
+}
+
+// Fast int64 → decimal, writing backwards from `end`. Mirrors zz_fmt_i64
+// in strings.c (two-digit lookup table halves the divisions).
+static inline const char *zz_inl_fmt_i64(char *end, int64_t n, size_t *len) {
+    static const char pairs[] =
+        "00010203040506070809"
+        "10111213141516171819"
+        "20212223242526272829"
+        "30313233343536373839"
+        "40414243444546474849"
+        "50515253545556575859"
+        "60616263646566676869"
+        "70717273747576777879"
+        "80818283848586878889"
+        "90919293949596979899";
+    uint64_t u;
+    int neg = 0;
+    if (n < 0) {
+        neg = 1;
+        u = 0u - (uint64_t)n;
+    } else {
+        u = (uint64_t)n;
+    }
+    char *p = end;
+    while (u >= 100) {
+        unsigned r = (unsigned)(u % 100);
+        u /= 100;
+        *--p = pairs[r * 2 + 1];
+        *--p = pairs[r * 2];
+    }
+    unsigned last = (unsigned)u;
+    *--p = pairs[last * 2 + 1];
+    if (last >= 10) {
+        *--p = pairs[last * 2];
+    }
+    if (neg) {
+        *--p = '-';
+    }
+    *len = (size_t)(end - p);
+    return p;
+}
+
+// Inline str(int) fast path: format + header from the slab, no calls.
+static inline zz_value zz_str_from_int_inl(int64_t n) {
+    char buf[24];
+    size_t len;
+    const char *p = zz_inl_fmt_i64(buf + sizeof buf, n, &len);
+    zz_str *s = zz_str_header_alloc();
+    if (!s) {
+        fprintf(stderr, "zz: out of memory\n");
+        exit(1);
+    }
+    s->refs = 1;
+    s->interned = 0;
+    s->mutable = 0;
+    s->front = 0;
+    s->front_cap = 0;
+    s->len = len;
+    s->charlen = ZZ_STR_CHARLEN_UNKNOWN;
+    s->cap = 0;
+    s->sso[len] = '\0';
+    memcpy(s->sso, p, len);
+    zz_value v;
+    v.tag = ZZ_STR;
+    v.s = s;
+    return v;
+}
 void zz_vbox_release(zz_value *payload);
 
 // Retain one reference on a boxed struct object (mirrors the release in
@@ -1012,9 +1126,26 @@ static inline zz_value *zz_vbox_new(zz_value inner) {
     return &b->inner;
 }
 
+// Allocate a scalar-payload box from the function arena: O(1) bump, no
+// per-box free (reclaimed when the arena resets). The arena sentinel makes
+// zz_vbox_retain/zz_vbox_release no-ops — a scalar inner needs no refcount.
+// (`zz_arena_alloc` lives in memory.h, which is concatenated after this
+// header, so the prototype is repeated here.)
+void *zz_arena_alloc(zz_arena *a, size_t size, size_t align);
+static inline zz_value *zz_vbox_new_arena(zz_value inner, zz_arena *a) {
+    zz_vbox *b = (zz_vbox *)zz_arena_alloc(a, sizeof(zz_vbox), 8);
+    if (!b) {
+        return NULL;
+    }
+    b->refs = ZZ_VBOX_ARENA_MAGIC;
+    b->inner = inner;
+    return &b->inner;
+}
+
 static inline void zz_vbox_retain(zz_value *payload) {
     if (payload) {
         zz_vbox *b = zz_vbox_of(payload);
+        if (b->refs == ZZ_VBOX_ARENA_MAGIC) return;
         if (zz_arc_relaxed_enabled()) b->refs += 1;
         else __atomic_add_fetch(&b->refs, 1, __ATOMIC_RELAXED);
     }
@@ -1245,6 +1376,11 @@ static inline void zz_assign(zz_value *dst, zz_value src) {
     } else if (src.tag == ZZ_DICT && src.dict && zz_dict_is_arena(src.dict)) {
         src = zz_heal_for_move(src);
         healed = 1;
+    } else if ((src.tag == ZZ_OPTION_SOME || src.tag == ZZ_RESULT_OK ||
+                src.tag == ZZ_RESULT_ERR || src.tag == ZZ_JSON) &&
+               src.payload && zz_vbox_of(src.payload)->refs == ZZ_VBOX_ARENA_MAGIC) {
+        src = zz_heal_for_move(src);
+        healed = 1;
     }
     *dst = src;
     // Retain the new value for refcounted types. ZZ_STR is included here:
@@ -1330,6 +1466,13 @@ static inline zz_value zz_clone(zz_value v) {
     case ZZ_RESULT_OK:
     case ZZ_RESULT_ERR:
     case ZZ_JSON:
+        // An arena-allocated scalar box must not be aliased by a clone: the
+        // clone can outlive the arena (e.g. `b := a` then `return b`).
+        // Heal it into an independent heap box instead of bumping the arena
+        // sentinel (which zz_vbox_retain skips as a no-op).
+        if (v.payload && zz_vbox_of(v.payload)->refs == ZZ_VBOX_ARENA_MAGIC) {
+            return zz_heal_for_move(v);
+        }
         zz_vbox_retain(v.payload);
         break;
     case ZZ_DB:
@@ -1393,7 +1536,95 @@ zz_value zz_unimplemented_native(const char *name);
 zz_value zz_neg(zz_value a);
 zz_value zz_not(zz_value a);
 zz_value zz_bitnot(zz_value a);
-bool zz_truthy(zz_value v);
+// Truthiness inlined into generated code: every `if`/`while` condition calls
+// this, so the out-of-line call used to sit on the hottest path of every loop.
+static inline bool zz_truthy(zz_value v) {
+    switch (v.tag) {
+    case ZZ_BOOL:
+        return v.b;
+    case ZZ_INT:
+        return v.i != 0;
+    case ZZ_FLOAT:
+        return v.f != 0.0;
+    case ZZ_STR:
+        return v.s->len > 0;
+    case ZZ_UNIT:
+        return false;
+    case ZZ_JSON:
+        return v.payload && zz_truthy(*v.payload);
+    default:
+        return true;
+    }
+}
+
+// Variant payload extraction inlined: match arms call these once per arm.
+static inline zz_value zz_match_ok(zz_value v) {
+    if (v.tag == ZZ_RESULT_OK && v.payload) return zz_clone(*v.payload);
+    return zz_unit();
+}
+
+static inline zz_value zz_match_err(zz_value v) {
+    if (v.tag == ZZ_RESULT_ERR && v.payload) return zz_clone(*v.payload);
+    return zz_unit();
+}
+
+static inline zz_value zz_match_some(zz_value v) {
+    if (v.tag == ZZ_OPTION_SOME && v.payload) return zz_clone(*v.payload);
+    return zz_unit();
+}
+
+// Arena variant constructors inlined: every non-escaping `.some(x)`/`.ok(x)`
+// in a loop calls these, so the call overhead is the whole cost.
+static inline zz_value zz_variant_some_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_OPTION_SOME, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
+static inline zz_value zz_variant_ok_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_RESULT_OK, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
+static inline zz_value zz_variant_err_arena(zz_value inner, zz_arena *a) {
+    return (zz_value){ZZ_RESULT_ERR, {.payload = zz_vbox_new_arena(inner, a)}};
+}
+
+// Inline pure-reader string predicates: emitted directly by the lowerer in
+// place of the out-of-line native call (see the native-call path in
+// zz_lower). They mirror the C runtime versions byte for byte.
+static inline const char *zz_inl_scan_skip(const char *h, const char *hend, char first) {
+    const char *hit = (const char *)memchr(h, first, (size_t)(hend - h));
+    return hit ? hit : hend;
+}
+static inline zz_value zz_str_contains_inl(zz_value s, zz_value sub) {
+    if (s.tag != ZZ_STR || sub.tag != ZZ_STR) return (zz_value){ZZ_BOOL, {.b = false}};
+    const char *src = zz_str_ptr(s.s);
+    size_t src_len = s.s->len;
+    const char *needle = zz_str_ptr(sub.s);
+    size_t needle_len = sub.s->len;
+    if (needle_len == 0) return (zz_value){ZZ_BOOL, {.b = true}};
+    const char *end = src + src_len;
+    const char *p = src;
+    while (p + needle_len <= end) {
+        p = zz_inl_scan_skip(p, end, needle[0]);
+        if (p + needle_len > end) break;
+        if (memcmp(p, needle, needle_len) == 0) return (zz_value){ZZ_BOOL, {.b = true}};
+        p++;
+    }
+    return (zz_value){ZZ_BOOL, {.b = false}};
+}
+static inline zz_value zz_str_startswith_inl(zz_value s, zz_value prefix) {
+    if (s.tag != ZZ_STR || prefix.tag != ZZ_STR) return (zz_value){ZZ_BOOL, {.b = false}};
+    if (prefix.s->len > s.s->len) return (zz_value){ZZ_BOOL, {.b = false}};
+    return (zz_value){ZZ_BOOL, {.b = memcmp(zz_str_ptr(s.s), zz_str_ptr(prefix.s), prefix.s->len) == 0}};
+}
+static inline zz_value zz_str_endswith_inl(zz_value s, zz_value suffix) {
+    if (s.tag != ZZ_STR || suffix.tag != ZZ_STR) return (zz_value){ZZ_BOOL, {.b = false}};
+    if (suffix.s->len > s.s->len) return (zz_value){ZZ_BOOL, {.b = false}};
+    return (zz_value){ZZ_BOOL, {.b = memcmp(zz_str_ptr(s.s) + s.s->len - suffix.s->len, zz_str_ptr(suffix.s), suffix.s->len) == 0}};
+}
+static inline zz_value zz_str_byte_len_inl(zz_value s) {
+    if (s.tag != ZZ_STR || !s.s) return (zz_value){ZZ_INT, {.i = 0}};
+    return (zz_value){ZZ_INT, {.i = (int64_t)s.s->len}};
+}
 
 // ---- calls --------------------------------------------------------------// Closure entry point: args, argc, then the captured environment (array of
 // shared heap-cell pointers, one per free variable at the creation site).
@@ -1462,14 +1693,59 @@ void zz_task_join_complete(zz_task_join *join, zz_value result);
 
 zz_value zz_call(zz_value fn, zz_value *args, size_t argc, int *err);
 
-// Codegen helper shims.
-zz_value zz_call_native1(zz_value (*f)(zz_value, int *), zz_value a);
-zz_value zz_call_native0(zz_value (*f)(zz_value, int *));
-zz_value zz_call_native2(zz_value (*f)(zz_value, zz_value, int *), zz_value a, zz_value b);
-zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c);
-zz_value zz_call_native4(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d);
-zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e);
-zz_value zz_call_native6(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e, zz_value g);
+// Codegen helper shims. Inline in the header so every generated call site
+// inlines the trampoline (these are on the hot path of every native call).
+// Same err discipline as before: a native signals arg violations via `*err`
+// and the wrap aborts like the VM does.
+static inline void zz_native_err_from_code(zz_value r, int err) {
+    if (err) {
+        zz_release(&r);
+        fprintf(stderr, "zz error: native call failed\n");
+        exit(1);
+    }
+}
+static inline zz_value zz_call_native1(zz_value (*f)(zz_value, int *), zz_value a) {
+    int err = 0;
+    zz_value r = f(a, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native0(zz_value (*f)(zz_value, int *)) {
+    int err = 0;
+    zz_value r = f(zz_unit(), &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native2(zz_value (*f)(zz_value, zz_value, int *), zz_value a, zz_value b) {
+    int err = 0;
+    zz_value r = f(a, b, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native3(zz_value (*f)(zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c) {
+    int err = 0;
+    zz_value r = f(a, b, c, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native4(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d) {
+    int err = 0;
+    zz_value r = f(a, b, c, d, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native5(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e) {
+    int err = 0;
+    zz_value r = f(a, b, c, d, e, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
+static inline zz_value zz_call_native6(zz_value (*f)(zz_value, zz_value, zz_value, zz_value, zz_value, zz_value, int *), zz_value a, zz_value b, zz_value c, zz_value d, zz_value e, zz_value g) {
+    int err = 0;
+    zz_value r = f(a, b, c, d, e, g, &err);
+    zz_native_err_from_code(r, err);
+    return r;
+}
 zz_value zz_call_native_spawn(zz_dispatch_fn fn, void **cells,
                               const unsigned char *kinds, const size_t *sizes,
                               size_t nenv, int is_green);

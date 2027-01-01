@@ -36,7 +36,16 @@ zz_value zz_heal_for_move(zz_value v);
 // the store). Using `zz_heal_for_move(zz_clone(v))` here instead would
 // leak one header share for dirty boxed structs (the intermediate clone
 // bumps the header, but the deep copy drops that share unreleased).
-zz_value zz_clone_for_store(zz_value v);
+// Inline fast path for strings (the common per-element store in loops);
+// other tags fall through to the out-of-line full heal walk.
+zz_value zz_clone_for_store_slow(zz_value v);
+static inline zz_value zz_clone_for_store(zz_value v) {
+    if (v.tag == ZZ_STR) {
+        if (v.s && !v.s->interned && v.s->refs == 0) return zz_str_heal_arena(v);
+        return zz_clone(v);
+    }
+    return zz_clone_for_store_slow(v);
+}
 
 // ---- arena-aware constructors -------------------------------------------
 // When arena is non-NULL, the object header is bump-allocated on the arena
@@ -577,6 +586,8 @@ zz_value zz_dict_has(zz_value d, zz_value key, int *err);
 zz_value zz_variant_some(zz_value inner);
 zz_value zz_variant_ok(zz_value inner);
 zz_value zz_variant_err(zz_value inner);
+// Arena-allocated variants: defined static inline in core.h (inlined into
+// generated code — see zz_variant_some_arena there).
 
 // Release helper for variant payloads (called by the ARC dispatcher).
 void zz_release_variant(zz_value *v);
@@ -613,9 +624,7 @@ zz_value zz_trait_missing_impl(const char *trait, const char *method, zz_value r
 
 // ---- match extraction helpers ------------------------------------------
 // Returns the payload of a variant, or unit if tag doesn't match.
-zz_value zz_match_ok(zz_value v);
-zz_value zz_match_err(zz_value v);
-zz_value zz_match_some(zz_value v);
+// Defined static inline in core.h (inlined into generated code).
 
 // ---- codegen shims -----------------------------------------------------
 zz_value zz_range_build(zz_value start, zz_value end);

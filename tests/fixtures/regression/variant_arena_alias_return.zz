@@ -1,0 +1,28 @@
+// features: arrays, for-loop, locals, match, option-result, print, string-literal, vec-push
+// An arena-allocated scalar variant aliased into another local and returned
+// must be healed to a heap box (the arena dies with the frame). A later
+// arena-heavy function would otherwise observe the freed box.
+
+func mk() -> Option<int> {
+    a := .some(42)
+    b := a
+    return b
+}
+
+func burn() -> int {
+    xs := []
+    for i in 0..200 {
+        xs.push(.some(i))
+    }
+    return len(xs)
+}
+
+func main() {
+    v := mk()
+    burn()
+    match v {
+        .some(x) => println(x)
+        .none => println(0)
+    }
+    println("variant_arena_alias_return_ok")
+}

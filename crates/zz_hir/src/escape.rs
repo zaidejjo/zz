@@ -370,7 +370,8 @@ fn analyze_stmt(stmt: &Stmt, tp: &TypedProgram, ctx: &mut FuncCtx<'_>, result: &
                         | Expr::Array { .. }
                         | Expr::Dict { .. }
                         | Expr::StructInit { .. }
-                        | Expr::Fmt { .. } => AllocClass::Static,
+                        | Expr::Fmt { .. }
+                        | Expr::Variant { .. } => AllocClass::Static,
                         _ => cls,
                     },
                     other => other,
@@ -673,6 +674,17 @@ fn classify_expr(e: &Expr, tp: &TypedProgram, ctx: &FuncCtx<'_>) -> AllocClass {
         Expr::Dict { .. } => AllocClass::NonEscaping,
         Expr::StructInit { .. } => AllocClass::NonEscaping,
         Expr::Fmt { .. } => AllocClass::NonEscaping,
+
+        // Variant construction: `.none` or a scalar payload (int/float/bool)
+        // needs no refcounted inner, so it may live on the arena. Any other
+        // payload keeps the conservative (escaping) heap box.
+        Expr::Variant { arg, .. } => match arg {
+            None => AllocClass::NonEscaping,
+            Some(a) => match tp.type_at(ctx.func_name, a.span()) {
+                Some(ty) if is_scalar_type(ty) => AllocClass::NonEscaping,
+                _ => AllocClass::Escaping,
+            },
+        },
 
         // Identifiers: look up whether it's a param (non-escaping) or global (escaping).
         Expr::Ident { name, .. } => {

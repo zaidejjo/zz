@@ -1,0 +1,53 @@
+// features: arrays, for-loop, int-arith, locals, match, option-result, print, ranges, string-literal, std-vec, vec-push
+// Scalar-payload Option/Result variants in a non-escaping position are
+// arena-allocated instead of paying a malloc/free per box. A variant that
+// escapes into an array/global must be healed to a heap box so it survives
+// the arena reset. Exercises both paths and checks the combined result.
+import std.vec
+
+func main() {
+    total := 0
+    for i in 0..50 {
+        o := .some(i)
+        r := .ok(i)
+        e := .err(i)
+        match o {
+            .some(v) => total = total + v
+            .none => total = total + 0
+        }
+        match r {
+            .ok(_) => total = total + 1
+            .err(_) => total = total + 0
+        }
+        match e {
+            .ok(_) => total = total + 0
+            .err(_) => total = total + 1
+        }
+    }
+    // Escape: store scalar variants in an array and read them back after
+    // the loop (the arena box must have been healed for the store).
+    xs := []
+    for i in 0..3 {
+        xs = vec.push(xs, .some(i * 10))
+    }
+    for x in xs {
+        match x {
+            .some(v) => total = total + v
+            .none => total = total + 0
+        }
+    }
+    // Stored through a local binding: the arena box allocated for `o` is
+    // healed by the store path when it lands in the heap array.
+    ys := []
+    for i in 0..3 {
+        o := .some(i + 1)
+        ys = vec.push(ys, o)
+    }
+    for y in ys {
+        match y {
+            .some(v) => total = total + v
+            .none => total = total + 0
+        }
+    }
+    println(total)
+}

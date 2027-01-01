@@ -65,21 +65,6 @@ pub fn optimize(tp: &mut TypedProgram, reach: &ReachableSet, level: OptLevel) {
     }
 }
 
-/// Collect all variable names declared in a pattern (for destructuring
-/// declarations like `(a, b) := expr`).
-fn collect_decl_names(pat: &zz_frontend::ast::Pattern, out: &mut Vec<String>) {
-    use zz_frontend::ast::Pattern;
-    match pat {
-        Pattern::Binding { name, .. } => out.push(name.name.clone()),
-        Pattern::Tuple { pats, .. } => {
-            for p in pats {
-                collect_decl_names(p, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Returns the set of user functions safe to inline: reachable, defined in
 /// this program (not stdlib), non-generic, body is a single
 /// `return <straight-line expr>`, no closures/control flow, and not part of
@@ -106,48 +91,20 @@ fn compute_inlineable(tp: &TypedProgram, reach: &ReachableSet) -> HashMap<String
         {
             continue;
         }
-        // The last statement must be `return <expr>`; all preceding
-        // statements must be pure (decl/assign of pure expressions, no
-        // calls with side effects, no control flow).
+        // The body must be a single `return <expr>`. Inlining substitutes the
+        // return expression only and drops every preceding statement, so a
+        // body with leading statements is not sound to inline: an early-return
+        // `if` would be dropped (wrong result) and a local decl the return
+        // references would be left undefined.
+        if body.stmts.len() != 1 {
+            continue;
+        }
         let Some(Stmt::Return {
             value: Some(ret), ..
         }) = body.stmts.last()
         else {
             continue;
         };
-        let preceding_pure = body.stmts[..body.stmts.len() - 1].iter().all(is_pure_stmt);
-        if !preceding_pure {
-            continue;
-        }
-        // Variables declared in preceding statements would be dropped by
-        // inlining (only the return expression is kept), so reject any
-        // function whose return references a locally declared variable.
-        // e.g. `r := v; if v < lo { r = lo }; return r` cannot be inlined
-        // because `r` is undefined at the call site.
-        let mut declared: HashSet<String> = HashSet::new();
-        for s in &body.stmts[..body.stmts.len() - 1] {
-            match s {
-                Stmt::Decl { name, .. } => {
-                    declared.insert(name.name.clone());
-                }
-                Stmt::Destructure { pat, .. } => {
-                    let mut names: Vec<String> = Vec::new();
-                    collect_decl_names(pat, &mut names);
-                    for n in names {
-                        declared.insert(n);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !declared.is_empty()
-            && expr_any(
-                ret,
-                &mut |x| matches!(x, Expr::Ident { name, .. } if declared.contains(name)),
-            )
-        {
-            continue;
-        }
         if !is_straight_line(ret) {
             continue;
         }
@@ -364,12 +321,6 @@ fn expr_has_call_stmt(s: &Stmt) -> bool {
     }
 }
 
-/// True when a statement is pure: decl/assign of a pure expression with
-/// no calls at all (conservative — no side effects possible).
-fn is_pure_stmt(s: &Stmt) -> bool {
-    !expr_has_call_stmt(s)
-}
-
 /// True when `e` contains an `Expr::Ident` whose name is in `names`.
 fn expr_mentions_ident(e: &Expr, names: &HashSet<String>) -> bool {
     expr_any(e, &mut |x| {
@@ -380,7 +331,6 @@ fn expr_mentions_ident(e: &Expr, names: &HashSet<String>) -> bool {
         }
     })
 }
-
 /// True when any call in `e` targets a name in `names`.
 fn expr_mentions_any(e: &Expr, names: &HashSet<String>, resolutions: &Resolutions) -> bool {
     expr_any(e, &mut |x| {
@@ -1345,6 +1295,29 @@ mod tests {
         );
         let inlineable = compute_inlineable(&tp, &reach(&["helper", "wrap", "main"]));
         assert!(!inlineable.contains_key("wrap"));
+    }
+
+    /// An early-return `if` before the final return must block inlining: the
+    /// inliner keeps only the final return expression, so inlining would drop
+    /// the branch and return the wrong value (float-param compare bug).
+    #[test]
+    fn early_return_if_body_is_not_inlined() {
+        let tp = tp_from(
+            "func f(a: float, b: float) -> str {\n if a < b { return \"lt\" }\n return \"eq\"\n}\nfunc main() { println(f(1.0, 2.0)) }",
+        );
+        let inlineable = compute_inlineable(&tp, &reach(&["f", "main"]));
+        assert!(!inlineable.contains_key("f"));
+    }
+
+    /// A leading local decl before the return must block inlining: the
+    /// decl is dropped but the return still references the local.
+    #[test]
+    fn leading_decl_body_is_not_inlined() {
+        let tp = tp_from(
+            "func g(x: int) -> int {\n y := x + 1\n return y * 2\n}\nfunc main() { println(g(3)) }",
+        );
+        let inlineable = compute_inlineable(&tp, &reach(&["g", "main"]));
+        assert!(!inlineable.contains_key("g"));
     }
 
     #[test]
