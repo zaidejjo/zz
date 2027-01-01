@@ -26,6 +26,7 @@ use zz_ir::lower::lower_typed;
 use zz_loader::{
     load_program_check_with_features, load_program_with_plugins_and_features, LevelSet, LoadResult,
 };
+use zz_paths::paths;
 use zz_run_cache::StdlibSelectives;
 use zz_runtime::vm::{Chunk, Compiler};
 use zz_runtime::{Interp, NativeEntry, Value};
@@ -44,14 +45,14 @@ use zz_pm::manifest::FeatureSelection;
 // the frontend output (it only seeds the interpreter at runtime via
 // [`seed_interp`]), so it is deliberately excluded from the key —
 // otherwise an embed change would force a spurious frontend recompile.
-struct FrontendCacheEntry {
+pub(crate) struct FrontendCacheEntry {
     prog: CompiledProgram,
 }
 
-struct FrontendCacheKey {
-    path: String,
-    features: FeatureSelection,
-    plugin_fingerprint: String,
+pub struct FrontendCacheKey {
+    pub path: String,
+    pub features: FeatureSelection,
+    pub plugin_fingerprint: String,
 }
 
 impl std::hash::Hash for FrontendCacheKey {
@@ -85,21 +86,164 @@ impl std::fmt::Debug for FrontendCacheKey {
 static FRONTEND_CACHE: LazyLock<Mutex<HashMap<FrontendCacheKey, FrontendCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-// shortcut: cross-process frontend disk cache (P3) is not feasible: full
-// CompiledProgram serialization would require serde on ~15 AST/HIR types
-// across zz_span_ast, zz_checker_core, zz_types, zz_hir, zz_build, and
-// zz_runtime, and NativeEntry contains raw fn pointers (NativeFn) that
-// cannot serialize. Per-process FRONTEND_CACHE memoization plus the run
-// cache (warm hits skip frontend entirely) cover the practical cases.
-// Revisit when adding persistent build artifacts.
+// Disk cache format version. Bump when the serialized layout of
+// `FrontendOutput` changes, so stale cache entries are rejected.
+const FRONTEND_DISK_CACHE_VERSION: u64 = 1;
 
-// shortcut: CompiledProgram split into FrontendOutput/BackendData (P5) is
-// not feasible in this branch: it's a high-risk refactor touching every
-// backend, all callers in zz_cli, and the run-cache store/load paths.
-// CompiledProgram currently bundles frontend output (TypedProgram, reach,
-// source_digest) with backend-specific data (modules AST, files, natives)
-// but works correctly as-is. Revisit when cross-process cache or
-// serialization becomes a hard requirement.
+/// Narrow, serializable subset of [`CompiledProgram`] that the AOT backend
+/// needs from the frontend. VM-only fields (`natives`, `modules`, `consts`,
+/// `files`, `import_aliases`, `plugin_funcs`, `entry_path`, `stdlib_*`) are
+/// deliberately excluded — the VM backend continues running the full
+/// frontend and is unaffected by this disk cache.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FrontendOutput {
+    /// Typed HIR after DCE and middle-end optimization.
+    pub tp: TypedProgram,
+    /// DCE-reachable funcs/structs/natives from entry `main`.
+    pub reach: ReachableSet,
+    /// Dotted entry key, e.g. `"main.main"`.
+    pub main_key: String,
+    /// Content hash of the whole source closure, used as the cache fingerprint.
+    pub source_digest: [u8; 32],
+    /// Top-level floats in the user program (drives float-fmt native rt feature).
+    pub user_float: bool,
+}
+
+/// Serialize a [`FrontendOutput`] to a binary byte vector using serde_json.
+pub fn serialize_frontend_output(out: &FrontendOutput) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&FRONTEND_DISK_CACHE_VERSION.to_le_bytes());
+    let json = serde_json::to_vec(out).expect("frontend output is always serializable");
+    buf.extend_from_slice(&(json.len() as u64).to_le_bytes());
+    buf.extend_from_slice(&json);
+    buf
+}
+
+/// Deserialize a [`FrontendOutput`] from a binary byte slice.
+///
+/// Returns `Err` if the data is truncated, has an unknown version, or
+/// contains malformed JSON.
+pub fn deserialize_frontend_output(data: &[u8]) -> Result<FrontendOutput, String> {
+    if data.len() < 12 {
+        return Err("frontend cache entry too short for header".to_string());
+    }
+    let version = u64::from_le_bytes([
+        data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
+    ]);
+    if version != FRONTEND_DISK_CACHE_VERSION {
+        return Err(format!(
+            "unsupported frontend cache version {version} (expected {})",
+            FRONTEND_DISK_CACHE_VERSION
+        ));
+    }
+    let json_len = u64::from_le_bytes([
+        data[8], data[9], data[10], data[11], data[12], data[13], data[14], data[15],
+    ]) as usize;
+    if 16 + json_len > data.len() {
+        return Err("frontend cache entry truncated at JSON payload".to_string());
+    }
+    let out: FrontendOutput =
+        serde_json::from_slice(&data[16..16 + json_len]).map_err(|e| format!("{e}"))?;
+    Ok(out)
+}
+
+/// Disk cache directory for frontend output: `build_cache_dir()/frontend/`.
+fn frontend_disk_cache_dir() -> std::path::PathBuf {
+    paths::build_cache_dir().join("frontend")
+}
+
+/// Hash the frontend cache key into a directory name.
+/// Uses FNV-1a for deterministic hashing across processes.
+fn frontend_disk_cache_hash(key: &FrontendCacheKey) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325; // FNV offset basis
+    for b in key.path.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3); // FNV prime
+    }
+    // Include features fingerprint
+    let features_fp = format!("{:?}", key.features);
+    for b in features_fp.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    for b in key.plugin_fingerprint.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Read frontend output from the cross-process disk cache.
+///
+/// Returns `None` when no cache entry exists, or `Some(prog)` with VM-only
+/// fields set to defaults (the VM backend ignores this path and runs the
+/// full frontend).
+pub fn read_frontend_disk_cache(
+    key: &FrontendCacheKey,
+    plugin_funcs: &[(String, zz_checker::FuncSig)],
+) -> Result<Option<CompiledProgram>, String> {
+    let dir = frontend_disk_cache_dir().join(format!("{:016x}", frontend_disk_cache_hash(key)));
+    let file = dir.join("frontend_output.json");
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let data = std::fs::read(&file).map_err(|e| format!("cannot read frontend cache: {e}"))?;
+    let out = deserialize_frontend_output(&data)?;
+    Ok(Some(reconstruct_compiled_program(&out, key, plugin_funcs)))
+}
+
+/// Write frontend output to the cross-process disk cache.
+pub fn write_frontend_disk_cache(
+    key: &FrontendCacheKey,
+    prog: &CompiledProgram,
+) -> Result<(), String> {
+    let dir = frontend_disk_cache_dir().join(format!("{:016x}", frontend_disk_cache_hash(key)));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create frontend cache dir: {e}"))?;
+    let file = dir.join("frontend_output.bin");
+    let out = FrontendOutput {
+        tp: prog.tp.clone(),
+        reach: prog.reach.clone(),
+        main_key: prog.main_key.clone(),
+        source_digest: prog.source_digest,
+        user_float: prog.user_float,
+    };
+    let data = serialize_frontend_output(&out);
+    // Atomic write: temp file then rename.
+    let tmp = file.with_extension("bin.tmp");
+    std::fs::write(&tmp, &data).map_err(|e| format!("cannot write frontend cache: {e}"))?;
+    std::fs::rename(&tmp, &file).map_err(|e| format!("cannot publish frontend cache: {e}"))?;
+    Ok(())
+}
+
+/// Reconstruct a [`CompiledProgram`] from a cached [`FrontendOutput`].
+///
+/// VM-only fields (`natives`, `modules`, `consts`, `files`, `import_aliases`,
+/// `stdlib_*`, `plugin_funcs`, `entry_path`) are set to defaults because the
+/// VM backend does not use the disk cache — it runs the full frontend.
+pub fn reconstruct_compiled_program(
+    out: &FrontendOutput,
+    key: &FrontendCacheKey,
+    plugin_funcs: &[(String, zz_checker::FuncSig)],
+) -> CompiledProgram {
+    CompiledProgram {
+        tp: out.tp.clone(),
+        reach: out.reach.clone(),
+        main_key: out.main_key.clone(),
+        source_digest: out.source_digest,
+        modules: Vec::new(),
+        natives: HashMap::new(),
+        consts: HashMap::new(),
+        import_aliases: HashMap::new(),
+        stdlib_aliases: Vec::new(),
+        stdlib_modules: Vec::new(),
+        stdlib_selectives: Vec::new(),
+        stdlib_wildcards: Vec::new(),
+        plugin_funcs: plugin_funcs.to_vec(),
+        entry_path: key.path.clone(),
+        files: Vec::new(),
+        user_float: out.user_float,
+    }
+}
 
 /// Build the frontend cache key: entry path + features + plugin
 /// fingerprint. Plugins invalidate independently; `--embed` is runtime
@@ -587,6 +731,13 @@ pub fn compile_frontend_once(
     if let Some(cached) = FRONTEND_CACHE.lock().unwrap().get(&key) {
         return Ok(cached.prog.clone());
     }
+    // Cross-process disk cache: reuse frontend output from a previous build
+    // when source, features, and plugins are unchanged.
+    if let Some(prog) = read_frontend_disk_cache(&key, &plugin_funcs)
+        .map_err(|e| BuildError::Frontend(FrontendError::Hir(e)))?
+    {
+        return Ok(prog);
+    }
 
     obs.start(STEP_CHECKING);
 
@@ -646,6 +797,8 @@ pub fn compile_frontend_once(
         files: files_clone,
         user_float,
     };
+    // Persist to cross-process disk cache for future builds.
+    let _ = write_frontend_disk_cache(&key, &prog);
     FRONTEND_CACHE
         .lock()
         .unwrap()

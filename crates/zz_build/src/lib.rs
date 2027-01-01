@@ -1988,16 +1988,11 @@ pub fn build_release(
     }
 
     let t_front = std::time::Instant::now();
-    let (pruned, reach, main_key, user_float) = typed_program_for_phased(
-        path,
-        &entry_ns,
-        &rel.features,
-        opt_level,
-        obs,
-        Some(std::sync::Arc::new(StepLoadSink {
-            slot: rel.observer.clone(),
-        })),
-    )?;
+    let prog =
+        compile_frontend_once(path, &entry_ns, &rel.features, obs).map_err(|e| format!("{e}"))?;
+    let (pruned, reach, main_key, user_float) =
+        (prog.tp, prog.reach, prog.main_key.clone(), prog.user_float);
+    obs.start(STEP_OPTIMIZING);
     if rel.verbose {
         eprintln!(
             "zz: timing load_check_hir_dce={}ms",
