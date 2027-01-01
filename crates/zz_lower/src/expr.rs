@@ -10765,7 +10765,13 @@ impl Lowerer {
         names: &mut NameCtx,
         out: &mut String,
     ) -> String {
-        let scrut_val = self.emit_expr(scrutinee, names, out);
+        let (scrut_val, scrut_borrowed) = match scrutinee {
+            Expr::Ident { name, .. } if !self.green_active() => match names.lookup(name) {
+                Some(cid) => (cid.to_string(), true),
+                None => (self.emit_expr(scrutinee, names, out), false),
+            },
+            _ => (self.emit_expr(scrutinee, names, out), false),
+        };
         // Green: scrutinee/result cross arm yields (resume may land
         // inside an arm); plain path keeps stack temps.
         let green_match = self.green_active();
@@ -10827,15 +10833,20 @@ impl Lowerer {
                     scrut_tmp
                 }
                 None => {
-                    // Boxed scrutinee: zz_value, released on every exit path.
-                    out.push_str(&format!(
-                        "    zz_value {scrut_tmp} __attribute__((cleanup(zz_release))) = zz_unit();\n"
-                    ));
+                    if scrut_borrowed {
+                        // Borrowed from a local ident: no cleanup needed — we
+                        // don't own a share, the original binding releases it.
+                        out.push_str(&format!("    zz_value {scrut_tmp} = zz_unit();\n"));
+                    } else {
+                        // Owned temp: release on every exit path.
+                        out.push_str(&format!(
+                            "    zz_value {scrut_tmp} __attribute__((cleanup(zz_release))) = zz_unit();\n"
+                        ));
+                    }
                     scrut_tmp
                 }
             }
         };
-        // Flat enums are already their final C value — do not box into zz_value.
         let boxed = flat_enum
             .as_ref()
             .map(|_| scrut_val.clone())
