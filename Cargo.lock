@@ -3910,6 +3910,8 @@ version = "0.4.0"
 name = "zz_build"
 version = "0.4.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "sha2",
  "toml",
  "zz_checker",
@@ -4099,6 +4101,7 @@ dependencies = [
 name = "zz_hir"
 version = "0.4.0"
 dependencies = [
+ "serde",
  "zz_arena",
  "zz_checker",
  "zz_diag_core",
