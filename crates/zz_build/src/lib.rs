@@ -1990,8 +1990,13 @@ pub fn build_release(
     let t_front = std::time::Instant::now();
     let prog =
         compile_frontend_once(path, &entry_ns, &rel.features, obs).map_err(|e| format!("{e}"))?;
-    let (pruned, reach, main_key, user_float) =
+    let (mut pruned, reach, main_key, user_float) =
         (prog.tp, prog.reach, prog.main_key.clone(), prog.user_float);
+    // HIR middle-end (inline + constant fold), matching the legacy
+    // `typed_program_for_phased` path this frontend call replaced. Runs
+    // after the frontend so the mode-independent disk-cache entry stays
+    // pre-optimization; dev levels are a no-op.
+    optimize(&mut pruned, &reach, opt_level);
     obs.start(STEP_OPTIMIZING);
     if rel.verbose {
         eprintln!(
