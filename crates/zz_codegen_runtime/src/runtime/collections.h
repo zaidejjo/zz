@@ -36,7 +36,16 @@ zz_value zz_heal_for_move(zz_value v);
 // the store). Using `zz_heal_for_move(zz_clone(v))` here instead would
 // leak one header share for dirty boxed structs (the intermediate clone
 // bumps the header, but the deep copy drops that share unreleased).
-zz_value zz_clone_for_store(zz_value v);
+// Inline fast path for strings (the common per-element store in loops);
+// other tags fall through to the out-of-line full heal walk.
+zz_value zz_clone_for_store_slow(zz_value v);
+static inline zz_value zz_clone_for_store(zz_value v) {
+    if (v.tag == ZZ_STR) {
+        if (v.s && !v.s->interned && v.s->refs == 0) return zz_str_heal_arena(v);
+        return zz_clone(v);
+    }
+    return zz_clone_for_store_slow(v);
+}
 
 // ---- arena-aware constructors -------------------------------------------
 // When arena is non-NULL, the object header is bump-allocated on the arena

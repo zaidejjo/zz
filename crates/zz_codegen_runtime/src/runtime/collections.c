@@ -228,7 +228,9 @@ zz_value zz_heal_for_move(zz_value v) {
 // values (strings, arrays, dicts, arena-containing structs/wrappers)
 // are healed to independent heap copies (else the loop-arena reset
 // corrupts the stored element); every other value is shared via zz_clone.
-zz_value zz_clone_for_store(zz_value v) {
+// Out-of-line slow path for `zz_clone_for_store`: the inline version in
+// collections.h handles strings; this one walks every other tag.
+zz_value zz_clone_for_store_slow(zz_value v) {
     if (value_needs_heal(v, 0)) return heal_deep_copy(v, 0);
     return zz_clone(v);
 }
