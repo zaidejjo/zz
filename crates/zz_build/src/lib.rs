@@ -2242,6 +2242,9 @@ pub fn build_release(
         obs.failed(STEP_PUBLISHING, &msg);
         return Err(msg);
     }
+    if rel.verbose {
+        eprintln!("zz: cache write {}", cached.display());
+    }
     alias(&cached);
     let t_pub = std::time::Instant::now();
     let published = match publish_to_bin(&cached, path, target, output.as_deref()) {
@@ -2265,6 +2268,7 @@ pub fn build_release(
     if rel.verbose {
         eprintln!("zz: timing build_total={}ms", t_build.elapsed().as_millis());
     }
+    crate::backend::flush_frontend_cache_writes();
     Ok(published)
 }
 
@@ -2606,6 +2610,9 @@ pub fn build_release_prechecked(
         obs.failed(STEP_PUBLISHING, &msg);
         return Err(msg);
     }
+    if rel.verbose {
+        eprintln!("zz: cache write {}", cached.display());
+    }
     alias(&cached);
     let published = match publish_to_bin(&cached, path, target, output.as_deref()) {
         Ok(p) => p,
@@ -2622,6 +2629,7 @@ pub fn build_release_prechecked(
             bytes,
         },
     );
+    crate::backend::flush_frontend_cache_writes();
     Ok(published)
 }
 
@@ -2758,14 +2766,20 @@ fn publish_to_bin(
         PUBLISH_COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
     let res: Result<(), String> = (|| {
-        std::fs::copy(cached, &tmp).map_err(|e| format!("cannot write binary: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::metadata(&tmp) {
-                let mut perms = meta.permissions();
-                perms.set_mode(perms.mode() | 0o111);
-                let _ = std::fs::set_permissions(&tmp, perms);
+        // Hardlink the cache entry instead of copying the executable: no
+        // bytes moved and the published binary shares the cache entry's
+        // pages. Falls back to a copy where hardlinks are unavailable
+        // (different filesystems, some Windows setups).
+        if std::fs::hard_link(cached, &tmp).is_err() {
+            std::fs::copy(cached, &tmp).map_err(|e| format!("cannot write binary: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(&tmp) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(perms.mode() | 0o111);
+                    let _ = std::fs::set_permissions(&tmp, perms);
+                }
             }
         }
         // Windows `rename` cannot replace an existing file — drop the old

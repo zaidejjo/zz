@@ -233,3 +233,37 @@ fn relative_and_absolute_paths_share_a_key() {
     assert_eq!(abs, rel, "same file must fingerprint identically");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn background_frontend_write_is_flushed() {
+    let base = std::env::temp_dir().join(format!("zz-fp-bg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let home = base.join("home");
+    let proj = base.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let main = proj.join("main.zz");
+    std::fs::write(&main, "func main() -> int { return 7 }").unwrap();
+    let _scope = zz_paths::paths::env_scope(&[("ZZ_HOME", Some(home.clone().into_os_string()))]);
+    let fp = frontend_source_fingerprint(&main).unwrap();
+    let prog = zz_build::compile_frontend_for_aot(
+        &main,
+        "main",
+        &FeatureSelection::default(),
+        &fp,
+        false,
+        &zz_build::NoopObserver,
+    )
+    .unwrap();
+    assert!(std::path::Path::new(&prog.entry_path).exists());
+    // The write runs on a background thread; the flush is what makes the
+    // entry visible before the process/builder returns.
+    zz_build::backend::flush_frontend_cache_writes();
+    let entries: Vec<_> = std::fs::read_dir(home.join("cache").join("frontend"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("frontend_output.bin"))
+        .filter(|p| p.is_file())
+        .collect();
+    assert_eq!(entries.len(), 1, "expected one flushed entry: {entries:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}

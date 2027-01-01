@@ -180,6 +180,7 @@ fn frontend_disk_cache_dir() -> std::path::PathBuf {
 /// memo key plus the source-closure content fingerprint. Content is part of
 /// the key — a path-keyed entry served the stale typed program after every
 /// edit. The compiler genesis and 128-bit digest live in the directory name.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontendDiskKey {
     /// Canonical entry path (same as `CacheKey::source_path`): the same
     /// file addressed relatively and absolutely shares one entry.
@@ -267,12 +268,34 @@ fn unusable_entry<T>(file: &Path, reason: &str) -> Option<T> {
     None
 }
 
+/// Background frontend-cache writes started by
+/// [`compile_frontend_for_aot`], joined by [`flush_frontend_cache_writes`].
+static PENDING_FRONTEND_WRITES: LazyLock<Mutex<Vec<std::thread::JoinHandle<()>>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Wait for every background frontend-cache write to finish. Call before
+/// returning from a build so a short build (~<100ms of codegen) still
+/// leaves its cache entry on disk when the process exits.
+pub fn flush_frontend_cache_writes() {
+    let handles: Vec<_> = PENDING_FRONTEND_WRITES.lock().unwrap().drain(..).collect();
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
 /// Write frontend output to the cross-process disk cache.
 pub fn write_frontend_disk_cache(
     key: &FrontendDiskKey,
     prog: &CompiledProgram,
 ) -> Result<(), String> {
-    let file = key.entry_path();
+    write_frontend_output_at(&key.entry_path(), prog)
+}
+
+/// [`write_frontend_disk_cache`] to an already-resolved entry path. The
+/// background writer uses this because `zz_paths`' env override is
+/// thread-local: resolving the path on the builder's thread keeps the
+/// entry inside the same cache the reader looks at.
+fn write_frontend_output_at(file: &Path, prog: &CompiledProgram) -> Result<(), String> {
     let dir = file
         .parent()
         .ok_or_else(|| "frontend cache entry has no parent dir".to_string())?;
@@ -298,7 +321,7 @@ pub fn write_frontend_disk_cache(
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("cannot write frontend cache: {e}"));
     }
-    if let Err(e) = std::fs::rename(&tmp, &file) {
+    if let Err(e) = std::fs::rename(&tmp, file) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("cannot publish frontend cache: {e}"));
     }
@@ -935,9 +958,36 @@ pub fn compile_frontend_for_aot(
     }
     let prog = compile_frontend_once(path, entry_ns, features, obs)?;
     if cache_enabled {
-        if let Err(e) = write_frontend_disk_cache(&key, &prog) {
-            if verbose {
-                eprintln!("zz: note: frontend cache not written ({e})");
+        // Serializing the typed program costs tens of milliseconds; overlap
+        // it with codegen instead of stalling the frontend step. Flushed at
+        // the end of the build (and joined there if still running).
+        let entry_bg = key.entry_path();
+        let entry_print = entry_bg.clone();
+        let prog_bg = prog.clone();
+        let spawn = std::thread::Builder::new()
+            .name("zz-frontend-cache".to_string())
+            .spawn(
+                move || match write_frontend_output_at(&entry_bg, &prog_bg) {
+                    Ok(()) => {
+                        if verbose {
+                            eprintln!("zz: cache write {}", entry_print.display());
+                        }
+                    }
+                    Err(e) => {
+                        if verbose {
+                            eprintln!("zz: note: frontend cache not written ({e})");
+                        }
+                    }
+                },
+            );
+        match spawn {
+            Ok(handle) => PENDING_FRONTEND_WRITES.lock().unwrap().push(handle),
+            Err(_) => {
+                if let Err(e) = write_frontend_disk_cache(&key, &prog) {
+                    if verbose {
+                        eprintln!("zz: note: frontend cache not written ({e})");
+                    }
+                }
             }
         }
     }
