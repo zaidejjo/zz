@@ -1762,19 +1762,20 @@ impl Lowerer {
                             // `Pt{...} == p`, `p == q`) which box to
                             // runtime objects for `zz_binop`.
                             //
-                            // `_u` fast path: numeric comparisons with
-                            // verifiably-raw operands emit raw C directly
-                            // (`(bool)(a < b)`). IEEE semantics match the
-                            // runtime (`zz_binop` compares doubles the
-                            // same way); strings/structs never classify
-                            // raw, so content equality keeps the boxed
-                            // path. Gated to `_u` bodies so existing
-                            // generated C stays byte-identical.
-                            if self.unboxed_ret.borrow().is_some() {
-                                if let Some(raw) = self.emit_raw_cmp(op, left, right, &l, &r, names)
-                                {
+                            // Numeric comparisons with verifiably-raw operands
+                            // emit raw C directly (`(bool)(a < b)`), avoiding
+                            // the zz_binop call + tag dispatch + box/unbox per
+                            // comparison. IEEE semantics match the runtime
+                            // (`zz_binop` compares doubles the same way);
+                            // strings/structs never classify raw, so content
+                            // equality keeps the boxed path. Inside a `_u`
+                            // body the result is already the raw C bool;
+                            // elsewhere it is boxed for the value consumer.
+                            if let Some(raw) = self.emit_raw_cmp(op, left, right, &l, &r, names) {
+                                if self.unboxed_ret.borrow().is_some() {
                                     return raw;
                                 }
+                                return format!("zz_bool({raw})");
                             }
                             // Box flat variable-mode enum operands for zz_binop,
                             // which expects zz_value arguments. Flat enums are

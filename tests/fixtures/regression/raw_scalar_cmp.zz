@@ -1,0 +1,59 @@
+// features: comparison, float-arith, for-loop, int-arith, locals, print, imports, std-math, string-literal
+// Raw C comparisons on scalar operands must match zz_binop for every
+// comparison operator, int/float mixes, NaN, and -0.0 on both engines.
+import std.math
+
+func describe(a: float, b: float) -> str {
+    if a < b {
+        return "lt"
+    }
+    if a > b {
+        return "gt"
+    }
+    return "eq"
+}
+
+func main() {
+    n := 0
+    for i in 0..10 {
+        if i < 3 {
+            n = n + 1
+        }
+        if i > 6 {
+            n = n + 1
+        }
+        if i == 5 {
+            n = n + 1
+        }
+        if i != 2 {
+            n = n + 1
+        }
+        if i <= 4 {
+            n = n + 1
+        }
+        if i >= 7 {
+            n = n + 1
+        }
+    }
+    println(n)
+    x := 2
+    y := 3
+    println(x < y)
+    println(x == y)
+    println(y > x)
+    println(1.0 < 2.0)
+    println(2.0 > 1.0)
+    println(1.0 == 1.0)
+    println(1.0 != 2.0)
+    println(1.0 <= 1.0)
+    println(1.0 >= 2.0)
+    println(describe(1.0, 2.0))
+    println(describe(2.0, 1.0))
+    println(describe(1.0, 1.0))
+    nan := math.NAN
+    println(nan < 1.0)
+    println(nan == nan)
+    z := -0.0
+    println(z == 0.0)
+    println(z < 0.0)
+}

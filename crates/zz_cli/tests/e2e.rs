@@ -889,6 +889,11 @@ e2e_success_test!(
     "variant_arena_scalar.zz"
 );
 e2e_success_test!(
+    e2e_regression_raw_scalar_cmp,
+    "regression",
+    "raw_scalar_cmp.zz"
+);
+e2e_success_test!(
     e2e_syntax_method_shadow_free,
     "syntax",
     "method_shadow_free.zz"

@@ -2650,4 +2650,29 @@ mod tests {
             "returned variant must not use the arena ctor:\n{all}"
         );
     }
+
+    /// A numeric comparison on raw scalar locals/loop counters emits a raw C
+    /// comparison (boxed for the value consumer) instead of calling
+    /// `zz_binop`, outside any `_u` body too.
+    #[test]
+    fn scalar_comparison_avoids_boxed_binop() {
+        let units = lower_merged(
+            "func main() {
+                 n := 0
+                 for i in 0..10 { if i < 5 { n = n + 1 } }
+                 println(n)
+             }",
+        );
+        let prelude = unit(&units, PRELUDE_NS);
+        assert!(
+            !prelude.code.contains("zz_binop(ZZOP_LT"),
+            "scalar comparison must not box through zz_binop:\n{}",
+            prelude.code
+        );
+        assert!(
+            prelude.code.contains("(bool)("),
+            "expected a raw C comparison in generated C:\n{}",
+            prelude.code
+        );
+    }
 }
