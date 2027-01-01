@@ -122,7 +122,7 @@ fn build_rt_archive(out_path: &Path) -> Result<(), String> {
     eprintln!("pnsa: wrote {}", float_archive.display());
     // sqlz variants need sqlite3.h + libsqlite3; probe before emitting so
     // packaging machines without the dev package still get base + float.
-    if zz_codegen_cc::static_syslibs_available_for(&clang, false, true) {
+    if zz_codegen_cc::sqlite_header_available(&clang) {
         let mut sqlz_opts = BuildOptions::release();
         sqlz_opts.native_rt = true;
         sqlz_opts.sqlite_link = true;
@@ -163,7 +163,7 @@ fn check_rt_archive(out_path: &Path) -> Result<(), String> {
         .map_err(|e| format!("rt float archive: {e}"))?;
     // Same probe as the generator: only expect the sqlite variants when the
     // machine could have emitted them.
-    if zz_codegen_cc::static_syslibs_available_for(&clang, false, true) {
+    if zz_codegen_cc::sqlite_header_available(&clang) {
         let mut sqlz_opts = BuildOptions::release();
         sqlz_opts.native_rt = true;
         sqlz_opts.sqlite_link = true;
