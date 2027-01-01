@@ -15,7 +15,8 @@ use std::sync::{
 
 use zz_arena::ScopedBump;
 use zz_build::backend::{
-    compile_frontend_once, run_chunks, seed_interp, Backend, SeedInputs, VmBackend,
+    compile_frontend_for_aot, compile_frontend_once, frontend_source_fingerprint, run_chunks,
+    seed_interp, Backend, SeedInputs, VmBackend,
 };
 use zz_build::{stage_exec_copy, BuildMode, NoopObserver, ReleaseOptions};
 use zz_checker::SpanKey;
@@ -1039,7 +1040,9 @@ fn run_native(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let prog = compile_frontend_once(p, &entry_ns, features, &obs).map_err(|e| e.to_string())?;
+    let content_fp = frontend_source_fingerprint(p)?;
+    let prog = compile_frontend_for_aot(p, &entry_ns, features, &content_fp, false, &obs)
+        .map_err(|e| e.to_string())?;
     let backend = zz_build::backend::NativeBackend::new(mode, rel);
     let artifact = backend.compile(&prog).map_err(|e| e.to_string())?;
     let (bin, cleanup) = stage_exec_copy(match &artifact {

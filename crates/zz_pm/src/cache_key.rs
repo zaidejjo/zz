@@ -83,7 +83,14 @@ impl CacheKey {
     /// directory when no manifest is found. Shared with the run-cache
     /// fingerprint fast path so both agree on the closure root.
     pub fn project_dir_for(source_path: &Path) -> PathBuf {
-        let start_dir = source_path.parent().unwrap_or(Path::new("."));
+        // A bare relative entry (`main.zz`) has an empty parent; treat it as
+        // the current directory so the walk-up and `hash_zz_sources` see the
+        // project instead of hashing nothing (which let sibling edits
+        // bypass the key under relative invocations).
+        let start_dir = match source_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
         let canonical = start_dir
             .canonicalize()
             .unwrap_or_else(|_| start_dir.to_path_buf());
@@ -147,6 +154,27 @@ impl CacheKey {
     /// Compute only the source hash (no deps) — used for quick mtime checks.
     pub fn source_only_hash(source_content: &str) -> String {
         hash::hash_bytes(source_content.as_bytes())
+    }
+
+    /// Content fingerprint of the source closure (entry bytes, canonical
+    /// entry path, project `.zz` files, path deps), independent of build
+    /// options. The frontend disk cache keys on this so the same content
+    /// built in a different mode reuses the typed program.
+    pub fn content_fingerprint(&self) -> String {
+        let mut dep_names: Vec<&String> = self.dep_hashes.keys().collect();
+        dep_names.sort();
+        let mut combined = String::new();
+        for part in [&self.source_hash, &self.source_path, &self.sources_hash] {
+            combined.push_str(part);
+            combined.push('\0');
+        }
+        for name in dep_names {
+            combined.push_str(name);
+            combined.push('\0');
+            combined.push_str(&self.dep_hashes[name]);
+            combined.push('\0');
+        }
+        hash::hash_bytes(combined.as_bytes())
     }
 
     /// Serialize to a deterministic string for use as a cache directory name.

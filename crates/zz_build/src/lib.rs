@@ -35,7 +35,7 @@ use zz_plugin::load_manifest;
 use zz_pm::manifest::FeatureSelection;
 
 pub mod backend;
-pub use backend::compile_frontend_once;
+pub use backend::{compile_frontend_for_aot, compile_frontend_once};
 
 /// Build mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,7 +462,7 @@ fn cache_key(
     features: &FeatureSelection,
     opt_level: OptLevel,
     source_digest: Option<[u8; 32]>,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let runtime_mtime = runtime_mtime();
     let build_fingerprint = build_options_fingerprint_with(opts, target);
 
@@ -499,7 +499,9 @@ fn cache_key(
     if opt_level != OptLevel::None {
         key.artifact_flags = format!("{}+hir_opt=inline", key.artifact_flags);
     }
-    Ok(key.to_slug())
+    // Second element: the option-independent content fingerprint, reused by
+    // the frontend disk cache so it does not walk the project tree again.
+    Ok((key.to_slug(), key.content_fingerprint()))
 }
 
 /// Native audit signature for the cache key: one [`native_sig`] per
@@ -1955,7 +1957,7 @@ pub fn build_release(
     // neither. `alias_cache_entry` below keeps both names on the same
     // inode whenever they do match, so the next probe hits too.
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(
+    let (probe_key, content_fp) = cache_key(
         path,
         &source,
         &opts,
@@ -1988,8 +1990,15 @@ pub fn build_release(
     }
 
     let t_front = std::time::Instant::now();
-    let prog =
-        compile_frontend_once(path, &entry_ns, &rel.features, obs).map_err(|e| format!("{e}"))?;
+    let prog = compile_frontend_for_aot(
+        path,
+        &entry_ns,
+        &rel.features,
+        &content_fp,
+        rel.verbose,
+        obs,
+    )
+    .map_err(|e| format!("{e}"))?;
     let (mut pruned, reach, main_key, user_float) =
         (prog.tp, prog.reach, prog.main_key.clone(), prog.user_float);
     // HIR middle-end (inline + constant fold), matching the legacy
@@ -2126,6 +2135,7 @@ pub fn build_release(
             opt_level,
             source_digest,
         )?
+        .0
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
@@ -2339,7 +2349,7 @@ pub fn build_release_prechecked(
     let _freed = zz_paths::paths::reap_cache_if_large(2 * 1024 * 1024 * 1024);
     let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
     let probe_fp = build_options_fingerprint_with(&opts, target);
-    let probe_key = cache_key(
+    let (probe_key, _) = cache_key(
         path,
         &source,
         &opts,
@@ -2505,6 +2515,7 @@ pub fn build_release_prechecked(
             opt_level,
             source_digest,
         )?
+        .0
     };
     let cached = cache_path(&key, &kind_slug, target, &embed_slug);
     let alias = |entry: &Path| {
