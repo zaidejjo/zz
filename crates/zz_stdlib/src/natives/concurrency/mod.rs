@@ -683,7 +683,7 @@ pub(crate) fn spawn(
         Some(Value::Func(f)) => (
             f.chunk.clone().ok_or_else(|| {
                 EvalError::new(
-                    "spawn: closure has no compiled chunk (tree-walker closures cannot be spawned)",
+                    "spawn: closure has no compiled chunk (`Interp`-created closures cannot be spawned)",
                     span,
                 )
             })?,

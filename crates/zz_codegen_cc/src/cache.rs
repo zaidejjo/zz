@@ -43,8 +43,11 @@ const MIN_ARCHIVE_BYTES: u64 = 1024;
 
 /// Build identity for a prebuilt runtime archive, or `None` when this build
 /// config must not use one. Prebuilt is limited to optimized host builds
-/// with no PGO/sanitizers/alloc-stats and the default optional-dep set;
-/// everything else falls through to the per-key cache/source compile.
+/// with no PGO/sanitizers/alloc-stats. The float gate needs no system
+/// headers (the formatter lives in the Rust staticlib behind a weak ref);
+/// the sqlite gate needs `sqlite3.h` (probe at generation time) and drags
+/// the pg weak-refs along (any sqlz program links them). curl stays
+/// refused: its variants need libcurl dev headers.
 fn prebuilt_rt_identity_for(
     opts: &BuildOptions,
     clang: &Clang,
@@ -61,7 +64,7 @@ fn prebuilt_rt_identity_for(
     if !sanitizers.is_empty() || alloc_stats {
         return None;
     }
-    if opts.curl_link || opts.sqlite_link || links_pg(opts) || links_float_fmt(opts) {
+    if opts.curl_link {
         return None;
     }
     let triple = target.map(str::to_owned).unwrap_or_else(crate::host_triple);
@@ -74,10 +77,41 @@ fn prebuilt_rt_identity_for(
     } else {
         "native"
     };
+    // The deps field must match `cache_key`'s spelling so a prebuilt
+    // manifest can never satisfy a program with different link gates.
+    let deps = format!(
+        "c0s{}p{}f{}a0",
+        u8::from(opts.sqlite_link),
+        u8::from(links_pg(opts)),
+        u8::from(links_float_fmt(opts)),
+    );
     Some(format!(
-        "zz-rt-prebuilt-v1 ver={RT_CACHE_VERSION} triple={triple} mode=rel deps=c0s0p0f0a0 abi={abi} runtime={}",
+        "zz-rt-prebuilt-v1 ver={RT_CACHE_VERSION} triple={triple} mode=rel deps={deps} abi={abi} runtime={}",
         zz_codegen_runtime::RUNTIME_SRC_HASH
     ))
+}
+
+/// File-name suffix distinguishing prebuilt variants that share one
+/// directory: the enabled optional gates beyond the base set, joined by
+/// `_` (`_float`, `_sqlite_pg`, `_sqlite_pg_float`, ...). The manifest
+/// identity pins the exact gate set; the suffix only keeps the files from
+/// colliding on disk.
+fn prebuilt_variant_suffix(opts: &BuildOptions) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if opts.sqlite_link {
+        parts.push("sqlite");
+    }
+    if links_pg(opts) {
+        parts.push("pg");
+    }
+    if links_float_fmt(opts) {
+        parts.push("float");
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("_{}", parts.join("_"))
+    }
 }
 
 /// Manifest identity the current environment would accept for the prebuilt
@@ -100,12 +134,14 @@ pub fn prebuilt_rt_identity(
 
 /// Prebuilt archive file name: `.lib` for Windows MSVC (system clang),
 /// `.a` for everything else (Unix and Windows GNU/zig), matching
-/// `compile_rt_a`'s archive naming.
-fn rt_archive_file_name(target: Option<&str>, clang: &Clang) -> &'static str {
+/// `compile_rt_a`'s archive naming. `variant` (`""` for the base archive,
+/// `_float` / `_sqlite_pg` / ... otherwise) lets multiple prebuilt variants
+/// share one directory; the manifest identity pins the dep gates either way.
+fn rt_archive_file_name(target: Option<&str>, clang: &Clang, variant: &str) -> String {
     if target_os(target) == TargetOs::Windows && !clang.zig {
-        "libzz_rt.lib"
+        format!("libzz_rt{variant}.lib")
     } else {
-        "libzz_rt.a"
+        format!("libzz_rt{variant}.a")
     }
 }
 
@@ -215,8 +251,8 @@ fn prebuilt_rt_dirs() -> Vec<PathBuf> {
 
 fn find_prebuilt_rt_a(opts: &BuildOptions, clang: &Clang, target: Option<&str>) -> Option<PathBuf> {
     let identity = prebuilt_rt_identity(opts, clang, target)?;
-    let name = rt_archive_file_name(target, clang);
-    find_prebuilt_in_dirs(&prebuilt_rt_dirs(), name, &identity)
+    let name = rt_archive_file_name(target, clang, &prebuilt_variant_suffix(opts));
+    find_prebuilt_in_dirs(&prebuilt_rt_dirs(), &name, &identity)
 }
 
 /// Generate the prebuilt runtime archive + manifest into `out_dir`.
@@ -236,9 +272,9 @@ pub fn emit_prebuilt_rt_archive(
                      ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
                 .to_string(),
         })?;
-    let name = rt_archive_file_name(target, clang);
+    let name = rt_archive_file_name(target, clang, &prebuilt_variant_suffix(opts));
     std::fs::create_dir_all(out_dir).map_err(BuildError::Io)?;
-    let archive = out_dir.join(name);
+    let archive = out_dir.join(&name);
     let _ = std::fs::remove_file(&archive);
     compile_rt_a(opts, clang, target, Some(&archive))?;
     let hash = fnv1a64_file(&archive).ok_or_else(|| BuildError::RuntimeArchive {
@@ -265,12 +301,12 @@ pub fn check_prebuilt_rt_archive(
          ZZ_SANITIZE / ZZ_ALLOC_STATS unset"
             .to_string()
     })?;
-    let name = rt_archive_file_name(target, clang);
-    let archive = out_dir.join(name);
+    let name = rt_archive_file_name(target, clang, &prebuilt_variant_suffix(opts));
+    let archive = out_dir.join(&name);
     if !archive.is_file() {
         return Err(format!("archive missing: {}", archive.display()));
     }
-    if prebuilt_rt_archive_valid(out_dir, name, &identity) {
+    if prebuilt_rt_archive_valid(out_dir, &name, &identity) {
         return Ok(());
     }
     let manifest = out_dir.join(format!("{name}.manifest"));
@@ -320,6 +356,207 @@ fn clang_id(clang: &Clang) -> String {
 /// Compile-flag generation for the cached runtime archive. Bump on ANY
 /// change to `build_compile_flags` (the key does not hash flags).
 const RT_CACHE_VERSION: &str = "rt8";
+
+/// PCH cache key version. Bump when the header build/usage flags change.
+const PCH_CACHE_VERSION: &str = "pch1";
+const MIN_PCH_BYTES: u64 = 1024;
+
+fn runtime_pch_dir() -> PathBuf {
+    cache_dir().join("pch")
+}
+
+fn runtime_pch_key(
+    rt_base: &str,
+    target: Option<&str>,
+    cflags: &[String],
+    curl: bool,
+    sqlite: bool,
+) -> String {
+    let mut h = DefaultHasher::new();
+    PCH_CACHE_VERSION.hash(&mut h);
+    rt_base.hash(&mut h);
+    target.hash(&mut h);
+    cflags.hash(&mut h);
+    curl.hash(&mut h);
+    sqlite.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// A cached precompiled header for the shared `RUNTIME_H` prefix.
+///
+/// Generation runs on a background thread so a cache miss never adds the
+/// PCH build time to the current build. The handle joins that thread on
+/// drop, including early error returns.
+pub struct RuntimePch {
+    path: PathBuf,
+    ready: bool,
+    builder: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RuntimePch {
+    /// Path to use with `-include-pch` when a usable cached PCH exists.
+    pub fn ready_path(&self) -> Option<&Path> {
+        self.ready.then_some(self.path.as_path())
+    }
+}
+
+impl Drop for RuntimePch {
+    fn drop(&mut self) {
+        if let Some(handle) = self.builder.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Prepare the cached runtime-header PCH.
+///
+/// Returns `None` when the build cache is disabled or the PCH directory is
+/// unusable. When a valid cache file exists it is exposed via
+/// [`RuntimePch::ready_path`]; otherwise it is built in the background for
+/// the next build.
+pub fn prepare_runtime_pch(
+    opts: &BuildOptions,
+    clang: &Clang,
+    target: Option<&str>,
+    cflags: &[String],
+    rt_base: &str,
+    cache_disabled: bool,
+) -> Option<RuntimePch> {
+    if cache_disabled {
+        return None;
+    }
+    let key = runtime_pch_key(rt_base, target, cflags, opts.curl_link, opts.sqlite_link);
+    let dir = runtime_pch_dir();
+    let path = dir.join(format!("{key}.pch"));
+    // clang's PCH records the header path; it must stay on disk alongside
+    // the PCH or every `-include-pch` compile fails validation.
+    let header = pch_header_path(&path);
+    let ready = std::fs::metadata(&path)
+        .map(|m| m.is_file() && m.len() >= MIN_PCH_BYTES)
+        .unwrap_or(false)
+        && std::fs::metadata(&header)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
+    if ready {
+        return Some(RuntimePch {
+            path,
+            ready: true,
+            builder: None,
+        });
+    }
+    let path_clone = path.clone();
+    let clang_clone = clang.clone();
+    let target_owned = target.map(str::to_owned);
+    let flags = cflags.to_vec();
+    let curl = opts.curl_link;
+    let sqlite = opts.sqlite_link;
+    let builder = std::thread::Builder::new()
+        .name("zz-runtime-pch".to_string())
+        .spawn(move || {
+            if let Err(err) = build_runtime_pch(
+                &clang_clone,
+                target_owned.as_deref(),
+                &flags,
+                curl,
+                sqlite,
+                &path_clone,
+            ) {
+                if std::env::var("ZZ_VERBOSE").is_ok() {
+                    eprintln!("zz: runtime pch unavailable: {err}");
+                }
+            }
+        })
+        .ok();
+    Some(RuntimePch {
+        path,
+        ready: false,
+        builder,
+    })
+}
+
+/// Remove a cached PCH after a compile failed while using it.
+pub fn invalidate_runtime_pch(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(pch_header_path(path));
+}
+
+fn pch_header_path(pch: &Path) -> PathBuf {
+    pch.with_extension("h")
+}
+
+fn build_runtime_pch(
+    clang: &Clang,
+    target: Option<&str>,
+    cflags: &[String],
+    curl: bool,
+    sqlite: bool,
+    dest: &Path,
+) -> Result<(), BuildError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PCH_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let uniq = PCH_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = dest
+        .parent()
+        .ok_or_else(|| BuildError::Io(std::io::Error::other("PCH path has no parent")))?;
+    std::fs::create_dir_all(dir)?;
+    let tmpdir = dir.join(format!(".tmp-{}-{uniq}", std::process::id()));
+    std::fs::create_dir_all(&tmpdir)?;
+    let header = pch_header_path(dest);
+    let tmp_header = tmpdir.join("zz_runtime.h");
+    let tmp_pch = tmpdir.join("zz_runtime.pch");
+    let result = (|| -> Result<(), BuildError> {
+        std::fs::write(&tmp_header, zz_codegen_runtime::RUNTIME_H)?;
+        std::fs::rename(&tmp_header, &header)?;
+        let mut cmd = Command::new(&clang.path);
+        if clang.zig {
+            cmd.arg("cc");
+            if let Some(t) = target {
+                cmd.arg("-target").arg(t);
+            }
+        }
+        for flag in cflags {
+            if flag == "-s"
+                || flag.starts_with("-Wl,")
+                || flag == "-static"
+                || flag.starts_with("-fuse-ld=")
+            {
+                continue;
+            }
+            cmd.arg(flag);
+        }
+        cmd.arg(format!("-DZZ_HAS_CURL={}", u8::from(curl)))
+            .arg(format!("-DZZ_HAS_SQLITE3={}", u8::from(sqlite)))
+            .arg("-x")
+            .arg("c-header")
+            .arg(&header)
+            .arg("-o")
+            .arg(&tmp_pch);
+        let out = cmd.output().map_err(BuildError::Io)?;
+        if !out.status.success() {
+            return Err(BuildError::RuntimeArchive {
+                reason: format!(
+                    "runtime PCH build failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            });
+        }
+        if std::fs::rename(&tmp_pch, dest).is_err() {
+            // Another process may have published the same key first.
+            if std::fs::metadata(dest)
+                .map(|m| m.is_file() && m.len() >= MIN_PCH_BYTES)
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+            return Err(BuildError::Io(std::io::Error::other(
+                "could not publish runtime PCH",
+            )));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&tmpdir);
+    result
+}
 
 /// Assemble the 9-field cache key.
 ///
@@ -972,8 +1209,8 @@ mod tests {
     }
 
     fn write_prebuilt_fixture(dir: &Path, clang: &Clang, identity: &str) -> std::path::PathBuf {
-        let name = rt_archive_file_name(None, clang);
-        let archive = dir.join(name);
+        let name = rt_archive_file_name(None, clang, "");
+        let archive = dir.join(&name);
         std::fs::write(&archive, vec![0xAAu8; 2048]).unwrap();
         let hash = fnv1a64_file(&archive).unwrap();
         std::fs::write(
@@ -1040,20 +1277,50 @@ mod tests {
         assert!(
             prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], true).is_none()
         );
-        let mutates: [fn(&mut BuildOptions); 4] = [
-            |o| o.curl_link = true,
-            |o| o.sqlite_link = true,
-            |o| {
-                o.native_rt = true;
-                o.pg_link = true;
-            },
-            |o| o.float_link = true,
-        ];
-        for mutate in mutates {
-            let mut opts = BuildOptions::release();
-            mutate(&mut opts);
-            assert!(prebuilt_rt_identity_for(&opts, &clang, None, &[], false).is_none());
-        }
+        // Only curl stays refused: its variant needs libcurl dev headers.
+        let mut curl = BuildOptions::release();
+        curl.curl_link = true;
+        assert!(prebuilt_rt_identity_for(&curl, &clang, None, &[], false).is_none());
+
+        // The float gate switches the identity's deps field: a float-link
+        // program must never satisfy the base (f0) manifest.
+        let mut float_only = BuildOptions::release();
+        float_only.float_link = true;
+        let identity = prebuilt_rt_identity_for(&float_only, &clang, None, &[], false)
+            .expect("float-link release host config must be eligible");
+        assert!(
+            identity.contains("deps=c0s0p0f1a0"),
+            "float identity must pin f1: {identity}"
+        );
+        let base = prebuilt_rt_identity_for(&BuildOptions::release(), &clang, None, &[], false)
+            .expect("base release host config must be eligible");
+        assert!(
+            base.contains("deps=c0s0p0f0a0"),
+            "base identity must pin f0: {base}"
+        );
+        assert_ne!(identity, base, "variants must have distinct identities");
+
+        // The sqlite gate (with the pg weak-refs any sqlz program drags in)
+        // is allowed too: its variant needs sqlite3.h, probed at generation.
+        let mut sqlz = BuildOptions::release();
+        sqlz.native_rt = true;
+        sqlz.sqlite_link = true;
+        sqlz.pg_link = true;
+        let sqlz_identity = prebuilt_rt_identity_for(&sqlz, &clang, None, &[], false)
+            .expect("sqlite program release host config must be eligible");
+        assert!(
+            sqlz_identity.contains("deps=c0s1p1f0a0"),
+            "sqlite identity must pin s1p1f0: {sqlz_identity}"
+        );
+        assert_ne!(sqlz_identity, base);
+        // The variant suffix mirrors the enabled gates.
+        assert_eq!(prebuilt_variant_suffix(&base_opts()), "");
+        assert_eq!(prebuilt_variant_suffix(&float_only), "_float");
+        assert_eq!(prebuilt_variant_suffix(&sqlz), "_sqlite_pg");
+    }
+
+    fn base_opts() -> BuildOptions {
+        BuildOptions::release()
     }
 
     #[test]
@@ -1124,10 +1391,53 @@ mod tests {
         let bad = tmp_dir("bad");
         let good = tmp_dir("good");
         let archive = write_prebuilt_fixture(&good, &clang, identity);
-        let name = rt_archive_file_name(None, &clang);
+        let name = rt_archive_file_name(None, &clang, "");
         let dirs = vec![tmp_dir("empty"), bad.clone(), good.clone()];
-        assert_eq!(find_prebuilt_in_dirs(&dirs, name, identity), Some(archive));
-        assert!(find_prebuilt_in_dirs(&[bad], name, identity).is_none());
+        assert_eq!(find_prebuilt_in_dirs(&dirs, &name, identity), Some(archive));
+        assert!(find_prebuilt_in_dirs(&[bad], &name, identity).is_none());
+    }
+
+    /// The float and base prebuilt variants are distinct artifacts: a float
+    /// manifest must never satisfy a non-float program (it would weakly
+    /// reference `zz_float_format_raw` in a link that does not provide the
+    /// staticlib — a hard error on Darwin), and vice versa.
+    #[test]
+    fn prebuilt_float_variant_does_not_satisfy_base_identity() {
+        let clang = Clang {
+            path: std::path::PathBuf::from("clang"),
+            zig: false,
+            label: "clang",
+        };
+        let mut float_opts = BuildOptions::release();
+        float_opts.float_link = true;
+        let (Some(float_identity), Some(base_identity)) = (
+            prebuilt_rt_identity(&float_opts, &clang, None),
+            prebuilt_rt_identity(&BuildOptions::release(), &clang, None),
+        ) else {
+            return; // sanitizer/alloc-stats env active; identity tests cover gate logic
+        };
+        assert_ne!(float_identity, base_identity);
+
+        // A float archive in a lookup dir never matches the base identity,
+        // even though both files may sit side by side.
+        let dir = tmp_dir("float-variant");
+        let float_name = rt_archive_file_name(None, &clang, "_float");
+        let float_archive = dir.join(&float_name);
+        std::fs::write(&float_archive, vec![0xAAu8; 2048]).unwrap();
+        let hash = fnv1a64_file(&float_archive).unwrap();
+        std::fs::write(
+            dir.join(format!("{float_name}.manifest")),
+            prebuilt_rt_manifest_text(&float_identity, hash),
+        )
+        .unwrap();
+
+        let base_name = rt_archive_file_name(None, &clang, "");
+        let found = find_prebuilt_in_dirs(std::slice::from_ref(&dir), &base_name, &base_identity);
+        assert!(found.is_none(), "base lookup must skip the float archive");
+
+        // ...and the float lookup finds exactly the float archive.
+        let found = find_prebuilt_in_dirs(std::slice::from_ref(&dir), &float_name, &float_identity);
+        assert_eq!(found, Some(float_archive));
     }
 
     #[test]
@@ -1144,10 +1454,23 @@ mod tests {
         };
         let win = Some("x86_64-pc-windows-msvc");
         let linux = Some("x86_64-unknown-linux-gnu");
-        assert_eq!(rt_archive_file_name(win, &clang), "libzz_rt.lib");
-        assert_eq!(rt_archive_file_name(win, &zig), "libzz_rt.a");
-        assert_eq!(rt_archive_file_name(linux, &clang), "libzz_rt.a");
-        assert_eq!(rt_archive_file_name(linux, &zig), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(win, &clang, ""), "libzz_rt.lib");
+        assert_eq!(rt_archive_file_name(win, &zig, ""), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(linux, &clang, ""), "libzz_rt.a");
+        assert_eq!(rt_archive_file_name(linux, &zig, ""), "libzz_rt.a");
+        // Variants coexist with the base archive in one directory.
+        assert_eq!(
+            rt_archive_file_name(linux, &clang, "_float"),
+            "libzz_rt_float.a"
+        );
+        assert_eq!(
+            rt_archive_file_name(win, &clang, "_float"),
+            "libzz_rt_float.lib"
+        );
+        assert_eq!(
+            rt_archive_file_name(linux, &zig, "_sqlite_pg"),
+            "libzz_rt_sqlite_pg.a"
+        );
     }
 
     #[test]
@@ -1517,6 +1840,169 @@ mod tests {
     }
 
     #[test]
+    fn runtime_pch_key_tracks_every_compile_input() {
+        let flags = vec!["-O3".to_string()];
+        let base = runtime_pch_key("rt-base", None, &flags, false, false);
+        assert_eq!(base, runtime_pch_key("rt-base", None, &flags, false, false));
+        assert_ne!(
+            base,
+            runtime_pch_key("rt-base2", None, &flags, false, false)
+        );
+        assert_ne!(
+            base,
+            runtime_pch_key(
+                "rt-base",
+                Some("aarch64-unknown-linux-gnu"),
+                &flags,
+                false,
+                false
+            )
+        );
+        assert_ne!(
+            base,
+            runtime_pch_key("rt-base", None, &["-O2".to_string()], false, false)
+        );
+        assert_ne!(base, runtime_pch_key("rt-base", None, &flags, true, false));
+        assert_ne!(base, runtime_pch_key("rt-base", None, &flags, false, true));
+    }
+
+    #[test]
+    fn runtime_pch_builds_atomically_and_fails_cleanly() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let dir = tmp_dir("pch");
+        let dest = dir.join("runtime.pch");
+        let flags = build_compile_flags(&BuildOptions::release(), None);
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        let len = std::fs::metadata(&dest).expect("pch exists").len();
+        assert!(len >= MIN_PCH_BYTES, "pch too small: {len}");
+        let header = pch_header_path(&dest);
+        assert!(header.is_file(), "pch header must remain beside the pch");
+        let probe = dir.join("probe.c");
+        std::fs::write(
+            &probe,
+            "#ifndef ZZ_RUNTIME_H\n#error runtime header guard missing from pch\n#endif\nint pch_probe(void) { return 0; }\n",
+        )
+        .unwrap();
+        let mut cmd = Command::new(&clang.path);
+        if clang.zig {
+            cmd.arg("cc");
+        }
+        for flag in &flags {
+            if flag == "-s"
+                || flag.starts_with("-Wl,")
+                || flag == "-static"
+                || flag.starts_with("-fuse-ld=")
+            {
+                continue;
+            }
+            cmd.arg(flag);
+        }
+        let out = cmd
+            .arg("-include-pch")
+            .arg(&dest)
+            .arg("-DZZ_HAS_CURL=0")
+            .arg("-DZZ_HAS_SQLITE3=0")
+            .arg("-fsyntax-only")
+            .arg(&probe)
+            .output()
+            .expect("clang runs");
+        assert!(
+            out.status.success(),
+            "pch compile failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // A failed build must not leave a destination file behind.
+        let missing = dir.join("missing.pch");
+        let bad = Clang {
+            path: dir.join("no-such-clang"),
+            zig: false,
+            label: "clang",
+        };
+        assert!(build_runtime_pch(&bad, None, &flags, false, false, &missing).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn runtime_pch_prepare_returns_ready_when_cached() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base", None, &flags, false, false);
+        let dir = runtime_pch_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(format!("{key}.pch"));
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        let header = pch_header_path(&dest);
+        assert!(header.is_file());
+
+        let pch = prepare_runtime_pch(&opts, &clang, None, &flags, "rt-base", false)
+            .expect("prepare returns a handle");
+        assert!(pch.ready, "cached pch should be ready");
+        assert_eq!(pch.ready_path(), Some(dest.as_path()));
+        drop(pch);
+        // Drop-joins the (nonexistent) builder without removing the cache.
+        assert!(dest.is_file());
+        assert!(header.is_file());
+    }
+
+    #[test]
+    fn runtime_pch_prepare_builds_in_background_when_missing() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base-missing", None, &flags, false, false);
+        let dir = runtime_pch_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(format!("{key}.pch"));
+        // Start clean so prepare_runtime_pch takes the background path.
+        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_file(pch_header_path(&dest));
+        assert!(!dest.exists());
+
+        // prepare_runtime_pch must not block the current build: it returns
+        // immediately with ready=false and a joinable builder.
+        let pch = prepare_runtime_pch(&opts, &clang, None, &flags, "rt-base-missing", false)
+            .expect("prepare returns a handle");
+        assert!(!pch.ready, "missing pch is not ready yet");
+        assert_eq!(pch.ready_path(), None);
+        assert!(!dest.is_file());
+
+        // Dropping the handle joins the background builder, warming the
+        // cache for the next build.
+        drop(pch);
+        let len = std::fs::metadata(&dest)
+            .expect("background pch built")
+            .len();
+        assert!(len >= MIN_PCH_BYTES, "pch too small: {len}");
+        assert!(pch_header_path(&dest).is_file());
+    }
+
+    #[test]
+    fn runtime_pch_invalidation_removes_pch_and_header() {
+        let Some(clang) = detect_clang() else {
+            return;
+        };
+        let opts = BuildOptions::release();
+        let flags = build_compile_flags(&opts, None);
+        let key = runtime_pch_key("rt-base-invalid", None, &flags, false, false);
+        let dir = tmp_dir("pch-invalid");
+        let dest = dir.join(format!("{key}.pch"));
+        build_runtime_pch(&clang, None, &flags, false, false, &dest).expect("pch builds");
+        assert!(dest.is_file());
+        assert!(pch_header_path(&dest).is_file());
+
+        invalidate_runtime_pch(&dest);
+        assert!(!dest.exists());
+        assert!(!pch_header_path(&dest).exists());
+    }
+
+    #[test]
     fn check_prebuilt_rt_archive_accepts_fresh_and_rejects_stale() {
         let clang = Clang {
             path: std::path::PathBuf::from("clang"),
@@ -1528,7 +2014,7 @@ mod tests {
             return; // sanitizer/alloc-stats env active; pure identity tests cover gate logic
         };
         let dir = tmp_dir("check");
-        let name = rt_archive_file_name(None, &clang);
+        let name = rt_archive_file_name(None, &clang, "");
         let archive = write_prebuilt_fixture(&dir, &clang, &identity);
         assert!(check_prebuilt_rt_archive(&dir, &opts, &clang, None).is_ok());
         let hash = fnv1a64_file(&archive).unwrap();

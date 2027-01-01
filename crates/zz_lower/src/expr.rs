@@ -1962,27 +1962,55 @@ impl Lowerer {
                                 });
                                 if last_is_incr {
                                     let mut scratch = String::new();
-                                    let mut limit = self.emit_expr(right, names, &mut scratch);
-                                    // Unbox `len(arr)` → `zz_int(N)` to raw `N` for the for-header
-                                    for prefix in ["zz_int(", "zz_float(", "zz_bool("] {
-                                        if let Some(inner) = limit
-                                            .strip_prefix(prefix)
-                                            .and_then(|s| s.strip_suffix(')'))
-                                        {
-                                            limit = inner.to_string();
-                                            break;
-                                        }
+                                    let limit = self.emit_expr(right, names, &mut scratch);
+                                    // Unbox `len(arr)` → `zz_int(N)` to raw `N` for the for-header.
+                                    // Only convert `while` → `for` when the bound unboxes to a raw
+                                    // scalar (`zz_int(N)`/`zz_float(N)`/`zz_bool(N)`). Complex boxed
+                                    // bounds (e.g. `len(rows) - 1` on a boxed array, emitted as
+                                    // `zz_binop(...)`) can't be compared to an `int64_t` loop var,
+                                    // so fall back to a plain while loop.
+                                    let mut limit = ["zz_int(", "zz_float(", "zz_bool("]
+                                        .iter()
+                                        .find_map(|prefix| {
+                                            limit
+                                                .strip_prefix(prefix)
+                                                .and_then(|s| s.strip_suffix(')'))
+                                                .map(|s| s.to_string())
+                                        })
+                                        .unwrap_or_else(|| limit.clone());
+                                    // Unbox a boxed `int` from an `Option` payload
+                                    // (e.g. `int(y)` → `.some(ni)`). At codegen
+                                    // level it lowers to `zz_clone(v)`, whose
+                                    // runtime representation is `zz_value` not
+                                    // `int64_t`. Unbox to `.i` for use as the
+                                    // int64_t loop bound. Without this the
+                                    // for-header becomes `int64_t < zz_value`,
+                                    // which clang rejects (e.g. `math.pow`'s
+                                    // negative-base integer-exponent branch).
+                                    if let Some(inner) = limit
+                                        .strip_prefix("zz_clone(")
+                                        .and_then(|s| s.strip_suffix(')'))
+                                    {
+                                        limit = format!("(zz_clone({inner})).i");
                                     }
-                                    // Use the existing C id for the loop var so the body
-                                    // (which references that id) stays in sync with the
-                                    // for-loop header. `k := 0` already assigned `v13`;
-                                    // we must write `for (int64_t v13 = 0; ...)`, not
-                                    // `for (int64_t k = 0; ...)` with the body using `v13`.
-                                    let cid = names
-                                        .lookup(idx_name)
-                                        .map(str::to_string)
-                                        .unwrap_or_else(|| idx_name.clone());
-                                    Some((idx_name.clone(), cid, limit))
+                                    // Complex boxed bounds (e.g. `len(rows) - 1`
+                                    // on a boxed array, emitted as `zz_binop(...)`)
+                                    // can't be compared to an `int64_t` loop var,
+                                    // so fall back to a plain while loop.
+                                    if limit.starts_with("zz_") {
+                                        None
+                                    } else {
+                                        // Use the existing C id for the loop var so the body
+                                        // (which references that id) stays in sync with the
+                                        // for-loop header. `k := 0` already assigned `v13`;
+                                        // we must write `for (int64_t v13 = 0; ...)`, not
+                                        // `for (int64_t k = 0; ...)` with the body using `v13`.
+                                        let cid = names
+                                            .lookup(idx_name)
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| idx_name.clone());
+                                        Some((idx_name.clone(), cid, limit))
+                                    }
                                 } else {
                                     None
                                 }
@@ -5660,38 +5688,26 @@ impl Lowerer {
                     return "zz_unit()".to_string();
                 };
                 // Bind the closure parameter (e.g. `tx`) to the db handle.
-                if let Some(param) = params.first() {
-                    let param_c = names.enter(&param.name.name);
-                    out.push_str(&format!("    zz_value {param_c} = {db_val};\n"));
-                }
+                // The body is emitted as a standalone wrapper function (via
+                // emit_closure_parts) so that `return` inside it returns from
+                // the wrapper, not from the enclosing function.  The body used
+                // to be textually inlined, which made `return` escape to the
+                // caller and silently skip the COMMIT/ROLLBACK below.
+                let (fname, cap_arr, _kind_arr, _size_arr, ncaps, _green) =
+                    self.emit_closure_parts(params, body, names, out, false);
                 // BEGIN.
                 out.push_str(&format!(
                     "    zz_tx_reset_error();\n\
                      {{ int _txerr = 0; \
                      zz_db_exec_raw({db_val}, \"BEGIN\", NULL, 0, &_txerr); }}\n"
                 ));
-                // Inline the closure body.  Use emit_func_block for Block
-                // bodies so that __tail is preserved (emit_block truncates it).
-                let mut body_out = String::new();
-                let body_val = if let Expr::Block(b) = body.as_ref() {
-                    self.emit_func_block(b, names, &mut body_out, true);
-                    if let Some((tmp, _)) = names.stack.get("__tail").and_then(|s| s.last()) {
-                        tmp.clone()
-                    } else {
-                        // Leaf tail (string literal, ident, etc.) — emit_expr
-                        // was skipped by emit_func_block; evaluate it directly.
-                        if let Some(Stmt::Expr(e)) = b.stmts.last() {
-                            let v = self.emit_expr(e, names, &mut body_out);
-                            box_scalar_operand(e, names, &v)
-                        } else {
-                            "zz_unit()".to_string()
-                        }
-                    }
-                } else {
-                    self.emit_expr(body, names, &mut body_out)
-                };
-                out.push_str(&body_out);
-                let body_val = box_scalar_operand(body, names, &body_val);
+                // Run the closure body: args[0] is the db handle bound to `tx`.
+                let tx_args = names.fresh("_tx_args");
+                out.push_str(&format!("    zz_value {tx_args}[] = {{{db_val}}};\n"));
+                let body_result = names.fresh("_tx_body");
+                out.push_str(&format!(
+                    "    zz_value {body_result} = {fname}({tx_args}, 1, {cap_arr}, {ncaps});\n"
+                ));
                 // COMMIT or ROLLBACK based on the error flag.
                 let tx_result = names.fresh("_tx_result");
                 out.push_str(&format!(
@@ -5703,7 +5719,7 @@ impl Lowerer {
                      }} else {{\n\
                      {{ int _txerr = 0; \
                      zz_db_exec_raw({db_val}, \"COMMIT\", NULL, 0, &_txerr); }}\n\
-                     {tx_result} = zz_variant_ok({body_val});\n\
+                     {tx_result} = zz_variant_ok({body_result});\n\
                      }}\n"
                 ));
                 return tx_result;
@@ -7708,7 +7724,7 @@ impl Lowerer {
     /// Lower a user-enum construction (`Token.IntLit(1)`).
     ///
     /// Fixed mode (`enum Token { ... }`): a boxed runtime `ObjectValue`,
-    /// identical to the VM/tree-walker representation — all engines agree.
+    /// identical to the VM/`Interp` representation — all engines agree.
     /// Variable mode (`enum Name.. { ... }`): a flat tagged-union C struct
     /// `{ tag, payload }` sized to the active variant, with no heap object
     /// and no padding to the largest variant. The flat expression is used
@@ -8450,7 +8466,7 @@ impl Lowerer {
                 // instead of being re-wrapped (C type error).
                 let boxed_fval =
                     if let Some((_, field_type)) = sig.fields.iter().find(|(n, _)| n == fname) {
-                        Self::box_struct_field_expr(fexpr, fval, field_type, names)
+                        self.box_struct_field_expr(fexpr, fval, field_type, names)
                     } else {
                         fval
                     };
@@ -8524,7 +8540,7 @@ impl Lowerer {
             // `zz_object_set_field` retains the value.
             self.fmt_borrow.set(true);
             let fval = self.emit_expr(&access, names, out);
-            let boxed = Self::box_struct_field_expr(&access, fval, fty, names);
+            let boxed = self.box_struct_field_expr(&access, fval, fty, names);
             out.push_str(&format!(
                 "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {boxed});\n",
             ));
@@ -8624,7 +8640,7 @@ impl Lowerer {
                     // `zz_object_set_field` retains the value.
                     self.fmt_borrow.set(true);
                     let fval = self.emit_expr(fexpr, names, out);
-                    let boxed_fval = Self::box_struct_field_expr(fexpr, fval, fty, names);
+                    let boxed_fval = self.box_struct_field_expr(fexpr, fval, fty, names);
                     out.push_str(&format!(
                         "    zz_object_set_field(&{obj_tmp}, \"{fname}\", {boxed_fval});\n",
                     ));
@@ -9023,7 +9039,8 @@ impl Lowerer {
     /// string-sniffing boxer re-wrapped boxed values (`zz_bool(zz_clone(v))`
     /// — a C type error) whenever the value wasn't literally prefixed.
     fn box_struct_field_expr(
-        _fexpr: &Expr,
+        &self,
+        fexpr: &Expr,
         fval: String,
         fty: &zz_checker::Type,
         _names: &NameCtx,
@@ -9031,11 +9048,17 @@ impl Lowerer {
         // If emit_expr already produced a boxed zz_value (e.g.
         // zz_object_get_field for a field on a boxed object, or
         // zz_float/zz_int for a raw scalar), pass it through to avoid
-        // double boxing. Otherwise the emitted text is a raw C field
-        // access (e.g. ((v0).x)) that needs wrapping based on the field's
-        // checker type.
+        // double boxing.
         if fval.starts_with("zz_") {
             return fval;
+        }
+        // A state binding read always produces a zz_value (e.g. temp `_s2`);
+        // its emitted text doesn't start with `zz_`, so sniff the source.
+        // Wrapping a zz_value in `zz_int()` is a C type error.
+        if let Expr::Ident { name, .. } = fexpr {
+            if self.state_set.contains(name) {
+                return fval;
+            }
         }
         match fty {
             zz_checker::Type::Int => format!("zz_int({fval})"),

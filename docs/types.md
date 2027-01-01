@@ -308,7 +308,7 @@ state through ordinary bindings — `y := id(doc)` stays independent of
 Concretely, what the programmer can rely on:
 
 - Reads copy. Evaluating a variable (`LoadVar`/`LoadSlot` in the
-  bytecode VM, `Env::get` in the tree-walker) yields a deep,
+  bytecode VM, `Env::get` (shared by VM/`Interp`) yields a deep,
   independent copy of the whole value.
 - Binds copy. `p := expr` stores a copy in `p` and yields the
   evaluated value (both engines `define` a clone and push the

@@ -965,29 +965,7 @@ fn drain_closures(
 /// the compiled stdlib ASTs — including `impl` methods like
 /// `ArgsParser.parse` — instead of a name-prefix heuristic.
 fn stdlib_func_names() -> &'static HashSet<String> {
-    static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        let mut names = HashSet::new();
-        for program in zz_stdlib::zz_stdlib_programs().iter().flatten() {
-            for stmt in &program.program.stmts {
-                match stmt {
-                    Stmt::Func { name, .. } => {
-                        names.insert(name.join("."));
-                    }
-                    Stmt::Impl { name, methods, .. } => {
-                        let owner = name.join(".");
-                        for method in methods {
-                            if let Stmt::Func { name: mname, .. } = method {
-                                names.insert(format!("{owner}.{}", mname.join(".")));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        names
-    })
+    zz_stdlib::zz_stdlib_declared_func_names()
 }
 
 /// Top-level binding names in a destructure pattern.

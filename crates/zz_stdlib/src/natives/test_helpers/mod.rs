@@ -3,7 +3,7 @@
 //! Test-only helpers, also reachable bare like the assertions.
 //! - `tmp_dir(prefix)` / `free_port()` return `Result<_, str>` so setup
 //!   failures surface with `?`/match instead of aborting the whole runner.
-//! - `black_box(val)` is the identity function: the tree-walking VM never
+//! - `black_box(val)` is the identity function: the VM never
 //!   optimizes, so it returns its argument unchanged. Its twin purpose is
 //!   the AOT side, where the C implementation escapes the value through an
 //!   opaque asm boundary so clang cannot eliminate benchmarked code.

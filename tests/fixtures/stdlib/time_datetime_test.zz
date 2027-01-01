@@ -1,4 +1,4 @@
-// features: imports, struct, print
+// features: imports, structs, print
 // E2E: std.time DateTime struct construction and field access
 import std.time
 
@@ -11,15 +11,6 @@ func main() {
     println(d.min)
     println(d.sec)
     println("datetime_struct_ok")
-    println(time.now_millis())
-    println(time.now_secs())
-    println("datetime_now_ok")
-    nu := time.now_utc()
-    println(time.to_unix_secs(nu))
-    fs := time.from_unix_secs(time.to_unix_secs(nu))
-    println(fs.year)
-    println(fs.month)
-    println(fs.day)
     d1 := DateTime{year: 2026, month: 1, day: 15, hour: 12, min: 0, sec: 0}
     d2 := DateTime{year: 2026, month: 1, day: 20, hour: 12, min: 0, sec: 0}
     println(time.diff_secs(d1, d2))

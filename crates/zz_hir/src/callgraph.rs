@@ -794,7 +794,8 @@ pub fn reachable_from(tp: &TypedProgram, cg: &CallGraph, roots: &[&str]) -> Reac
     while let Some(caller) = queue.pop_front() {
         if let Some(callees) = cg.edges.get(&caller) {
             for c in callees {
-                if reach.funcs.insert(c.clone()) {
+                let newly = reach.funcs.insert(c.clone());
+                if newly {
                     queue.push_back(c.clone());
                 }
                 // Bare alias → queue canonical program-defined targets.
@@ -812,7 +813,9 @@ pub fn reachable_from(tp: &TypedProgram, cg: &CallGraph, roots: &[&str]) -> Reac
                 // short edge, pruning drops the body while the call
                 // still references it (dangling `zz_fn_*` in AOT).
                 if let Some(stripped) = c.strip_prefix("std.") {
-                    if cg.program_defined.contains(stripped) && !reach.funcs.contains(stripped) {
+                    let pd = cg.program_defined.contains(stripped);
+                    let not_reach = !reach.funcs.contains(stripped);
+                    if pd && not_reach {
                         alias_extra.push(stripped.to_string());
                     }
                 }
@@ -849,6 +852,18 @@ pub fn reachable_from(tp: &TypedProgram, cg: &CallGraph, roots: &[&str]) -> Reac
             for n in callees {
                 if !reach.funcs.contains(n) {
                     extra_q.push_back(n.clone());
+                    // Mirror the `std.` prefix → short name aliasing so that
+                    // Pure-ZZ stdlib functions reached via their canonical
+                    // spelling (e.g. `std.http.secure_header_dict` from
+                    // `http.secure_headers`) also have their short body
+                    // (`http.secure_header_dict`) retained for AOT codegen.
+                    if let Some(stripped) = n.strip_prefix("std.") {
+                        if cg.program_defined.contains(stripped)
+                            && reach.funcs.insert(stripped.to_string())
+                        {
+                            extra_q.push_back(stripped.to_string());
+                        }
+                    }
                 }
             }
         }

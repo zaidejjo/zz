@@ -430,6 +430,11 @@ e2e_success_test!(e2e_syntax_const, "syntax", "const.zz");
 e2e_success_test!(e2e_syntax_functions, "syntax", "functions.zz");
 e2e_success_test!(e2e_syntax_control_flow, "syntax", "control_flow.zz");
 e2e_success_test!(e2e_syntax_range_var_bounds, "syntax", "range_var_bounds.zz");
+e2e_success_test!(
+    e2e_syntax_for_range_len_minus_one,
+    "syntax",
+    "for_range_len_minus_one.zz"
+);
 e2e_success_test!(e2e_syntax_scope_collision, "syntax", "scope_collision.zz");
 e2e_success_test!(
     e2e_syntax_for_annotated_decl,

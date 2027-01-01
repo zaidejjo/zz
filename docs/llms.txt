@@ -57,7 +57,7 @@
 - [Performance deep dive](tooling/perf-deep.md): profiling recipes, memory table
 - [Compiler architecture](compiler/architecture.md): pipeline, five locksteps
 - [Checker](compiler/checker.md): unification, inference, proves
-- [Runtime and codegen](compiler/runtime-codegen.md): tree-walker/VM/AOT, CoW
+- [Runtime and codegen](compiler/runtime-codegen.md): VM/AOT, CoW
 - [Cookbook](guides/cookbook.md): JSON API, static, CLI, CSV, pool, JWT, property
 - [Error catalog](guides/errors.md): common errors with fixes
 - [Error index](guides/error-index.md): verbatim messages with fixes

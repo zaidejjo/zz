@@ -73,7 +73,7 @@ pub struct Interp {
     pub reach_cache: HashMap<usize, crate::value::ReachCacheEntry>,
     /// Green-thread task mode: this interpreter belongs to an executor task.
     /// Blocking natives yield instead of parking, and interpreted
-    /// (tree-walker) calls are rejected — interpreter frames live on the
+    /// (Interp) calls are rejected — interpreter frames live on the
     /// Rust call stack and cannot be suspended. Compiled code is unaffected
     /// (every function has a chunk in the unified pipeline).
     pub task_mode: bool,

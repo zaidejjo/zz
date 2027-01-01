@@ -310,6 +310,39 @@ fn static_syslibs_probe(clang: &Clang, need_curl: bool, need_sqlite: bool) -> bo
     }
 }
 
+/// Probe whether `sqlite3.h` compiles — the only thing the sqlite runtime
+/// archive variants need at emit time (they are compiled + archived, never
+/// linked). At link time the `sqlite3_*` symbols resolve from the Rust
+/// staticlib's bundled sqlite, so no system libsqlite3 is required.
+/// Fail-closed: without the header the variant cannot be compiled.
+pub fn sqlite_header_available(clang: &Clang) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let uniq = PROBE_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = zz_paths::paths::zz_temp_dir().join(format!(
+        "zz-sqlite-probe-{}-{}",
+        std::process::id(),
+        uniq
+    ));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let mut cmd = Command::new(&clang.path);
+    if clang.zig {
+        cmd.arg("cc");
+    }
+    let r = cmd
+        .arg("-fsyntax-only")
+        .arg("-include")
+        .arg("sqlite3.h")
+        .arg("-x")
+        .arg("c")
+        .arg("/dev/null")
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+    matches!(r, Ok(o) if o.status.success())
+}
+
 /// Managed Zig toolchain root: `~/.zz/toolchain` (override with
 /// `ZZ_TOOLCHAIN_ROOT`, used by hermetic tests). Layout:
 /// `versions/<semver>/` holds one extracted Zig release (the `zig`
@@ -1573,11 +1606,13 @@ pub fn compile_units(
 
 /// Estimate how many clang `-c` jobs can run concurrently without OOM.
 ///
-/// clang `-O3` translation units are memory-heavy (~1-2 GB each). We read
-/// `MemAvailable` from `/proc/meminfo` (Linux), falling back to `MemTotal`,
-/// and divide by a per-job budget, clamped to a sane minimum so small boxes
-/// still get at least one job and huge boxes don't spawn more than cores
-/// can usefully run. Returns 1 when memory can't be probed.
+/// Measured clang `-O3` peak RSS on generated ZZ TUs (including the
+/// 165 KB runtime header and a 105 KB user body) is ~100-103 MB. Budget
+/// 512 MiB per job for headroom on much larger generated functions. We
+/// read `MemAvailable` from `/proc/meminfo` (Linux), falling back to
+/// `MemTotal`, and divide by the per-job budget, clamped to a sane minimum
+/// so small boxes still get one job and huge boxes stay bounded. Returns
+/// 1 when memory can't be probed.
 pub(crate) fn estimated_mem_for_clang_jobs() -> usize {
     match std::fs::read_to_string("/proc/meminfo") {
         Ok(text) => clang_jobs_for_meminfo(&text),
@@ -1588,7 +1623,7 @@ pub(crate) fn estimated_mem_for_clang_jobs() -> usize {
 // `MemTotal` overcounts when other processes/caches hold RAM; prefer
 // `MemAvailable` and fall back to total when the kernel lacks it.
 fn clang_jobs_for_meminfo(text: &str) -> usize {
-    const BYTES_PER_JOB: u64 = 1_500_000_000; // ~1.5 GB per clang -O3 TU
+    const BYTES_PER_JOB: u64 = 512 * 1024 * 1024; // 512 MiB per clang -O3 TU
     let kb_for = |prefix: &str| -> Option<u64> {
         text.lines()
             .find_map(|line| line.strip_prefix(prefix))
@@ -1695,6 +1730,22 @@ pub fn compile_units_with_sink(
         .map_err(|e| BuildError::Io(std::io::Error::other(format!("{e}"))))?;
     let mut cflags = clang_flags_with(opts, target, !clang.zig);
     strip_unsupported_lto(&mut cflags, clang.zig, target);
+    // Precompiled `RUNTIME_H` header: every TU embeds the same ~166 KB
+    // header, so parsing it dominates frontend time. A cached PCH is used
+    // transparently (the header guard skips the embedded copy); a miss
+    // warms the cache in the background without delaying this build.
+    let need_compile = staged
+        .iter()
+        .any(|(src_path, _, _)| !src_path.as_os_str().is_empty());
+    let pch = need_compile.then(|| {
+        crate::cache::prepare_runtime_pch(opts, clang, target, &cflags, &rt_base, cache_disabled)
+    });
+    let pch = pch.flatten();
+    let pch_path = pch
+        .as_ref()
+        .and_then(|p| p.ready_path())
+        .map(Path::to_path_buf);
+    let pch_failed = std::sync::atomic::AtomicBool::new(false);
     let cache_hits = staged
         .iter()
         .filter(|(s, _, _)| s.as_os_str().is_empty())
@@ -1716,6 +1767,7 @@ pub fn compile_units_with_sink(
         .filter(|(s, _, _)| !s.as_os_str().is_empty())
         .map(|(s, _, _)| s.clone())
         .collect();
+    let pch_path_ref = pch_path.as_deref();
     let results: Vec<Result<PathBuf, BuildError>> = pool.install(|| {
         use rayon::prelude::*;
         staged
@@ -1732,9 +1784,13 @@ pub fn compile_units_with_sink(
                 // many clang jobs at once) and abort with "unable to rename
                 // temporary ... : No such file or directory". A retry with
                 // a fresh temp file resolves it without failing the build.
+                // A PCH failure also retries immediately without the PCH.
                 let mut last_err: Option<String> = None;
                 let mut last_cmd = String::new();
-                for _ in 0..2 {
+                let mut use_pch = pch_path_ref.is_some();
+                let mut attempts_left = 2u8;
+                while attempts_left > 0 {
+                    attempts_left -= 1;
                     let mut cmd = Command::new(&clang.path);
                     if clang.zig {
                         cmd.arg("cc");
@@ -1748,6 +1804,11 @@ pub fn compile_units_with_sink(
                         }
                         cmd.arg(flag);
                     }
+                    if use_pch {
+                        if let Some(p) = pch_path_ref {
+                            cmd.arg("-include-pch").arg(p);
+                        }
+                    }
                     cmd.arg("-c")
                         .arg(src_path)
                         .arg("-o")
@@ -1759,6 +1820,11 @@ pub fn compile_units_with_sink(
                         Ok(o) => o,
                         Err(e) => {
                             last_err = Some(e.to_string());
+                            if use_pch {
+                                use_pch = false;
+                                pch_failed.store(true, Ordering::Relaxed);
+                                attempts_left = 2;
+                            }
                             continue;
                         }
                     };
@@ -1767,6 +1833,11 @@ pub fn compile_units_with_sink(
                         break;
                     }
                     last_err = Some(String::from_utf8_lossy(&out.stderr).into_owned());
+                    if use_pch {
+                        use_pch = false;
+                        pch_failed.store(true, Ordering::Relaxed);
+                        attempts_left = 2;
+                    }
                 }
                 if let Some(stderr) = last_err {
                     let saved = preserve_failed_c(&all_src_paths, &last_cmd, &stderr);
@@ -1782,6 +1853,11 @@ pub fn compile_units_with_sink(
             })
             .collect()
     });
+    if pch_failed.load(Ordering::Relaxed) {
+        if let Some(path) = &pch_path {
+            crate::cache::invalidate_runtime_pch(path);
+        }
+    }
     let mut objs: Vec<PathBuf> = Vec::with_capacity(results.len());
     for r in results {
         objs.push(r?);
@@ -2611,12 +2687,15 @@ mod tests {
 
     #[test]
     fn clang_jobs_prefer_mem_available_and_safe_fallbacks() {
-        // 6 GiB available => 4 jobs (MemTotal 32 GiB would give 21).
+        // 6 GiB available => 12 jobs (MemTotal 32 GiB would give 64).
         let with_avail = "MemTotal:       33554432 kB\nMemAvailable:    6291456 kB\n";
-        assert_eq!(clang_jobs_for_meminfo(with_avail), 4);
-        // No MemAvailable => fall back to MemTotal (3 GiB => 2 jobs).
+        assert_eq!(clang_jobs_for_meminfo(with_avail), 12);
+        // No MemAvailable => fall back to MemTotal (3 GiB => 6 jobs).
         let total_only = "MemTotal:        3145728 kB\n";
-        assert_eq!(clang_jobs_for_meminfo(total_only), 2);
+        assert_eq!(clang_jobs_for_meminfo(total_only), 6);
+        // 1.3 GB available => 2 jobs at the 512 MiB budget.
+        let small_host = "MemTotal:        3800000 kB\nMemAvailable:    1331200 kB\n";
+        assert_eq!(clang_jobs_for_meminfo(small_host), 2);
         // Below one job budget clamps to 1, never 0.
         assert_eq!(
             clang_jobs_for_meminfo("MemTotal: 1024 kB\nMemAvailable: 1024 kB\n"),

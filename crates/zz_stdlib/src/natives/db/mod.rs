@@ -215,8 +215,7 @@ pub(crate) fn db_open(
 }
 
 /// Shared helper: split evaluated query args into (template, params).
-/// The VM pushes `[template_str, p1, p2, ...]`; the tree-walker path
-/// evaluates a plain `Str`/`Fmt` to a single string with no params.
+/// The VM pushes `[template_str, p1, p2, ...]`.
 fn split_query_args(args: &[Value]) -> (String, Vec<Value>) {
     let template = match args.first() {
         Some(Value::Str(s)) => s.to_string(),

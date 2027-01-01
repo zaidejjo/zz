@@ -80,4 +80,4 @@ over those two files is specced but not yet shipped.
 - **Snapshot**: `assert_snapshot` golden file under `snapshots/`.
 - **Take-restore**: field-window move optimization, unobservable.
 - **Value semantics**: independent copies, no aliasing.
-- **VM**: bytecode/tree-walker interpreter for `zz run`/`zz test`.
+- **VM**: bytecode interpreter for `zz run`/`zz test` (the `Interp` session runs bytecode via `Vm`).

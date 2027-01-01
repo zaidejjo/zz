@@ -170,10 +170,11 @@ cd "$NATIVE_DIR"
 # codegen; dev rustc on these small crates is several times faster than
 # release (which also flips the dep graph to release). Artifacts land in
 # target/debug/.
-cargo rustc --lib --crate-type cdylib --crate-type staticlib -- \
+cargo rustc --lib -- \
+	--crate-type cdylib --crate-type staticlib \
 	-C link-args=-Wl,--exclude-libs,ALL \
-	-C link-args=-Wl,-z,lazy 2>&1 | tail -1
-SO_FILE=$(find "$NATIVE_DIR/target/debug/deps" -maxdepth 1 -name "libtoy_native.so" 2>/dev/null | head -1)
+	-C link-args=-Wl,-z,lazy
+SO_FILE=$(find "$NATIVE_DIR/target/debug" "$NATIVE_DIR/target/debug/deps" -maxdepth 1 -name "libtoy_native.so" 2>/dev/null | head -1)
 if [ -n "$SO_FILE" ]; then
 	cp "$SO_FILE" "$BUILD_DIR/"
 fi

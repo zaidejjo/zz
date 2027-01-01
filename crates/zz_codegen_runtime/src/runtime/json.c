@@ -441,6 +441,24 @@ void json_serialize(SB *sb, zz_value v) {
         sb_str(sb, "}", 1);
         break;
     }
+    case ZZ_OBJECT: {
+        // Serialize a struct instance as a JSON object: field name →
+        // serialized field value. Mirrors the VM's `value_to_json` in
+        // zz_stdlib/src/natives/json/mod.rs.
+        if (!v.obj || v.obj->len == 0) { sb_str(sb, "{}", 2); break; }
+        sb_str(sb, "{", 1);
+        for (size_t i = 0; i < v.obj->len; i++) {
+            if (i > 0) sb_str(sb, ",", 1);
+            zz_value key = v.obj->fields[2 * i];
+            zz_value val = v.obj->fields[2 * i + 1];
+            sb_str(sb, "\"", 1);
+            json_append_key(sb, key);
+            sb_str(sb, "\":", 2);
+            json_serialize(sb, val);
+        }
+        sb_str(sb, "}", 1);
+        break;
+    }
     case ZZ_OPTION_SOME:
     case ZZ_OPTION_NONE:
     case ZZ_RESULT_OK:

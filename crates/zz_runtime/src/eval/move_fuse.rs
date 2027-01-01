@@ -1,12 +1,12 @@
-//! Tree-walker move fusion for #242.
+//! `Interp` move fusion for #242.
 //!
 //! The bytecode VM and AOT backends already fuse self-reassignment
 //! shapes (`zz_frontend::move_elide`: `VecPush`, `FieldPush`,
-//! `ThreadCall`) — the tree-walker (`Interp`, used by `zz test` and
-//! plain `zz run`) cloned on every read, so Doc-by-value workloads (the
+//! `ThreadCall`) — `Interp` (used by `zz test` and plain `zz run`)
+//! cloned on every read, so Doc-by-value workloads (the
 //! toml package's 15-array `Doc`) paid O(n²) deep copies (measured:
 //! 1.18s → 3.6s → 14.4s for 175/350/700 keys). This module ports the
-//! shared shapes plus take-restore store/read rules to the tree-walker,
+//! shared shapes plus take-restore store/read rules to `Interp`,
 //! reusing `classify_self_assign` so all engines agree on WHAT fuses.
 //!
 //! Soundness lemma (every shape): the transient-`Unit` window runs no

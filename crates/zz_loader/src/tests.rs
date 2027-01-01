@@ -554,7 +554,7 @@ fn selective_struct_import_resolves_bare() {
     // Decl is emitted (that forced a value lookup of a type name:
     // "undefined variable `product.Product`"). The bare name resolves
     // through the structs seed (checker) with an import-alias fallback
-    // at runtime (VM + tree-walker).
+    // at runtime (VM/`Interp`).
     let dir = temp_project(&[
         (
             "main.zz",
